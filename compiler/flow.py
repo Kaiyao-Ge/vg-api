@@ -32,7 +32,7 @@ def stream_edges(steps):
         yield inputs, output
 
 
-def walk_calls(program, *, explain=False, actuals=None, local_sizes=None):
+def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, allocations=None):
     """Follow CPU calls in evaluation order, binding actual objects before each GPU entry.
 
     References cannot be reassigned. One symbolic traversal suffices for their
@@ -58,6 +58,11 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None):
     def fresh(name):
         locals_seen[name] += 1
         return name if locals_seen[name] == 1 else f"{name}@{locals_seen[name]}"
+
+    def record(owner, var, scope):
+        if actuals is not None and var.type.array:
+            key = scope[var.name]
+            actuals.setdefault((owner, var.name), set()).update(alternatives.get(key, (key,)))
 
     def choice(name, keys):
         keys = tuple(dict.fromkeys(keys))
@@ -89,8 +94,11 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None):
             key = scope.get(ref, ref)
             if key in variable:
                 reads.append(key + ".length")
-        if stmt.op in ("map", "filter", "scan") and stmt.args[0].name in program.dynamic:
-            writes.append(stmt.args[0].name + ".length")
+        if stmt.op in ("map", "filter", "scan"):
+            dst = stmt.args[0].name
+            key = scope.get(dst, dst)
+            if key in variable:
+                writes.append(key + ".length")
         show(label, reads, writes)
 
     def evaluate(expr, scope):
@@ -155,11 +163,17 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None):
                 scope[name] = scope.get(key, key)
             else:
                 key = fresh(name)
-                if (local_sizes is not None and var.type.array and init.op == "allocate"
-                        and init.args[0].op == "literal"):
-                    local_sizes[key] = int(init.args[0].name)
+                if local_sizes is not None and var.type.array and init.op == "allocate":
+                    allocations[key] = owner, var
+                    size = init.args[0]
+                    if size.op == "literal":
+                        local_sizes[key] = int(size.name)
+                    elif size.op in ("capacity", "length"):
+                        src = size.args[0].name
+                        local_sizes[key] = scope.get(src, src)
                 observe(init, scope, "init" if var.type.resource else "let", (key,))
                 scope[name] = key
+            record(owner, var, scope)
             return
         if stmt.op == "return":
             value = evaluate(args[0], scope)
@@ -176,13 +190,11 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None):
 
     def enter(name, scope):
         fn = functions[name]
+        for p in fn.params:
+            record(name, p, scope)
         if fn.entry:
             if not explain:
                 calls.append((name, scope))
-            for p in fn.params:
-                if p.type.array and actuals is not None:
-                    key = scope.get(p.name)
-                    actuals.setdefault((name, p.name), set()).update(alternatives.get(key, (key,)))
             if explain:
                 from .streams import infer_map
                 arrays = {n: info for n, info in (program.arrays | program.eliminated).items()

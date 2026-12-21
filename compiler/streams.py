@@ -328,7 +328,9 @@ def lower_streams(program, fuse, compact):
                 if statement.op == "scan" and first.args[1].name in dynamic:
                     ranks = statement.args[0]
                     program.dynamic.add(ranks.name)
-                    program.arrays[ranks.name] = ranks.type, program.arrays[first.args[0].name][1]
+                    src = first.args[1].name
+                    capacity = arrays[src][1] if src in arrays else program.capacities[name, src]
+                    program.arrays[ranks.name] = ranks.type, capacity
                 yield from lower(statement, arrays)
         elif first.op in STREAM_OPS:
             yield materialize(steps, arrays, removed)

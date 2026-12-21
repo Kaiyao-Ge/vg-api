@@ -33,7 +33,8 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(len(program.batches()), 4)
         self.assertNotIn("flags", program.arrays)
         scatter = program.functions["compact"].body[-1]
-        self.assertEqual(program.effects(scatter), {"values": "read", "prefix": "read", "result": "write"})
+        self.assertEqual(program.effects(scatter), {"values": "read", "prefix": "read",
+                                                    "result": "write", program.fault.name: "read_write"})
         observed = demo.parse(COMPACT.replace("print(count);", "print(flags[0]); print(count);"))
         self.assertIn("flags", observed.arrays)
         self.assertEqual(len(observed.batches()), 4)
@@ -71,17 +72,18 @@ cpu void main() {{
 
     def test_stable_compaction(self):
         expected = ["5", "7", "3", "7", "1", "9"]
-        self.assertEqual(self.compute(COMPACT, arrays=5, dispatches=5, fuse=False), expected)
-        self.assertEqual(self.compute(COMPACT, arrays=4, dispatches=4), expected)
+        # The indirect scatter uses one shared bounds flag.
+        self.assertEqual(self.compute(COMPACT, arrays=6, dispatches=5, fuse=False), expected)
+        self.assertEqual(self.compute(COMPACT, arrays=5, dispatches=4), expected)
         empty = COMPACT.replace("x > 0", "x > 10")
-        self.assertEqual(self.compute(empty, arrays=4, dispatches=4), ["0"])
+        self.assertEqual(self.compute(empty, arrays=5, dispatches=4), ["0"])
         all_kept = COMPACT.replace("x > 0", "x > -10")
         values = [0] * 130
         for i, x in [(0, 7), (1, -2), (63, 3), (64, 7), (96, 1), (128, -8), (129, 9)]:
             values[i] = x
         self.assertEqual(list(map(int, self.compute(all_kept))), [130, *values])
         observed = COMPACT.replace("print(count);", "print(flags[64]); print(count);")
-        self.assertEqual(self.compute(observed, arrays=5, dispatches=4), ["1", *expected])
+        self.assertEqual(self.compute(observed, arrays=6, dispatches=4), ["1", *expected])
 
     def test_in_place_and_downstream_reduce(self):
         code = """

@@ -2,9 +2,9 @@
 
 VG 是一门实验性的 GPU 编程语言。你在同一个 `.vg` 文件里写 CPU 控制逻辑、并行计算和绘制，用函数的 `cpu`、`gpu` 标记决定代码在哪里执行。编译器和运行时根据读写关系安排数据绑定、传输和同步。
 
-![VG 灯笼示例，暮色中升起的灯笼与远山](assets/lanterns.png)
+![同一片灯海的两个视角，各自筛选可见灯笼并计算曝光](assets/views.png)
 
-[灯笼示例](examples/lanterns.vg) 每帧从 130 盏灯中筛选可见项。同一份结果决定画哪些灯，以及后处理时怎样调节亮度。绘制过程中，灯笼数量和总权重都留在 GPU 上。上图是离屏运行的第 12 帧。
+[双视角示例](examples/views.vg) 每帧更新同一批 130 盏灯。两台相机分别筛选可见项，按各自的总权重调节曝光。上图是离屏运行的第 12 帧。也可以从[单视角示例](examples/lanterns.vg)和[它的画面](assets/lanterns.png)开始看。
 
 ## 第一个程序
 
@@ -41,6 +41,8 @@ Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指�
 
 ```powershell
 .\run.cmd arrays.vg
+.\run.cmd views.vg
+.\run.cmd views.vg --headless --frames 12
 .\run.cmd lanterns.vg --headless --frames 1
 .\run.cmd live.vg
 ```
@@ -52,11 +54,11 @@ python3 demo.py arrays.vg
 python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 ```
 
-窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/lanterns.png`。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
+窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
 
 ## 计算和绘制怎样组合
 
-灯笼每帧升起后，`rise` 在 GPU 上执行以下计算。
+在单视角示例中，`rise` 每帧更新灯笼后，在 GPU 上执行以下计算。
 
 ```cpp
 chosen = filter(seeds, visible);
@@ -80,6 +82,31 @@ cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
 
 `Array<T>`、`Image<vec4>`、`Depth` 和 `Mesh<T>` 按对象身份传递，普通数值和结构体按值传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
 
+## 两次调用，各自保留结果
+
+在 [views.vg](examples/views.vg) 中，`prepare` 返回一个新数组，`measure` 返回一个整数。两次调用可以共用输入和函数。
+
+```cpp
+gpu Array<Lamp> prepare(Array<Seed> world, Camera c) {
+    Array<Lamp> projected = map(world, project, c);
+    return filter(projected, visible, c);
+}
+gpu int measure(Array<Lamp> items) { return sum(map(items, weight)); }
+```
+
+CPU 主循环先准备左图，再准备右图，绘制时故意反过来。
+
+```cpp
+Array<Lamp> a = prepare(seeds, west);
+int wa = measure(a);
+Array<Lamp> b = prepare(seeds, east);
+int wb = measure(b);
+Image<vec4> right = render(b, east, wb);
+Image<vec4> left = render(a, west, wa);
+```
+
+两个数组各自保留有效长度。`wa` 和 `wb` 经过 CPU 函数转交给 GPU 时仍按值传递。正常运行的 `host_reads=0` 表示 CPU 没有读取数组元素、可见数量或权重。在循环里加一行 `print(wa);`，每帧就会多一次读取。CPU 运算和条件判断同样需要实际的值。
+
 | 想了解的行为 | 示例 |
 |---|---|
 | 在 CPU 与 GPU 调用之间修改同一数组 | [chain.vg](examples/chain.vg) |
@@ -89,6 +116,7 @@ cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
 | 从光源和相机分别绘制，生成动态阴影 | [courtyard.vg](examples/courtyard.vg) · [live.vg](examples/live.vg) |
 | 将多个物体画进同一张图，独立重置深度 | [sail.vg](examples/sail.vg) · [split.vg](examples/split.vg) |
 | 筛选实例、绘制、采样和呈现 | [lanterns.vg](examples/lanterns.vg) |
+| 返回独立数组和标量，分别调节两路曝光 | [views.vg](examples/views.vg) |
 
 ## 查看编译器做了什么
 
@@ -124,4 +152,6 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安
 
 变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算要求编译器能证明等长，例如两路结果都保留了同一次筛选的长度。独立筛选即使容量相同也不能直接配对。
 
-目前要求结果容量有可推导的上界，`filter` 不能原地压缩。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。
+整组计算可以通过具名数组参数写出结果，或由 CPU 调用返回数组流或标量归约的 GPU 函数。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。
+
+数组下标以当前有效长度为界。编译器能拒绝简单的越界和多个迭代无条件写同一常量下标的情况。其余访问通过启动范围或 GPU 下标检查保护，GPU 发现的越界会在程序结束等待完成时报告。任意间接写入仍需调用者保证没有并行冲突。

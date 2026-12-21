@@ -9,14 +9,14 @@ def infer_lengths(program, pending):
     """Solve capacity bounds without equating a bound with a live element count."""
     arrays, dynamic = program.arrays, program.dynamic
     entries = [(name, fn) for name, fn in program.functions.items() if fn.entry]
-    actuals, local_sizes = {}, {}
-    _, calls = walk_calls(program, actuals=actuals, local_sizes=local_sizes)
+    actuals, local_sizes, allocations = {}, {}, {}
+    _, calls = walk_calls(program, actuals=actuals, local_sizes=local_sizes, allocations=allocations)
     # A formal sizing temporary storage may receive different fixed capacities.
     for name, fn in entries:
         for step in fn.body:
             if step.op in ("map", "filter", "scan"):
                 dst, src = step.args[:2]
-                if src in fn.params and (step.op == "filter" or dst.name in pending):
+                if src in fn.params and (step.op == "filter" or arrays.get(dst.name, (None, 1))[1] is None):
                     program.dynamic_params.setdefault(name, set()).add(src.name)
     inferred = {a for a, (_, size) in arrays.items() if size is None}
 
@@ -29,17 +29,21 @@ def infer_lengths(program, pending):
         return ((a in fn.params and a.name in program.dynamic_params.get(name, ()))
                 or any(key in dynamic for key in origins(a)))
 
+    def capacity(key):
+        while isinstance(local_sizes.get(key), str):
+            key = local_sizes[key]
+        return arrays[key][1] if key in arrays else local_sizes.get(key)
+
     def bound(a):
-        sizes = [arrays[key][1] if key in arrays else local_sizes.get(key) for key in origins(a)]
+        sizes = [capacity(key) for key in origins(a)]
         return max(sizes) if sizes and all(sizes) else None
 
     def assign(dst, src):
         size = bound(src)
-        kind, capacity = arrays[dst]
-        if size and size > (capacity or 0):
+        if size and size > (capacity(dst) or 0):
             if dst not in inferred:
                 raise ValueError(f"{dst} capacity must be at least {size}")
-            arrays[dst] = kind, size
+            arrays[dst] = arrays[dst][0], size
 
     # Definitions may appear after consumers. Each bound grows only to an
     # existing source capacity. A selection creates a fresh extent.
@@ -52,16 +56,17 @@ def infer_lengths(program, pending):
                     continue
                 dst, src = step.args[:2]
                 if step.op == "filter":
-                    if src == dst or dst.name in origins(src):
+                    if src == dst:
                         raise ValueError("filter cannot compact in-place")
-                    if dst in fn.params:
+                    if not origins(dst):
                         raise ValueError("filter requires a distinct bounded output")
-                if dst in fn.params:
+                if dst == src:
                     continue
                 if step.op == "filter" or variable(src):
-                    dynamic.add(dst.name)
-                if dst.name in dynamic or dst.name in inferred:
-                    assign(dst.name, src)
+                    dynamic.update(origins(dst))
+                for obj in origins(dst):
+                    if obj in inferred or (obj in dynamic and dst not in fn.params):
+                        assign(obj, src)
                 if dst.name in pending:
                     assign(dst.name, pending[dst.name])
 
@@ -71,6 +76,24 @@ def infer_lengths(program, pending):
     for (entry, param), args in actuals.items():
         if dynamic.intersection(args):
             program.dynamic_params.setdefault(entry, set()).add(param)
+        if not program.functions[entry].entry:
+            continue
+        sizes = [capacity(k) for k in args]
+        if sizes and all(sizes):
+            program.capacities[entry, param] = max(sizes)
+
+    # Attach the result length to each allocation, so aliases and returns
+    # share it, while two calls to the same function get distinct storage.
+    bounded = {allocations[k] for k in dynamic if k in allocations}
+    def attach(s):
+        if s.op == "let" and (name, s.args[0]) in bounded and s.args[1].op == "allocate":
+            var, init = s.args
+            return replace(s, args=(var, Op("bounded", var.type, (init,))))
+        return replace(s, body=tuple(map(attach, s.body))) if s.body else s
+
+    for name in {owner for owner, _ in bounded}:
+        fn = program.functions[name]
+        program.functions[name] = replace(fn, body=tuple(map(attach, fn.body)))
 
     # Track the identity of the length value, including across entry calls.
     # Joins break the proof. Two independent selections get distinct tokens.
@@ -85,22 +108,37 @@ def infer_lengths(program, pending):
             continue
         name, scope = call
         fn = program.functions[name]
+        limits = {}
 
         def key(a):
             return scope.get(a.name, a.name)
 
+        def objects(a):
+            # A join may stand for several objects. Use only this call's
+            # argument when its identity is known.
+            obj = key(a)
+            return {obj} if obj in origins(a) else set(origins(a))
+
         def token(a):
             obj = key(a)
-            if obj in local_sizes:
-                return ("fixed", local_sizes[obj])
-            if obj in arrays and obj not in dynamic:
-                return ("fixed", arrays[obj][1])
+            if obj not in dynamic and capacity(obj):
+                return ("fixed", capacity(obj))
             return lengths.get(obj, obj)
 
         for step in fn.body:
             if step.op not in ("map", "filter", "scan", "reduce"):
                 continue
             dst, *sources, _ = step.args
+            if step.op == "filter" and objects(dst) & objects(sources[0]):
+                raise ValueError("filter cannot compact in-place")
+            if step.op != "reduce" and (step.op == "filter" or variable(sources[0])):
+                # Scratch storage may serve several calls. The result of this
+                # call is bounded by its own input, not the largest allocation.
+                src, out = key(sources[0]), key(dst)
+                limit = limits.get(src, capacity(src)) or bound(sources[0])
+                if dst in fn.params and limit and limit > (capacity(out) or 0):
+                    raise ValueError(f"{dst.name} capacity must be at least {limit}")
+                limits[out] = limit
             if (step.op != "reduce" and dst != sources[0] and variable(sources[0])
                     and not bound(sources[0])):
                 raise ValueError(f"Cannot prove input capacity for {dst.name}")
@@ -112,8 +150,6 @@ def infer_lengths(program, pending):
                 if step.op == "reduce" and step.name != "sum":
                     raise ValueError(f"{step.name} requires fixed-length arrays")
                 if step.op != "reduce":
-                    if dst in fn.params and dst != sources[0]:
-                        raise ValueError("A variable-length result needs its own bounded destination")
                     lengths[key(dst)] = token(sources[0])
             elif step.op != "reduce" and variable(dst):
                 raise ValueError("Cannot mix fixed and variable-length assignments")
@@ -122,7 +158,7 @@ def infer_lengths(program, pending):
 def bind_storage(program, temporary, counts):
     """Bind both scalar results and length metadata in one late traversal."""
     targets = dict.fromkeys(s.body[-1].args[0] for fn in program.functions.values()
-                            for s in fn.body if s.op == "reduce")
+                            for s in fn.body if s.op == "reduce" and not s.body[-1].args[0].type.array)
     if not (targets or program.dynamic):
         return
     zero = Op("literal", I32, name="0")
@@ -177,7 +213,8 @@ def bind_storage(program, temporary, counts):
                 if node.op not in ("load", "store") or node.args[1] != index:
                     continue
                 a = node.args[0]
-                if a in commands and a not in fn.params and extents.get(a, a) != extents.get(src, src):
+                if (count.op != "var" and a in commands and a not in fn.params
+                        and extents.get(a, a) != extents.get(src, src)):
                     raise ValueError(f"Use range({a.name}.length()) to traverse {a.name}")
                 if src in commands and src not in fn.params and a not in fn.params:
                     if a not in commands and arrays[a.name][1] < arrays[src.name][1]:
@@ -211,7 +248,8 @@ def bind_storage(program, temporary, counts):
         for p in fn.params:
             if p.name not in program.dynamic_params.get(name, ()):
                 continue
-            if not any(n.op == "length" and n.args[0] == p for s in fn.body for n in s.walk()):
+            if not any(n.op in ("length", "publish", "store") and n.args[0] == p
+                       for s in fn.body for n in s.walk()):
                 continue
             command = temporary("vgDomain_" + p.name, None)
             program.domains.setdefault(name, {})[command.name] = p.name

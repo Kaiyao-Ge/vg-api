@@ -50,6 +50,18 @@ def emit(node, cpu):
         return (value if any(c in value for c in ".eE") else value + ".0") + "f"
     if op == "length":
         return f"vg.length({args[0]})" if cpu else args[0] + ".length()"
+    if op == "capacity":
+        return args[0] + ".length()"
+    if op == "bounded":
+        return f"vg.bounded({args[0]})"
+    if op == "packet":
+        return f"vg.domain({args[0]}, {GROUP_SIZE})"
+    if op in ("pack", "snapshot"):
+        return f"vg.{op}({args[0]})"
+    if op == "word":
+        return f"vg.word({args[0]})" if cpu else f"{args[0]}[{args[0]}.length() - 1]"
+    if op == "valid":
+        return f"vgValid({args[1]}, {args[2]})"
     if op == "publish":
         *packets, n = args
         # VkDispatchIndirectCommand followed by the exact element count.
@@ -150,6 +162,8 @@ def extent(loop, params, arrays, domains):
     if count.op == "device_length":
         # A single group consumes any number of elements, including zero.
         return str(GROUP_SIZE) if len(count.args) == 1 else emit(count, True)
+    if count.op == "word":
+        return f"vg.work({emit(count.args[0], True)})"
     if count.op == "indirect":
         command = emit(count, True)
         source = domains.get(count.args[0].name)
@@ -179,7 +193,7 @@ def extent(loop, params, arrays, domains):
         if loop.name == "serial":
             return f"std::min({size}, 1)"
         if loop.op == "reduce":
-            groups = arrays[loop.body[-1].args[0].name][1]
+            groups = arrays.get(loop.body[-1].args[0].name, (None, 1))[1]
             return f"std::min({size}, {groups * GROUP_SIZE})"
         if loop.op == "scan" and loop.name != "blocks":
             return f"std::min({size}, {GROUP_SIZE})"
@@ -348,6 +362,8 @@ def lower(program, overrides=None):
         fields.append(f"{typename(kind)} v_{name}{{}};")
         init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, "
                     f"{layout.align(layout.size)}>({length});")
+    if program.fault:
+        init.append(f"vg.fault = v_{program.fault.name};")
     for name, value in program.values.items():
         offset, size = offsets[name]
         fields.append(f"{typename(value.type)} v_{name}{{}};")
@@ -413,6 +429,14 @@ def lower(program, overrides=None):
                 args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}}}")
                 buffers.append(f"layout(std430, binding={slot}) {QUALIFIER[access]}buffer "
                                f"VgArray{slot} {{ {typename(kind.element)} v_{n}[]; }};\n")
+            if program.fault and any(n == program.fault.name for n, _, _ in batch.arrays):
+                buffers.append(f"""
+bool vgValid(int i, int n) {{
+    if (uint(i) < uint(n)) return true;
+    atomicOr(v_{program.fault.name}[0], 1);
+    return false;
+}}
+""")
             count = "0"
             for loop, access in zip(batch.loops, batch.accesses):
                 if loop.op in ("parallel", "reduce", "scan"):

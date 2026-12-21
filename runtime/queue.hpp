@@ -48,8 +48,7 @@ public:
     vk::MemoryBarrier host{
         .srcAccessMask = vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferWrite,
         .dstAccessMask = vk::AccessFlagBits::eHostRead | vk::AccessFlagBits::eHostWrite};
-    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader |
-                            vk::PipelineStageFlagBits::eTransfer,
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
                         vk::PipelineStageFlagBits::eHost, {}, host, {}, {});
     cmd.end();
 

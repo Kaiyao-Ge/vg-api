@@ -1,0 +1,133 @@
+// Two cameras see the same rising lights. Each result lives until its own draw.
+struct Corner { vec2 p; };
+struct Seed { vec2 position; float depth; float size; };
+struct Camera { vec2 eye; float zoom; float cutoff; };
+struct Lamp { vec2 center; float size; float warmth; };
+
+Mesh<Corner> quad = {
+    {vec2(-1,-1)}, {vec2(1,-1)}, {vec2(1,1)},
+    {vec2(-1,-1)}, {vec2(1,1)}, {vec2(-1,1)}
+};
+Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+Array<Seed> seeds(130);
+float leftCutoff = 0;
+float rightCutoff = 0;
+
+gpu void rise(float time) {
+    parallel for (int i : range(seeds.length())) {
+        float k = float(i);
+        float size = 0.041 + 0.21 * exp(-0.085 * k);
+        float x = 3.2 * (fract(k * 0.618 + 0.34) - 0.5);
+        float y = 1.18 - 3.65 * fract(k * 0.755 + 0.23 + time * (0.02 + 0.07 * size));
+        seeds[i] = {vec2(x + 0.08 * sin(k + time), y), 0.86 + 1.65 * fract(0.37*k), size};
+    }
+}
+
+gpu Lamp project(Seed s, Camera c) {
+    float scale = c.zoom / s.depth;
+    vec2 p = (s.position - c.eye) * vec2(1.5, 1) * scale;
+    return Lamp{p, s.size * scale, fract(s.size * 177.0)};
+}
+gpu vec2 moon(Camera c) { return vec2(-0.69 * c.eye.x, -0.49 - c.eye.y); }
+gpu bool visible(Lamp l, Camera c) {
+    float edge = 1.0 + l.size - max(abs(l.center.x), abs(l.center.y));
+    float disk = length((l.center - moon(c)) * vec2(0.667,1)) - 0.133 - l.size;
+    return min(edge, disk) > c.cutoff;
+}
+gpu Array<Lamp> prepare(Array<Seed> world, Camera c) {
+    Array<Lamp> projected = map(world, project, c);
+    return filter(projected, visible, c);
+}
+gpu int weight(Lamp l) {
+    return 1 + int(1800.0 * l.size * l.size * (0.7 + 0.3 * l.warmth));
+}
+gpu int measure(Array<Lamp> items) { return sum(map(items, weight)); }
+
+gpu vec4 place(Corner v, Lamp l) {
+    float angle = 0.15 * sin(12.0 * l.center.x);
+    vec2 q = v.p + angle * vec2(-v.p.y,v.p.x);
+    return vec4(l.center + q * vec2(1.5,1) * l.size, 0.95 - l.size, 1);
+}
+gpu vec3 paper(Corner v, Lamp l) { return vec3(v.p, l.warmth); }
+gpu void draw(Array<Lamp> items, Image<vec4> layer, Depth z) {
+    parallel for (auto f : instances(quad, items, place, paper, target(layer,z))) {
+        vec2 p = f.xy;
+        float y = abs(p.y);
+        float x = abs(p.x);
+        if (y > 0.64) discard;
+        if (x + 0.34 * y * y > 0.48) discard;
+        float rib = 0.84 + 0.16 * cos(43.0 * p.y);
+        float fire = 1.0 - smoothstep(0.03,0.57,length(p - vec2(0,0.19)));
+        vec3 silk = mix(vec3(0.95,0.045,0.016), vec3(1,0.38,0.04), f.z);
+        vec3 glow = mix(silk * rib, vec3(1,0.94,0.52), fire);
+        f.emit(y < 0.56 ? glow : vec3(0.43,0.078,0.032));
+    }
+}
+
+gpu vec4 fullscreen(Corner v) { return vec4(v.p,0.5,1); }
+gpu vec3 landscape(vec2 p, Camera c) {
+    float x = p.x / c.zoom + c.eye.x;
+    float y = p.y + c.eye.y;
+    float dusk = exp(2.5 * (min(y, 0.59) - 0.59));
+    vec3 sky = mix(vec3(0.008,0.029,0.115), vec3(0.95,0.31,0.14), dusk);
+    vec2 star = floor(vec2(x,y) * vec2(238,382));
+    if (fract(sin(dot(star,vec2(45.7,91.3))) * 4835.1) > 0.997)
+        sky += vec3(0.48,0.43,0.33) * max(-y,0.0);
+    float r = length((p - moon(c)) * vec2(0.667,1));
+    sky += vec3(1,0.79,0.5) * (0.45 * exp(-8.0*r) + 1.0 - smoothstep(0.121,0.124,r));
+    for (int i = 0; i < 4; ++i) {
+        float k = float(i);
+        float h = 2.1 * x + 7.8*k;
+        float ridge = 0.37 + 0.139*k + 0.15*sin(h) + 0.052*cos(3.8*h) + 0.012*sin(19*h);
+        if (y > ridge) sky = vec3(0.31,0.135,0.23) * exp(-0.88*k) + vec3(0,0.01,0.037);
+    }
+    return sky;
+}
+gpu void expose(Image<vec4> layer, Camera c, int energy, Image<vec4> picture, Depth z) {
+    parallel for (auto f : rasterize(screen, fullscreen, target(picture,z))) {
+        vec2 uv = gl_FragCoord.xy / vec2(textureSize(layer,0));
+        vec4 lamp = texture(layer,uv);
+        vec3 halo = vec3(0);
+        float phase = 6.28 * fract(sin(dot(gl_FragCoord.xy,vec2(14.7,31.3))) * 214.7);
+        for (int i = 0; i < 32; ++i) {
+            float a = phase + 2.4 * float(i);
+            vec2 d = vec2(1.5 * sin(a), cos(a)) * (0.0022 * float(i));
+            halo += texture(layer,uv+d).rgb;
+        }
+        float exposure = 1.5 / (1.0 + 0.0011 * float(energy));
+        f.emit(landscape(f.p,c) * (1.0 - lamp.a) + exposure * (lamp.rgb + 0.016 * halo));
+    }
+}
+cpu Image<vec4> render(Array<Lamp> lights, Camera c, int energy) {
+    Image<vec4> layer(vec4(0));
+    Image<vec4> picture(vec4(0));
+    Depth z(1);
+    draw(lights, layer, z);
+    clear(z,1);
+    expose(layer, c, energy, picture, z);
+    return picture;
+}
+gpu void combine(Image<vec4> a, Image<vec4> b, Image<vec4> picture, Depth z) {
+    parallel for (auto f : rasterize(screen, fullscreen, target(picture,z))) {
+        vec2 uv = vec2(fract(f.p.x+1.0), 0.5*f.p.y+0.5);
+        vec3 color = f.p.x < 0.0 ? textureLod(a,uv,0.0).rgb : textureLod(b,uv,0.0).rgb;
+        f.emit(abs(f.p.x) < 0.004 ? vec3(0.012,0.01,0.033) : color);
+    }
+}
+cpu void main() {
+    while (nextFrame()) {
+        rise(seconds());
+        Camera west = {vec2(-0.42,0.02), 1.0, leftCutoff};
+        Camera east = {vec2(0.53,-0.10), 1.42, rightCutoff};
+        Array<Lamp> a = prepare(seeds, west);
+        int wa = measure(a);
+        Array<Lamp> b = prepare(seeds, east);
+        int wb = measure(b);
+        Image<vec4> right = render(b, east, wb);
+        Image<vec4> left = render(a, west, wa);
+        Image<vec4> picture(vec4(0));
+        Depth z(1);
+        combine(left, right, picture, z);
+        present(picture);
+    }
+}

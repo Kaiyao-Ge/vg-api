@@ -236,7 +236,10 @@ int main(int argc, char** argv) try {
   gpu.getFeatures2(&available);
   vk::PhysicalDeviceVulkan13Features features{
       .pNext = &timeline, .dynamicRendering = !computeOnly, .maintenance4 = true};
-  vk::PhysicalDeviceFeatures core{.robustBufferAccess = available.features.robustBufferAccess};
+  vk::PhysicalDeviceFeatures core{
+      .robustBufferAccess = available.features.robustBufferAccess,
+      .vertexPipelineStoresAndAtomics = available.features.vertexPipelineStoresAndAtomics,
+      .fragmentStoresAndAtomics = available.features.fragmentStoresAndAtomics};
   const char* swapExtension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
   auto device = gpu.createDeviceUnique({.pNext = &features,
                                         .queueCreateInfoCount = 1,
@@ -527,6 +530,16 @@ int main(int argc, char** argv) try {
       ++hostReads;
     jobs.wait(ref->access.dependency(mode));
   };
+  frames.copyValue = [&](ArrayView src, ArrayView dst) {
+    schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {},
+                    [&](uint64_t dependency, auto&&) {
+      return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
+        cmd.copyBuffer(*arrays.at(src.storage->slot).buffer.buffer,
+                       *arrays.at(dst.storage->slot).buffer.buffer,
+                       vk::BufferCopy{.size = src.count * src.stride});
+      });
+    });
+  };
   frames.lookup = [&](const std::string& name) { return schedule.globals.at(name); };
   frames.image = acquire;
   frames.reset = [&](const Ref& ref, Color initial) {
@@ -777,6 +790,8 @@ int main(int argc, char** argv) try {
         observe(implicit);
     }
     jobs.wait(jobs.issued);
+    if (frames.fault.view.storage && frames.fault[0])
+      throw std::out_of_range("GPU array index out of bounds");
   } catch (...) {
     queue.waitIdle();
     throw;

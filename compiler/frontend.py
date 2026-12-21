@@ -9,6 +9,8 @@ from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, VEC3, VEC4, VOID, 
 from .streams import element, lower_streams, stream, substitute
 from .domains import bind_storage, infer_lengths
 from .collectives import split_collectives
+from .access import check_access
+from .values import forward_values
 from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
 
 TOKEN = re.compile(r'"[^"\n]*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
@@ -49,6 +51,8 @@ class Parser:
         self.records, self.meshes, self.images = {}, {}, {}
         self.initializers = {}
         self.signatures = {}
+        self.results = set()
+        self.region_call = None
         self.stage = "cpu"
         self.fragment = None
 
@@ -222,7 +226,7 @@ class Parser:
             params = {}
             while self.token != ")":
                 kind = AUTO if stage == "gpu" and result in (AUTO, VOID) and self.accept("auto") else self.kind()
-                if stage == "gpu" and result != VOID and (kind.array or kind.name == "Mesh"):
+                if stage == "gpu" and result != VOID and kind.name == "Mesh":
                     self.fail("Storage arguments require a GPU entry function")
                 param = self.identifier()
                 if param in params:
@@ -231,10 +235,15 @@ class Parser:
                 if not self.accept(","):
                     break
             self.take(")")
-            if stage == "gpu" and result.resource:
-                self.fail("Only CPU functions return storage")
+            if stage == "gpu" and (result.array or
+                                   (result != VOID and any(p.type.array for p in params.values()))):
+                if not result.array and result not in (I32, F32):
+                    self.fail("Expected an array or scalar GPU result")
+                self.results.add(name)
+            elif stage == "gpu" and result.resource:
+                self.fail("Only CPU functions return image or mesh storage")
             self.take("{")
-            if result != VOID and self.token == "parallel":
+            if result != VOID and name not in self.results and self.token == "parallel":
                 self.fail("GPU loop function must return void")
             self.signatures[name] = (stage, tuple(params.values()), result, self.pos)
             level = 1
@@ -261,6 +270,9 @@ class Parser:
             self.vars.update((param.name, param) for param in params)
             self.readonly = {n for n, v in self.vars.items() if not v.type.array}
             self.fragment = None
+            if name in self.results:
+                functions.update(self.result_entry(name, params, result))
+                continue
             entry = stage == "gpu" and result == VOID
             body = list(self.gpu_body(name)) if entry else []
             if not entry:
@@ -271,15 +283,30 @@ class Parser:
             if result != VOID and (not body or body[-1].op != "return"):
                 self.fail(f"Missing return from {name}")
             functions[name] = Function(stage, params, tuple(legacy_targets(body)), result)
-        called = {op.name for f in functions.values() for stmt in f.body
-                  for op in stmt.walk() if op.op == "call"}
-        functions = {n: f for n, f in functions.items()
-                     if self.signatures[n][3] >= self.library_end or n in called}
+        # Keep main and self-contained kernels (their assignments can size
+        # global arrays). Expanded regions need only the caller's scratch.
+        reached, used = set(), set(self.globals)
+        stack = [n for n, f in functions.items() if n == "main" or (f.entry and not f.params)]
+        while stack:
+            name = stack.pop()
+            if name in reached:
+                continue
+            reached.add(name)
+            for stmt in functions[name].body:
+                for op in stmt.walk():
+                    if op.op == "call" and op.name in functions:
+                        stack.append(op.name)
+                    if op.op == "var" and op.type.array:
+                        used.add(op.name)
+        functions = {n: f for n, f in functions.items() if n in reached}
+        self.arrays = {n: info for n, info in self.arrays.items() if n in used}
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy())
         infer_lengths(program, self.pending)
+        check_access(program, self.temporary)
         counts = lower_streams(program, fuse, self.compact)
         bind_storage(program, self.temporary, counts)
+        forward_values(program)
         split_collectives(program, self.serial if reference else None)
         program.finalize()
         self.check_images(program)
@@ -343,15 +370,53 @@ class Parser:
             self.arrays[name] = kind, capacity
         return Op("var", kind, name=name)
 
-    def gpu_body(self, name):
+    def result_entry(self, name, params, result):
+        """Turn a whole-stream return into ordinary allocation, launch and return."""
+        kind = result if result.array else Type("Array", result)
+        dst = self.temporary("vgOut_" + name, None, kind)
+        entry = self.temporary("vgRun_" + name, None).name
+        self.result = VOID
+        body = tuple(self.gpu_body(name, dst, not result.array))
+        kernel = Function("gpu", (*params, dst), body)
+        one = Op("literal", I32, name="1")
+        if result.array:
+            # Follow the output stream back to the argument supplying its bound.
+            origin = dst
+            for step in reversed(body):
+                if step.op in ("filter", "map", "scan") and step.args[0] == origin:
+                    origin = step.args[1]
+            if origin not in params and origin.name not in self.globals:
+                self.fail("Cannot infer GPU result capacity")
+            size, value = Op("capacity", I32, (origin,)), dst
+        else:
+            size = one
+            value = Op("load", result, (dst, Op("literal", I32, name="0")))
+        alloc = Op("let", args=(dst, Op("allocate", kind, (size,), dst.name)))
+        call = Op("call", args=(*params, dst), name=entry)
+        wrapper = Function("cpu", params, (alloc, call, Op("return", args=(value,))), result)
+        return {entry: kernel, name: wrapper}
+
+    def gpu_body(self, name, output=None, scalar=False):
         while self.token and (not name or not self.accept("}")):
             if self.token == "parallel":
                 yield self.parallel()
-            elif self.token == "Array" and self.expanding:
+            elif self.accept("return"):
+                if output is None:
+                    self.fail("A GPU entry requires an output to return a stream")
+                yield from self.steps(self.stream_assignment(output, scalar))
+                self.take("}")
+                return
+            elif self.token == "Array":
                 kind = self.kind()
                 local = self.identifier()
                 if local in self.vars:
                     self.fail(f"Duplicate variable {local}")
+                if self.accept("="):
+                    var = self.temporary("vg_" + local, None, kind)
+                    self.arrays[var.name] = kind, None
+                    yield from self.steps(self.stream_assignment(var))
+                    self.vars[local] = var
+                    continue
                 size = self.allocation(kind, local).args[0]
                 self.take(";")
                 if size.op == "literal":
@@ -370,21 +435,27 @@ class Parser:
                     self.fail("A temporary needs a known positive capacity")
                 self.vars[local] = self.temporary("vg_" + local, count, kind)
             elif self.tokens[self.pos + 1][0] == "(":
+                self.region_call = self.token
                 call = self.assignment()
+                self.region_call = None
                 self.take(";")
                 if not isinstance(call, tuple):
                     self.fail("Expected an expandable GPU function")
                 yield from call
             else:
-                step = self.stream_assignment()
-                # Normalize named and inline streams before inferring lengths.
-                if step.args[1].op == "filter":
-                    origin = step.args[1]
-                    tmp = self.temporary("vgFiltered_" + step.args[0].name, None, origin.args[0].type)
-                    self.arrays[tmp.name] = tmp.type, None
-                    yield Op("filter", args=(tmp, *origin.args))
-                    step = substitute(step, {origin: tmp})
-                yield step
+                yield from self.steps(self.stream_assignment())
+        if output is not None:
+            self.fail(f"Missing return from {name}")
+
+    def steps(self, step):
+        # Normalize named and inline streams before inferring lengths.
+        if step.args[1].op == "filter":
+            origin = step.args[1]
+            tmp = self.temporary("vgFiltered_" + step.args[0].name, None, origin.args[0].type)
+            self.arrays[tmp.name] = tmp.type, None
+            yield Op("filter", args=(tmp, *origin.args))
+            step = substitute(step, {origin: tmp})
+        yield step
 
     def compact(self, steps, dynamic, count_only):
         selected, src, predicate = steps[0].args
@@ -425,12 +496,20 @@ class Parser:
         body = tuple(substitute(iteration if s.op == "for" else s, bindings) for s in region.body)
         return Op("parallel", args=loop.args, body=body, name="serial")
 
-    def stream_assignment(self):
+    def stream_assignment(self, dst=None, scalar=False):
         self.fragment = None
-        dst = self.variable(self.identifier())
-        self.take("=")
+        if dst is None:
+            dst = self.variable(self.identifier())
+            self.take("=")
         value = self.expr()
         self.take(";")
+        if scalar:
+            if value.op != "aggregate" or value.name == "scan":
+                self.fail("Expected a scalar reduction")
+            *origins, expr = value.args
+            return Op("reduce", args=(dst, *origins, self.convert(expr, dst.type.element)), name=value.name)
+        if value.type.array and value.type == dst.type:
+            value = stream(value)
         if value.op == "aggregate":
             *origins, expr = value.args
             if value.name == "scan" and dst.type.array:
@@ -767,12 +846,16 @@ class Parser:
         if name not in self.signatures:
             self.fail(f"Missing VG library function {name}")
         stage, params, result, start = self.signatures[name]
-        region = result == VOID and any(p.type == AUTO for p in params)
+        region = result == VOID and (any(p.type == AUTO for p in params) or name == self.region_call)
+        if name == self.region_call:
+            self.region_call = None
         if region and (self.stage != "gpu" or self.result != VOID):
             self.fail("Generic GPU regions require a GPU entry")
         if self.stage == "gpu" and (stage == "cpu" or (result == VOID and not region)):
             self.fail("GPU entry calls require the CPU")
-        if self.stage == "cpu" and stage == "gpu" and result != VOID:
+        if self.stage == "gpu" and name in self.results:
+            self.fail("Calls returning storage require a whole GPU entry")
+        if self.stage == "cpu" and stage == "gpu" and result != VOID and name not in self.results:
             self.fail("Cannot call a shader helper from the CPU")
         if len(args) != len(params):
             self.fail(f"Wrong argument count for {name}")

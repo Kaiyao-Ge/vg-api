@@ -83,8 +83,10 @@ template <typename T> struct Array {
 struct Frames {
   std::span<std::byte> values;
   size_t batchCount;
+  Array<int> fault{};
   std::function<bool()> next{};
   std::function<ArrayView(int, size_t)> allocate{};
+  std::function<void(ArrayView, ArrayView)> copyValue{};
   std::function<void(const Ref&, AccessMode)> touch{};
   std::function<Ref(const std::string&)> lookup{};
   std::function<Ref(const std::string&, Surface)> image{};
@@ -134,6 +136,28 @@ struct Frames {
     if (a.view.length)
       throw std::runtime_error("This operation requires fixed-length arrays");
     return a.length();
+  }
+  template <typename T> Array<T> bounded(Array<T> a) const {
+    a.view.length = std::make_shared<ArrayView>(array<int, 4, 4>(4).view);
+    return a;
+  }
+  // Both scalar results and dispatch packets keep the value in the last word.
+  template <typename T> T word(Array<T> value) const { return read(value, value.length() - 1); }
+  template <typename T> Array<T> pack(T value) const {
+    auto dst = array<T, 4, 4>(1);
+    dst[0] = value;
+    return dst;
+  }
+  template <typename T> Array<T> snapshot(Array<T> src) const {
+    auto dst = array<T, 4, 4>(src.length());
+    copyValue(src.view, dst.view);
+    return dst;
+  }
+  DispatchSize work(Array<int> value) const {
+    if (value.length() == 1)
+      return range(word(value), {});
+    const auto slot = value.view.storage->slot;
+    return DeviceRange{DeviceRange::Indirect, slot, slot};
   }
   template <typename T> Array<int> domain(const Array<T>& a, int workgroupSize) const {
     if (a.view.length)

@@ -138,12 +138,14 @@ def inspect(root, functions):
                     mark(bindings.get(src.name, src.name), "read")
                     access.lengths[bindings.get(src.name, src.name)] = None
             args = tuple(src for src in sources if src.op == "filter") + (expr,)
-        elif node.op == "instance":
+        elif node.op in ("instance", "word"):
             name = args[0].name
             mark(bindings.get(name, name), "read")
         elif node.op == "length":
             name = args[0].name
             mark(bindings.get(name, name), "size")
+        elif node.op == "valid":
+            mark(args[0].name, "read_write")
         elif node.op == "publish":
             for dst in args[:-1]:
                 mark(dst.name, "write")
@@ -245,9 +247,11 @@ class Program:
     eliminated: dict = field(default_factory=dict)
     dynamic: set[str] = field(default_factory=set)
     dynamic_params: dict[str, set[str]] = field(default_factory=dict)
+    capacities: dict[tuple[str, str], int] = field(default_factory=dict)
     plan: list[Batch] = field(default_factory=list, init=False, repr=False)
     source: dict[str, Function] = field(default_factory=dict)
     counts: dict[str, str] = field(default_factory=dict)
+    fault: Op | None = None
     domains: dict[str, dict[str, str]] = field(default_factory=dict)
 
     @property
