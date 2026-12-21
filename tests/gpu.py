@@ -15,11 +15,11 @@ class GpuTest(unittest.TestCase):
         demo.build()
 
     def compute(self, source, *, dispatches=None, waits=None, arrays=None, fuse=True,
-                indirect=None, reads=None):
+                indirect=None, reads=None, reference=False):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             out, log = Path(tmp), io.StringIO()
             with redirect_stdout(log):
-                result = demo.render(source, out, "RTX", fuse=fuse)
+                result = demo.render(source, out, "RTX", fuse=fuse, reference=reference)
             self.assertIsNone(result)
             self.assertFalse((out / "frame.rgba").exists())
             self.assertFalse(list(out.glob("*.png")))

@@ -4,7 +4,35 @@ gpu auto vgArrayDot(auto a, auto b) { return sum(map(a, b, vgProduct)); }
 
 gpu auto vgFlag(auto selected) { return int(selected); }
 
-// flags and values are lazy projections of the same fixed, nonempty input.
+// Sequential GPU definitions for checking the workgroup implementations.
+gpu void vgSum(auto src, auto dst) {
+    parallel for (int lane : range(1)) {
+        int acc = 0;
+        for (int i = 0; i < src.length(); ++i) acc += src[i];
+        dst[lane] = acc;
+    }
+}
+
+gpu void vgScan(auto src, auto dst) {
+    parallel for (int lane : range(1)) {
+        int acc = 0;
+        for (int i = 0; i < src.length(); ++i) {
+            acc += src[i];
+            dst[i] = acc;
+        }
+    }
+}
+
+// Write the exclusive prefix. A larger fixed destination keeps its tail.
+gpu void exclusive(auto src, auto dst) {
+    Array<int> prefix(src.length());
+    prefix = scan(src);
+    parallel for (int i : range(src.length())) {
+        dst[i] = i == 0 ? 0 : prefix[i - 1];
+    }
+}
+
+// flags and values are lazy projections of the same input.
 // An inclusive rank increases exactly once for each retained item. Only
 // the last invocation publishes the result length, including zero.
 gpu void vgCompact(auto flags, auto values, auto output) {
@@ -15,5 +43,20 @@ gpu void vgCompact(auto flags, auto values, auto output) {
             output[ranks[i]-1] = values[i];
         if (i == values.length()-1)
             publish(output, ranks[i]);
+    }
+}
+
+// Empty input has no last invocation. Finish its count independently of scatter.
+gpu void vgEmpty(auto src, auto output) {
+    parallel for (int lane : range(1)) {
+        if (src.length() == 0) publish(output, 0);
+    }
+}
+
+gpu void vgCount(auto flags, auto output) {
+    Array<int> ranks(flags.length());
+    ranks = scan(map(flags, vgFlag));
+    parallel for (int lane : range(1)) {
+        publish(output, flags.length() == 0 ? 0 : ranks[flags.length() - 1]);
     }
 }

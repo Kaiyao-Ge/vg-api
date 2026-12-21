@@ -51,15 +51,16 @@ def emit(node, cpu):
     if op == "length":
         return f"vg.length({args[0]})" if cpu else args[0] + ".length()"
     if op == "publish":
-        packet, n = args
+        *packets, n = args
         # VkDispatchIndirectCommand followed by the exact element count.
         groups = f"({n} == 0 ? 0 : 1 + ({n} - 1) / {GROUP_SIZE})"
-        return "; ".join(f"{packet}[{i}] = {v}" for i, v in enumerate((groups, 1, 1, n)))
-    if op == "device_length":
-        return args[0] + "[3]"
-    if op == "indirect":
+        return "; ".join(f"{packet}[{i}] = {v}" for packet in packets
+                         for i, v in enumerate((groups, 1, 1, n)))
+    if op in ("device_length", "indirect"):
         if cpu:
-            return f"Indirect{{{args[0]}.view.storage->slot, {args[1]}.view.storage->slot}}"
+            launch = "Indirect" if op == "indirect" else "SingleGroup"
+            return (f"DeviceRange{{DeviceRange::{launch}, {args[0]}.view.storage->slot, "
+                    f"{args[1]}.view.storage->slot}}")
         return args[0] + "[3]"
     if op == "member":
         prefix = "" if node.args[0].type in WIDTH else "m_"
@@ -146,11 +147,17 @@ def extent(loop, params, arrays, domains):
     def checked_size(name):
         return f"vg.fixedLength(v_{name})" if name in formals else f"v_{name}.length()"
 
+    if count.op == "device_length":
+        # A single group consumes any number of elements, including zero.
+        return str(GROUP_SIZE) if len(count.args) == 1 else emit(count, True)
     if count.op == "indirect":
         command = emit(count, True)
         source = domains.get(count.args[0].name)
         indexed = sorted({n.args[0].name for n in loop.walk()
                           if n.op in ("load", "store") and n.args[1] == i})
+        if loop.name == "map":
+            # The shape pass checked all input extents and the result capacity.
+            return command
         if source:
             sizes = ", ".join(checked_size(n) for n in indexed if n != source)
             return f"(vg.range(v_{source}.length(), {{{sizes}}}), {command})"
@@ -160,7 +167,7 @@ def extent(loop, params, arrays, domains):
         if others:
             return f"(vg.range(v_{count.name}.length(), {{{', '.join(others)}}}), {command})"
         return command
-    if loop.name == "map" or loop.op in ("reduce", "scan"):
+    if loop.name in ("map", "serial") or loop.op in ("reduce", "scan"):
         def fixed_length(node):
             if node.op == "length":
                 return f"vg.fixedLength({emit(node.args[0], True)})"
@@ -169,6 +176,8 @@ def extent(loop, params, arrays, domains):
         size = fixed_length(count)
         for length in checks:
             size = f"vg.mapSize({size}, {fixed_length(length)})"
+        if loop.name == "serial":
+            return f"std::min({size}, 1)"
         if loop.op == "reduce":
             groups = arrays[loop.body[-1].args[0].name][1]
             return f"std::min({size}, {groups * GROUP_SIZE})"
@@ -271,11 +280,12 @@ def shader_code(loop, batch, header, index, shaders, sampler_base, program, acce
         return "kernel " + (batch.function or "<static>")
     if loop.op == "parallel":
         iterator = emit(var, False)
+        bound = "1" if loop.name == "serial" else emit(source, False)
         shaders[f"{index}.comp"] = header + functions + f"""
 layout(local_size_x={GROUP_SIZE}) in;
 void main() {{
     int {iterator} = int(gl_GlobalInvocationID.x);
-    if ({iterator} >= {emit(source, False)}) return;
+    if ({iterator} >= {bound}) return;
 {block(loop.body, False)}
 }}"""
         return "kernel " + (batch.function or "<static>")
@@ -356,8 +366,12 @@ def lower(program, overrides=None):
         fields.append(f"Ref v_{n}{{}};")
         init.append(f"v_{n} = {emit(value, True)};")
     for n, counter in program.counts.items():
-        if n in program.arrays:
-            init.append(f"v_{n}.view.length = std::make_shared<ArrayView>(v_{counter}.view);")
+        if n in program.eliminated:
+            # Range checks against formal parameters still use the upper bound.
+            kind, capacity = program.eliminated[n]
+            fields.append(f"{typename(kind)} v_{n}{{}};")
+            init.append(f"v_{n}.view.count = {capacity};")
+        init.append(f"v_{n}.view.length = std::make_shared<ArrayView>(v_{counter}.view);")
     one_frame = program.graphics and not program.interactive
     if slots:
         plan.append(f"arrays {slots}")

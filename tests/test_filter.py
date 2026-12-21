@@ -51,10 +51,17 @@ class FilterTest(unittest.TestCase):
         self.assertIn("v_" + src.name + "[3]", shaders["4.comp"])
         self.assertNotIn("v_visible.length()", shaders["4.comp"])
 
+    def test_length_observer_needs_only_the_count(self):
+        source = SOURCE.replace("    run();", "    run(); print(visible.length());")
+        ir = demo.parse(source)
+        self.assertNotIn("visible", ir.arrays)
+        self.assertIn("visible", ir.counts)
+        self.assertNotEqual(ir.counts["visible"], ir.counts["transformed"])
+        self.assertIn("visible", demo.parse(source, fuse=False).arrays)
+
     def test_observers_and_non_pointwise_helpers_keep_separate_map(self):
         for source in (
             SOURCE.replace("    run();", "    run(); print(visible[0].id);"),
-            SOURCE.replace("    run();", "    run(); print(visible.length());"),
             SOURCE.replace("2 * x.id + 1", "x.id + visible.length()"),
             SOURCE.replace("2 * x.id + 1", "x.id + transformed.length()"),
             SOURCE.replace("Array<int> transformed;", "Array<int> transformed; Array<int> other;")
@@ -176,8 +183,11 @@ cpu void main() {
     for (int i = 0; i < n; ++i) print(transformed[i]);""")
         kept = [i for i in range(130) if i % 3 < 2]
         expected = [len(kept), len(kept), *(2 * i + 1 for i in kept)]
-        self.assertEqual(list(map(int, self.compute(source, indirect=1))), expected)
-        self.assertEqual(self.compute(source.replace("limit = 2", "limit = 0"), indirect=1), ["0", "0"])
+        for fuse in (False, True):
+            indirect = 0 if fuse else 1
+            self.assertEqual(list(map(int, self.compute(source, indirect=indirect, fuse=fuse))), expected)
+            empty = source.replace("limit = 2", "limit = 0")
+            self.assertEqual(self.compute(empty, indirect=indirect, fuse=fuse), ["0", "0"])
 
     def test_repeated_and_separate_calls(self):
         source = SOURCE.replace("    transformed =", "}\ngpu void convertAll() {\n    transformed =")

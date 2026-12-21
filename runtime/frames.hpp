@@ -61,10 +61,11 @@ struct ArrayBinding {
   AccessMode access;
 };
 using Arrays = std::initializer_list<ArrayBinding>;
-struct Indirect {
+struct DeviceRange {
+  enum Launch { Indirect, SingleGroup } launch;
   size_t source, destination;
 };
-using DispatchSize = std::variant<int, Indirect>;
+using DispatchSize = std::variant<int, DeviceRange>;
 
 inline void checkedIndex(int index, int length) {
   if (index < 0 || index >= length)

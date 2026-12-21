@@ -4,7 +4,7 @@ VG 是一门实验性的 GPU 编程语言。你在同一个 `.vg` 文件里写 C
 
 ![VG 灯笼示例，暮色中升起的灯笼与远山](assets/lanterns.png)
 
-[灯笼示例](examples/lanterns.vg) 从 130 个候选位置中筛选可见项，生成实例，再把绘制结果交给后处理函数。可见数量始终留在 GPU 上。
+[灯笼示例](examples/lanterns.vg) 每帧从 130 盏灯中筛选可见项。同一份结果决定画哪些灯，以及后处理时怎样调节亮度。绘制过程中，灯笼数量和总权重都留在 GPU 上。上图是离屏运行的第 12 帧。
 
 ## 第一个程序
 
@@ -56,6 +56,17 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 
 ## 计算和绘制怎样组合
 
+灯笼每帧升起后，`rise` 在 GPU 上执行以下计算。
+
+```cpp
+chosen = filter(seeds, visible);
+lamps = map(chosen, light);
+weights = map(lamps, emissionWeight);
+totalWeight = sum(weights);
+```
+
+`Array<Lamp> lamps;` 的容量从 `seeds` 推导，`lamps.length()` 只计算这一帧的可见项。没有灯笼入选时，`sum` 写出 0，背景照常绘制。默认编译时，`light` 可以在筛选写出时执行，`emissionWeight` 可以在求和时执行。这样只需要保留供绘制和求和共用的 `lamps`。
+
 图像可以在函数内创建、传参和返回。下面的函数来自灯笼示例。调用者拿到 `layer` 后就可以用它做纹理采样。
 
 ```cpp
@@ -88,8 +99,15 @@ python demo.py loops.vg --dump-ir --no-fuse
 
 比较两份输出中的 `definitions` 和 `batch`。前者解释每次读取依赖哪次写入，后者列出实际提交的批次。`loops.vg` 默认把两个循环合并为一次派发，省去中间数组。关闭融合后保留两个循环，结果同为 `129`。
 
+整数 `sum` 和 `scan` 默认由工作组协作完成。`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算，也会切换筛选内部的整数扫描。这个选项与 `--no-fuse` 相互独立。以下命令在固定时间步下生成两张可直接比较的第 12 帧图像。
+
+```powershell
+.\run.cmd lanterns.vg --headless --frames 12 --out build/default
+.\run.cmd lanterns.vg --headless --frames 12 --reference --no-fuse --out build/reference
+```
+
 - [compiler/](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，生成执行计划、C++ 与 GLSL。
-- [lib/](lib/) 用 VG 实现数组点积、稳定压缩、相机投影、光栅化接口和实例绘制。
+- [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, dst)`、相机投影、光栅化接口和实例绘制。
 - [runtime/](runtime/) 将实参绑定到 Vulkan 资源，处理提交、同步、存储复用与呈现。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
 - [tests/](tests/) 覆盖编译器语义、GPU 计算、图像结果和生命周期。
@@ -104,4 +122,6 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安
 
 测试会逐项显示用例名。首次遇到一段新的 CPU 代码时，VG 会编译并链接对应的宿主程序，保存在 `build/vg/hosts/`。再次运行时，Ninja 会检查源码、头文件和编译选项，复用仍有效的构建结果。GPU 测试仍会编译、验证着色器并在设备上执行。要清理宿主程序缓存，可以在程序退出后删除 `build/vg/hosts/`。
 
-当前支持固定规格的颜色和深度图。`filter` 的输入须为固定长度数组。变长结果可以用于单输入 `map`、按自身长度遍历和实例绘制。对变长结果再次筛选、归约或扫描仍有限制。
+变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算要求编译器能证明等长，例如两路结果都保留了同一次筛选的长度。独立筛选即使容量相同也不能直接配对。
+
+目前要求结果容量有可推导的上界，`filter` 不能原地压缩。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。

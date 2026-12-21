@@ -36,7 +36,7 @@ def scan_passes(loop, size, partial):
     return (replace(loop, name="blocks"), *scan_passes(offset_scan, count, partial), add)
 
 
-def split_collectives(program):
+def split_collectives(program, reference=None):
     """Reuse partial arrays by type and extent. The scheduler tracks each use."""
     partials = {}
     reserved = set(program.arrays) | set(program.values)
@@ -55,9 +55,11 @@ def split_collectives(program):
     def passes(loop, params):
         if loop.op not in ("reduce", "scan"):
             return (loop,)
+        if reference and loop.name == "sum" and loop.body[-1].args[-1].type == I32:
+            return (reference(loop),)
         index, count, *_ = loop.args
         src = count.args[0].name
-        if src in params:
+        if count.op == "device_length" or src in params:
             return (loop,)
         size = program.arrays[src][1]
         if loop.op == "scan":

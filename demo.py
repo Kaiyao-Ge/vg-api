@@ -20,8 +20,8 @@ EXAMPLE = EXAMPLES / "courtyard.vg"
 EXE = BUILD / ("vg.exe" if os.name == "nt" else "vg")
 
 
-def lower(source, overrides=None, *, fuse=True):
-    return codegen.lower(parse(source, fuse=fuse), overrides)
+def lower(source, overrides=None, *, fuse=True, reference=False):
+    return codegen.lower(parse(source, fuse=fuse, reference=reference), overrides)
 
 
 @cache
@@ -68,8 +68,8 @@ def save_png(path, w, h, rgba):
 
 
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
-           fuse=True):
-    ir = parse(source, fuse=fuse)
+           fuse=True, reference=False):
+    ir = parse(source, fuse=fuse, reference=reference)
     plan, shaders, meshes, values, host = codegen.lower(ir, overrides)
     if frames is not None and not 1 <= frames <= 2**31 - 1:
         raise ValueError("--frames expects a positive frame count")
@@ -127,6 +127,7 @@ def main():
     cli.add_argument("--headless", action="store_true", help="Use fixed 1/60 s steps and save the last frame")
     cli.add_argument("--dump-ir", action="store_true", help="Print typed IR, resource effects and batches, then exit")
     cli.add_argument("--no-fuse", action="store_true", help="Disable loop inference, fusion and draw grouping")
+    cli.add_argument("--reference", action="store_true", help="Use sequential VG definitions for integer sums and scans")
     opts = cli.parse_args()
     # Keep the old examples' command lines working after moving them into examples/.
     if not opts.source.exists() and (opts.source.parent == Path(".") or opts.source.resolve().parent == HERE):
@@ -135,13 +136,14 @@ def main():
             opts.source = sample
     source = opts.source.read_text(encoding="utf-8")
     if opts.dump_ir:
-        print(parse(source, fuse=not opts.no_fuse).dump())
+        print(parse(source, fuse=not opts.no_fuse, reference=opts.reference).dump())
         return
     overrides = {"sunAngle": opts.sun} if opts.sun is not None else {}
     build()
     opts.out.mkdir(parents=True, exist_ok=True)
     pixels = render(source, opts.out, opts.device, overrides, opts.source,
-                    frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse)
+                    frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
+                    reference=opts.reference)
     if pixels is not None:
         print(opts.out.resolve() / (opts.source.stem + ".png"))
 

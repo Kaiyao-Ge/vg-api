@@ -32,7 +32,7 @@ def stream_edges(steps):
         yield inputs, output
 
 
-def walk_calls(program, *, explain=False):
+def walk_calls(program, *, explain=False, actuals=None, local_sizes=None):
     """Follow CPU calls in evaluation order, binding actual objects before each GPU entry.
 
     References cannot be reassigned. One symbolic traversal suffices for their
@@ -43,7 +43,8 @@ def walk_calls(program, *, explain=False):
     functions = program.source
     active, locals_seen = {}, Counter()
     variable = set(program.dynamic)
-    dynamic_params = {}
+    calls = []
+    alternatives = {}
 
     def show(label, reads=(), writes=()):
         if not explain:
@@ -63,6 +64,8 @@ def walk_calls(program, *, explain=False):
         if len(keys) == 1:
             return keys[0]
         key = fresh(name)
+        if actuals is not None:
+            alternatives[key] = {a for k in keys for a in alternatives.get(k, (k,))}
         show("join", keys, (key,))
         if variable.intersection(keys):
             variable.add(key)
@@ -86,7 +89,7 @@ def walk_calls(program, *, explain=False):
             key = scope.get(ref, ref)
             if key in variable:
                 reads.append(key + ".length")
-        if stmt.op in ("map", "filter") and stmt.args[0].name in program.dynamic:
+        if stmt.op in ("map", "filter", "scan") and stmt.args[0].name in program.dynamic:
             writes.append(stmt.args[0].name + ".length")
         show(label, reads, writes)
 
@@ -97,6 +100,8 @@ def walk_calls(program, *, explain=False):
             return Op("global", expr.type, name=scope[expr.name])
         if expr.args:
             expr = replace(expr, args=tuple(evaluate(a, scope) for a in expr.args))
+        if expr.op == "select" and not explain:
+            calls.append(None)
         if expr.op == "select" and expr.type.array:
             keys = (scope.get(a.name, a.name) for a in expr.args[1:])
             return Op("var", expr.type, name=choice("select.result", keys))
@@ -116,6 +121,9 @@ def walk_calls(program, *, explain=False):
     def visit(stmt, scope, owner):
         args = stmt.args
         if stmt.op in ("for", "while", "if"):
+            # Do not infer equal lengths from a path that may not execute.
+            if not explain:
+                calls.append(None)
             inner = scope.copy()
             if stmt.op == "for":
                 visit(args[0], inner, owner)
@@ -130,6 +138,8 @@ def walk_calls(program, *, explain=False):
                 visit(args[2], inner, owner)
             if explain:
                 lines.append("  }")
+            if not explain:
+                calls.append(None)
             for key, version in list(defs.current.items()):
                 old = before.get(key, 0)
                 if old != version and (key in before or key in declared or
@@ -145,6 +155,9 @@ def walk_calls(program, *, explain=False):
                 scope[name] = scope.get(key, key)
             else:
                 key = fresh(name)
+                if (local_sizes is not None and var.type.array and init.op == "allocate"
+                        and init.args[0].op == "literal"):
+                    local_sizes[key] = int(init.args[0].name)
                 observe(init, scope, "init" if var.type.resource else "let", (key,))
                 scope[name] = key
             return
@@ -164,9 +177,12 @@ def walk_calls(program, *, explain=False):
     def enter(name, scope):
         fn = functions[name]
         if fn.entry:
+            if not explain:
+                calls.append((name, scope))
             for p in fn.params:
-                if p.type.array and scope.get(p.name) in variable:
-                    dynamic_params.setdefault(name, set()).add(p.name)
+                if p.type.array and actuals is not None:
+                    key = scope.get(p.name)
+                    actuals.setdefault((name, p.name), set()).update(alternatives.get(key, (key,)))
             if explain:
                 from .streams import infer_map
                 arrays = {n: info for n, info in (program.arrays | program.eliminated).items()
@@ -185,7 +201,7 @@ def walk_calls(program, *, explain=False):
     for name in program.initializers:
         show("init", (), (name,))
     enter("main" if "main" in functions else "", {})
-    return lines, dynamic_params
+    return lines, calls
 
 
 def trace(program):

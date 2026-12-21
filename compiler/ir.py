@@ -144,9 +144,12 @@ def inspect(root, functions):
         elif node.op == "length":
             name = args[0].name
             mark(bindings.get(name, name), "size")
-        elif node.op in ("device_length", "publish"):
-            mark(args[0].name, "read" if node.op == "device_length" else "write")
-        elif node.op == "indirect":
+        elif node.op == "publish":
+            for dst in args[:-1]:
+                mark(dst.name, "write")
+        elif node.op == "device_length" and len(args) == 1:
+            mark(args[0].name, "read")
+        elif node.op in ("indirect", "device_length"):
             src, dst = args
             mark(src.name, "read")
             if src != dst:

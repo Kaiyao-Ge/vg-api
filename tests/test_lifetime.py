@@ -303,7 +303,7 @@ cpu void main() {
 """
         self.assertEqual(self.compute(source, indirect=2, reads=2), ["2", "0"])
 
-    def test_unsupported_dynamic_reduction_cannot_read_the_capacity(self):
+    def test_dynamic_reduction_cannot_read_the_capacity(self):
         src = """
 Array<int> a(8);
 Array<int> chosen;
@@ -311,11 +311,16 @@ int result = 0;
 gpu bool keep(int x) { return x > 0; }
 gpu void selectItems() { chosen = filter(a, keep); }
 gpu void reduceItems(Array<int> data) { result = sum(data); }
-cpu void main() { selectItems(); reduceItems(chosen); print(result); }
+cpu void main() {
+    a[0] = 1; a[7] = 8;
+    selectItems(); reduceItems(chosen); print(result);
+    a[7] = 0;
+    selectItems(); reduceItems(chosen); print(result);
+    a[0] = 0;
+    selectItems(); reduceItems(chosen); print(result);
+}
 """
-        with self.assertRaises(subprocess.CalledProcessError) as error:
-            self.compute(src)
-        self.assertIn("requires fixed-length", error.exception.stdout)
+        self.assertEqual(self.compute(src, reads=3), ["9", "1", "0"])
 
     def test_multiple_output_alias_is_rejected_before_dispatch(self):
         source = """

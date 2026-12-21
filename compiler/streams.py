@@ -19,9 +19,10 @@ def stream(origin):
 
 
 def substitute(expr, bindings):
-    if not expr.args or expr in bindings:
+    if expr in bindings or not (expr.args or expr.body):
         return bindings.get(expr, expr)
-    return replace(expr, args=tuple(substitute(a, bindings) for a in expr.args))
+    return replace(expr, args=tuple(substitute(a, bindings) for a in expr.args),
+                   body=tuple(substitute(s, bindings) for s in expr.body))
 
 
 def pointwise(expr, program):
@@ -176,11 +177,15 @@ def groups(body, operations, arrays, dynamic):
             continue
         dst, _ = output
         if any(a.name in dynamic for a in domain(step)):
-            # A changing domain can feed one adjacent pointwise projection.
-            # Keep its length and any subsequent consumers outside the interval.
+            # Fuse only pairs with a single proven input edge. A compacted
+            # value has a different index, so never span filter -> map -> sum.
             prev = operations[i - 1] if i else None
-            if (prev and prev.op == "filter" and step.op == "map"
-                    and inputs == ((prev.args[0], i),) and dst != prev.args[0]):
+            if (prev and inputs == ((prev.args[0], i),) and dst != prev.args[0]
+                    and (i < 2 or ends[i - 2] != i - 1)
+                    # Scatter may write a different index before another lane reads it.
+                    and ((prev.op == "filter" and step.op == "map"
+                          and prev.args[1] != dst and prev.args[1].name in arrays) or
+                         (prev.op == "map" and step.op in ("reduce", "scan")))):
                 ends[i - 1] = i
             barrier = i + 1
             continue
@@ -216,22 +221,42 @@ def known_arrays(program, fn):
 
 def internal_arrays(functions, regions):
     """All surviving callers, helper bodies and fusion intervals share one liveness check."""
-    written, visible = set(), set()
+    visible, lengths = set(), set()
+    standalone_filters, filtered, other_writes = set(), set(), set()
+
+    def observe(node):
+        if node.op == "length":
+            lengths.add(node.args[0])
+            return
+        if node.type.array:
+            visible.add(node)
+        for child in node.args + node.body:
+            observe(child)
+
     for name, fn in functions.items():
         for group in regions.get(name, fn.body):
             if isinstance(group, Op):
-                visible.update(n for n in group.walk() if n.type.array)
+                if group.op == "filter":
+                    standalone_filters.add(group.args[0])
+                    for arg in group.args[1:]:
+                        observe(arg)
+                else:
+                    observe(group)
                 continue
             sinks = set()
-            for inputs, (dst, _) in stream_edges(group):
+            for step, (inputs, (dst, _)) in zip(group, stream_edges(group)):
                 for src, definition in inputs:
                     if not definition:
                         visible.add(src)
                     sinks.discard(src)
                 sinks.add(dst)
-                written.add(dst)
+                (filtered if step.op == "filter" else other_writes).add(dst)
             visible.update(sinks)
-    return written - visible
+    # All definitions of a handle share its storage. Only a filter can
+    # publish a length independently of materializing its elements.
+    counts = ((filtered | standalone_filters) & lengths) - visible - other_writes
+    hidden = (filtered | other_writes) - visible - lengths - standalone_filters
+    return hidden | counts, counts
 
 
 def standalone(stmt, proof):
@@ -261,7 +286,7 @@ def lower_streams(program, fuse, compact):
                 if not variable and node.op != "filter":
                     check_lengths(node, arrays)
                 if (not fuse or not pointwise(node.args[-1], program)
-                        or (variable and (stmt.op in ("parallel", "call") or node.op not in ("filter", "map")))):
+                        or (variable and stmt.op in ("parallel", "call"))):
                     node = None
             operations.append(node)
 
@@ -286,18 +311,24 @@ def lower_streams(program, fuse, compact):
     for name in replaced - called:
         del functions[name]
 
-    removed = internal_arrays(functions, regions) if fuse else set()
+    removed, counts = internal_arrays(functions, regions) if fuse else (set(), set())
 
     def lower(group, arrays):
         steps = (group,) if isinstance(group, Op) else group
         first = steps[0]
+        if (len(steps) > 1 and first.args[0].name in program.dynamic
+                and first.args[0] not in removed):
+            # Observed intermediate results also own a length snapshot.
+            for step in steps:
+                yield from lower(step, arrays)
+            return
         if first.op == "filter":
-            if len(steps) > 1 and first.args[0] not in removed:
-                yield from lower(first, arrays)
-                yield from lower(steps[1], arrays)
-                return
             # The library returns ordinary scan and parallel statements.
-            for statement in compact(steps):
+            for statement in compact(steps, dynamic, first.args[0] in counts):
+                if statement.op == "scan" and first.args[1].name in dynamic:
+                    ranks = statement.args[0]
+                    program.dynamic.add(ranks.name)
+                    program.arrays[ranks.name] = ranks.type, program.arrays[first.args[0].name][1]
                 yield from lower(statement, arrays)
         elif first.op in STREAM_OPS:
             yield materialize(steps, arrays, removed)
@@ -307,8 +338,10 @@ def lower_streams(program, fuse, compact):
     for name, fn in functions.items():
         if fn.entry:
             arrays = known_arrays(program, fn)
+            dynamic = (program.dynamic & arrays.keys()) | program.dynamic_params.get(name, set())
             body = tuple(op for group in regions[name] for op in lower(group, arrays))
             functions[name] = replace(fn, body=body)
     for array in removed:
         program.eliminated[array.name] = program.arrays.pop(array.name)
     program.functions = functions
+    return counts

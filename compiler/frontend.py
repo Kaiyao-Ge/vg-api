@@ -1,4 +1,5 @@
 """Parse VG into a single typed program for the CPU and GPU."""
+from dataclasses import replace
 import math
 from pathlib import Path
 import re
@@ -20,8 +21,8 @@ LIBRARY = "\n".join((LIB / name).read_text(encoding="utf-8") for name in ("graph
 AUTO = Type("auto")
 
 
-def parse(source, *, library=LIBRARY, fuse=True):
-    return Parser(source, library).program(fuse)
+def parse(source, *, library=LIBRARY, fuse=True, reference=False):
+    return Parser(source, library).program(fuse, reference)
 
 
 def tokenize(source):
@@ -42,6 +43,7 @@ class Parser:
         self.reserved = {token for token, _ in self.tokens}
         self.pos = 0
         self.arrays = {}
+        self.pending = {}
         self.values = {}
         self.vars = {}
         self.records, self.meshes, self.images = {}, {}, {}
@@ -170,7 +172,7 @@ class Parser:
         self.take(")")
         return Op("shadow" if shadow else "allocate", kind, (initial,), name)
 
-    def program(self, fuse):
+    def program(self, fuse, reference):
         # Collect signatures before checking bodies so CPU code can call later definitions.
         while self.token and self.token != "parallel":
             if self.accept("struct"):
@@ -189,7 +191,7 @@ class Parser:
                 kind = self.kind()
                 name = self.declaration()
                 if self.accept(";"):
-                    self.arrays[name] = (kind, None)  # Infer capacity from a filtered stream.
+                    self.arrays[name] = (kind, None)  # Infer capacity from the defining stream.
                     continue
                 self.take("(")
                 if not self.token.isdecimal() or not 0 < int(self.token) < 2**31:
@@ -275,10 +277,10 @@ class Parser:
                      if self.signatures[n][3] >= self.library_end or n in called}
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy())
-        infer_lengths(program)
-        lower_streams(program, fuse, self.compact)
-        bind_storage(program, self.temporary)
-        split_collectives(program)
+        infer_lengths(program, self.pending)
+        counts = lower_streams(program, fuse, self.compact)
+        bind_storage(program, self.temporary, counts)
+        split_collectives(program, self.serial if reference else None)
         program.finalize()
         self.check_images(program)
         return program
@@ -332,8 +334,10 @@ class Parser:
         return Op("image", Type(role), name=name)
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
+        base, suffix = name, 0
         while name in self.reserved:
-            name += "_"
+            suffix += 1
+            name = f"{base}_{suffix}"
         self.reserved.add(name)
         if capacity is not None:
             self.arrays[name] = kind, capacity
@@ -356,6 +360,12 @@ class Parser:
                     count = self.arrays[size.args[0].name][1]
                 else:
                     count = None
+                if count is None and size.op == "length":
+                    var = self.temporary("vg_" + local, None, kind)
+                    self.arrays[var.name] = kind, None
+                    self.pending[var.name] = size.args[0]
+                    self.vars[local] = var
+                    continue
                 if not count:
                     self.fail("A temporary needs a known positive capacity")
                 self.vars[local] = self.temporary("vg_" + local, count, kind)
@@ -368,7 +378,7 @@ class Parser:
             else:
                 step = self.stream_assignment()
                 # Normalize named and inline streams before inferring lengths.
-                if step.op == "map" and step.args[1].op == "filter":
+                if step.args[1].op == "filter":
                     origin = step.args[1]
                     tmp = self.temporary("vgFiltered_" + step.args[0].name, None, origin.args[0].type)
                     self.arrays[tmp.name] = tmp.type, None
@@ -376,7 +386,7 @@ class Parser:
                     step = substitute(step, {origin: tmp})
                 yield step
 
-    def compact(self, steps):
+    def compact(self, steps, dynamic, count_only):
         selected, src, predicate = steps[0].args
         dst, expr = selected, element(src)
         if len(steps) > 1:
@@ -385,7 +395,35 @@ class Parser:
         flags = Op("stream", Type("Stream", BOOL), (src, predicate))
         values = Op("stream", Type("Stream", expr.type), (src, expr))
         self.stage, self.result = "gpu", VOID
-        return self.invoke("vgCompact", (flags, values, dst))
+        if count_only and dst == selected:
+            return self.invoke("vgCount", (flags, selected))
+        body = self.invoke("vgCompact", (flags, values, dst))
+        if src.name in dynamic:
+            body += self.invoke("vgEmpty", (src, dst))
+        if count_only:
+            # Both names must retain the count even if one gets reassigned.
+            copies = {n: replace(n, args=(selected, *n.args))
+                      for s in body for n in s.walk() if n.op == "publish"}
+            body = tuple(substitute(s, copies) for s in body)
+        return body
+
+    def serial(self, loop):
+        """Feed the existing element expression to a sequential VG definition."""
+        index, count, *_ = loop.args
+        dst, _, expr = loop.body[-1].args
+        src = Op("var", Type("Array", I32), name="@items")
+        self.stage, self.result = "gpu", VOID
+        name = "vgScan" if loop.op == "scan" else "vgSum"
+        region, = self.invoke(name, (src, dst))
+        # The reference visits each element once. Preserve fused writes and locals.
+        iteration = next(s for s in region.body if s.op == "for")
+        cursor = iteration.args[0].args[0]
+        before = tuple(substitute(s, {index: cursor}) for s in loop.body[:-1])
+        bindings = {Op("length", I32, (src,)): count,
+                    Op("load", I32, (src, cursor)): substitute(expr, {index: cursor})}
+        iteration = replace(iteration, body=before + iteration.body)
+        body = tuple(substitute(iteration if s.op == "for" else s, bindings) for s in region.body)
+        return Op("parallel", args=loop.args, body=body, name="serial")
 
     def stream_assignment(self):
         self.fragment = None
@@ -660,8 +698,8 @@ class Parser:
                     self.fail("clear expects an image")
                 args = args[0], self.convert(args[1], F32 if args[0].type == DEPTH else VEC4)
             return Op(name, args=args)
-        if name == "vgCompact" and self.pos >= self.library_end:
-            self.fail("vgCompact is private to the stream library")
+        if name in ("vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan") and self.pos >= self.library_end:
+            self.fail(f"{name} is private to the stream library")
         if name == "publish" and self.pos < self.library_end:
             if len(args) != 2 or not args[0].type.array or args[1].type != I32:
                 self.fail("publish expects an output and an integer length")
@@ -676,10 +714,10 @@ class Parser:
             return self.invoke(name, args)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
             if (self.stage != "gpu" or self.result != VOID or len(args) != 1
-                    or not (args[0].type.array or args[0].op == "stream")):
+                    or not (args[0].type.array or args[0].op in ("stream", "filter"))):
                 self.fail(f"{name} expects one Array stream")
             origins, (value,) = self.stream_inputs(args)
-            if not origins[0].type.array or value.type not in (I32, F32):
+            if origins[0].op == "mesh" or value.type not in (I32, F32):
                 self.fail(f"{name} requires int or float elements")
             return Op("aggregate", Type("Aggregate", value.type), (*origins, value), name)
         if name == "dot" and args:
@@ -876,7 +914,8 @@ class Parser:
                 self.fail(f"Duplicate variable {name}")
             self.take("=")
             value = self.initializer(kind)
-            self.vars[name] = var = Op("var", kind, name=name)
+            var = self.temporary("vg_" + name, None, kind) if self.expanding else Op("var", kind, name=name)
+            self.vars[name] = var
             result = Op("let", args=(var, value))
         else:
             result = self.assignment()

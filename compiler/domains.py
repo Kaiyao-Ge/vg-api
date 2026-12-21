@@ -5,56 +5,121 @@ from .flow import walk_calls
 from .ir import I32, Op, Type
 
 
-def infer_lengths(program):
-    """A filter defines a new length. A map copies it, even across GPU calls."""
-    arrays = program.arrays
-    steps = [(fn, s) for fn in program.functions.values() if fn.entry for s in fn.body]
-    dynamic = program.dynamic
+def infer_lengths(program, pending):
+    """Solve capacity bounds without equating a bound with a live element count."""
+    arrays, dynamic = program.arrays, program.dynamic
+    entries = [(name, fn) for name, fn in program.functions.items() if fn.entry]
+    actuals, local_sizes = {}, {}
+    _, calls = walk_calls(program, actuals=actuals, local_sizes=local_sizes)
+    # A formal sizing temporary storage may receive different fixed capacities.
+    for name, fn in entries:
+        for step in fn.body:
+            if step.op in ("map", "filter", "scan"):
+                dst, src = step.args[:2]
+                if src in fn.params and (step.op == "filter" or dst.name in pending):
+                    program.dynamic_params.setdefault(name, set()).add(src.name)
+    inferred = {a for a, (_, size) in arrays.items() if size is None}
 
-    def define(fn, dst, src):
-        if src in fn.params or dst in fn.params or not arrays[src.name][1]:
-            raise ValueError("filter and its maps need top-level arrays with a known capacity")
-        size = arrays[src.name][1]
-        capacity = arrays[dst.name][1]
-        if capacity is None:
-            arrays[dst.name] = dst.type, size
-        elif capacity < size:
-            raise ValueError(f"{dst.name} capacity must be at least {size}")
-        dynamic.add(dst.name)
+    def origins(a):
+        if a in fn.params:
+            return actuals.get((name, a.name), ())
+        return (a.name,)
 
-    for fn, s in steps:
-        if s.op == "filter":
-            dst, src, _ = s.args
-            if src == dst:
-                raise ValueError("filter cannot compact in-place")
-            define(fn, dst, src)
+    def variable(a):
+        return ((a in fn.params and a.name in program.dynamic_params.get(name, ()))
+                or any(key in dynamic for key in origins(a)))
 
-    if dynamic:
-        # Declaration order need not match execution order.
-        previous = 0
-        while previous != len(dynamic):
-            previous = len(dynamic)
-            for fn, s in steps:
-                if s.op == "map" and any(a.name in dynamic and a not in fn.params for a in s.args[1:-1]):
-                    if len(s.args) != 3:
-                        raise ValueError("A variable-length map needs a single input stream")
-                    define(fn, s.args[0], s.args[1])
-        for fn, s in steps:
-            def variable(a):
-                return a.name in dynamic and a not in fn.params
-            if s.op == "filter" and variable(s.args[1]):
-                raise ValueError("filter requires a fixed-length input")
-            if s.op == "map" and variable(s.args[0]) and not variable(s.args[1]):
+    def bound(a):
+        sizes = [arrays[key][1] if key in arrays else local_sizes.get(key) for key in origins(a)]
+        return max(sizes) if sizes and all(sizes) else None
+
+    def assign(dst, src):
+        size = bound(src)
+        kind, capacity = arrays[dst]
+        if size and size > (capacity or 0):
+            if dst not in inferred:
+                raise ValueError(f"{dst} capacity must be at least {size}")
+            arrays[dst] = kind, size
+
+    # Definitions may appear after consumers. Each bound grows only to an
+    # existing source capacity. A selection creates a fresh extent.
+    previous = None
+    while previous != (len(dynamic), arrays):
+        previous = len(dynamic), arrays.copy()
+        for name, fn in entries:
+            for step in fn.body:
+                if step.op not in ("map", "filter", "scan"):
+                    continue
+                dst, src = step.args[:2]
+                if step.op == "filter":
+                    if src == dst or dst.name in origins(src):
+                        raise ValueError("filter cannot compact in-place")
+                    if dst in fn.params:
+                        raise ValueError("filter requires a distinct bounded output")
+                if dst in fn.params:
+                    continue
+                if step.op == "filter" or variable(src):
+                    dynamic.add(dst.name)
+                if dst.name in dynamic or dst.name in inferred:
+                    assign(dst.name, src)
+                if dst.name in pending:
+                    assign(dst.name, pending[dst.name])
+
+    for key, (_, size) in arrays.items():
+        if not size:
+            raise ValueError(f"Cannot infer capacity for {key}: expected a bounded input")
+    for (entry, param), args in actuals.items():
+        if dynamic.intersection(args):
+            program.dynamic_params.setdefault(entry, set()).add(param)
+
+    # Track the identity of the length value, including across entry calls.
+    # Joins break the proof. Two independent selections get distinct tokens.
+    lengths = {}
+    seen = {call[0] for call in calls if call}
+    for name, _ in entries:
+        if name not in seen:
+            calls.extend((None, (name, {})))
+    for call in calls:
+        if call is None:
+            lengths.clear()
+            continue
+        name, scope = call
+        fn = program.functions[name]
+
+        def key(a):
+            return scope.get(a.name, a.name)
+
+        def token(a):
+            obj = key(a)
+            if obj in local_sizes:
+                return ("fixed", local_sizes[obj])
+            if obj in arrays and obj not in dynamic:
+                return ("fixed", arrays[obj][1])
+            return lengths.get(obj, obj)
+
+        for step in fn.body:
+            if step.op not in ("map", "filter", "scan", "reduce"):
+                continue
+            dst, *sources, _ = step.args
+            if (step.op != "reduce" and dst != sources[0] and variable(sources[0])
+                    and not bound(sources[0])):
+                raise ValueError(f"Cannot prove input capacity for {dst.name}")
+            if step.op == "filter":
+                lengths[key(dst)] = object()
+            elif any(map(variable, sources)):
+                if any(token(a) != token(sources[0]) for a in sources[1:]):
+                    raise ValueError("Cannot prove equal lengths for " + ", ".join(a.name for a in sources))
+                if step.op == "reduce" and step.name != "sum":
+                    raise ValueError(f"{step.name} requires fixed-length arrays")
+                if step.op != "reduce":
+                    if dst in fn.params and dst != sources[0]:
+                        raise ValueError("A variable-length result needs its own bounded destination")
+                    lengths[key(dst)] = token(sources[0])
+            elif step.op != "reduce" and variable(dst):
                 raise ValueError("Cannot mix fixed and variable-length assignments")
-            if s.op in ("scan", "reduce") and any(map(variable, s.args[:-1])):
-                raise ValueError(f"{s.op} requires fixed-length arrays")
-        program.dynamic_params = walk_calls(program)[1]
-    for name, (_, capacity) in arrays.items():
-        if capacity is None:
-            raise ValueError(f"Cannot infer capacity for {name}: expected filter or map")
 
 
-def bind_storage(program, temporary):
+def bind_storage(program, temporary, counts):
     """Bind both scalar results and length metadata in one late traversal."""
     targets = dict.fromkeys(s.body[-1].args[0] for fn in program.functions.values()
                             for s in fn.body if s.op == "reduce")
@@ -69,7 +134,8 @@ def bind_storage(program, temporary):
         initial.append(Op("store", args=(array, zero, program.values.pop(target.name))))
 
     packets = {}
-    for name, (kind, _) in list(program.arrays.items()):
+    arrays = program.arrays | {k: program.eliminated[k] for k in sorted(n.name for n in counts)}
+    for name, (kind, _) in arrays.items():
         if name in program.dynamic:
             packet = temporary("vgCount_" + name, 4)
             packets[Op("var", kind, name=name)] = packet
@@ -82,8 +148,8 @@ def bind_storage(program, temporary):
             index = zero if node.op == "assign" else node.args[1]
             return Op("store", args=(scalars[node.args[0]], index, bind(node.args[-1])))
         if node.op == "publish":
-            dst, n = node.args
-            return replace(node, args=(commands[dst], bind(n)))
+            *outputs, n = node.args
+            return replace(node, args=(*(commands[dst] for dst in outputs), bind(n)))
         if node.op == "length" and node.args[0] in commands:
             return Op("device_length", I32, (commands[node.args[0]],))
         if not node.args and not node.body:
@@ -91,34 +157,47 @@ def bind_storage(program, temporary):
         return replace(node, args=tuple(map(bind, node.args)), body=tuple(map(bind, node.body)))
 
     def lower(loop):
-        if not commands:
-            return bind(loop)
-        if loop.op in ("scan", "reduce"):
-            # Unresolved array parameters must pass fixedLength at the call site.
-            return replace(loop, body=tuple(map(bind, loop.body)))
-        if loop.op != "parallel":
+        if not commands or loop.op not in ("parallel", "scan", "reduce"):
             return bind(loop)
         index, count = loop.args[:2]
         src = count.args[0] if count.op == "length" else None
         dst = src
-        if loop.name == "map" and src in commands:
-            dst = loop.body[-1].args[0]
-            if dst not in commands or (src in fn.params and dst != src):
+        is_stream = loop.name == "map" or loop.op in ("scan", "reduce")
+        if is_stream:
+            if src not in commands:
+                # A static shape still needs call-site checks on formal parameters.
                 return replace(loop, body=tuple(map(bind, loop.body)))
+            if loop.op != "reduce":
+                dst = loop.body[-1].args[0]
+                if dst not in commands:
+                    raise ValueError(f"Missing result length for {dst.name}")
+                extents[dst] = extents.get(src, src)
         else:
             for node in loop.walk():
                 if node.op not in ("load", "store") or node.args[1] != index:
                     continue
                 a = node.args[0]
-                if a in commands and a not in fn.params and a != src:
+                if a in commands and a not in fn.params and extents.get(a, a) != extents.get(src, src):
                     raise ValueError(f"Use range({a.name}.length()) to traverse {a.name}")
                 if src in commands and src not in fn.params and a not in fn.params:
-                    if program.arrays[a.name][1] < program.arrays[src.name][1]:
+                    if a not in commands and arrays[a.name][1] < arrays[src.name][1]:
                         raise ValueError(f"Cannot prove range fits {a.name} capacity")
         if src in commands:
-            size = Op("indirect", I32, (commands[src], commands[dst]), src.name)
-            return replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))
-        return bind(loop)
+            packets = (commands[src], commands[dst])
+            if loop.op in ("scan", "reduce"):
+                # Consume the exact count in one group. Scan also copies the
+                # logical extent, even if its loop executes zero iterations.
+                size = Op("device_length", I32, packets if src != dst else packets[:1])
+            else:
+                size = Op("indirect", I32, packets, src.name)
+            result = replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))
+        else:
+            result = bind(loop)
+        for op in loop.walk():
+            if op.op == "publish":
+                for a in op.args[:-1]:
+                    extents[a] = object()
+        return result
 
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
@@ -127,6 +206,7 @@ def bind_storage(program, temporary):
                 prefix = tuple(initial) if name == "main" else ()
                 program.functions[name] = replace(fn, body=prefix + tuple(map(bind, fn.body)))
             continue
+        extents = {}
         commands = {a: packet for a, packet in packets.items() if a not in fn.params}
         for p in fn.params:
             if p.name not in program.dynamic_params.get(name, ()):

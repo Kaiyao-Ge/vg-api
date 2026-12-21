@@ -99,6 +99,56 @@ class InstanceGpuTest(GpuTest):
             self.assertTrue(first == render(False))
             self.assertTrue(first != render(True, 4))
 
+    def test_lantern_exposure_and_empty_frame(self):
+        path = demo.EXAMPLES / "lanterns.vg"
+        scene = path.read_text(encoding="utf-8")
+
+        def frame(source, cutoff, *, reference=False, fuse=True, frames=1, check=False):
+            if check:
+                source = source.replace("present(picture);", """
+                    present(picture);
+                    print(lamps.length());
+                    print(totalWeight);
+                    for (int i = 0; i < lamps.length(); ++i) {
+                        print(weights[i]);
+                        print(int(lamps[i].center.x * 100000.0));
+                    }""")
+            with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
+                pixels = demo.render(source, Path(tmp), "RTX", {"visibilityCutoff": cutoff},
+                                     source_path=path, frames=frames, headless=True,
+                                     fuse=fuse, reference=reference)
+            self.assertIn(f"indirect_draws={frames}", log.getvalue())
+            if not check:
+                self.assertIn("host_reads=0", log.getvalue())
+                return pixels
+            n, total, *pairs = [int(s) for s in log.getvalue().splitlines() if s.lstrip("-").isdigit()]
+            weights, positions = pairs[::2], pairs[1::2]
+            self.assertEqual(2 * n, len(pairs))
+            self.assertEqual(n, len(set(positions)))
+            self.assertEqual(total, sum(weights))
+            return pixels, n, total, pairs
+
+        split = scene.replace("    weights = map(lamps,",
+                              "}\ngpu void measure(Array<Lamp> items) {\n    weights = map(items,")
+        split = split.replace("rise(seconds());", "rise(seconds()); measure(lamps);")
+        outputs = []
+        for cutoff in (10, 0, -10):
+            baseline = frame(scene, cutoff)
+            self.assertTrue(baseline == frame(split, cutoff, reference=True, fuse=False))
+            pixels, n, total, weights = frame(scene, cutoff, check=True)
+            self.assertTrue(pixels == baseline)
+            self.assertTrue(0 < n < 130 if cutoff == 0 else n == (0 if cutoff > 0 else 130))
+            self.assertEqual(total == 0, n == 0)
+            other = frame(split, cutoff, check=True, reference=True)
+            self.assertEqual(other[1:], (n, total, weights))
+            outputs.append(baseline)
+        self.assertTrue(outputs[0] != outputs[1] and outputs[1] != outputs[2])
+        no_exposure = scene.replace("float(totalWeight)", "0.0")
+        self.assertTrue(outputs[1] != frame(no_exposure, 0))
+        clearing = scene.replace("rise(seconds());",
+                                 "if (seconds() > 0.0) visibilityCutoff = 10; rise(seconds());")
+        self.assertTrue(outputs[0] == frame(clearing, -10, frames=2))
+
     def test_gpu_count_and_postprocess(self):
         bg, fg = bytes([255,0,0,255]), bytes([0,0,255,255])
         for n in (0, 1, 3):
