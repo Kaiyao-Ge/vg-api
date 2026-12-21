@@ -1,6 +1,7 @@
 """Compile and run a trusted VG program."""
 import argparse
 from functools import cache
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -36,6 +37,26 @@ def sample_assets():
     return BUILD
 
 
+def host_executable(host):
+    """Key by generated C++ only. Ninja tracks the runtime, headers and build flags."""
+    if host is None:
+        return EXE
+    source = ('#include "host.hpp"\nstruct Program : Host {\n' + host +
+              '};\nvoid runProgram(Frames& frames) { runHost<Program>(frames); }\n').encode("utf-8")
+    name = "vg_" + hashlib.sha256(source).hexdigest()[:24]
+    path = BUILD / "hosts" / (name + ".cpp")
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists() or path.read_bytes() != source:
+        path.write_bytes(source)
+    result = subprocess.run(["cmake", "--build", BUILD, "--target", name],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace")
+    if result.returncode or "warning" in result.stdout.lower():
+        sys.stderr.write(result.stdout)
+    result.check_returncode()
+    return path.with_suffix(EXE.suffix)
+
+
 def save_png(path, w, h, rgba):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
@@ -57,13 +78,7 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         raise ValueError("Multiple frames require cpu void main()")
     compute = not ir.graphics
     window = interactive and not headless and not compute
-    exe = EXE
-    if host is not None:
-        program = BUILD / "program.inc"
-        if not program.exists() or program.read_text(encoding="utf-8") != host:
-            program.write_text(host, encoding="utf-8")
-        subprocess.run(["cmake", "--build", BUILD, "--target", "vg_live"], check=True)
-        exe = EXE.with_stem("vg_live")
+    exe = host_executable(host)
     (out / "globals.bin").write_bytes(values)
     headers = []
     with (out / "meshes.bin").open("wb") as blob:
