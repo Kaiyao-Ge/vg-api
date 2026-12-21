@@ -1,0 +1,886 @@
+"""Parse VG into a single typed program for the CPU and GPU."""
+import math
+from pathlib import Path
+import re
+
+from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, VEC3, VEC4, VOID, Function, Mesh,
+                Op, Program, Type, legacy_targets)
+from .streams import element, lower_streams, stream, substitute
+from .domains import bind_storage, infer_lengths
+from .collectives import split_collectives
+from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
+
+TOKEN = re.compile(r'"[^"\n]*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
+                   r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
+                   r"\+\+|--|[-+*/<>=!]=|.", re.S)
+PREC = {"==": 1, "!=": 1, "<": 2, "<=": 2, ">": 2, ">=": 2,
+        "+": 3, "-": 3, "*": 4, "/": 4}
+LIB = Path(__file__).resolve().parents[1] / "lib"
+LIBRARY = "\n".join((LIB / name).read_text(encoding="utf-8") for name in ("graphics.vg", "streams.vg"))
+AUTO = Type("auto")
+
+
+def parse(source, *, library=LIBRARY, fuse=True):
+    return Parser(source, library).program(fuse)
+
+
+def tokenize(source):
+    line = 1
+    for token in TOKEN.findall(source):
+        if not token.isspace() and not token.startswith(("//", "/*")):
+            yield token, line
+        line += token.count("\n")
+    yield "", line
+
+
+class Parser:
+    def __init__(self, source, library):
+        self.tokens = list(tokenize(library))[:-1]
+        self.library_end = len(self.tokens)
+        self.tokens.extend(tokenize(source))
+        self.expanding = set()
+        self.reserved = {token for token, _ in self.tokens}
+        self.pos = 0
+        self.arrays = {}
+        self.values = {}
+        self.vars = {}
+        self.records, self.meshes, self.images = {}, {}, {}
+        self.initializers = {}
+        self.signatures = {}
+        self.stage = "cpu"
+        self.fragment = None
+
+    @property
+    def token(self):
+        return self.tokens[self.pos][0]
+
+    def fail(self, message):
+        origin = "VG library " if self.pos < self.library_end else ""
+        raise ValueError(f"{origin}Line {self.tokens[self.pos][1]}: {message}")
+
+    def accept(self, token):
+        if self.token != token:
+            return False
+        self.pos += 1
+        return True
+
+    def take(self, expected=None):
+        token = self.token
+        if not token or (expected and token != expected):
+            self.fail(f"Expected {expected or 'token'}, got {token or 'end of source'}")
+        self.pos += 1
+        return token
+
+    def identifier(self):
+        if not re.fullmatch(r"[A-Za-z_]\w*", self.token):
+            self.fail(f"Expected identifier, got {self.token}")
+        return self.take()
+
+    def kind(self):
+        if self.accept("Depth"):
+            return DEPTH
+        container = self.take() if self.token in ("Array", "Mesh", "Image") else None
+        if container:
+            self.take("<")
+        name = self.identifier()
+        if name not in NUMERIC and name not in self.records and name != "mat4":
+            self.fail(f"Unknown type {name}")
+        if container:
+            self.take(">")
+        kind = NUMERIC.get(name, Type(name))
+        if container == "Image" and kind != VEC4:
+            self.fail("Only Image<vec4> is supported")
+        if container == "Mesh" and name not in self.records:
+            self.fail("Expected a vertex struct")
+        return Type(container, kind) if container else kind
+
+    def declaration(self):
+        name = self.identifier()
+        if any(name in table for table in
+               (self.signatures, self.arrays, self.values, self.records, self.meshes, self.initializers)):
+            self.fail(f"Duplicate declaration {name}")
+        return name
+
+    def record(self):
+        name = self.declaration()
+        if name in NUMERIC or name in ("Array", "Mesh", "Image", "Depth", "auto", "mat4", "i32", "f32",
+                                      "void", "bool", "ivec2"):
+            self.fail(f"Duplicate type {name}")
+        self.take("{")
+        fields = {}
+        while not self.accept("}"):
+            if self.token not in NUMERIC:
+                self.fail(f"Unsupported field type {self.token}")
+            kind = self.kind()
+            field = self.identifier()
+            if field in fields:
+                self.fail(f"Duplicate field {field}")
+            fields[field] = kind
+            self.take(";")
+        self.take(";")
+        if not fields:
+            self.fail("Empty struct")
+        self.records[name] = fields
+
+    def mesh(self):
+        self.take("<")
+        vertex = self.kind()
+        if vertex.name not in self.records:
+            self.fail(f"Expected a vertex struct, got {vertex}")
+        self.take(">")
+        name = self.declaration()
+        self.take("=")
+        if self.accept("load"):
+            self.take("(")
+            path = self.take()
+            if not path.startswith('"') or len(path) < 3:
+                self.fail("Expected a mesh path")
+            self.take(")")
+            mesh = Mesh(vertex, path=path[1:-1])
+        else:
+            self.take("{")
+            vertices = []
+            while self.token != "}":
+                try:
+                    vertices.append(self.initializer(vertex))
+                except ValueError as error:
+                    self.fail(f"Mesh {name} vertex {len(vertices)}: {error}")
+                if not self.accept(","):
+                    break
+            self.take("}")
+            if not vertices or len(vertices) % 3:
+                self.fail(f"Mesh {name} requires complete triangles")
+            mesh = Mesh(vertex, tuple(vertices))
+        self.take(";")
+        self.meshes[name] = mesh
+
+    def allocation(self, kind, name):
+        if not self.accept("("):
+            self.fail(f"{name} requires an initializer")
+        if kind.array:
+            count = self.expr()
+            if count.type != I32 or count.op == "neg" or (count.op == "literal" and int(count.name) == 0):
+                self.fail(f"Invalid array length for {name}")
+            self.take(")")
+            return Op("allocate", kind, (count,), name)
+        shadow = kind == DEPTH and self.accept("shadowSize")
+        if shadow or self.accept("size"):
+            self.take(",")
+        initial = self.initializer(F32 if kind == DEPTH else VEC4)
+        self.take(")")
+        return Op("shadow" if shadow else "allocate", kind, (initial,), name)
+
+    def program(self, fuse):
+        # Collect signatures before checking bodies so CPU code can call later definitions.
+        while self.token and self.token != "parallel":
+            if self.accept("struct"):
+                self.record()
+                continue
+            if self.accept("Mesh"):
+                self.mesh()
+                continue
+            if self.token in ("Image", "Depth"):
+                kind = self.kind()
+                name = self.declaration()
+                self.initializers[name] = self.allocation(kind, name)
+                self.take(";")
+                continue
+            if self.token == "Array":
+                kind = self.kind()
+                name = self.declaration()
+                if self.accept(";"):
+                    self.arrays[name] = (kind, None)  # Infer capacity from a filtered stream.
+                    continue
+                self.take("(")
+                if not self.token.isdecimal() or not 0 < int(self.token) < 2**31:
+                    self.fail(f"Array {name}: invalid length")
+                self.arrays[name] = (kind, int(self.take()))
+                self.take(")")
+                self.take(";")
+                continue
+            if self.token not in ("cpu", "gpu"):
+                kind = self.kind()
+                name = self.declaration()
+                self.take("=")
+                try:
+                    self.values[name] = self.initializer(kind)
+                except ValueError as error:
+                    self.fail(f"Invalid initializer for {kind} {name}: {error}")
+                self.take(";")
+                continue
+            stage = self.take()
+            if stage == "gpu" and self.accept("auto"):
+                result = AUTO
+            elif stage == "gpu" and self.accept("bool"):
+                result = BOOL
+            else:
+                result = VOID if self.accept("void") else self.kind()
+            name = self.declaration()
+            self.take("(")
+            params = {}
+            while self.token != ")":
+                kind = AUTO if stage == "gpu" and result in (AUTO, VOID) and self.accept("auto") else self.kind()
+                if stage == "gpu" and result != VOID and (kind.array or kind.name == "Mesh"):
+                    self.fail("Storage arguments require a GPU entry function")
+                param = self.identifier()
+                if param in params:
+                    self.fail(f"Duplicate parameter {param}")
+                params[param] = Op("mesh" if kind.name == "Mesh" else "var", kind, name=param)
+                if not self.accept(","):
+                    break
+            self.take(")")
+            if stage == "gpu" and result.resource:
+                self.fail("Only CPU functions return storage")
+            self.take("{")
+            if result != VOID and self.token == "parallel":
+                self.fail("GPU loop function must return void")
+            self.signatures[name] = (stage, tuple(params.values()), result, self.pos)
+            level = 1
+            while level:
+                token = self.take()
+                level += (token == "{") - (token == "}")
+        if self.token == "parallel":
+            if any(s == "cpu" or (t == VOID and not any(p.type == AUTO for p in params))
+                   for s, params, t, _ in self.signatures.values()):
+                self.fail("Cannot mix top-level loops with function entries")
+            self.signatures[""] = ("gpu", (), VOID, self.pos)
+        elif "main" not in self.signatures or self.signatures["main"][:3] != ("cpu", (), VOID):
+            self.fail("Expected cpu void main()")
+
+        self.globals = {n: Op("var", kind, name=n) for n, (kind, _) in self.arrays.items()}
+        self.globals.update((n, Op("var", v.type, name=n)) for n, v in self.initializers.items())
+        self.globals.update((n, Op("global", v.type, name=n)) for n, v in self.values.items())
+        functions = {}
+        for name, (stage, params, result, start) in self.signatures.items():
+            if result == AUTO or any(p.type == AUTO for p in params):
+                continue  # Specialize generic helpers at the call site.
+            self.stage, self.pos, self.result = stage, start, result
+            self.vars = {} if start < self.library_end else self.globals.copy()
+            self.vars.update((param.name, param) for param in params)
+            self.readonly = {n for n, v in self.vars.items() if not v.type.array}
+            self.fragment = None
+            entry = stage == "gpu" and result == VOID
+            body = list(self.gpu_body(name)) if entry else []
+            if not entry:
+                while not self.accept("}"):
+                    body.append(self.statement())
+            if entry and not body:
+                self.fail("Expected parallel for")
+            if result != VOID and (not body or body[-1].op != "return"):
+                self.fail(f"Missing return from {name}")
+            functions[name] = Function(stage, params, tuple(legacy_targets(body)), result)
+        called = {op.name for f in functions.values() for stmt in f.body
+                  for op in stmt.walk() if op.op == "call"}
+        functions = {n: f for n, f in functions.items()
+                     if self.signatures[n][3] >= self.library_end or n in called}
+        program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
+                          initializers=self.initializers, merge=fuse, source=functions.copy())
+        infer_lengths(program)
+        lower_streams(program, fuse, self.compact)
+        bind_storage(program, self.temporary)
+        split_collectives(program)
+        program.finalize()
+        self.check_images(program)
+        return program
+
+    def check_images(self, program):
+        entries = [fn for fn in program.functions.values() if fn.entry]
+        for fn in program.functions.values():
+            for stmt in fn.body:
+                for node in stmt.walk():
+                    if node.op not in ("sample", "call"):
+                        continue
+                    for arg in node.args:
+                        if arg.op != "image":
+                            continue
+                        role = self.images.get(arg.name)
+                        if not role:
+                            self.fail(f"{arg.name} read before first write")
+                        if (role == "camera-depth" or (arg.type == DEPTH and role != "depth")
+                                or (arg.type == COLOR and role != "color")):
+                            self.fail(f"cannot use {arg.name} as input to {node.name}")
+        written = set()
+        previous = None
+        for batch in program.plan:
+            if batch.function != previous:
+                previous = batch.function
+                written.clear()
+            for loop, access in zip(batch.loops, batch.accesses):
+                if loop.op != "coverage" and any(n.op == "instance" for n in loop.walk()):
+                    self.fail("instance requires a vertex expression")
+                if access.vertex_sample:
+                    self.fail("Image sampling requires a fragment")
+                targets = {arg.name for arg in loop.args[3:]} if loop.op == "coverage" else set()
+                for resource in access.samples:
+                    if loop.op != "coverage":
+                        self.fail("Image sampling requires a fragment")
+                    if resource in targets:
+                        self.fail(f"{resource} feedback in the same draw")
+                    elif resource in self.images and len(entries) == 1 and resource not in written:
+                        self.fail(f"{resource} read before first write")
+                written.update(targets)
+        if (self.images or "" in program.functions) and "color" not in self.images.values() and not any(
+                s.op == "coverage" and len(s.args) == 5 for fn in entries for s in fn.body):
+            self.fail("Expected a target(color, depth) for output")
+
+    def image(self, role):
+        name = self.identifier()
+        if name in self.vars:
+            return self.convert(self.vars[name], COLOR if role == "color" else DEPTH)
+        if name in self.meshes or self.images.setdefault(name, role) != role:
+            self.fail(f"conflicting uses of image {name}")
+        return Op("image", Type(role), name=name)
+
+    def temporary(self, name, capacity, kind=Type("Array", I32)):
+        while name in self.reserved:
+            name += "_"
+        self.reserved.add(name)
+        if capacity is not None:
+            self.arrays[name] = kind, capacity
+        return Op("var", kind, name=name)
+
+    def gpu_body(self, name):
+        while self.token and (not name or not self.accept("}")):
+            if self.token == "parallel":
+                yield self.parallel()
+            elif self.token == "Array" and self.expanding:
+                kind = self.kind()
+                local = self.identifier()
+                if local in self.vars:
+                    self.fail(f"Duplicate variable {local}")
+                size = self.allocation(kind, local).args[0]
+                self.take(";")
+                if size.op == "literal":
+                    count = int(size.name)
+                elif size.op == "length" and size.args[0].name in self.arrays:
+                    count = self.arrays[size.args[0].name][1]
+                else:
+                    count = None
+                if not count:
+                    self.fail("A temporary needs a known positive capacity")
+                self.vars[local] = self.temporary("vg_" + local, count, kind)
+            elif self.tokens[self.pos + 1][0] == "(":
+                call = self.assignment()
+                self.take(";")
+                if not isinstance(call, tuple):
+                    self.fail("Expected an expandable GPU function")
+                yield from call
+            else:
+                step = self.stream_assignment()
+                # Normalize named and inline streams before inferring lengths.
+                if step.op == "map" and step.args[1].op == "filter":
+                    origin = step.args[1]
+                    tmp = self.temporary("vgFiltered_" + step.args[0].name, None, origin.args[0].type)
+                    self.arrays[tmp.name] = tmp.type, None
+                    yield Op("filter", args=(tmp, *origin.args))
+                    step = substitute(step, {origin: tmp})
+                yield step
+
+    def compact(self, steps):
+        selected, src, predicate = steps[0].args
+        dst, expr = selected, element(src)
+        if len(steps) > 1:
+            dst, _, value = steps[1].args
+            expr = substitute(value, {element(selected): element(src)})
+        flags = Op("stream", Type("Stream", BOOL), (src, predicate))
+        values = Op("stream", Type("Stream", expr.type), (src, expr))
+        self.stage, self.result = "gpu", VOID
+        return self.invoke("vgCompact", (flags, values, dst))
+
+    def stream_assignment(self):
+        self.fragment = None
+        dst = self.variable(self.identifier())
+        self.take("=")
+        value = self.expr()
+        self.take(";")
+        if value.op == "aggregate":
+            *origins, expr = value.args
+            if value.name == "scan" and dst.type.array:
+                return Op("scan", args=(dst, *origins, self.convert(expr, dst.type.element)), name="sum")
+            if value.name != "scan" and dst.op == "global":
+                return Op("reduce", args=(dst, *origins, self.convert(expr, dst.type)), name=value.name)
+            self.fail("Expected an Array for scan or a scalar for reduction")
+        if not dst.type.array:
+            self.fail("Expected an Array map, scan or scalar reduction")
+        if value.op == "filter":
+            if dst.type != value.args[0].type:
+                self.fail(f"filter preserves the input element type, expected {value.args[0].type}")
+            return Op("filter", args=(dst, *value.args))
+        if value.op != "stream" or value.args[0].op == "mesh":
+            self.fail("Expected map over an Array")
+        *sources, expr = value.args
+        return Op("map", args=(dst, *sources, self.convert(expr, dst.type.element)))
+
+    def parallel(self):
+        self.fragment = None
+        self.take("parallel")
+        self.take("for")
+        self.take("(")
+        auto = self.accept("auto")
+        if not auto:
+            self.take("int")
+        index = self.identifier()
+        self.take(":")
+        targets = ()
+        if self.accept("range"):
+            self.take("(")
+            count = self.expr()
+            if count.type != I32 or count.op not in ("literal", "var", "length"):
+                self.fail("range expects an integer, int parameter or array.length()")
+            self.take(")")
+            op, kind, args = "parallel", I32, (count,)
+        else:
+            if not auto:
+                self.fail("Expected auto for mesh or raster iteration")
+            source = self.expr()
+            if source.op == "coverage":
+                targets = source.args[2:]
+                op, kind, args = "coverage", source.type.element, source.args
+            elif source.op == "stream" and source.args[0].op == "mesh" and source.args[1].op == "input":
+                op, kind, args = "vertices", source.type.element, source.args[:1]
+            else:
+                self.fail("Expected writable mesh vertices or fragments")
+        self.take(")")
+        # A caller's array can have the same name as a library loop index.
+        var = (Op("builtin_var", I32, name="vgIndex") if self.expanding and op == "parallel"
+               else Op("var", kind, name=index))
+        self.fragment = var if targets else None
+        self.readonly = {n for n, v in self.vars.items() if not v.type.array}
+        if op != "vertices":
+            self.readonly.add(index)
+        body = self.region(var, index)
+        if targets:
+            emits = [node for stmt in body for node in stmt.walk() if node.op == "emit"]
+            if len(emits) != 1 or len(emits[0].args) != len(targets) - 1:
+                self.fail("Expected one matching emit() or emit(vec3)")
+            if len(targets) == 1 and body != tuple(emits):
+                self.fail("depthOnly only supports emit()")
+        return Op(op, args=(var, *args), body=body)
+
+    def region(self, var=None, index=None):
+        outer = self.vars
+        self.vars = outer.copy()
+        if var:
+            if index in outer:
+                self.fail(f"Index {index} hides another variable")
+            self.vars[index] = var
+        body = []
+        if self.accept("{"):
+            while not self.accept("}"):
+                body.append(self.statement())
+        else:
+            body.append(self.statement())
+        self.vars = outer
+        return tuple(body)
+
+    def convert(self, value, target):
+        if value.type == target:
+            return value
+        if value.type == I32 and target == F32:
+            return Op("cast", target, (value,))
+        self.fail(f"Expected {target}, got {value.type}")
+
+    def binary(self, op, left, right):
+        a, b = left.type, right.type
+        if a == MAT4 and b == VEC4 and op == "*":
+            return Op(op, VEC4, (left, right))
+        if a in WIDTH or b in WIDTH:
+            kind = a if a in WIDTH else b
+            if PREC[op] < 3 or any(t not in (kind, I32, F32) for t in (a, b)):
+                self.fail(f"Invalid {a} {op} {b}")
+            return Op(op, kind, tuple(self.convert(v, F32) if v.type == I32 else v for v in (left, right)))
+        if a not in (I32, F32) or b not in (I32, F32):
+            self.fail(f"Invalid operands of {op}")
+        kind = F32 if F32 in (a, b) else I32
+        return Op(op, BOOL if PREC[op] < 3 else kind,
+                  (self.convert(left, kind), self.convert(right, kind)))
+
+    def signature(self, name):
+        # A library body can only see user functions passed explicitly as arguments.
+        sig = self.signatures.get(name)
+        return None if sig and self.pos < self.library_end <= sig[3] else sig
+
+    def variable(self, name):
+        if name == "gl_FragCoord" and self.fragment:
+            return Op("builtin_var", VEC4, name=name)
+        if name not in self.vars:
+            if self.pos >= self.library_end and name in self.meshes:
+                return Op("mesh", Type("Mesh", self.meshes[name].vertex), name=name)
+            if self.signature(name):
+                return Op("function", Type("Function"), name=name)
+            self.fail(f"Unknown variable {name}")
+        value = self.vars[name]
+        if value.op == "stream" and len(value.args) == 2 and value.args[0].type.array:
+            src, expr = value.args
+            if self.accept("["):
+                index = self.expr()
+                self.take("]")
+                if index.type != I32:
+                    self.fail("Expected integer stream index")
+                load = Op("load", src.type.element, (src, index))
+                return substitute(expr, {element(src): load})
+            if self.accept("."):
+                self.take("length")
+                self.take("(")
+                self.take(")")
+                return Op("length", I32, (src,))
+        if self.accept("["):
+            index = self.expr()
+            if not value.type.array or index.type != I32:
+                self.fail(f"Invalid array index for {name}")
+            self.take("]")
+            return Op("load", value.type.element, (value, index))
+        if value.type.array:
+            if self.accept("."):
+                self.take("length")
+                self.take("(")
+                self.take(")")
+                return Op("length", I32, (value,))
+        return value
+
+    def fields(self, base):
+        while self.accept("."):
+            if base.op == "mesh" and self.accept("vertices"):
+                base = stream(base)
+            else:
+                base = member(base, self.identifier(), self.records, self.fail)
+        return base
+
+    def initializer(self, kind):
+        if kind.name in self.records and self.accept("{"):
+            args = []
+            for item in self.records[kind.name].values():
+                if args:
+                    self.take(",")
+                args.append(self.initializer(item))
+            self.take("}")
+            return Op("construct", kind, tuple(args))
+        return self.convert(self.expr(), kind)
+
+    def expr(self, minimum=1):
+        token = self.take()
+        if token == "(":
+            value = self.expr()
+            self.take(")")
+        elif token == "-":
+            value = self.expr(5)
+            if value.type not in (I32, F32) and value.type not in WIDTH:
+                self.fail("Expected number")
+            value = Op("neg", value.type, (value,))
+        elif token[0].isdigit() or token.startswith("."):
+            kind = I32 if token.isdecimal() else F32
+            if kind == I32 and int(token) >= 2**31:
+                self.fail("Integer outside i32 range")
+            if kind == F32 and not math.isfinite(float(token.rstrip("fF"))):
+                self.fail("Numbers must be finite")
+            value = Op("literal", kind, name=token)
+        elif token in self.records and self.token == "{":
+            value = self.initializer(Type(token))
+        elif self.token == "(":
+            value = self.call(token)
+            if isinstance(value, tuple) or value.type == VOID:
+                self.fail(f"{token} has no return value")
+        else:
+            value = self.variable(token)
+        value = self.fields(value)
+        while PREC.get(self.token, 0) >= minimum:
+            op = self.take()
+            value = self.binary(op, value, self.expr(PREC[op] + 1))
+        if minimum == 1 and self.accept("?"):
+            yes = self.expr()
+            self.take(":")
+            no = self.expr()
+            if value.type != BOOL or yes.type != no.type:
+                self.fail("Invalid conditional expression")
+            return Op("select", yes.type, (value, yes, no))
+        return value
+
+    def image_argument(self, kind):
+        name = self.identifier()
+        if name in self.vars:
+            value = self.vars[name]
+            if not value.type.image:
+                self.fail(f"Expected an image, got {value.type}")
+            return value
+        return Op("image", kind, name=name)
+
+    def stream_inputs(self, args):
+        sources = [stream(a) if a.type.array or a.op == "filter" else a for a in args]
+        if any(s.op != "stream" for s in sources):
+            self.fail("Expected an Array or vertex stream")
+        origins = tuple(dict.fromkeys(a for s in sources for a in s.args[:-1]))
+        if len(origins) > 1 and any(a.op == "filter" for a in origins):
+            self.fail("A variable-length map needs a single input stream")
+        if len(origins) > 1 and not all(a.type.array for a in origins):
+            self.fail("Cannot combine different mesh origins or mix a mesh and an Array")
+        return origins, tuple(s.args[-1] for s in sources)
+
+    def call(self, name):
+        self.take("(")
+        if name in ("depthOnly", "target"):
+            if name == "depthOnly":
+                targets = (self.image("depth"),)
+            else:
+                color = self.image("color")
+                self.take(",")
+                targets = (color, self.image("camera-depth"))
+                if targets[0].op != targets[1].op:
+                    self.fail("Declare both color and depth or use two implicit targets")
+            self.take(")")
+            return Op("target", Type("Target"), targets)
+        sig = self.signature(name)
+        if name in self.vars and self.vars[name].op == "function":
+            name = self.vars[name].name
+            sig = self.signatures[name]
+        params = sig[1] if sig else ()
+        args = []
+        if name in SAMPLES:
+            if self.stage != "gpu":
+                self.fail("Image sampling requires a fragment")
+            image = self.image_argument(Type("sampled"))
+            self.take(",")
+        while self.token != ")":
+            if self.stage == "gpu" and len(args) < len(params) and params[len(args)].type.image:
+                args.append(self.image_argument(params[len(args)].type))
+            else:
+                args.append(self.expr())
+            if not self.accept(","):
+                break
+        self.take(")")
+        args = tuple(args)
+        if name in NUMERIC or name == "ivec2":
+            return constructor(NUMERIC.get(name, IVEC2), args, self.fail)
+        if name in ("clear", "present"):
+            if self.stage != "cpu" or len(args) != (2 if name == "clear" else 1):
+                self.fail(f"Invalid CPU {name} call")
+            if name == "present":
+                self.convert(args[0], COLOR)
+            else:
+                if not args[0].type.image:
+                    self.fail("clear expects an image")
+                args = args[0], self.convert(args[1], F32 if args[0].type == DEPTH else VEC4)
+            return Op(name, args=args)
+        if name == "vgCompact" and self.pos >= self.library_end:
+            self.fail("vgCompact is private to the stream library")
+        if name == "publish" and self.pos < self.library_end:
+            if len(args) != 2 or not args[0].type.array or args[1].type != I32:
+                self.fail("publish expects an output and an integer length")
+            return Op("publish", args=args)
+        if name == "print":
+            if len(args) != 1 or args[0].type not in (I32, F32, BOOL) or self.stage != "cpu":
+                self.fail("print expects a CPU scalar")
+            return Op("call", VOID, args, name)
+        if self.stage == "cpu" and name in CPU:
+            return Op("builtin", builtin(name, args, self.fail), args, name)
+        if sig:
+            return self.invoke(name, args)
+        if name in ("sum", "scan") or (name == "max" and len(args) == 1):
+            if (self.stage != "gpu" or self.result != VOID or len(args) != 1
+                    or not (args[0].type.array or args[0].op == "stream")):
+                self.fail(f"{name} expects one Array stream")
+            origins, (value,) = self.stream_inputs(args)
+            if not origins[0].type.array or value.type not in (I32, F32):
+                self.fail(f"{name} requires int or float elements")
+            return Op("aggregate", Type("Aggregate", value.type), (*origins, value), name)
+        if name == "dot" and args:
+            if args[0].type.array or args[0].op == "stream":
+                if len(args) != 2 or "vgArrayDot" not in self.signatures:
+                    self.fail("dot expects two Array streams")
+                return self.invoke("vgArrayDot", args)
+            if len(args) == 2 and all(a.type in (I32, F32) for a in args):
+                return self.binary("*", *args)
+        if name == "instance":
+            if self.fragment or self.stage != "gpu" or self.result != VOID:
+                self.fail("instance requires a vertex expression")
+            if len(args) != 1 or not args[0].type.array:
+                self.fail("instance expects an Array")
+            return Op("instance", args[0].type.element, args)
+        if name == "filter":
+            if (self.stage != "gpu" or len(args) < 2 or not args[0].type.array
+                    or args[1].op != "function" or any(a.type.element for a in args[2:])):
+                self.fail("filter expects an Array, a GPU predicate and optional values")
+            src = args[0]
+            predicate = self.invoke(args[1].name, (stream(src).args[-1], *args[2:]))
+            if predicate.type != BOOL:
+                self.fail("filter predicate must return bool")
+            return Op("filter", Type("Stream", src.type.element), (src, predicate))
+        if name == "map":
+            pos = next((i for i, a in enumerate(args) if a.op == "function"), -1)
+            if self.stage != "gpu" or pos < 1:
+                self.fail("map expects a stream and a GPU function")
+            origins, elements = self.stream_inputs(args[:pos])
+            values = args[pos + 1:]
+            if any(a.type.element for a in values):
+                self.fail("map expects streams before the function and values after it")
+            mapped = self.invoke(args[pos].name, elements + values)
+            if mapped.type not in NUMERIC.values() and mapped.type.name not in self.records:
+                self.fail(f"Invalid map result {mapped.type}")
+            return Op("stream", Type("Stream", mapped.type), (*origins, mapped))
+        if name == "coverage":
+            return self.coverage(args)
+        if name in CPU:
+            self.fail(f"{name} requires CPU")
+        result = builtin(name, args, self.fail)
+        if name in SAMPLES:
+            return Op("sample", result, (image, *args), name)
+        return Op("builtin", result, args, name)
+
+    def invoke(self, name, args):
+        if name not in self.signatures:
+            self.fail(f"Missing VG library function {name}")
+        stage, params, result, start = self.signatures[name]
+        region = result == VOID and any(p.type == AUTO for p in params)
+        if region and (self.stage != "gpu" or self.result != VOID):
+            self.fail("Generic GPU regions require a GPU entry")
+        if self.stage == "gpu" and (stage == "cpu" or (result == VOID and not region)):
+            self.fail("GPU entry calls require the CPU")
+        if self.stage == "cpu" and stage == "gpu" and result != VOID:
+            self.fail("Cannot call a shader helper from the CPU")
+        if len(args) != len(params):
+            self.fail(f"Wrong argument count for {name}")
+        actual = tuple(a if p.type == AUTO else self.convert(a, p.type) for a, p in zip(args, params))
+        if result != AUTO and not region:
+            return Op("call", result, actual, name)
+        if name in self.expanding:
+            self.fail(f"Recursive GPU helper {name}")
+        # Specialize with typed arguments, never substitute source text.
+        self.expanding.add(name)
+        saved = self.pos, self.vars, self.fragment, self.readonly
+        self.pos = start
+        self.vars = {} if start < self.library_end else self.globals.copy()
+        self.vars.update((p.name, a) for p, a in zip(params, actual))
+        if region:
+            for arg in actual:
+                if arg.op != "stream" and any(n.op not in ("var", "global", "literal", "mesh",
+                                                          "function", "cast", "neg") for n in arg.walk()):
+                    self.fail("GPU region arguments require storage, functions or value snapshots")
+            value = tuple(self.gpu_body(name))
+        else:
+            self.take("return")
+            value = self.expr()
+            self.take(";")
+            self.take("}")
+        self.pos, self.vars, self.fragment, self.readonly = saved
+        self.expanding.remove(name)
+        return value
+
+    def coverage(self, args):
+        if (len(args) != 3 or args[0].op != "stream" or args[1].op != "stream"
+                or args[2].op != "target"):
+            self.fail("coverage expects positions, attributes and a target")
+        positions, attributes, destination = args
+        mesh = positions.args[0]
+        if mesh.op != "mesh" or mesh != attributes.args[0]:
+            self.fail("Both vertex streams must have the same mesh origin")
+        clip, payload = positions.args[-1], attributes.args[-1]
+        if clip.type != VEC4:
+            self.fail("Clip positions must be vec4")
+        targets = destination.args
+        record = self.records.get(payload.type.name)
+        fields = record.values() if record else (payload.type,)
+        if len(targets) == 2 and any(t != F32 and t not in WIDTH for t in fields):
+            self.fail(f"Cannot interpolate {payload.type}, expected floating-point fields")
+        outputs = (clip, payload) if len(targets) == 2 else (clip,)
+        if len({n.args[0] for out in outputs for n in out.walk() if n.op == "instance"}) > 1:
+            self.fail("A draw requires a single instance domain")
+        vertex = Op("export", args=outputs)
+        return Op("coverage", Type("Fragments", payload.type), (mesh, vertex, *targets))
+
+    def assignment(self):
+        prefix = self.take() if self.token in ("++", "--") else None
+        name = self.identifier()
+        if self.token == "(":
+            return self.call(name)
+        if self.fragment and name == self.fragment.name and self.tokens[self.pos + 1][0] == "emit":
+            self.take(".")
+            self.take("emit")
+            self.take("(")
+            args = () if self.token == ")" else (self.convert(self.expr(), VEC3),)
+            self.take(")")
+            return Op("emit", args=args)
+        base = self.variable(name)
+        target = self.fields(base)
+        if target.type.resource or base.op not in ("var", "global", "load"):
+            self.fail("Invalid assignment target")
+        if self.stage == "gpu" and (name in self.readonly or
+                                    (base.op == "load" and (self.fragment or self.result != VOID))):
+            self.fail(f"Cannot assign to {name}")
+        op = prefix or self.take()
+        if op in ("++", "--"):
+            value = self.binary(op[0], target, Op("literal", I32, name="1"))
+        elif op in ("=", "+=", "-=", "*=", "/="):
+            value = self.initializer(target.type) if op == "=" else self.binary(op[0], target, self.expr())
+        else:
+            self.fail("Expected assignment")
+        value = self.convert(value, target.type)
+        if base.op == "load":
+            fields = []
+            while target.op == "member":
+                fields.append(target.name)
+                target = target.args[0]
+            return Op("store", args=(*base.args, value), name=".".join(reversed(fields)))
+        return Op("assign", args=(target, value))
+
+    def statement(self):
+        if self.accept("return"):
+            value = self.convert(self.expr(), self.result)
+            self.take(";")
+            return Op("return", args=(value,))
+        if self.accept("discard"):
+            if not self.fragment:
+                self.fail("discard requires a fragment")
+            self.take(";")
+            return Op("discard")
+        if self.accept("for"):
+            self.take("(")
+            outer = self.vars
+            self.vars = outer.copy()
+            init = self.statement()
+            condition = self.expr()
+            if init.op != "let" or condition.type != BOOL:
+                self.fail("Expected a loop variable and condition")
+            self.take(";")
+            step = self.assignment()
+            self.take(")")
+            body = self.region()
+            self.vars = outer
+            return Op("for", args=(init, condition, step), body=body)
+        if self.token in ("if", "while"):
+            op = self.take()
+            self.take("(")
+            test = self.expr()
+            if test.type != BOOL:
+                self.fail("Expected a bool condition")
+            self.take(")")
+            return Op(op, args=(test,), body=self.region())
+        if self.token in ("Array", "Image", "Depth", "Mesh"):
+            if self.stage != "cpu":
+                self.fail("Local storage requires CPU scope")
+            kind = self.kind()
+            name = self.identifier()
+            if name in self.vars or name in self.meshes:
+                self.fail(f"Duplicate variable {name}")
+            if self.accept("="):
+                value = self.initializer(kind)
+            elif kind.name == "Mesh":
+                self.fail("Local Mesh requires an existing mesh")
+            else:
+                value = self.allocation(kind, name)
+            var = Op("mesh" if kind.name == "Mesh" else "var", kind, name=name)
+            self.vars[name] = var
+            result = Op("let", args=(var, value))
+        elif self.token in NUMERIC or self.token in self.records or self.token == 'mat4':
+            kind = self.kind()
+            name = self.identifier()
+            if name in self.vars:
+                self.fail(f"Duplicate variable {name}")
+            self.take("=")
+            value = self.initializer(kind)
+            self.vars[name] = var = Op("var", kind, name=name)
+            result = Op("let", args=(var, value))
+        else:
+            result = self.assignment()
+            if isinstance(result, tuple):
+                self.fail("GPU regions must be called directly from a GPU entry")
+        self.take(";")
+        return result

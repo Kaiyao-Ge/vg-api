@@ -1,0 +1,28 @@
+Array<float> a(65);
+Array<float> b(65);
+Array<float> c(65);
+Array<float> left(65);
+Array<float> right(65);
+Array<float> result(65);
+
+gpu void run() {
+    parallel for (int i : range(a.length())) {
+        c[i] = a[i] + b[i];
+    }
+    parallel for (int i : range(c.length())) {
+        left[i] = c[i] * a[i];
+    }
+    parallel for (int i : range(c.length())) {
+        right[i] = c[i] + b[i];
+    }
+    parallel for (int i : range(result.length())) {
+        result[i] = left[i] + right[i];
+    }
+}
+
+cpu void main() {
+    a[64] = 3;
+    b[64] = 4;
+    run();
+    print(result[64]);
+}

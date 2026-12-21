@@ -1,0 +1,138 @@
+"""Compile and run a trusted VG program."""
+import argparse
+from functools import cache
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import zlib
+
+from compiler import codegen
+from compiler.frontend import parse
+
+HERE = Path(__file__).resolve().parent
+BUILD = HERE / "build" / "vg"
+EXAMPLES = HERE / "examples"
+EXAMPLE = EXAMPLES / "courtyard.vg"
+EXE = BUILD / ("vg.exe" if os.name == "nt" else "vg")
+
+
+def lower(source, overrides=None, *, fuse=True):
+    return codegen.lower(parse(source, fuse=fuse), overrides)
+
+
+@cache
+def build():
+    subprocess.run(["cmake", "-S", HERE, "-B", BUILD, "-G", "Ninja",
+                    "-DCMAKE_BUILD_TYPE=Release"], check=True)
+    subprocess.run(["cmake", "--build", BUILD, "--target", "vg"], check=True)
+
+
+@cache
+def sample_assets():
+    subprocess.run(["cmake", "--build", BUILD, "--target", "sample_assets"], check=True)
+    return BUILD
+
+
+def save_png(path, w, h, rgba):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
+
+    rows = b"".join(b"\0"+rgba[i:i+4*w] for i in range(0, len(rgba), 4*w))
+    header = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                     + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
+           fuse=True):
+    ir = parse(source, fuse=fuse)
+    plan, shaders, meshes, values, host = codegen.lower(ir, overrides)
+    if frames is not None and not 1 <= frames <= 2**31 - 1:
+        raise ValueError("--frames expects a positive frame count")
+    interactive = ir.interactive
+    if not interactive and frames not in (None, 1):
+        raise ValueError("Multiple frames require cpu void main()")
+    compute = not ir.graphics
+    window = interactive and not headless and not compute
+    exe = EXE
+    if host is not None:
+        program = BUILD / "program.inc"
+        if not program.exists() or program.read_text(encoding="utf-8") != host:
+            program.write_text(host, encoding="utf-8")
+        subprocess.run(["cmake", "--build", BUILD, "--target", "vg_live"], check=True)
+        exe = EXE.with_stem("vg_live")
+    (out / "globals.bin").write_bytes(values)
+    headers = []
+    with (out / "meshes.bin").open("wb") as blob:
+        for name, mesh in meshes.items():
+            data = mesh.data
+            if isinstance(data, Path):
+                path = source_path.parent / data
+                data = (path if path.is_file() else sample_assets() / data).read_bytes()
+                if not data or len(data) % (3 * mesh.stride):
+                    raise ValueError(f"Mesh {name}: expected complete triangles of {mesh.vertex}")
+            headers.append(f"mesh {name} {len(data)//mesh.stride} {len(data)}")
+            blob.write(data)
+    for name, glsl in shaders.items():
+        (out / name).write_text(glsl, encoding="utf-8")
+        spv = name + ".spv"
+        # SPIR-V 1.5 keeps GLSL discard as OpKill without requiring shaderDemoteToHelperInvocation.
+        subprocess.run(["glslc", "--target-env=vulkan1.3", "--target-spv=spv1.5", name,
+                        "-o", spv], cwd=out, check=True)
+        subprocess.run(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out, check=True)
+    (out / "plan.txt").write_text("\n".join(headers + plan + [b.row() for b in ir.plan]) + "\n", encoding="utf-8")
+    count = frames or (0 if window else 1)
+    mode = "compute" if compute else "window" if window else "png"
+    run = subprocess.run([exe, device, mode, str(count)], cwd=out, text=True,
+                         errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(run.stdout, end="")
+    run.check_returncode()
+    if re.search("VUID-|SYNC-HAZARD|Validation Error", run.stdout):
+        raise ValueError("Vulkan validation failed")
+    if window or compute:
+        return None
+    raw = (out / "frame.rgba").read_bytes()
+    w, h = struct.unpack_from("<II", raw)
+    if len(raw) != 8 + w*h*4:
+        raise ValueError("Invalid readback length")
+    save_png(out / (source_path.stem + ".png"), w, h, raw[8:])
+    return raw[8:]
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("source", nargs="?", type=Path, default=EXAMPLE)
+    cli.add_argument("--device", default="RTX", help="Vulkan device name substring")
+    cli.add_argument("--sun", type=float, help="Override the sample sunAngle variable in degrees")
+    cli.add_argument("--out", type=Path, default=BUILD / "output")
+    cli.add_argument("--frames", type=int, help="Stop after N frames")
+    cli.add_argument("--headless", action="store_true", help="Use fixed 1/60 s steps and save the last frame")
+    cli.add_argument("--dump-ir", action="store_true", help="Print typed IR, resource effects and batches, then exit")
+    cli.add_argument("--no-fuse", action="store_true", help="Disable loop inference, fusion and draw grouping")
+    opts = cli.parse_args()
+    # Keep the old examples' command lines working after moving them into examples/.
+    if not opts.source.exists() and (opts.source.parent == Path(".") or opts.source.resolve().parent == HERE):
+        sample = EXAMPLES / opts.source.name
+        if sample.is_file():
+            opts.source = sample
+    source = opts.source.read_text(encoding="utf-8")
+    if opts.dump_ir:
+        print(parse(source, fuse=not opts.no_fuse).dump())
+        return
+    overrides = {"sunAngle": opts.sun} if opts.sun is not None else {}
+    build()
+    opts.out.mkdir(parents=True, exist_ok=True)
+    pixels = render(source, opts.out, opts.device, overrides, opts.source,
+                    frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse)
+    if pixels is not None:
+        print(opts.out.resolve() / (opts.source.stem + ".png"))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

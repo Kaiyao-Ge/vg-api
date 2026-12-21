@@ -1,0 +1,27 @@
+Array<float> a(4099);
+Array<float> b(4099);
+Array<float> terms(4099);
+float total = 0;
+float peak = 0;
+float score = 0;
+
+gpu void stats() {
+    parallel for (int i : range(a.length())) {
+        terms[i] = a[i] + b[i];
+    }
+    total = sum(terms);
+    peak = max(a);
+    score = dot(a, b);
+}
+
+cpu void main() {
+    for (int i = 0; i < a.length(); ++i) {
+        a[i] = 1;
+        b[i] = 2;
+    }
+    a[4098] = 3;
+    stats();
+    print(total);
+    print(peak);
+    print(score);
+}

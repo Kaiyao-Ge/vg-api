@@ -1,0 +1,173 @@
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <type_traits>
+#include <variant>
+
+enum class AccessMode { Size, Read, Write, ReadWrite };
+
+// A queue completion covers the entire prefix. Two serial numbers per storage
+// suffice even when the same allocation is passed to several formal parameters.
+struct AccessHistory {
+  uint64_t writer = 0, lastUse = 0;
+
+  uint64_t dependency(AccessMode access) const {
+    if (access == AccessMode::Size)
+      return 0;
+    return access == AccessMode::Read ? writer : lastUse;
+  }
+  void record(AccessMode access, uint64_t serial) {
+    if (access != AccessMode::Size)
+      lastUse = serial;
+    if (access == AccessMode::Write || access == AccessMode::ReadWrite)
+      writer = serial;
+  }
+};
+
+// The pool owns one reference. Values returned to a caller and aliases keep a
+// slot live. Even after the last reference goes away, its queue history survives.
+struct Storage {
+  size_t slot;
+  std::string name;
+  AccessHistory access{};
+};
+using Ref = std::shared_ptr<Storage>;
+using Color = std::array<float, 4>;
+enum class Surface { Color, Depth, Shadow };
+struct Binding {
+  std::string_view name;
+  Ref storage;
+};
+using Bindings = std::initializer_list<Binding>;
+
+struct ArrayView {
+  Ref storage;
+  std::byte* data;
+  int count;
+  size_t stride;
+  std::shared_ptr<ArrayView> length{};
+};
+struct ArrayBinding {
+  ArrayView view;
+  AccessMode access;
+};
+using Arrays = std::initializer_list<ArrayBinding>;
+struct Indirect {
+  size_t source, destination;
+};
+using DispatchSize = std::variant<int, Indirect>;
+
+inline void checkedIndex(int index, int length) {
+  if (index < 0 || index >= length)
+    throw std::out_of_range("Array index out of bounds");
+}
+
+template <typename T> struct Array {
+  ArrayView view{};
+  int length() const { return view.count; }
+  T& operator[](int i) const {
+    return *std::launder(reinterpret_cast<T*>(view.data + size_t(i) * view.stride));
+  }
+};
+
+struct Frames {
+  std::span<std::byte> values;
+  size_t batchCount;
+  std::function<bool()> next{};
+  std::function<ArrayView(int, size_t)> allocate{};
+  std::function<void(const Ref&, AccessMode)> touch{};
+  std::function<Ref(const std::string&)> lookup{};
+  std::function<Ref(const std::string&, Surface)> image{};
+  std::function<void(const Ref&, Color)> reset{};
+  std::function<void(const Ref&)> present{};
+  std::function<void(size_t, DispatchSize, Arrays, Bindings, std::string_view)> launch{};
+  float elapsed = 0, delta = 0;
+
+  void clear(const Ref& dst, float z) const { reset(dst, {z}); }
+  template <typename T> void clear(const Ref& dst, const T& rgba) const {
+    reset(dst, {rgba[0], rgba[1], rgba[2], rgba[3]});
+  }
+  template <typename T> Ref makeImage(const std::string& name, Surface kind, const T& value) const {
+    auto ref = image(name, kind);
+    clear(ref, value);
+    return ref;
+  }
+
+  template <typename T> int length(const Array<T>& a) const {
+    return a.view.length ? read(Array<int>{*a.view.length}, 3) : a.length();
+  }
+  template <typename T> T read(const Array<T>& a, int i) const {
+    checkedIndex(i, length(a));
+    touch(a.view.storage, AccessMode::Read);
+    return a[i];
+  }
+  template <typename T> void write(const Array<T>& a, int i, T value) const {
+    checkedIndex(i, length(a));
+    touch(a.view.storage, AccessMode::Write);
+    a[i] = value;
+  }
+  template <typename T> T& edit(const Array<T>& a, int i) const {
+    checkedIndex(i, length(a));
+    touch(a.view.storage, AccessMode::ReadWrite);
+    return a[i];
+  }
+
+  template <typename T, size_t size, size_t stride> Array<T> array(int count) const {
+    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
+    static_assert(stride >= size && stride % alignof(T) == 0);
+    auto view = allocate(count, stride);
+    for (int i = 0; i < count; ++i)
+      std::construct_at(reinterpret_cast<T*>(view.data + size_t(i) * stride));
+    return {view};
+  }
+  template <typename T> static int fixedLength(const Array<T>& a) {
+    if (a.view.length)
+      throw std::runtime_error("This operation requires fixed-length arrays");
+    return a.length();
+  }
+  template <typename T> Array<int> domain(const Array<T>& a, int workgroupSize) const {
+    if (a.view.length)
+      return {*a.view.length};
+    auto packet = array<int, 4, 4>(4);
+    packet[0] = 1 + (a.length() - 1) / workgroupSize;
+    packet[1] = packet[2] = 1;
+    packet[3] = a.length();
+    return packet;
+  }
+  static int mapSize(int src, int dst) {
+    if (src != dst)
+      throw std::out_of_range("map requires equal array lengths");
+    return src;
+  }
+  static int range(int count, std::initializer_list<int> lengths) {
+    if (count < 0)
+      throw std::out_of_range("Negative range length");
+    for (int length : lengths)
+      if (count > length)
+        throw std::out_of_range("GPU range exceeds array length");
+    return count;
+  }
+  void checkSize(size_t bytes) const {
+    if (values.size() != bytes)
+      throw std::runtime_error("CPU program and globals.bin disagree");
+  }
+  template <size_t offset, size_t size, typename T> void load(T& value) const {
+    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
+    std::memcpy(&value, values.data() + offset, size);
+  }
+  template <size_t offset, size_t size, typename T> void store(const T& value) const {
+    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
+    std::memcpy(values.data() + offset, &value, size);
+  }
+};
+
+void runProgram(Frames& frames);

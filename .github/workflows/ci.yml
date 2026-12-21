@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  vg:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test the compiler
+        run: |
+          python3 -m unittest \
+            tests.test_core.CoreTest tests.test_lifetime.FlowTest \
+            tests.test_instances.InstanceTest tests.test_reductions.ReductionTest \
+            tests.test_filter.FilterTest tests.test_scan.ScanTest \
+            tests.test_demo.TypedTest tests.test_demo.MapTest \
+            tests.test_demo.LoopInferenceTest tests.test_demo.StreamGraphTest
+          for file in examples/*.vg; do
+            python3 demo.py "$file" --dump-ir > /dev/null
+            python3 demo.py "$file" --dump-ir --no-fuse > /dev/null
+          done
+
+      - name: Install Vulkan and build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libglm-dev libvulkan-dev glslc spirv-tools \
+            mesa-vulkan-drivers vulkan-validationlayers
+
+      - name: Run compute and offscreen graphics on llvmpipe
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_VALIDATE_SYNC: "1"
+        run: |
+          python3 demo.py arrays.vg --device llvmpipe > arrays.log
+          grep -x '84' arrays.log
+          python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
+          test -s build/vg/output/lanterns.png

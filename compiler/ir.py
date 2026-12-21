@@ -1,0 +1,327 @@
+"""Typed VG computation. No target language, resource slots or device handles."""
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Type:
+    name: str
+    element: "Type | None" = None
+
+    def __str__(self):
+        return f"{self.name}<{self.element}>" if self.element else self.name
+
+    @property
+    def array(self):
+        return self.name == "Array"
+
+    @property
+    def image(self):
+        return self.name in ("Image", "depth")
+
+    @property
+    def resource(self):
+        return self.array or self.image or self.name == "Mesh"
+
+
+I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
+DEPTH = Type("depth")
+VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
+COLOR = Type("Image", VEC4)
+VECTORS = {2: VEC2, 3: VEC3, 4: VEC4}
+SCALARS = {"int": I32, "float": F32}
+NUMERIC = SCALARS | {v.name: v for v in VECTORS.values()}
+
+
+@dataclass(frozen=True)
+class Op:
+    """A typed expression or statement. Regions own their statements in source order."""
+    op: str
+    type: Type = VOID
+    args: tuple["Op", ...] = ()
+    name: str = ""
+    body: tuple["Op", ...] = ()
+
+    def walk(self):
+        yield self
+        for child in self.args + self.body:
+            yield from child.walk()
+
+    def effects(self):
+        return effects(self, {})
+
+    def dump(self, indent="", functions=None):
+        if self.op in ("var", "literal", "global", "mesh", "image", "builtin_var"):
+            return f"{self.name}:{self.type}"
+        args = ", ".join(arg.dump() for arg in self.args)
+        text = f"{indent}{self.op}{' ' + self.name if self.name else ''}({args})"
+        if self.type != VOID:
+            text += f" -> {self.type}"
+        if self.op in ("parallel", "reduce", "scan", "vertices", "coverage", "call"):
+            uses = effects(self, functions or {})
+            if uses:
+                text += " [" + ", ".join(f"{mode} {name}" for name, mode in uses.items()) + "]"
+        return "\n".join([text, *(stmt.dump(indent + "  ", functions) for stmt in self.body)])
+
+
+@dataclass(frozen=True)
+class Function:
+    stage: str
+    params: tuple[Op, ...]
+    body: tuple[Op, ...]
+    result: Type = VOID
+
+    @property
+    def entry(self):
+        return self.stage == "gpu" and self.result == VOID
+
+
+@dataclass
+class Mesh:
+    vertex: Type
+    vertices: tuple[Op, ...] = ()
+    path: str = ""
+
+
+def resource_name(value):
+    return value.name + (".vertices" if value.type.name == "Mesh" else "")
+
+
+def arguments(params, args, scope):
+    """Resolve all reference parameters in the caller's scope before entering the callee."""
+    return {resource_name(p): scope.get(resource_name(a), resource_name(a))
+            for p, a in zip(params, args) if p.type.resource}
+
+
+def merge(uses, name, mode):
+    if mode == "size":
+        uses.setdefault(name, mode)
+    else:
+        uses[name] = mode if uses.get(name) in (None, "size", mode) else "read_write"
+
+
+@dataclass
+class Access:
+    uses: dict = field(default_factory=dict)
+    samples: dict = field(default_factory=dict)
+    lengths: dict = field(default_factory=dict)
+    vertex_sample: bool = False
+
+
+def effects(root, functions):
+    return inspect(root, functions).uses
+
+
+def inspect(root, functions):
+    """One traversal for bindings, sampler order and stage legality."""
+    access, visited = Access(), set()
+    sampled = access.samples
+
+    def mark(name, mode):
+        merge(access.uses, name, mode)
+
+    def visit(node, bindings):
+        args = node.args
+        if node.op in ("instance", "load", "store", "length"):
+            key = args[0].name
+            access.lengths[bindings.get(key, key)] = None
+        if node.op in ("clear", "present"):
+            name = args[0].name
+            mark(bindings.get(name, name), "write" if node.op == "clear" else "read")
+        elif node.op == "filter" and node.type != VOID:
+            src = args[0].name
+            mark(bindings.get(src, src), "read")
+        elif node.op in ("map", "filter", "reduce", "scan") and not node.body:
+            dst, *sources, expr = args
+            mark(bindings.get(dst.name, dst.name), "write")
+            for src in sources:
+                if src.op != "filter":
+                    mark(bindings.get(src.name, src.name), "read")
+                    access.lengths[bindings.get(src.name, src.name)] = None
+            args = tuple(src for src in sources if src.op == "filter") + (expr,)
+        elif node.op == "instance":
+            name = args[0].name
+            mark(bindings.get(name, name), "read")
+        elif node.op == "length":
+            name = args[0].name
+            mark(bindings.get(name, name), "size")
+        elif node.op in ("device_length", "publish"):
+            mark(args[0].name, "read" if node.op == "device_length" else "write")
+        elif node.op == "indirect":
+            src, dst = args
+            mark(src.name, "read")
+            if src != dst:
+                mark(dst.name, "write")
+        elif node.op in ("load", "store"):
+            name = args[0].name
+            mark(bindings.get(name, name), "read" if node.op == "load" else
+                 "read_write" if node.name else "write")
+        elif node.op == "global":
+            mark(node.name, "read")
+        elif node.op == "assign":
+            dest = args[0]
+            while dest.op == "member":
+                dest = dest.args[0]
+            if dest.op == "global":
+                mark(dest.name, "write")
+            args = args[1:]
+        elif node.op in ("vertices", "coverage"):
+            mesh = resource_name(args[1])
+            mark(bindings.get(mesh, mesh), "read_write" if node.op == "vertices" else "read")
+            for target in args[3:]:
+                mark(bindings.get(target.name, target.name),
+                     "write" if node.name == "clear" else "read_write")
+        elif node.op == "sample":
+            image = args[0].name
+            sampled[bindings.get(image, image)] = "read"
+            mark(bindings.get(image, image), "read")
+        elif node.op == "call" and node.name in functions:
+            for arg in args:
+                visit(arg, bindings)
+            fn = functions[node.name]
+            actual = arguments(fn.params, args, bindings)
+            # Non-inlined shader helpers take real sampler arguments.
+            if fn.stage == "gpu" and not fn.entry:
+                for p in fn.params:
+                    if p.type.image:
+                        sampled[actual[p.name]] = "read"
+                        mark(actual[p.name], "read")
+            key = node.name, tuple(actual.values())
+            if key not in visited:
+                visited.add(key)
+                for stmt in fn.body:
+                    visit(stmt, actual)
+            return
+        for child in args:
+            visit(child, bindings)
+        if node is root and node.op == "coverage":
+            access.vertex_sample = bool(sampled)
+        for child in node.body:
+            visit(child, bindings)
+
+    visit(root, {})
+    return access
+
+
+def legacy_targets(body):
+    """Expand undeclared targets using only the original, adjacent-draw convention."""
+    from dataclasses import replace
+    previous = ()
+    for step in body:
+        targets = step.args[3:] if step.op == "coverage" else ()
+        if targets and targets[0].op == "image":
+            step = replace(step, name="preserve" if targets == previous else "clear")
+        previous = targets
+        yield step
+
+
+@dataclass
+class Batch:
+    function: str
+    loops: list[Op] = field(default_factory=list)
+    resources: dict[str, str] = field(default_factory=dict)
+    arrays: list[tuple[str, Type, str]] = field(default_factory=list)
+    output: str = ""
+    accesses: list[Access] = field(default_factory=list)
+
+    def row(self):
+        modes = {"read": "r", "write": "w", "read_write": "rw"}
+        return " ".join(["batch", str(len(self.loops)), self.output or "-",
+                         *(f"{modes[mode]}:{name}" for name, mode in self.resources.items())])
+
+
+@dataclass
+class Program:
+    arrays: dict[str, tuple[Type, int]]
+    values: dict[str, Op]
+    functions: dict[str, Function]
+    records: dict[str, dict[str, Type]] = field(default_factory=dict)
+    meshes: dict[str, Mesh] = field(default_factory=dict)
+    images: dict[str, str] = field(default_factory=dict)
+    initializers: dict[str, Op] = field(default_factory=dict)
+    merge: bool = True
+    eliminated: dict = field(default_factory=dict)
+    dynamic: set[str] = field(default_factory=set)
+    dynamic_params: dict[str, set[str]] = field(default_factory=dict)
+    plan: list[Batch] = field(default_factory=list, init=False, repr=False)
+    source: dict[str, Function] = field(default_factory=dict)
+    counts: dict[str, str] = field(default_factory=dict)
+    domains: dict[str, dict[str, str]] = field(default_factory=dict)
+
+    @property
+    def graphics(self):
+        return bool(self.images) or any(
+            n.op in ("coverage", "present") for fn in self.functions.values()
+            for s in fn.body for n in s.walk())
+
+    @property
+    def interactive(self):
+        return any(n.op == "builtin" and n.name == "nextFrame"
+                   for fn in self.functions.values() for stmt in fn.body for n in stmt.walk())
+
+    def effects(self, node):
+        return effects(node, self.functions)
+
+    def samples(self, loop):
+        return list(inspect(loop, self.functions).samples)
+
+    def batches(self):
+        return self.plan
+
+    def finalize(self):
+        """Plan once, after all rewrites. Draws may share identical attachments."""
+        batches = []
+        for name, fn in self.functions.items():
+            if not fn.entry:
+                continue
+            attachments = ()
+            for loop in fn.body:
+                targets = loop.args[3:] if loop.op == "coverage" else ()
+                if not self.merge or not targets or targets != attachments:
+                    batches.append(Batch(name))
+                attachments = targets
+                batch = batches[-1]
+                batch.loops.append(loop)
+                if loop.op == "coverage" and len(loop.args) == 5:
+                    batch.output = loop.args[3].name
+        for batch in batches:
+            # Capture values by copy, but resolve array identities at the call site.
+            params = self.functions[batch.function].params
+            scope = {n: t for n, (t, _) in self.arrays.items()}
+            scope.update((p.name, p.type) for p in params if p.type.array)
+            scope.update((n, Type("Array", I32)) for n in self.domains.get(batch.function, {}))
+            uses = {}
+            for loop in batch.loops:
+                access = inspect(loop, self.functions)
+                batch.accesses.append(access)
+                for resource, mode in access.uses.items():
+                    merge(uses, resource, mode)
+            for resource, mode in uses.items():
+                if resource in scope:
+                    batch.arrays.append((resource, scope[resource], mode))
+                elif (resource.endswith(".vertices") or resource in self.images
+                      or resource in self.initializers
+                      or any(p.type.image and p.name == resource for p in params)):
+                    batch.resources[resource] = mode
+            first = batch.loops[0]
+            if first.name == "clear":
+                for target in first.args[3:]:
+                    batch.resources[target.name] = "write"
+        self.plan = batches
+
+    def dump(self):
+        lines = []
+        for name, fields in self.records.items():
+            lines.append(f"struct {name} " + ", ".join(f"{n}:{t}" for n, t in fields.items()))
+        for name, mesh in self.meshes.items():
+            lines.append(f"storage {name}: Mesh<{mesh.vertex}>({mesh.path or len(mesh.vertices)})")
+        lines.extend(f"storage {name}: {kind}({count})" for name, (kind, count) in self.arrays.items())
+        lines.extend(f"storage {name} = {init.dump()}" for name, init in self.initializers.items())
+        lines.extend(f"global {name} = {init.dump()}" for name, init in self.values.items())
+        for name, fn in self.functions.items():
+            params = ", ".join(param.dump() for param in fn.params)
+            lines.append(f"{fn.stage} @{name or '<static>'}({params}) -> {fn.result}")
+            lines.extend(stmt.dump("  ", self.functions) for stmt in fn.body)
+        from .flow import trace
+        lines.extend(trace(self))
+        lines.extend(batch.row() for batch in self.plan)
+        return "\n".join(lines)

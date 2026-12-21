@@ -1,0 +1,314 @@
+"""A stream operation holds (destination, *sources, element expression)."""
+from collections import Counter
+from dataclasses import replace
+
+from .flow import stream_edges
+from .ir import I32, Function, Op, Type
+from .collectives import GROUP
+
+STREAM_OPS = ("map", "reduce", "scan")
+
+
+def element(origin):
+    # Equal element types do not imply equal inputs. Vertices share one mesh origin.
+    return Op("input", origin.type.element, () if origin.op == "mesh" else (origin,))
+
+
+def stream(origin):
+    return Op("stream", Type("Stream", origin.type.element), (origin, element(origin)))
+
+
+def substitute(expr, bindings):
+    if not expr.args or expr in bindings:
+        return bindings.get(expr, expr)
+    return replace(expr, args=tuple(substitute(a, bindings) for a in expr.args))
+
+
+def pointwise(expr, program):
+    # Beyond the element inputs we only allow immutable value snapshots.
+    return all(name in program.values and mode == "read"
+               for name, mode in program.effects(expr).items())
+
+
+def extent_of(array, arrays):
+    # A parameter's length is equal to itself, even when its value is unknown.
+    return arrays[array.name][1] if array.name in arrays else array
+
+
+def infer_map(loop, arrays, program, bindings):
+    """Lift only whole-array loops where all reads and the store use this index."""
+    if loop.op != "parallel" or not loop.body:
+        return None
+    index, count = loop.args
+    store = loop.body[-1]
+    if store.op != "store" or store.name or store.args[1] != index:
+        return None
+    dst, _, expr = store.args
+    # Inline single-use locals only. Never drop a statement or duplicate its work.
+    for stmt in reversed(loop.body[:-1]):
+        if stmt.op != "let":
+            return None
+        var, value = stmt.args
+        if sum(n == var for n in expr.walk()) != 1:
+            return None
+        expr = substitute(expr, {var: value})
+
+    reads = {n: element(n.args[0]) for n in expr.walk() if n.op == "load"}
+    if not reads or any(r.name or r.args[1] != index for r in reads):
+        return None
+    expr = substitute(expr, reads)
+    if index in expr.walk() or not pointwise(expr, program):
+        return None
+
+    # Bind before proving coverage. A legal prefix write is not a map.
+    sources = tuple(dict.fromkeys(bindings.get(r.args[0], r.args[0]) for r in reads))
+    dst = bindings.get(dst, dst)
+    count = substitute(count, bindings)
+    if count.op == "length":
+        # Equal capacities prove nothing about a device-produced extent.
+        if count.args[0].name in arrays and count.args[0].name in program.dynamic:
+            return None
+        size = extent_of(count.args[0], arrays)
+    elif count.op == "literal":
+        size = int(count.name)
+    else:
+        return None
+    if any(extent_of(a, arrays) != size for a in (dst, *sources)):
+        return None
+    return Op("map", args=(dst, *sources, substitute(expr, bindings)))
+
+
+def domain(step):
+    # Maps and scans preserve length. A reduction produces one scalar.
+    return step.args[1:-1] if step.op == "reduce" else step.args[:-1]
+
+
+def materialize(steps, arrays, removed=()):
+    """Give each write a fresh element value, then inline single-use expressions."""
+    index = Op("builtin_var", I32, name="vgIndex")
+    latest, definitions = {}, []
+    for step, (sources, (dst, version)) in zip(steps, stream_edges(steps)):
+        expr = step.args[-1]
+        inputs = {element(a): definitions[v - 1][0] if v else Op("load", a.type.element, (a, index))
+                  for a, v in sources}
+        result = Op("builtin_var", expr.type, name=f"vgStep{version - 1}")
+        definitions.append((result, substitute(expr, inputs)))
+        # Keep the final write last, even when a scan overwrites an earlier map.
+        latest.pop(dst, None)
+        latest[dst] = result
+
+    outputs = {a: v for a, v in latest.items() if a not in removed}
+    uses = Counter(n for _, expr in definitions for n in expr.walk() if n.op == "builtin_var")
+    uses.update(outputs.values())
+    body, inline = [], {}
+    for var, expr in definitions:
+        expr = substitute(expr, inline)
+        # Finish all reads before publishing multiple outputs, including in-place writes.
+        if uses[var] > 1 or (len(outputs) > 1 and var in outputs.values()):
+            body.append(Op("let", args=(var, expr)))
+        else:
+            inline[var] = expr
+    last = steps[-1]
+    for dst, var in outputs.items():
+        address = GROUP if last.op == "reduce" and dst == last.args[0] else index
+        body.append(Op("store", args=(dst, address, inline.get(var, var))))
+
+    # Static graphs have one proven extent. Unresolved explicit operations keep all checks.
+    first = steps[0].args[1]
+    bounds = [first]
+    for step in steps:
+        if any(a.name not in arrays for a in domain(step)):
+            bounds.extend(domain(step))
+    sizes = tuple(Op("length", I32, (a,)) for a in dict.fromkeys(bounds))
+    if last.op in ("reduce", "scan"):
+        return Op(last.op, args=(index, *sizes), name=last.name, body=tuple(body))
+    return Op("parallel", args=(index, *sizes), name="map", body=tuple(body))
+
+
+def check_lengths(node, arrays):
+    sizes = {arrays[a.name][1] for a in domain(node) if a.name in arrays}
+    if len(sizes) > 1:
+        raise ValueError(f"{node.op} requires equal lengths for " + ", ".join(a.name for a in domain(node)))
+
+
+def stream_at(stmt, arrays, program, fuse):
+    """Resolve a stream operation without moving any CPU work onto the GPU."""
+    if stmt.op in STREAM_OPS or stmt.op == "filter":
+        return stmt
+    if stmt.op == "parallel" and fuse:
+        return infer_map(stmt, arrays, program, {})
+    if stmt.op != "call" or stmt.name not in program.functions:
+        return None
+    fn = program.functions[stmt.name]
+    if not fn.entry or len(fn.body) != 1:
+        return None
+    if any(n.op not in ("var", "global", "literal", "cast", "neg")
+           for arg in stmt.args for n in arg.walk()):
+        return None
+    if any(a.type.array and (a.name not in arrays or a.name in program.dynamic) for a in stmt.args):
+        return None  # Locals and returned handles can alias any live storage.
+    bindings = dict(zip(fn.params, stmt.args))
+    if fn.body[0].op in STREAM_OPS:
+        return substitute(fn.body[0], bindings)
+    if fuse:
+        return infer_map(fn.body[0], arrays, program, bindings)
+
+
+def fused_call(functions, calls, steps):
+    # Main's arrays are globals. Capture only the scalar/value locals by value.
+    params = tuple(dict.fromkeys(n for node in steps for n in node.walk()
+                                 if n.op == "var" and not n.type.array))
+    name = "fused_" + "_".join(c.name for c in calls)
+    while name in functions:
+        name += "_next"
+    functions[name] = Function("gpu", params, steps)
+    return Op("call", args=params, name=name)
+
+
+def groups(body, operations, arrays, dynamic):
+    """A producer and every consumer of its value must share one interval."""
+    ends = list(range(len(body)))
+    barrier, size = 0, None
+    for i, (inputs, output) in enumerate(stream_edges(operations)):
+        step = operations[i]
+        if not step:
+            barrier = i + 1
+            continue
+        dst, _ = output
+        if any(a.name in dynamic for a in domain(step)):
+            # A changing domain can feed one adjacent pointwise projection.
+            # Keep its length and any subsequent consumers outside the interval.
+            prev = operations[i - 1] if i else None
+            if (prev and prev.op == "filter" and step.op == "map"
+                    and inputs == ((prev.args[0], i),) and dst != prev.args[0]):
+                ends[i - 1] = i
+            barrier = i + 1
+            continue
+        if any(a.name not in arrays for a in domain(step)):
+            # Unknown aliases permit only the adjacent, same-object tail.
+            prev = operations[i - 1] if i else None
+            if prev and prev.op == "map" and inputs == ((dst, i),):
+                ends[i - 1] = i
+            barrier = i + 1
+            continue
+        length = arrays[inputs[0][0].name][1]
+        if size != length:
+            barrier, size = i, length
+        for _, producer in inputs:
+            if producer > barrier:
+                ends[producer - 1] = i
+        if step.op != "map":
+            barrier = i + 1  # A scan/reduction must complete before its consumers.
+
+    # Merge overlapping intervals, including two producers feeding the same join.
+    start = end = 0
+    for i, last in enumerate(ends):
+        end = max(end, last)
+        if i == end:
+            yield body[start:i + 1], operations[start:i + 1]
+            start = i + 1
+
+
+def known_arrays(program, fn):
+    params = {p.name for p in fn.params}
+    return {n: v for n, v in program.arrays.items() if n not in params}
+
+
+def internal_arrays(functions, regions):
+    """All surviving callers, helper bodies and fusion intervals share one liveness check."""
+    written, visible = set(), set()
+    for name, fn in functions.items():
+        for group in regions.get(name, fn.body):
+            if isinstance(group, Op):
+                visible.update(n for n in group.walk() if n.type.array)
+                continue
+            sinks = set()
+            for inputs, (dst, _) in stream_edges(group):
+                for src, definition in inputs:
+                    if not definition:
+                        visible.add(src)
+                    sinks.discard(src)
+                sinks.add(dst)
+                written.add(dst)
+            visible.update(sinks)
+    return written - visible
+
+
+def standalone(stmt, proof):
+    # Keep original locals and expressions. A proven whole-array traversal
+    # needs only the same index and bound spelling as an explicit map.
+    if stmt.op != "parallel" or not proof or len(stmt.body) > 1:
+        return stmt
+    index = Op("builtin_var", I32, name="vgIndex")
+    size = Op("length", I32, (proof.args[1],))
+    return replace(stmt, name="map", args=(index, size),
+                   body=tuple(substitute(s, {stmt.args[0]: index}) for s in stmt.body))
+
+
+def lower_streams(program, fuse, compact):
+    functions = program.functions.copy()
+    regions, replaced = {}, set()
+    for name, fn in program.functions.items():
+        if not fn.entry and name != "main":
+            continue
+        arrays = known_arrays(program, fn)
+        dynamic = (program.dynamic & arrays.keys()) | program.dynamic_params.get(name, set())
+        operations = []
+        for stmt in fn.body:
+            node = stream_at(stmt, arrays, program, fuse)
+            if node:
+                variable = any(a.name in dynamic for a in domain(node))
+                if not variable and node.op != "filter":
+                    check_lengths(node, arrays)
+                if (not fuse or not pointwise(node.args[-1], program)
+                        or (variable and (stmt.op in ("parallel", "call") or node.op not in ("filter", "map")))):
+                    node = None
+            operations.append(node)
+
+        body = []
+        for statements, steps in groups(fn.body, operations, arrays, dynamic):
+            if len(statements) == 1:
+                body.append(standalone(statements[0], steps[0]))
+            elif fn.entry:
+                body.append(tuple(steps))
+            else:
+                replaced.update(s.name for s in statements)
+                call = fused_call(functions, statements, tuple(steps))
+                regions[call.name] = [tuple(steps)]
+                body.append(call)
+        if fn.entry:
+            regions[name] = body
+        else:
+            functions[name] = replace(fn, body=tuple(body))
+
+    called = {n.name for fn in functions.values() for s in fn.body
+              for n in s.walk() if n.op == "call"}
+    for name in replaced - called:
+        del functions[name]
+
+    removed = internal_arrays(functions, regions) if fuse else set()
+
+    def lower(group, arrays):
+        steps = (group,) if isinstance(group, Op) else group
+        first = steps[0]
+        if first.op == "filter":
+            if len(steps) > 1 and first.args[0] not in removed:
+                yield from lower(first, arrays)
+                yield from lower(steps[1], arrays)
+                return
+            # The library returns ordinary scan and parallel statements.
+            for statement in compact(steps):
+                yield from lower(statement, arrays)
+        elif first.op in STREAM_OPS:
+            yield materialize(steps, arrays, removed)
+        else:
+            yield first
+
+    for name, fn in functions.items():
+        if fn.entry:
+            arrays = known_arrays(program, fn)
+            body = tuple(op for group in regions[name] for op in lower(group, arrays))
+            functions[name] = replace(fn, body=body)
+    for array in removed:
+        program.eliminated[array.name] = program.arrays.pop(array.name)
+    program.functions = functions

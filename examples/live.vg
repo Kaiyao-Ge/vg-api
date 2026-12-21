@@ -1,0 +1,46 @@
+struct Vertex { vec3 position; vec3 normal; vec3 albedo; };
+struct Camera { vec3 eye; vec3 target; vec2 halfSize; };
+struct Light { vec3 position; vec3 color; float halfSize; };
+
+Mesh<Vertex> scene = load("courtyard.bin");
+Camera camera = { vec3(8, 10, 14), vec3(0.32, 1.42, 0), vec2(8.4, 6.3) };
+Light sun = { vec3(-10, 14, 6), vec3(1.05, 0.89, 0.65), 10 };
+vec3 skyColor = vec3(0.26, 0.32, 0.43);
+
+cpu void update(float t) {
+    camera.eye = rotateY(vec3(8, 10, 14), -32 * sin(0.55f * t));
+    sun.position = rotateY(vec3(-10, 14, 6), 90 * sin(0.85f * t));
+}
+
+cpu void main() {
+    while (nextFrame()) {
+        update(seconds());
+        render();
+    }
+}
+
+gpu mat4 lightMatrix() {
+    return ortho(sun.position, vec3(0), vec2(sun.halfSize), 0.1, 55.0);
+}
+
+gpu vec4 fromSun(Vertex v) {
+    return lightMatrix() * vec4(v.position, 1.0);
+}
+
+gpu vec4 fromEye(Vertex v) {
+    mat4 view = ortho(camera.eye, camera.target, camera.halfSize, 0.1, 55.0);
+    return view * vec4(v.position, 1.0);
+}
+
+gpu void render() {
+    parallel for (auto f : rasterize(scene, fromSun, depthOnly(shadow))) {
+        f.emit();
+    }
+    parallel for (auto f : rasterize(scene, fromEye, target(color, depth))) {
+        float visibility = shadowTest(shadow, lightMatrix(), f.position, f.normal);
+        float diffuse = max(dot(f.normal, normalize(sun.position)), 0.0);
+        vec3 sky = skyColor * (0.85 + 0.35 * f.normal.y);
+        vec3 direct = sun.color * diffuse * visibility;
+        f.emit(f.albedo * (sky + direct));
+    }
+}

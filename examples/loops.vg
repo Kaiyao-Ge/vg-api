@@ -1,0 +1,21 @@
+Array<float> a(65);
+Array<float> scratch(65);
+Array<float> b(65);
+
+gpu float twice(float x) { return x * 2; }
+
+gpu void run() {
+    parallel for (int i : range(a.length())) {
+        float x = a[i];
+        scratch[i] = twice(x);
+    }
+    parallel for (int j : range(scratch.length())) {
+        b[j] = scratch[j] + 1;
+    }
+}
+
+cpu void main() {
+    a[64] = 64;
+    run();
+    print(b[64]);
+}

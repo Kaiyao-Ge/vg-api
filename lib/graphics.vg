@@ -1,0 +1,46 @@
+// Both expressions use the same input vertex. Neither needs a temporary buffer.
+gpu auto rasterize(auto mesh, auto project, auto destination) {
+    return coverage(map(mesh.vertices, project), mesh.vertices, destination);
+}
+
+// Position and payload use the same vertex and the same instance.
+gpu auto instances(auto mesh, auto items, auto project, auto payload, auto destination) {
+    return coverage(map(mesh.vertices, project, instance(items)),
+                    map(mesh.vertices, payload, instance(items)), destination);
+}
+
+gpu vec3 rotateY(vec3 p, float degreesY) {
+    float a = radians(mod(degreesY, 360.0));
+    float c = cos(a);
+    float s = sin(a);
+    return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x);
+}
+
+// Right-handed view, depth in [0, 1] and a downward framebuffer Y axis.
+gpu mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float nearPlane, float farPlane) {
+    vec3 forward = normalize(target - eye);
+    vec3 axis = abs(forward.y) < 0.9999 ? vec3(0, 1, 0) : vec3(0, 0, 1);
+    vec3 right = normalize(cross(forward, axis));
+    vec3 up = cross(right, forward);
+    return transpose(mat4(
+        vec4(right, -dot(right, eye)) / halfSize.x,
+        vec4(up, -dot(up, eye)) / -halfSize.y,
+        vec4(forward, -dot(forward, eye) - nearPlane) / (farPlane - nearPlane),
+        vec4(0, 0, 0, 1)));
+}
+
+gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
+    vec4 clip = projection * vec4(p + 0.021 * normal, 1);
+    vec3 q = clip.xyz / clip.w;
+    if (max(abs(q.x), abs(q.y)) > 1.0) return 1.0;
+    if (q.z < 0.0) return 1.0;
+    if (q.z > 1.0) return 1.0;
+    vec2 uv = 0.5 * q.xy + 0.5;
+    float sum = 0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x) {
+            vec2 offset = vec2(x, y) / vec2(textureSize(shadow, 0));
+            sum += step(q.z - 0.00035, textureLod(shadow, uv + offset, 0.0).r);
+        }
+    return sum / 25.0;
+}

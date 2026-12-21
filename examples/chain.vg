@@ -1,0 +1,24 @@
+Array<float> a(65);
+Array<float> b(65);
+
+gpu void scale(Array<float> src, Array<float> dst, float factor) {
+    parallel for (int i : range(src.length())) {
+        dst[i] = src[i] * factor;
+    }
+}
+
+gpu void add(Array<float> values, float amount) {
+    parallel for (int i : range(values.length())) {
+        values[i] += amount;
+    }
+}
+
+cpu void main() {
+    for (int i = 0; i < a.length(); ++i) a[i] = float(i);
+    scale(a, b, 2);
+    add(b, 1);
+    print(b[64]);
+    b[64] += 3;
+    scale(b, a, 0.5);
+    print(a[64]);
+}

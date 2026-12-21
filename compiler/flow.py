@@ -1,0 +1,192 @@
+"""Rebuild definition/use links on demand. A definition is a value, never a copy."""
+from collections import Counter
+
+from dataclasses import replace
+
+from .ir import Op, VOID, arguments, inspect, resource_name
+
+
+class Definitions:
+    def __init__(self):
+        self.current = {}
+
+    def step(self, reads, writes, *, location=None):
+        # Bind every input against the same snapshot, including aliased operands.
+        inputs = tuple((key, self.current.get(key, 0)) for key in dict.fromkeys(reads))
+        outputs = []
+        for key in dict.fromkeys(writes):
+            self.current[key] = location or self.current.get(key, 0) + 1
+            outputs.append((key, self.current[key]))
+        return inputs, tuple(outputs)
+
+
+def stream_edges(steps):
+    """Match each element input to one producer, or version zero at region entry."""
+    defs = Definitions()
+    for i, step in enumerate(steps, 1):
+        if step is None:
+            yield (), None
+            continue
+        dst, *sources, _ = step.args
+        inputs, (output,) = defs.step(sources, (dst,), location=i)
+        yield inputs, output
+
+
+def walk_calls(program, *, explain=False):
+    """Follow CPU calls in evaluation order, binding actual objects before each GPU entry.
+
+    References cannot be reassigned. One symbolic traversal suffices for their
+    provenance. When requested, also explain value definitions and control joins.
+    """
+    defs = Definitions()
+    lines = ["definitions (source order, #0 = entry)"]
+    functions = program.source
+    active, locals_seen = {}, Counter()
+    variable = set(program.dynamic)
+    dynamic_params = {}
+
+    def show(label, reads=(), writes=()):
+        if not explain:
+            return
+        before, after = defs.step(reads, writes)
+        if before or after:
+            inputs = ", ".join(f"{k}#{n}" for k, n in before)
+            outputs = ", ".join(f"{k}#{n}" for k, n in after)
+            lines.append(f"  {label}" + (f" {inputs}" if inputs else "") + (f" -> {outputs}" if outputs else ""))
+
+    def fresh(name):
+        locals_seen[name] += 1
+        return name if locals_seen[name] == 1 else f"{name}@{locals_seen[name]}"
+
+    def choice(name, keys):
+        keys = tuple(dict.fromkeys(keys))
+        if len(keys) == 1:
+            return keys[0]
+        key = fresh(name)
+        show("join", keys, (key,))
+        if variable.intersection(keys):
+            variable.add(key)
+            show("join", (k + ".length" for k in keys if k in variable), (key + ".length",))
+        return key
+
+    def observe(stmt, scope, label, result=()):
+        if not explain:
+            return
+        reads, writes = [], list(result)
+        access = inspect(stmt, functions)
+        for ref, mode in access.uses.items():
+            key = scope.get(ref, ref)
+            if mode in ("read", "read_write"):
+                reads.append(key)
+            if mode in ("write", "read_write"):
+                if stmt.op in ("store", "parallel") or (stmt.op == "assign" and stmt.args[0].op == "member"):
+                    reads.append(key)
+                writes.append(key)
+        for ref in access.lengths:
+            key = scope.get(ref, ref)
+            if key in variable:
+                reads.append(key + ".length")
+        if stmt.op in ("map", "filter") and stmt.args[0].name in program.dynamic:
+            writes.append(stmt.args[0].name + ".length")
+        show(label, reads, writes)
+
+    def evaluate(expr, scope):
+        # Consume calls once, including those nested inside print, local
+        # initializers, arithmetic or other calls. Keep a scalar result edge.
+        if expr.op == "var" and not expr.type.resource and expr.name in scope:
+            return Op("global", expr.type, name=scope[expr.name])
+        if expr.args:
+            expr = replace(expr, args=tuple(evaluate(a, scope) for a in expr.args))
+        if expr.op == "select" and expr.type.array:
+            keys = (scope.get(a.name, a.name) for a in expr.args[1:])
+            return Op("var", expr.type, name=choice("select.result", keys))
+        if expr.op != "call" or expr.name not in functions or expr.name in active:
+            return expr
+        fn = functions[expr.name]
+        actual = arguments(fn.params, expr.args, scope)
+        for p, arg in zip(fn.params, expr.args):
+            if not p.type.resource:
+                actual[p.name] = fresh(p.name)
+                observe(arg, scope, "argument", (actual[p.name],))
+        result = enter(expr.name, actual)
+        if expr.type == VOID:
+            return None
+        return Op("var" if expr.type.resource else "global", expr.type, name=result)
+
+    def visit(stmt, scope, owner):
+        args = stmt.args
+        if stmt.op in ("for", "while", "if"):
+            inner = scope.copy()
+            if stmt.op == "for":
+                visit(args[0], inner, owner)
+            visit(args[-2] if stmt.op == "for" else args[0], inner, owner)
+            before = defs.current.copy()
+            declared = set(locals_seen)
+            if explain:
+                lines.append(f"  {stmt.op} {{")
+            for sub in stmt.body:
+                visit(sub, inner, owner)
+            if stmt.op == "for":
+                visit(args[2], inner, owner)
+            if explain:
+                lines.append("  }")
+            for key, version in list(defs.current.items()):
+                old = before.get(key, 0)
+                if old != version and (key in before or key in declared or
+                                       key.split("@")[0] not in locals_seen):
+                    show(f"join {key}#{old} or", (key,), (key,))
+            return
+        if stmt.op == "let":
+            var, init = args
+            name = resource_name(var)
+            init = evaluate(init, scope)
+            if var.type.resource and init.op not in ("allocate", "shadow"):
+                key = resource_name(init)
+                scope[name] = scope.get(key, key)
+            else:
+                key = fresh(name)
+                observe(init, scope, "init" if var.type.resource else "let", (key,))
+                scope[name] = key
+            return
+        if stmt.op == "return":
+            value = evaluate(args[0], scope)
+            if value.type.resource:
+                key = resource_name(value)
+                active[owner].append(scope.get(key, key))
+                return
+            result = fresh(owner + ".result")
+            observe(value, scope, "return", (result,))
+            return result
+        value = evaluate(stmt, scope)
+        if value:
+            observe(value, scope, stmt.name if stmt.op == "call" else stmt.op)
+
+    def enter(name, scope):
+        fn = functions[name]
+        if fn.entry:
+            for p in fn.params:
+                if p.type.array and scope.get(p.name) in variable:
+                    dynamic_params.setdefault(name, set()).add(p.name)
+            if explain:
+                from .streams import infer_map
+                arrays = {n: info for n, info in (program.arrays | program.eliminated).items()
+                          if n not in scope and n not in program.dynamic}
+                for stmt in fn.body:
+                    step = infer_map(stmt, arrays, program, {}) or stmt
+                    observe(step, scope, step.op)
+            return
+        active[name] = []
+        result = None
+        for stmt in fn.body:
+            result = visit(stmt, scope, name)
+        returned = active.pop(name)
+        return choice(name + ".result", returned) if returned else result
+
+    for name in program.initializers:
+        show("init", (), (name,))
+    enter("main" if "main" in functions else "", {})
+    return lines, dynamic_params
+
+
+def trace(program):
+    return walk_calls(program, explain=True)[0]

@@ -1,23 +1,11 @@
-# CodeQL local analysis artifacts
-/codeql-db/
-/codeql-db-none/
-/results.sarif
-/results.csv
+# Local SDK snapshot, experiments and research notes
+/archive/
+/doc/
 
-# Build outputs
+# Build products and generated GPU artifacts
 /build/
 /out/
 /dist/
-*.o
-*.obj
-*.a
-*.lib
-*.so
-*.dylib
-*.dll
-*.exe
-
-# CMake / Ninja
 CMakeCache.txt
 CMakeFiles/
 cmake_install.cmake
@@ -27,49 +15,31 @@ compile_commands.json
 .ninja_log
 CTestTestfile.cmake
 Testing/
+*.o
+*.obj
+*.exe
+*.dll
+*.so
+*.dylib
+*.spv
 
-# Generated sources (produced by vg-schema during configure/build)
-/generated/
-
-# Experiment and probe run artifacts (reproducible locally; not versioned)
-/artifacts/runs/
-
-# Python
+# Python, editors and local tools
 __pycache__/
 *.py[cod]
-*$py.class
-*.egg-info/
-.eggs/
+.venv/
+venv/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
-.venv/
-venv/
-
-# IDE and editor
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
-
-# Local agent / tooling caches
+.cursor/
+.superpowers/
 .codebase-memory/
 .claude/
-
-# macOS
-.DS_Store
-.AppleDouble
-.LSOverride
-
-# Logs and temp files
+.codeql/
+codeql-db*/
 *.log
 *.tmp
-*.temp
-
-# CodeQL generated files
-codeql-*/
-.codeql/
-.codeql-cache/
-.codeql-results/
-.codeql-cache/
+*.swp
+.DS_Store

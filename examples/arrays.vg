@@ -1,0 +1,12 @@
+Array<float> a(1024);
+Array<float> b(1024);
+
+gpu float twice(float x) { return x * 2; }
+
+gpu void compute() { b = map(a, twice); }
+
+cpu void main() {
+    a[0] = 42;
+    compute();
+    print(b[0]);
+}

@@ -1,0 +1,19 @@
+// Array dot is a projection followed by an ordinary sum.
+gpu auto vgProduct(auto a, auto b) { return dot(a, b); }
+gpu auto vgArrayDot(auto a, auto b) { return sum(map(a, b, vgProduct)); }
+
+gpu auto vgFlag(auto selected) { return int(selected); }
+
+// flags and values are lazy projections of the same fixed, nonempty input.
+// An inclusive rank increases exactly once for each retained item. Only
+// the last invocation publishes the result length, including zero.
+gpu void vgCompact(auto flags, auto values, auto output) {
+    Array<int> ranks(values.length());
+    ranks = scan(map(flags, vgFlag));
+    parallel for (int i : range(values.length())) {
+        if (ranks[i] > (i == 0 ? 0 : ranks[i-1]))
+            output[ranks[i]-1] = values[i];
+        if (i == values.length()-1)
+            publish(output, ranks[i]);
+    }
+}

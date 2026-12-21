@@ -1,113 +1,105 @@
-# vg-api
+# VG
 
-**VG** is a research prototype for a unified GPU semantic layer built around typed GPU
-address graphs, Regions, effects, immutable Tasks, certificates, epochs, and
-execution envelopes. It is not a driver replacement or an API that bypasses Metal,
-Vulkan, or operating-system authority.
+VG 是一门实验性的 GPU 编程语言。你在同一个 `.vg` 文件里写 CPU 控制逻辑、并行计算和绘制，用函数的 `cpu`、`gpu` 标记决定代码在哪里执行。编译器和运行时根据读写关系安排数据绑定、传输和同步。
 
-This repository contains the public C ABI, portable semantic core, reference and
-adapter backends, schema/codegen tools, experiment definitions, and validation
-harnesses for the VG project.
+![VG 灯笼示例，暮色中升起的灯笼与远山](assets/lanterns.png)
 
-## Status
+[灯笼示例](examples/lanterns.vg) 从 130 个候选位置中筛选可见项，生成实例，再把绘制结果交给后处理函数。可见数量始终留在 GPU 上。
 
-| Phase | Scope |
-| --- | --- |
-| **Phase 0** | C11 ABI skeleton, CPU/reference enumeration, optional Metal and Linux/Vulkan capability probes, reproducible evidence bundles |
-| **Phase A** | Portable semantic core; gate `reference-complete` (E001/E003/E006/E015/E018) |
-| **Phase B** | Compute adapters; gate closed per ADR-024 (Metal+reference; Vulkan compile-review-only) |
-| **Phase C** | Representation / raster; **not-closed** (layer1 complete; E005/E008/E016 implemented, peak bytes unmeasured) |
-| **Phase D** | Dynamic graph / residency research; recorded per ADR-041 (not product-closed) |
-| **Phase E** | Research Alpha; recorded per ADR-042 (aggregation + external reproduction, not a product close) |
+## 第一个程序
 
-On Apple Silicon, GPU evidence is **`MetalAdapter`** or **`SemanticReference`** evidence — not evidence of a native VG driver or hardware contract.
+[examples/arrays.vg](examples/arrays.vg) 把一个数组中的数翻倍。CPU 写入 `42`，调用 GPU 函数，然后读出 `84`。
 
-External reproduction: [docs/reports/external-repro-runbook.md](docs/reports/external-repro-runbook.md).
-Eighteen-experiment table: [docs/reports/phase-e-gate.md](docs/reports/phase-e-gate.md).
+```cpp
+Array<float> a(1024);
+Array<float> b(1024);
 
-## Requirements
+gpu float twice(float x) { return x * 2; }
 
-- **CMake** ≥ 3.25
-- **Ninja** (recommended generator)
-- **Python** ≥ 3.10
-- **C/C++ compiler** with C11 and C++20 support (Clang recommended)
-- **macOS**: Xcode command-line tools for the Metal backend (`dev-metal`, `perf-metal`)
-- **Linux**: Vulkan headers and loader for the Vulkan backend (`dev-vulkan`, `perf-vulkan`)
+gpu void compute() { b = map(a, twice); }
 
-## Quick start
-
-```bash
-# Reference backend (CPU, sanitizers on)
-cmake --preset dev-reference
-cmake --build --preset dev-reference
-ctest --preset dev-reference
-
-# macOS Metal adapter
-cmake --preset dev-metal
-cmake --build --preset dev-metal
-ctest --preset dev-metal
-python3 tools/vg-exp/vg_exp.py probe --build-dir build/dev-metal
-python3 tools/vg-exp/vg_exp.py phase-a --build-dir build/dev-reference
-python3 tools/vg-exp/vg_exp.py phase-e --build-dir build/dev-metal
-python3 tools/vg-exp/vg_exp.py benchmark --build-dir build/dev-metal
-
-# Schema / link checks
-cmake --preset docs
-cmake --build --preset docs
-ctest --preset docs
+cpu void main() {
+    a[0] = 42;
+    compute();
+    print(b[0]);
+}
 ```
 
-Linux/NVIDIA hosts use `dev-vulkan`; configuration intentionally fails without
-Vulkan headers and loader.
+`compute()` 可以在 GPU 工作完成前返回。当 CPU 读取 `b[0]` 时，运行时会等待产生这个值的写入完成。若下一步仍由 GPU 使用 `b`，程序可以直接继续提交计算。
 
-## Repository layout
+## 运行
 
-```text
-include/vg/          Public C ABI headers
-src/
-  api/               C entry points and handle dispatch
-  core/              Semantics, lifetime, task/effect/envelope
-  ir/                Canonical IR, schema, serialization
-  compiler/          Frontend and backend package orchestration
-  capture/           Canonical capture/replay
-  backends/          reference/, metal/, vulkan/ device HAL adapters
-tools/
-  vg-schema/         IR schema → C header / reflection codegen
-  vg-exp/            Experiment and phase gate runner
-  vg-replay/         Capture replay tooling
-schemas/             JSON schemas for IR, capture, experiments, runs
-experiments/         Experiment definitions and curated workloads
-tests/               ABI, unit, model, conformance, and platform tests
-docs/                Project charter, architecture, and agent entry point
+**只看编译结果**需要 Python 3.10 或更高版本和标准库。从仓库根目录运行以下命令即可检查类型、定义与使用关系以及执行批次。
+
+```sh
+python demo.py arrays.vg --dump-ir
 ```
 
-Build outputs go under `build/<preset>/`. Generated headers land in
-`build/<preset>/generated/`. Local experiment runs write to `artifacts/runs/` —
-both are excluded from version control.
+**执行程序**还需要 CMake 3.25+、Ninja、C++20 编译器、GLM 和 Vulkan 1.3 开发环境。请确保 `cmake`、`ninja`、`glslc` 和 `spirv-val` 在 PATH 中。运行器会构建 C++ 宿主程序并编译着色器。请只运行可信的 VG 源码。
 
-## Documentation
+Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指定 Python 解释器。
 
-Read **[docs/START.md](docs/START.md)** before changing the project. It is the
-single agent and contributor entry point and links to architecture, ABI, backend,
-experiment, and roadmap documents under `docs/vg-project/`.
+```powershell
+.\run.cmd arrays.vg
+.\run.cmd lanterns.vg --headless --frames 1
+.\run.cmd live.vg
+```
 
-## CMake presets
+Linux 和 WSL 下可用 Python 入口执行计算或离屏渲染。默认按设备名中的 `RTX` 选择 Vulkan 设备。其他设备用 `--device` 指定名称子串，例如 Mesa 的 `llvmpipe`。
 
-| Preset | Platform | Purpose |
-| --- | --- | --- |
-| `dev-reference` | Any | CPU reference backend, Debug + sanitizers |
-| `dev-metal` | macOS | Metal adapter, Debug + sanitizers |
-| `perf-metal` | macOS | Metal adapter, Release |
-| `dev-vulkan` | Linux | Vulkan adapter, Debug + sanitizers |
-| `perf-vulkan` | Linux | Vulkan adapter, Release |
-| `docs` | Any | Schema and documentation link checks |
-| `fuzz` | Any | Fuzzing build with sanitizers |
+```sh
+python3 demo.py arrays.vg
+python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
+```
 
-## Contributing
+窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/lanterns.png`。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
 
-This is an active research prototype. Follow the specification hierarchy described
-in `docs/START.md`: hard boundaries in START > charter/principles > architecture
-contracts > backend rules > experiment rules.
+## 计算和绘制怎样组合
 
-Do not commit build directories, generated artifacts, or local run bundles under
-`artifacts/runs/`.
+图像可以在函数内创建、传参和返回。下面的函数来自灯笼示例。调用者拿到 `layer` 后就可以用它做纹理采样。
+
+```cpp
+cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
+    Image<vec4> layer(vec4(0));
+    Depth z(1);
+    draw(visibleLights, layer, z);
+    return layer;
+}
+```
+
+`Array<T>`、`Image<vec4>`、`Depth` 和 `Mesh<T>` 按对象身份传递，普通数值和结构体按值传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
+
+| 想了解的行为 | 示例 |
+|---|---|
+| 在 CPU 与 GPU 调用之间修改同一数组 | [chain.vg](examples/chain.vg) |
+| 从普通循环识别逐元素计算，合并多个输入 | [loops.vg](examples/loops.vg) · [graph.vg](examples/graph.vg) |
+| 求和、最大值、点积与前缀和 | [reduce.vg](examples/reduce.vg) · [scan.vg](examples/scan.vg) |
+| 用前缀和压缩数组，让后续计算使用实际长度 | [compact.vg](examples/compact.vg) · [filter.vg](examples/filter.vg) |
+| 从光源和相机分别绘制，生成动态阴影 | [courtyard.vg](examples/courtyard.vg) · [live.vg](examples/live.vg) |
+| 将多个物体画进同一张图，独立重置深度 | [sail.vg](examples/sail.vg) · [split.vg](examples/split.vg) |
+| 筛选实例、绘制、采样和呈现 | [lanterns.vg](examples/lanterns.vg) |
+
+## 查看编译器做了什么
+
+```sh
+python demo.py loops.vg --dump-ir
+python demo.py loops.vg --dump-ir --no-fuse
+```
+
+比较两份输出中的 `definitions` 和 `batch`。前者解释每次读取依赖哪次写入，后者列出实际提交的批次。`loops.vg` 默认把两个循环合并为一次派发，省去中间数组。关闭融合后保留两个循环，结果同为 `129`。
+
+- [compiler/](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，生成执行计划、C++ 与 GLSL。
+- [lib/](lib/) 用 VG 实现数组点积、稳定压缩、相机投影、光栅化接口和实例绘制。
+- [runtime/](runtime/) 将实参绑定到 Vulkan 资源，处理提交、同步、存储复用与呈现。
+- [assets/](assets/) 包含庭院网格生成器和示例画面。
+- [tests/](tests/) 覆盖编译器语义、GPU 计算、图像结果和生命周期。
+
+## 测试与当前限制
+
+Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安装 Khronos 验证层。
+
+```powershell
+.\run.cmd --test
+```
+
+当前支持固定规格的颜色和深度图。`filter` 的输入须为固定长度数组。变长结果可以用于单输入 `map`、按自身长度遍历和实例绘制。对变长结果再次筛选、归约或扫描仍有限制。
