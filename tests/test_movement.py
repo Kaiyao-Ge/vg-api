@@ -1,0 +1,182 @@
+"""Traffic is counted separately from the values observed by a VG program."""
+import subprocess
+import unittest
+
+import demo
+from .gpu import GpuTest
+
+
+PAINT = """
+Array<int> a(1024);
+gpu void paint() {
+    parallel for (int i:range(a.length())) { a[i]=i+1; }
+}
+gpu int total(Array<int> x) { return sum(x); }
+cpu void main() { paint(); BODY }
+"""
+SUM = "int s=0; for (int i=0; i<a.length(); ++i) s+=a[i]; print(s);"
+
+POOL = """
+gpu void fill(Array<int> a) {
+    parallel for (int i:range(a.length())) { a[i]=a.length(); }
+}
+cpu void main() {
+    int s=0;
+    for (int k=1; k<=256; ++k) {
+        Array<int> x(k);
+        fill(x);
+        s+=x[0];
+    }
+    print(s);
+}
+"""
+
+
+class HostLoopTest(unittest.TestCase):
+    def test_only_unconditional_unit_stride(self):
+        for body in ("if(i<2) s+=a[i];", "s+=a[1023-i];", "s+=a[i]+a[0];",
+                     "s+=a[i]; i+=1;", "s+=a[i]; paint();", "s=int(nextFrame())+a[i];"):
+            source = PAINT.replace("BODY", SUM.replace("s+=a[i];", "{" + body + "}"))
+            self.assertNotIn("vg.each(", demo.lower(source)[-1])
+        self.assertIn("vg.each(", demo.lower(PAINT.replace("BODY", SUM))[-1])
+
+
+class MovementTest(GpuTest):
+    def test_range_and_single_read(self):
+        for body, value, size in ((SUM, 524800, 4096), (SUM.replace("i=0", "i=4").replace(
+                "i<a.length()", "i<8"), 26, 16), ("print(a[1023]);", 1024, 4)):
+            values, stats = self.run_program(PAINT.replace("BODY", body))
+            self.assertEqual(values, [value])
+            self.assertEqual((stats["downloads"], stats["download_bytes"]), (1, size))
+
+    def test_read_modify_write(self):
+        body = "for(int i=0; i<a.length(); ++i) a[i]+=1; print(total(a));"
+        values, stats = self.run_program(PAINT.replace("BODY", body))
+        self.assertEqual(values, [525824])
+        self.assertEqual((stats["downloads"], stats["uploads"]), (2, 1))
+        self.assertEqual((stats["download_bytes"], stats["upload_bytes"]), (4100, 4096))
+
+    def test_float_windows_and_alias(self):
+        source = """
+Array<float> a(16388);
+gpu void init() {
+    parallel for (int i:range(a.length())) { a[i]=1.5; }
+}
+cpu void main() {
+    init();
+    Array<float> x=a;
+    for (int i=1; i<16386; ++i) x[i]+=0.5;
+    float s=0;
+    for (int i=0; i<a.length(); ++i) s+=a[i];
+    print(int(2*s));
+}
+"""
+        values, stats = self.run_program(source)
+        self.assertEqual(values, [4*16385 + 3*3])
+        self.assertEqual((stats["downloads"], stats["uploads"]), (4, 2))
+        self.assertEqual((stats["download_bytes"], stats["upload_bytes"]), (4*(16385+16388), 4*16385))
+
+    def test_filter_length_and_values(self):
+        src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8")
+        for cached in (False, True):
+            loop = SUM.replace("a[", "transformed[").replace("a.length()", "transformed.length()")
+            if cached:
+                loop = "int n=transformed.length();" + loop.replace("transformed.length()", "n")
+            values, stats = self.run_program(src.replace("    run();", "    run();" + loop))
+            self.assertEqual(values, [11267])
+            self.assertEqual((stats["control_downloads"], stats["downloads"], stats["download_bytes"]),
+                             (1, 1, 348))
+
+    def test_new_length_and_empty_iteration(self):
+        src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8")
+        code = src.replace("    run();", """
+    for (int j=0; j<3; ++j) {
+        limit=float(j);
+        run();
+        int s=0;
+        for (int i=0; i<transformed.length(); ++i) s+=transformed[i];
+        print(s);
+    }""")
+        values, stats = self.run_program(code)
+        self.assertEqual(values, [0, sum(2*i+1 for i in range(0,130,3)), 11267])
+        self.assertEqual((stats["control_downloads"], stats["downloads"]), (3, 2))
+
+    def test_empty_and_invalid_range(self):
+        code = PAINT.replace("BODY", "for (int i=1024; i<1024; ++i) print(a[i]);")
+        self.assertEqual(self.run_program(code)[1]["downloads"], 0)
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.run_program(code.replace("i=1024", "i=1022").replace("i<1024", "i<1025"))
+        self.assertIn("out of bounds", error.exception.stdout)
+        self.assertIn("1023\n1024\n", error.exception.stdout)
+
+    def test_reuse_capacity_preserves_length(self):
+        for storage in ("device", "mapped"):
+            values, stats = self.run_program(POOL, storage)
+            self.assertEqual(values, [32896])
+            self.assertLessEqual(stats["arrays"], 2)
+            self.assertLessEqual(stats["array_allocations"], 10)
+            self.assertGreater(stats["array_reuses"], 240)
+            self.assertLessEqual(stats["pool_bytes"], 2048)
+
+    def test_smaller_view_is_zero_and_does_not_expose_capacity(self):
+        src = """
+Array<int> result(1);
+gpu void check(Array<int> a) {
+    parallel for (int i:range(1)) {result[i]=100*a.length()+a[2];}
+}
+cpu void main() {
+    for (int k=0; k<2; ++k) {
+        Array<int> a(65-62*k);
+        if (k==0) a[2]=77;
+        check(a);
+        print(result[0]);
+    }
+}
+"""
+        for storage in ("device", "mapped"):
+            values, stats = self.run_program(src, storage)
+            self.assertEqual(values, [6577, 300])
+            self.assertGreater(stats["array_reuses"], 0)
+
+    def test_idle_budget_and_live_aliases(self):
+        code = "cpu void main(){\n"
+        for i in range(12):
+            code += f"Array<int> a{i}(64); a{i}[0]={i};\n"
+        code += "Array<int> big(1100000); big[1]=77; print(big[1]);\n"
+        code += "".join(f"print(a{i}[0]);\n" for i in range(12))+"}"
+        values, stats = self.run_program(code)
+        self.assertEqual(values, [77, *range(12)])
+        self.assertLessEqual(stats["arrays"], 8)
+        self.assertLessEqual(stats["pool_bytes"], 4*1024*1024)
+        self.assertGreater(stats["peak_pool_bytes"], stats["pool_bytes"])
+        self.assertGreaterEqual(stats["array_releases"], 5)
+
+    def test_automatic_placement(self):
+        source = """
+Array<int> field(65536);
+gpu void compute(Array<int> row) {
+    parallel for (int i:range(field.length())) {field[i]=i;}
+    parallel for (int i:range(row.length())) {row[i]=field[i];}
+}
+cpu int readRow(Array<int> r) {
+    int s=0;
+    for (int i=0; i<r.length(); ++i) s+=r[i];
+    return s;
+}
+cpu void main(){
+    Array<int> row(16384);
+    compute(row);
+    Array<int> alias=row;
+    print(readRow(alias));
+}
+"""
+        values, stats = self.run_program(source, "auto")
+        self.assertEqual(values, [sum(range(16384))])
+        self.assertGreaterEqual(stats["mapped_arrays"], 1)
+        self.assertGreaterEqual(stats["device_arrays"], 1)
+        self.assertEqual(stats["download_bytes"], 0)
+        sparse = source.replace("readRow(alias)", "alias[1]")
+        for n, downloaded in ((16383, 0), (16384, 4)):
+            values, stats = self.run_program(sparse.replace("row(16384)", f"row({n})"), "auto")
+            self.assertEqual(values, [1])
+            self.assertEqual(stats["download_bytes"], downloaded)

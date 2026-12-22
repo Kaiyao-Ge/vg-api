@@ -105,6 +105,8 @@ class Access:
     samples: dict = field(default_factory=dict)
     lengths: dict = field(default_factory=dict)
     vertex_sample: bool = False
+    writes_each: set = field(default_factory=set)
+    conflicts: dict = field(default_factory=dict)
 
 
 def effects(root, functions):
@@ -282,6 +284,7 @@ class Program:
 
     def finalize(self):
         """Plan once, after all rewrites. Draws may share identical attachments."""
+        from .access import check_parallel
         batches = []
         for name, fn in self.functions.items():
             if not fn.entry:
@@ -305,6 +308,8 @@ class Program:
             uses = {}
             for loop in batch.loops:
                 access = inspect(loop, self.functions)
+                if loop.op == "parallel":
+                    check_parallel(loop, access, batch.function, params, self.arrays)
                 batch.accesses.append(access)
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)

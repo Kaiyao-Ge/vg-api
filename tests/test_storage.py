@@ -1,10 +1,5 @@
 """Value semantics and storage policy must remain independent."""
-from contextlib import redirect_stdout
-import io
-from pathlib import Path
-import re
 import subprocess
-import tempfile
 import unittest
 
 import demo
@@ -138,17 +133,6 @@ cpu void main() {
 
 
 class PlacementGpuTest(GpuTest):
-    def run_program(self, source, storage="device", **options):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            demo.render(source, Path(tmp), "RTX", storage=storage, **options)
-        text = log.getvalue()
-        values = [int(s) for s in text.splitlines() if re.fullmatch(r"-?\d+", s)]
-        stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", text)}
-        if storage == "device":
-            self.assertEqual(stats["mapped_arrays"], 0)
-            self.assertEqual(stats["device_arrays"], stats["arrays"])
-        return values, stats
-
     def test_arrays_and_partial_write(self):
         source = (demo.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
         for n in (1024, 65536):

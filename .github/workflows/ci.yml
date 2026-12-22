@@ -20,7 +20,8 @@ jobs:
       - name: Test the compiler
         run: |
           python3 -m unittest \
-            tests.test_core.CoreTest tests.test_lifetime.FlowTest \
+            tests.test_core.CoreTest tests.test_lifetime.FlowTest tests.test_access.AccessTest \
+            tests.test_movement.HostLoopTest \
             tests.test_instances.InstanceTest tests.test_reductions.ReductionTest \
             tests.test_filter.FilterTest tests.test_scan.ScanTest \
             tests.test_demo.TypedTest tests.test_demo.MapTest \
@@ -46,3 +47,7 @@ jobs:
           grep -x '84' arrays.log
           python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
           test -s build/vg/output/lanterns.png
+          python3 demo.py feedback.vg --storage auto --device llvmpipe --headless --frames 3
+          test -s build/vg/output/feedback.png
+          python3 demo.py feedback.vg --storage mapped --device llvmpipe --headless --frames 3 --out build/mapped
+          cmp build/vg/output/feedback.png build/mapped/feedback.png

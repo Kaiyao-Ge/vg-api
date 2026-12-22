@@ -14,6 +14,21 @@ class GpuTest(unittest.TestCase):
     def setUpClass(cls):
         demo.build()
 
+    def execute(self, source, storage="device", **options):
+        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
+            image = demo.render(source, Path(tmp), "RTX", storage=storage, **options)
+        text = log.getvalue()
+        values = [int(s) for s in text.splitlines() if re.fullmatch(r"-?\d+", s)]
+        stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", text)}
+        if storage == "device":
+            self.assertEqual(stats["mapped_arrays"], 0)
+            self.assertEqual(stats["device_arrays"], stats["arrays"])
+        return image, values, stats
+
+    def run_program(self, source, storage="device", **options):
+        _, values, stats = self.execute(source, storage, **options)
+        return values, stats
+
     def compute(self, source, *, dispatches=None, waits=None, arrays=None, fuse=True,
                 indirect=None, reads=None, reference=False):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:

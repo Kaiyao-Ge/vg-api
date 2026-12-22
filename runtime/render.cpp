@@ -250,16 +250,20 @@ int main(int argc, char** argv) try {
         allocated += req.size;
         return dev.allocateMemoryUnique({.allocationSize = req.size, .memoryTypeIndex = i});
       }
-    throw std::runtime_error(local ? "No compatible non-host-visible device memory for VG arrays"
-                                   : "No compatible Vulkan memory type");
+    if (local)
+      return vk::UniqueDeviceMemory{};  // ArrayStore can retry mapped storage in auto mode.
+    throw std::runtime_error("No compatible Vulkan memory type");
   };
   auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local = false) {
     auto b = dev.createBufferUnique({.size = size, .usage = usage});
     using Mem = vk::MemoryPropertyFlagBits;
     auto flags = local ? Mem::eDeviceLocal : Mem::eHostVisible | Mem::eHostCoherent;
-    auto mem = allocate(dev.getBufferMemoryRequirements(*b), flags, local);
+    auto req = dev.getBufferMemoryRequirements(*b);
+    auto mem = allocate(req, flags, local);
+    if (!mem)
+      return Buffer{};
     dev.bindBufferMemory(*b, *mem, 0);
-    return Buffer{std::move(mem), std::move(b)};
+    return Buffer{std::move(mem), std::move(b), size, size_t(req.size)};
   };
   auto image = [&](uint32_t w, uint32_t h, vk::Format fmt, vk::ImageUsageFlags usage,
                    Samples samples = Samples::e1) {
@@ -409,8 +413,9 @@ int main(int argc, char** argv) try {
     img.stage = to;
     img.access = dst;
   };
-  auto bindStorage = [&](vk::DescriptorSet set, uint32_t slot, const Buffer& buffer) {
-    vk::DescriptorBufferInfo storage{*buffer.buffer, 0, VK_WHOLE_SIZE};
+  auto bindStorage = [&](vk::DescriptorSet set, uint32_t slot, const Buffer& buffer,
+                         vk::DeviceSize bytes = VK_WHOLE_SIZE) {
+    vk::DescriptorBufferInfo storage{*buffer.buffer, 0, bytes};
     vk::WriteDescriptorSet write{.dstSet = set,
                                  .dstBinding = slot,
                                  .descriptorCount = 1,
@@ -476,7 +481,7 @@ int main(int argc, char** argv) try {
     }
     index = arrayBase;
     for (const auto& arg : args)
-      bindStorage(set, index++, arrays.buffer(arg.view.storage->slot));
+      bindStorage(set, index++, arrays.buffer(arg.view.storage->slot), arg.view.count * arg.view.stride);
     return set;
   };
 
@@ -532,6 +537,7 @@ int main(int argc, char** argv) try {
   auto finishFrame = [&] {
     if (!active)
       return;
+    arrays.trim();
     active = false;
     ++frame;
     if (!computeOnly && !presented) {
@@ -577,7 +583,7 @@ int main(int argc, char** argv) try {
                                                    : Surface::Depth);
       frames.reset(ref, {color ? 0.f : 1.f});
     }
-    arrays.prepare(args);
+    arrays.prepare(args, count);
     schedule.submit(batch, args, bindings, [&](uint64_t dependency, auto&& resolved) {
       auto vertices = [&](const Loop& op) {
         return meshes.at(resolved(op.source + ".vertices")->slot).count;
@@ -756,6 +762,7 @@ int main(int argc, char** argv) try {
     queue.waitIdle();
     throw;
   }
+  arrays.trim();
   arrays.report();
   std::cout << "targets=" << targets.size() << " | allocated_bytes=" << allocated << " | ";
   if (computeOnly) {

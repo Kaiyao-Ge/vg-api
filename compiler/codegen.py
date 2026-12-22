@@ -1,4 +1,6 @@
 """Typed VG to C++ and GLSL. All shader and host bindings use the same ABI."""
+from .access import direct_accesses
+from .host import array_uses, continuous, local_uses
 from .ir import COLOR, I32, NUMERIC, VEC3, resource_name
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
@@ -47,6 +49,11 @@ def host_access(node):
 
 def emit(node, cpu):
     op = node.op
+    if cpu and op == "for" and (span := continuous(node)):
+        array, index, start, end, write, body = span
+        limit = "{}" if end.op == "length" else emit(end, True)
+        return (f"vg.each({emit(array, True)}, {emit(start, True)}, {limit}, {str(write).lower()}, "
+                f"[&]([[maybe_unused]] int {emit(index, True)}, auto& vgItem) {{ {emit(body, True)}; }});")
     if cpu and op in ("member", "load", "store"):
         access = host_access(node)
         if access:
@@ -56,7 +63,8 @@ def emit(node, cpu):
         if node.type.array:
             t = typename(node.type.element)
             stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
-            return f"vg.array<{t}, sizeof({t}), {stride}>({args[0]})"
+            hint = f", ArrayRole::Data, {args[1]}" if len(args) > 1 else ""
+            return f"vg.array<{t}, sizeof({t}), {stride}>({args[0]}{hint})"
         surface = "Shadow" if op == "shadow" else "Color" if node.type == COLOR else "Depth"
         return f'vg.makeImage("{node.name}", Surface::{surface}, {args[0]})'
     if op in ("clear", "present"):
@@ -181,7 +189,8 @@ def helper_code(program, *roots):
 
 
 def extent(loop, params, arrays, domains):
-    i, count, *checks = loop.args
+    _, count, *checks = loop.args
+    indexed = sorted({node.args[0].name for node in direct_accesses(loop)})
     formals = {p.name for p in params if p.type.array}
 
     def checked_size(name):
@@ -195,8 +204,6 @@ def extent(loop, params, arrays, domains):
         if not count.name:
             return command  # The original range has per-access checks.
         source = domains.get(count.args[0].name)
-        indexed = sorted({n.args[0].name for n in loop.walk()
-                          if n.op in ("load", "store") and n.args[1] == i})
         if loop.name == "map":
             # The shape pass checked all input extents and the result capacity.
             return command
@@ -226,8 +233,6 @@ def extent(loop, params, arrays, domains):
         if loop.op == "scan" and loop.name != "blocks":
             return f"std::min({size}, {GROUP_SIZE})"
         return size
-    indexed = {op.args[0].name for op in loop.walk()
-               if op.op in ("load", "store") and op.args[1] == i}
     fixed = {name: length for name, (_, length) in arrays.items()}
     for param in params:
         fixed.pop(param.name, None)
@@ -237,7 +242,7 @@ def extent(loop, params, arrays, domains):
     for name in indexed:
         if n is not None and name in fixed and n > fixed[name]:
             raise ValueError(f"range({n}) exceeds {name} length {fixed[name]}")
-    sizes = ", ".join(checked_size(name) for name in sorted(indexed))
+    sizes = ", ".join(checked_size(name) for name in indexed)
     return f"vg.range({emit(count, True)}, {{{sizes}}})"
 
 
@@ -385,17 +390,18 @@ def lower(program, overrides=None):
     abi = layouts(program.records)
     data, offsets = globals_data(program, abi, overrides)
     fields, init, methods = [records(program, abi, True)], [], []
+    use = array_uses(program)
     controls = set(program.counts.values()) | {
         a.name for fn in program.functions.values() for step in fn.body
         for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
     for name, (kind, length) in program.arrays.items():
         layout = abi[kind.element]
-        role = ", ArrayRole::Control" if name in controls else ""
+        role = "Control" if name in controls else "Data"
         if program.fault and name == program.fault.name:
-            role = ", ArrayRole::Diagnostic"
+            role = "Diagnostic"
         fields.append(f"{typename(kind)} v_{name}{{}};")
         init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, "
-                    f"{layout.align(layout.size)}>({length}{role});")
+                    f"{layout.align(layout.size)}>({length}, ArrayRole::{role}, ArrayUse::{use(None, name)});")
     if program.fault:
         init.append(f"vg.fault = v_{program.fault.name};")
         init.append("vg.write(vg.fault, 1, vg.maxItems);")
@@ -433,7 +439,8 @@ def lower(program, overrides=None):
         if not fn.entry:
             if fn.stage == "cpu":
                 start = "if (!nextFrame()) return;\n" if name == "main" and one_frame else ""
-                methods.append(f"{signature(name, fn)} {{\n{start}{block(fn.body, True)}\n}}")
+                body = (local_uses(stmt, name, use) for stmt in fn.body)
+                methods.append(f"{signature(name, fn)} {{\n{start}{block(body, True)}\n}}")
             continue
         methods.append(signature(name, fn) + " {")
         members = {n: v.type for n, v in program.values.items()}
@@ -461,7 +468,8 @@ def lower(program, overrides=None):
                 continue
             args, buffers = [], []
             for slot, (n, kind, access) in enumerate(batch.arrays, base):
-                args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}}}")
+                whole = ", true" if n in batch.accesses[0].writes_each else ""
+                args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
                 buffers.append(f"layout(std430, binding={slot}) {QUALIFIER[access]}buffer "
                                f"VgArray{slot} {{ {typename(kind.element)} v_{n}[]; }};\n")
             if program.fault and any(n == program.fault.name for n, _, _ in batch.arrays):
@@ -481,6 +489,12 @@ int vgCheckedCount(int n) {{
             for loop, access in zip(batch.loops, batch.accesses):
                 if loop.op in ("parallel", "reduce", "scan"):
                     count = extent(loop, fn.params, program.arrays, program.domains.get(name, {}))
+                if access.conflicts:
+                    methods.append(f"const int vgCount{batch_id} = {count};")
+                    count = f"vgCount{batch_id}"
+                    for (a, b), (minimum, message) in access.conflicts.items():
+                        alias = "" if a == b else f" && v_{a}.view.storage == v_{b}.view.storage"
+                        methods.append(f'if ({count} >= {minimum}{alias}) throw std::runtime_error("{message}");')
                 plan.append(shader_code(loop, batch, header + "".join(buffers), index,
                                         shaders, base + slots, program, access))
                 index += 1

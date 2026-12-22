@@ -121,7 +121,7 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", nargs="?", type=Path, default=EXAMPLE)
     cli.add_argument("--device", default="RTX", help="Vulkan device name substring")
-    cli.add_argument("--storage", choices=("mapped", "device", "mixed", "mixed-reverse"), default="mapped",
+    cli.add_argument("--storage", choices=("mapped", "device", "mixed", "mixed-reverse", "auto"), default="mapped",
                      help="Array storage policy for the Vulkan runtime")
     cli.add_argument("--sun", type=float, help="Override the sample sunAngle variable in degrees")
     cli.add_argument("--out", type=Path, default=BUILD / "output")

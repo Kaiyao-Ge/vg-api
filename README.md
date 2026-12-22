@@ -41,6 +41,8 @@ Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指�
 
 ```powershell
 .\run.cmd arrays.vg
+.\run.cmd heat.vg --storage device
+.\run.cmd feedback.vg --storage auto
 .\run.cmd views.vg
 .\run.cmd views.vg --headless --frames 12
 .\run.cmd lanterns.vg --headless --frames 1
@@ -58,23 +60,28 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 
 ## 用同一份程序比较数组存储方式
 
-默认的 `mapped` 允许 CPU 直接访问映射后的数组。`device` 让主数组缓冲留在 CPU 无法映射的设备本地内存中。两种模式使用相同的 VG 源码、宿主程序、着色器和执行计划。运行器负责把 CPU 的修改交给 GPU，并在 CPU 需要观察结果时取回相应的值。
+默认的 `mapped` 允许 CPU 直接访问映射后的数组。`device` 让主数组缓冲留在 CPU 无法映射的设备本地内存中。切换策略时，VG 源码、宿主程序、着色器和执行计划都相同。
+
+用 `--storage auto` 启用自动选择。编译器分析 CPU 和 GPU 怎样使用数组，运行时在创建数组时决定一次，别名沿用同一个决定。CPU 专用或由 CPU 连续遍历的数组优先映射。GPU 专用数组优先放在设备端。其他共享数组以 64 KiB 为界，较小的映射，达到或超过阈值的优先放在设备端。若没有兼容的设备本地内存类型，`auto` 会回退到映射存储。
 
 ```powershell
 .\run.cmd chain.vg --storage mapped
 .\run.cmd chain.vg --storage device
 .\run.cmd chain.vg --storage mixed
 .\run.cmd chain.vg --storage mixed-reverse
+.\run.cmd chain.vg --storage auto
 .\run.cmd views.vg --storage device --headless --frames 12
 ```
 
-`mixed` 按数组声明的实际分配次序交替使用两种存储，从映射开始。`mixed-reverse` 从设备存储开始。编译器生成的临时数组也参与这个次序。别名始终跟随原对象。这两个选项供测试使用。需要设备存储时，如果找不到符合要求的 Vulkan 内存类型，运行器会明确报错。
+`mixed` 按实际分配次序交替使用两种存储，从映射开始。`mixed-reverse` 从设备存储开始。编译器生成的临时数组也参与这个次序。这两个选项供测试使用。强制使用设备存储时，找不到兼容的内存类型会报错。
 
-[chain.vg](examples/chain.vg) 在四种模式下都打印 `129` 和 `66`。设备模式下，CPU 最初连续写入的 65 个浮点数合并为一次 260 字节的上传，随后只修改最后一项，再上传 4 字节。可用[存储回归](tests/test_storage.py)复核。
+[chain.vg](examples/chain.vg) 在五种模式下都打印 `129` 和 `66`。设备模式下，CPU 最初连续写入的 65 个浮点数合并为一次 260 字节的上传，随后只修改最后一项，再上传 4 字节。可用[存储回归](tests/test_storage.py)复核。
 
 | 运行统计 | 含义 |
 |---|---|
-| `mapped_arrays`、`device_arrays` | 数组池中两种主缓冲的分配数 |
+| `arrays`、`mapped_arrays`、`device_arrays` | 报告时数组池持有的缓冲总数、映射数和设备端数量 |
+| `pool_bytes`、`peak_pool_bytes` | 数组池当前和峰值分配字节数，不含图像和暂存缓冲 |
+| `array_allocations`、`array_reuses`、`array_releases` | 运行期间数组主缓冲的分配、直接复用和释放次数 |
 | `host_reads` | CPU 逻辑读取，包含实际查询变长数组的有效长度 |
 | `upload_bytes`、`download_bytes`、`copy_bytes` | 数组数据显式上传、回读和设备内复制的字节数 |
 | `control_*`、`diagnostic_*` | 单列的长度、派发与绘制参数，以及错误状态的传输 |
@@ -83,6 +90,49 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 | `image_copy_bytes`、`readback` | 离屏图像复制的累计字节数、最终输出的图像字节数 |
 
 这些计数描述程序调用和 Vulkan 命令。映射访问没有显式复制命令，仍然可能发生硬件数据传输或等待。存储策略目前只影响数组，包括由数组承载的标量和有效长度。网格与图像沿用各自的分配方式。
+
+数组池可以把较大的缓冲交给较短的数组。CPU 和着色器都只看得到新数组的长度。回收时最多保留 8 个已完成且无人引用的空闲缓冲，合计不超过 4 MiB。活跃对象和仍在执行的任务可以使总量高于这个预算。
+
+## 二维热扩散
+
+[heat.vg](examples/heat.vg) 在 161 × 121 的网格上模拟两个移动热源。每一步都从一张温度表读取中心和上下左右四个点，网格外按零处理，再将结果写入另一张表。交换两个参数就能推进下一步。
+
+```cpp
+diffuse(a,b);
+b[161*y+x] = 750000;
+b[161*v+u] = 550000;
+diffuse(b,a);
+```
+
+每帧共扩散六步。CPU 在第一步后修改两个点，最后由片元着色器直接读取温度并绘制等温线。[第 42 帧](assets/heat.png)中的两个圆圈标出了热源。下面的命令可以复现这张图。
+
+```powershell
+.\run.cmd heat.vg --storage device --headless --frames 42
+```
+
+设备模式下每帧上传两个整数，共 8 字节用户数据，无需回读温度场。[数值测试](tests/test_heat.py) 单独导出温度，与独立的二维计算逐点比较。
+
+### 让 CPU 根据温度调节热源
+
+[feedback.vg](examples/feedback.vg) 在第一步扩散后让 GPU 取出一行中的 65 至 161 个测温点。CPU 用普通循环求均值。均温越低，要求的加热功率越高。CPU 将新功率与上一帧的功率加权平均，更新两处热源后，GPU 再扩散五步。
+
+```cpp
+cpu int average(Array<int> row) {
+    int sum = 0;
+    for (int i=0; i<row.length(); ++i) sum += row[i];
+    return sum / row.length();
+}
+```
+
+![青色虚线为测温范围，底部曲线显示采样值，金色条显示功率](assets/feedback.png)
+
+```powershell
+.\run.cmd feedback.vg --storage auto --headless --frames 42
+```
+
+在支持设备存储的两台测试设备上，`auto` 把两张温度表放在设备端，测温数组映射给 CPU。改成 `device` 后，每帧显式下载一次测温数组。两种模式每帧都只上传两个温度值。
+
+编译器对可证明连续的单数组 `int` 或 `float` 循环按最多 64 KiB 分块读写，保留 CPU 求值顺序。条件访问、间接下标和可能改变数组的调用仍按原循环执行。单独读一个整数只需 4 字节。详见[传输与复用测试](tests/test_movement.py)。
 
 ## 计算和绘制怎样组合
 
@@ -190,4 +240,8 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安
 
 整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。
 
-数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。编译器能拒绝简单的越界和多个迭代无条件写同一常量下标的情况。其余访问通过启动范围或 GPU 下标检查保护，GPU 发现的越界会在程序结束等待完成时报告。任意间接写入仍需调用者保证没有并行冲突。
+数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。无条件逐项访问可以在启动前检查范围。分支只检查实际执行的访问，例如 `if (i < dst.length()) dst[i] = src[i];` 允许目标短于循环范围。GPU 发现的越界会在程序结束等待完成时报告。
+
+不同并行迭代之间没有隐含顺序。逐项加一可以原地执行。热扩散需要读取邻居的上一步结果，调用 `diffuse(a,a)` 会在启动前报错。编译器能诊断部分常量、偏移和镜像下标冲突，涉及实参时会核对实际数组。复杂条件、设备决定的迭代数和间接下标仍需调用者保证没有竞争。
+
+当一次计算确定会覆盖固定长度数组的每个完整元素，并且没有任何别名需要旧值时，设备模式可以跳过清零和已经失效的待上传内容。部分写、字段写、读取旧值的原地更新仍保留原内容。详见[访问测试](tests/test_access.py)。

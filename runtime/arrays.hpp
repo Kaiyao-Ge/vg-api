@@ -6,6 +6,7 @@
 struct Buffer {
   vk::UniqueDeviceMemory memory;
   vk::UniqueBuffer buffer;
+  size_t capacity = 0, bytes = 0;  // Addressable bytes and actual memory requirement.
 };
 
 // One allocation per live object. All aliases see the same pending writes.
@@ -20,6 +21,8 @@ class ArrayStore {
     bool zero = true;
     size_t offset = 0;
     std::vector<std::byte> pending{};
+    uint64_t lengthWriter = 0;
+    int length = 0;
   };
   struct Traffic {
     size_t calls = 0, bytes = 0;
@@ -42,48 +45,92 @@ class ArrayStore {
   std::array<Counters, 3> stats{};
   Counters& count(const ArrayView& view) { return stats[size_t(view.role)]; }
 
-  ArrayView allocate(int n, size_t stride, ArrayRole role) {
+  size_t allocations = 0, releases = 0, reuses = 0, bytesHeld = 0, peak = 0;
+
+  void release(Allocation& a) {
+    if (a.mapped) {
+      dev.unmapMemory(*a.buffer.memory);
+      --mapped;
+    }
+    bytesHeld -= a.buffer.bytes;
+    ++releases;
+    // Keep all other slot numbers stable. Destroy the buffer before its memory.
+    Allocation retired{};
+    std::swap(retired, a);
+  }
+
+  ArrayView allocate(int n, size_t stride, ArrayRole role, ArrayUse use) {
     if (n <= 0 || size_t(n) > limit / stride)
       throw std::runtime_error("Array exceeds device storage buffer limit");
     // Mixed policies alternate by logical allocation, never by use or pool slot.
-    const bool local = nextDevice;
+    // Dense CPU traversals favor mapping. Keep large GPU workspaces local even
+    // when the CPU occasionally patches an element. Forced policies override this.
+    const bool local = policy == "auto" ? role != ArrayRole::Diagnostic &&
+        (use == ArrayUse::Gpu || (use == ArrayUse::Shared && size_t(n) * stride >= 65536)) : nextDevice;
     if (policy.starts_with("mixed"))
       nextDevice = !nextDevice;
     const size_t bytes = size_t(n) * stride;
+    trim();
+    Allocation *best = nullptr, *grow = nullptr;
     size_t pending = 0;
     for (auto& a : pool) {
-      auto& view = a.view;
-      if (view.storage.use_count() != 1 || view.count != n || view.stride != stride ||
-          (a.mapped == nullptr) != local)
+      if (a.view.storage.use_count() != 1 || (a.mapped == nullptr) != local)
         continue;
-      // Device initialization can queue behind the slot's last use. Only
-      // a host memset needs exclusive access before returning the view.
-      if (a.mapped) {
-        auto prior = view.storage->access.lastUse;
-        if (!jobs.ready(prior)) {
-          if (++pending < GpuQueue::capacity)
-            continue;
-          jobs.wait(prior);
-        }
-        std::memset(a.mapped, 0, bytes);
+      auto prior = a.view.storage->access.lastUse;
+      if (a.buffer.capacity < bytes) {
+        if (jobs.ready(prior) && (!grow || grow->buffer.capacity < a.buffer.capacity))
+          grow = &a;
+        continue;
       }
-      view.role = role;
-      a.zero = true;
-      a.pending.clear();
-      a.offset = 0;
-      return view;
+      // Device initialization queues behind prior users. CPU memset needs exclusivity.
+      if (a.mapped && !jobs.ready(prior)) {
+        if (++pending < GpuQueue::capacity)
+          continue;
+        jobs.wait(prior);
+      }
+      if (!best || a.buffer.capacity < best->buffer.capacity)
+        best = &a;
     }
-    auto storage = make(bytes, Usage::eStorageBuffer | Usage::eIndirectBuffer |
-                               Usage::eTransferSrc | Usage::eTransferDst, local);
-    ArrayView view{std::make_shared<Storage>(pool.size(), "array"), n, stride, role};
-    pool.push_back({view, std::move(storage)});
-    if (!local) {
-      auto& a = pool.back();
-      a.mapped = static_cast<std::byte*>(dev.mapMemory(*a.buffer.memory, 0, VK_WHOLE_SIZE));
+    if (best) {
+      ++reuses;
+    } else {
+      size_t capacity = bytes;
+      if (grow) {
+        capacity = std::max(bytes, std::min(limit, 2 * grow->buffer.capacity));
+        release(*grow);
+      }
+      auto storage = make(capacity, Usage::eStorageBuffer | Usage::eIndirectBuffer |
+                                    Usage::eTransferSrc | Usage::eTransferDst, local);
+      if (!storage.buffer) {
+        if (policy == "auto" && local)
+          return allocate(n, stride, role, ArrayUse::Host);
+        throw std::runtime_error("No compatible non-host-visible device memory for VG arrays");
+      }
+      size_t slot = 0;
+      while (slot < pool.size() && pool[slot].view.storage)
+        ++slot;
+      if (slot == pool.size())
+        pool.emplace_back();
+      best = &pool[slot];
+      best->view.storage = std::make_shared<Storage>(slot, "array");
+      best->buffer = std::move(storage);
+      if (!local) {
+        best->mapped = static_cast<std::byte*>(dev.mapMemory(*best->buffer.memory, 0, VK_WHOLE_SIZE));
+        ++mapped;
+      }
+      ++allocations;
+      bytesHeld += best->buffer.bytes;
+      peak = std::max(peak, bytesHeld);
+    }
+    auto& a = *best;
+    if (a.mapped)
       std::memset(a.mapped, 0, bytes);
-      ++mapped;
-    }
-    return view;
+    a.view = {a.view.storage, n, stride, role};
+    a.lengthWriter = 0;
+    a.zero = true;
+    a.pending.clear();
+    a.offset = 0;
+    return a.view;
   }
 
   uint64_t transfer(Allocation& a, AccessMode mode, auto&& record) {
@@ -123,6 +170,7 @@ class ArrayStore {
 
   void write(const ArrayView& v, size_t at, std::span<const std::byte> src) {
     auto& a = pool.at(v.storage->slot);
+    a.lengthWriter = 0;
     if (a.mapped) {
       jobs.wait(v.storage->access.lastUse);
       std::memcpy(a.mapped + at, src.data(), src.size());
@@ -150,7 +198,7 @@ class ArrayStore {
   void read(const ArrayView& v, size_t at, std::span<std::byte> dst) {
     auto& a = pool.at(v.storage->slot);
     if (v.role != ArrayRole::Diagnostic)
-      ++hostReads;
+      hostReads += std::max(size_t(1), dst.size() / v.stride);
     if (a.mapped) {
       jobs.wait(v.storage->access.writer);
       std::memcpy(dst.data(), a.mapped + at, dst.size());
@@ -169,6 +217,13 @@ class ArrayStore {
         std::memcpy(dst.data() + (from - at), a.pending.data() + (from - a.offset), to - from);
       return;
     }
+    // All aliases of a variable-length array share this dispatch packet.
+    // A GPU rewrite advances its writer even if the new length happens to match.
+    const bool length = v.role == ArrayRole::Control && at == 3 * sizeof(int) && dst.size() == sizeof(int);
+    if (length && a.lengthWriter && a.lengthWriter == v.storage->access.writer) {
+      std::memcpy(dst.data(), &a.length, sizeof(int));
+      return;
+    }
     flush(a);
     // A host observation waits for the copy, so one staging buffer suffices.
     if (scratchBytes < dst.size()) {
@@ -183,6 +238,10 @@ class ArrayStore {
     auto data = dev.mapMemory(*scratch.memory, 0, VK_WHOLE_SIZE);
     std::memcpy(dst.data(), data, dst.size());
     dev.unmapMemory(*scratch.memory);
+    if (length) {
+      std::memcpy(&a.length, dst.data(), sizeof(int));
+      a.lengthWriter = v.storage->access.writer;
+    }
     count(v).download.add(dst.size());
   }
 
@@ -209,7 +268,8 @@ public:
              size_t limit, const std::string& policy)
       : dev(dev), jobs(jobs), schedule(schedule), make(std::move(make)), limit(limit), policy(policy),
         nextDevice(policy == "device" || policy == "mixed-reverse") {
-    if (policy != "mapped" && policy != "device" && policy != "mixed" && policy != "mixed-reverse")
+    if (policy != "mapped" && policy != "device" && policy != "mixed" && policy != "mixed-reverse" &&
+        policy != "auto")
       throw std::runtime_error("Unknown storage policy: " + policy);
   }
   ~ArrayStore() {
@@ -218,27 +278,63 @@ public:
         dev.unmapMemory(*a.buffer.memory);
   }
   void bind(Frames& frames) {
-    frames.allocate = [this](int n, size_t stride, ArrayRole role) { return allocate(n, stride, role); };
+    frames.allocate = [this](int n, size_t stride, ArrayRole role, ArrayUse use) {
+      return allocate(n, stride, role, use);
+    };
     frames.readBytes = [this](const auto& v, size_t offset, auto dst) { read(v, offset, dst); };
     frames.writeBytes = [this](const auto& v, size_t offset, auto src) { write(v, offset, src); };
     frames.copyValue = [this](auto src, auto dst, size_t offset) { snapshot(src, dst, offset); };
   }
-  void prepare(Arrays args) {
+  void prepare(Arrays args, const int* count) {
     for (const auto& arg : args) {
-      if (arg.access != AccessMode::Size)
-        flush(pool.at(arg.view.storage->slot));
+      const auto& v = arg.view;
+      if (arg.access != AccessMode::Size) {
+        auto& a = pool.at(v.storage->slot);
+        // A write through one parameter may read its old input through another.
+        if (arg.writesEach && arg.access == AccessMode::Write && count && *count == v.count &&
+            !v.length && !a.mapped && std::none_of(args.begin(), args.end(), [&](const auto& other) {
+              return &arg != &other && other.view.storage == v.storage && other.access != AccessMode::Size;
+            })) {
+          // Discard only the contents. The queue still waits for earlier readers.
+          a.zero = false;
+          a.pending.clear();
+          a.offset = 0;
+        } else {
+          flush(a);
+        }
+      }
       if (arg.view.length)
         flush(pool.at(arg.view.length->storage->slot));
     }
   }
   const Buffer& buffer(size_t slot) const { return pool.at(slot).buffer; }
-  size_t size() const { return pool.size(); }
+  size_t size() const { return allocations - releases; }
+
+  // Only completed, unreferenced storage counts against the idle cache.
+  void trim() {
+    constexpr size_t budget = 4 * 1024 * 1024;
+    size_t kept = 0, count = 0;
+    for (auto& a : pool) {
+      const auto& ref = a.view.storage;
+      if (ref.use_count() != 1 || !jobs.ready(ref->access.lastUse))
+        continue;
+      if (count == GpuQueue::capacity || a.buffer.bytes > budget - kept) {
+        release(a);
+        continue;
+      }
+      kept += a.buffer.bytes;
+      ++count;
+    }
+  }
   void controlUpload(size_t bytes) { stats[size_t(ArrayRole::Control)].upload.add(bytes); }
   void controlCopy(size_t bytes) { stats[size_t(ArrayRole::Control)].copy.add(bytes); }
 
   void report() const {
     std::cout << "storage=" << policy << " mapped_arrays=" << mapped
-              << " device_arrays=" << pool.size() - mapped << " zero_bytes=" << cleared
+              << " device_arrays=" << size() - mapped
+              << " pool_bytes=" << bytesHeld << " peak_pool_bytes=" << peak
+              << " array_allocations=" << allocations << " array_reuses=" << reuses
+              << " array_releases=" << releases << " zero_bytes=" << cleared
               << " transfer_submits=" << transfers << " staging_bytes=" << scratchBytes;
     auto row = [&](ArrayRole role, const char* prefix) {
       const auto& t = stats[size_t(role)];

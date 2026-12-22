@@ -1,0 +1,85 @@
+// A 161 x 121 plate with a cold exterior and two moving heat sources.
+// Temperatures use integer units so the stencil has an exact CPU reference.
+Array<int> a(19481);
+Array<int> b(19481);
+
+gpu int spot(int x, int y, int radius2) {
+    int d = radius2 + x*x + y*y;
+    return (65536 * radius2 / d) * radius2 / d;
+}
+gpu void preheat() {
+    parallel for (int i : range(a.length())) {
+        int y = i / 161;
+        int x = i - 161*y;
+        a[i] = spot(x-39,y-39,550) + spot(x-113,y-76,730) + spot(x-67,y-90,170);
+    }
+}
+
+gpu void diffuse(Array<int> src, Array<int> dst) {
+    parallel for (int i : range(src.length())) {
+        int x = i - (i / 161) * 161;
+        int left  = x > 0   ? src[i-1]   : 0;
+        int right = x < 160 ? src[i+1]   : 0;
+        int up    = i >= 161 ? src[i-161] : 0;
+        int down  = i+161 < src.length() ? src[i+161] : 0;
+        dst[i] = (4*src[i] + left + right + up + down) / 8;
+    }
+}
+
+struct Corner { vec2 p; };
+Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
+
+gpu vec3 thermal(float t) {
+    vec3 c = mix(vec3(0.018,0.039,0.105), vec3(0.12,0.19,0.57), smoothstep(0.0,0.23,t));
+    c = mix(c, vec3(0.51,0.115,0.59), smoothstep(0.16,0.46,t));
+    c = mix(c, vec3(0.96,0.18,0.24), smoothstep(0.38,0.67,t));
+    c = mix(c, vec3(1,0.63,0.09), smoothstep(0.59,0.86,t));
+    return mix(c, vec3(1,1,0.83), smoothstep(0.8,1.0,t));
+}
+gpu void display(Image<vec4> image, Depth z, vec2 first, vec2 second) {
+    parallel for (auto f : rasterize(screen, project, target(image,z))) {
+        vec2 p = (f.p+1.0)*vec2(80,60);
+        int i = int(p.y)*161 + int(p.x);
+        vec2 s = fract(p);
+        vec2 top = vec2(a[i],a[i+1]);
+        vec2 bottom = vec2(a[i+161],a[i+162]);
+        vec2 row = mix(top,bottom,s.y);
+        float t = 1.0-exp(-mix(row.x,row.y,s.x)/32000.0);
+
+        // Estimate the screen width of a contour from the bilinear gradient.
+        vec2 dy = bottom-top;
+        float slope = length(vec2(row.y-row.x,mix(dy.x,dy.y,s.x)));
+        float width = min(0.4,max(0.003,16.0*(1.0-t)*slope/(9.0*32000.0)));
+        float line = abs(fract(16.0*t+0.5)-0.5);
+        float contour = (1.0-smoothstep(0.0,width,line))*smoothstep(0.02,0.12,t);
+        float r = min(length(p-first),length(p-second));
+        float ring = 1.0-smoothstep(0.05,0.18,abs(r-1.6));
+        vec3 c = thermal(t);
+        vec3 color = c*c + vec3(0.12,0.15,0.2)*contour;
+        f.emit(mix(color,vec3(0.034,0.007,0.075),ring+1.0-smoothstep(0.25,0.4,r)));
+    }
+}
+
+cpu void main() {
+    preheat();
+    int frame = 0;
+    while (nextFrame()) {
+        float t = 0.024 * float(frame);
+        int x = int(80.3 - 51*cos(t));
+        int y = int(54.3 - 31*sin(1.5*t));
+        int u = int(80.3 + 43*cos(1.5*t));
+        int v = int(65.3 + 35*sin(t));
+        diffuse(a,b);
+        b[161*y+x] = 750000;
+        b[161*v+u] = 550000;
+        diffuse(b,a);
+        for (int j=0; j<2; ++j) { diffuse(a,b); diffuse(b,a); }
+
+        Image<vec4> picture(vec4(0));
+        Depth z(1);
+        display(picture,z,vec2(x,y),vec2(u,v));
+        present(picture);
+        ++frame;
+    }
+}

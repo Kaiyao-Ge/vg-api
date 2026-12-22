@@ -1,6 +1,7 @@
 """Logical lengths are inferred before fusion. Only the last pass assigns storage."""
 from dataclasses import replace
 
+from .access import direct_accesses
 from .flow import walk_calls
 from .ir import I32, Op, Type
 
@@ -208,9 +209,7 @@ def bind_storage(program, temporary, counts):
                     raise ValueError(f"Missing result length for {dst.name}")
                 extents[dst] = extents.get(src, src)
         else:
-            for node in loop.walk():
-                if node.op not in ("load", "store") or node.args[1] != index:
-                    continue
+            for node in direct_accesses(loop):
                 a = node.args[0]
                 if (count.op in ("literal", "length") and a in commands and a not in fn.params
                         and extents.get(a, a) != extents.get(src, src)):

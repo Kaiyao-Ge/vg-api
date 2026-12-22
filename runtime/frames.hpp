@@ -1,17 +1,20 @@
 #pragma once
 #include <array>
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <variant>
+#include <vector>
 
 enum class AccessMode { Size, Read, Write, ReadWrite };
 
@@ -50,6 +53,7 @@ struct Binding {
 using Bindings = std::initializer_list<Binding>;
 
 enum class ArrayRole { Data, Control, Diagnostic };
+enum class ArrayUse { Host, Gpu, Shared };
 
 struct ArrayView {
   Ref storage;
@@ -61,6 +65,7 @@ struct ArrayView {
 struct ArrayBinding {
   ArrayView view;
   AccessMode access;
+  bool writesEach = false;
 };
 using Arrays = std::initializer_list<ArrayBinding>;
 struct DeviceRange {
@@ -84,7 +89,7 @@ struct Frames {
   size_t batchCount;
   Array<int> fault{};
   std::function<bool()> next{};
-  std::function<ArrayView(int, size_t, ArrayRole)> allocate{};
+  std::function<ArrayView(int, size_t, ArrayRole, ArrayUse)> allocate{};
   std::function<void(ArrayView, ArrayView, size_t)> copyValue{};
   std::function<void(const ArrayView&, size_t, std::span<std::byte>)> readBytes{};
   std::function<void(const ArrayView&, size_t, std::span<const std::byte>)> writeBytes{};
@@ -125,16 +130,42 @@ struct Frames {
   template <typename T> T read(const Array<T>& a, int i) const {
     return read<T>(a, i, 0);
   }
+  // The compiler proves that every iteration reads this element and that no
+  // other observer can see the loop until it finishes. Keep CPU evaluation order.
+  template <class T, class F>
+  void each(const Array<T>& a, int first, std::optional<int> end, bool modify, F body) const {
+    if (end && first >= *end)
+      return;
+    const int n = length(a), last = end.value_or(n);
+    if (first >= last)
+      return;
+    checkedIndex(first, n);
+    const int stop = std::min(last, n);
+    std::vector<T> window(std::min(stop - first, int(65536 / sizeof(T))));
+    while (first < stop) {
+      int count = std::min(stop - first, int(window.size()));
+      auto bytes = std::as_writable_bytes(std::span(window.data(), count));
+      size_t at = size_t(first) * sizeof(T);
+      readBytes(a.view, at, bytes);
+      for (int j = 0; j < count; ++j)
+        body(first + j, window[j]);
+      if (modify)
+        writeBytes(a.view, at, bytes);
+      first += count;
+    }
+    if (last > n)
+      checkedIndex(n, n);  // Preserve observations made before the invalid iteration.
+  }
   template <typename U, typename T>
   void write(const Array<T>& a, int i, const U& value, size_t field = 0) const {
     writeBytes(a.view, offset<U>(a, i, field), std::as_bytes(std::span(&value, 1)));
   }
 
   template <typename T, size_t size, size_t stride>
-  Array<T> array(int count, ArrayRole role = ArrayRole::Data) const {
+  Array<T> array(int count, ArrayRole role = ArrayRole::Data, ArrayUse use = ArrayUse::Host) const {
     static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
     static_assert(stride >= size && stride % 4 == 0);
-    return {allocate(count, stride, role)};
+    return {allocate(count, stride, role, use)};
   }
   template <typename T> static int fixedLength(const Array<T>& a) {
     if (a.view.length)
