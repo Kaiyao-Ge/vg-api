@@ -968,6 +968,16 @@ class Parser:
                                     (base.op == "load" and (self.fragment or self.result != VOID))):
             self.fail(f"Cannot assign to {name}")
         op = prefix or self.take()
+        # Bind the location once, but check the live extent again on writeback.
+        binding = None
+        if (self.stage == "cpu" and base.op == "load" and op != "="
+                and base.args[1].op != "literal"):
+            array, index = base.args
+            saved = self.temporary("vgIndex", None, I32)
+            binding = Op("let", args=(saved, index))
+            location = replace(base, args=(array, saved))
+            target = substitute(target, {base: location})
+            base = location
         if op in ("++", "--"):
             value = self.binary(op[0], target, Op("literal", I32, name="1"))
         elif op in ("=", "+=", "-=", "*=", "/="):
@@ -980,7 +990,8 @@ class Parser:
             while target.op == "member":
                 fields.append(target.name)
                 target = target.args[0]
-            return Op("store", args=(*base.args, value), name=".".join(reversed(fields)))
+            store = Op("store", args=(*base.args, value), name=".".join(reversed(fields)))
+            return Op("sequence", args=(store,), body=(binding,)) if binding else store
         return Op("assign", args=(target, value))
 
     def statement(self):

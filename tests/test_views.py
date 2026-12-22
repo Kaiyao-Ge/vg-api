@@ -11,17 +11,25 @@ from .gpu import GpuTest
 
 
 class ViewGpuTest(GpuTest):
-    def render(self, *, a=0, b=0, frames=1, fuse=True, reference=False, change=None, reads=0):
+    def render(self, *, a=0, b=0, frames=1, fuse=True, reference=False, change=None, reads=0,
+               storage="mapped", transfers=None):
         path = demo.EXAMPLES / "views.vg"
         code = path.read_text(encoding="utf-8")
         if change:
             code = change(code)
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
             pixels = demo.render(code, Path(tmp), "RTX", {"leftCutoff": a, "rightCutoff": b},
-                                 path, frames=frames, headless=True, fuse=fuse, reference=reference)
+                                 path, frames=frames, headless=True, fuse=fuse, reference=reference,
+                                 storage=storage)
         if reads is not None:
             self.assertRegex(log.getvalue(), rf"\bhost_reads={reads}\b")
         self.assertRegex(log.getvalue(), rf"\bindirect_draws={frames * 2}\b")
+        if transfers is not None:
+            upload, download = transfers
+            self.assertRegex(log.getvalue(), rf"\bupload_bytes={upload}\b")
+            self.assertRegex(log.getvalue(), rf"\bdownload_bytes={download}\b")
+            # Two dispatch packets and two vertex counts per frame.
+            self.assertRegex(log.getvalue(), rf"\bcontrol_upload_bytes={frames * (32 + 8)}\b")
         values = [int(s) for s in log.getvalue().splitlines() if re.fullmatch(r"-?\d+", s)]
         return pixels, values
 
@@ -109,3 +117,27 @@ class ViewGpuTest(GpuTest):
         no_history, _ = self.render(change=lambda s: animate(s).replace("int prevB = history[1];", "").replace(
             "render(b, east, prevB, history[1])", "render(b, east, wb, wb)"), frames=frames)
         self.assertTrue(no_history != reference)
+
+    def test_cpu_calibration_during_gpu_history(self):
+        def calibrate(code):
+            return code.replace("while (nextFrame()) {", """
+                Array<int> alias = history;
+                int frame = 0;
+                while (nextFrame()) {
+                    ++frame;""").replace("adapt(wa, wb);", """
+                if (frame == 4) alias[1] = 1024;
+                adapt(wa, wb);
+                if (frame == 8) print(alias[1]);""")
+
+        for n in (4, 12):
+            expected = [487] if n == 12 else []
+            baseline, values = self.render(change=calibrate, frames=n, reads=len(expected))
+            self.assertEqual(values, expected)
+            for mode in ("device", "mixed", "mixed-reverse"):
+                with self.subTest(storage=mode, frames=n):
+                    limits = (4, 4*len(expected)) if mode == "device" else None
+                    pixels, values = self.render(change=calibrate, frames=n, storage=mode,
+                                                 reads=len(expected), transfers=limits)
+                    self.assertEqual(values, expected)
+                    self.assertTrue(pixels == baseline)
+        self.render(frames=12, storage="device", transfers=(0, 0))

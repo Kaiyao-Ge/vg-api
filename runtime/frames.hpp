@@ -49,11 +49,13 @@ struct Binding {
 };
 using Bindings = std::initializer_list<Binding>;
 
+enum class ArrayRole { Data, Control, Diagnostic };
+
 struct ArrayView {
   Ref storage;
-  std::byte* data;
   int count;
   size_t stride;
+  ArrayRole role;
   std::shared_ptr<ArrayView> length{};
 };
 struct ArrayBinding {
@@ -75,9 +77,6 @@ inline void checkedIndex(int index, int length) {
 template <typename T> struct Array {
   ArrayView view{};
   int length() const { return view.count; }
-  T& operator[](int i) const {
-    return *std::launder(reinterpret_cast<T*>(view.data + size_t(i) * view.stride));
-  }
 };
 
 struct Frames {
@@ -85,9 +84,10 @@ struct Frames {
   size_t batchCount;
   Array<int> fault{};
   std::function<bool()> next{};
-  std::function<ArrayView(int, size_t)> allocate{};
+  std::function<ArrayView(int, size_t, ArrayRole)> allocate{};
   std::function<void(ArrayView, ArrayView, size_t)> copyValue{};
-  std::function<void(const Ref&, AccessMode)> touch{};
+  std::function<void(const ArrayView&, size_t, std::span<std::byte>)> readBytes{};
+  std::function<void(const ArrayView&, size_t, std::span<const std::byte>)> writeBytes{};
   std::function<Ref(const std::string&)> lookup{};
   std::function<Ref(const std::string&, Surface)> image{};
   std::function<void(const Ref&, Color)> reset{};
@@ -108,29 +108,33 @@ struct Frames {
   template <typename T> int length(const Array<T>& a) const {
     return a.view.length ? read(Array<int>{*a.view.length}, 3) : a.length();
   }
+  template <typename U, typename T>
+  size_t offset(const Array<T>& a, int i, size_t field) const {
+    checkedIndex(i, length(a));
+    static_assert(std::is_trivially_copyable_v<U> && sizeof(U) <= sizeof(T));
+    if (field > sizeof(T) - sizeof(U))
+      throw std::out_of_range("Invalid field offset");
+    return size_t(i) * a.view.stride + field;
+  }
+  template <typename U, typename T>
+  U read(const Array<T>& a, int i, size_t field) const {
+    U value{};
+    readBytes(a.view, offset<U>(a, i, field), std::as_writable_bytes(std::span(&value, 1)));
+    return value;
+  }
   template <typename T> T read(const Array<T>& a, int i) const {
-    checkedIndex(i, length(a));
-    touch(a.view.storage, AccessMode::Read);
-    return a[i];
+    return read<T>(a, i, 0);
   }
-  template <typename T> void write(const Array<T>& a, int i, T value) const {
-    checkedIndex(i, length(a));
-    touch(a.view.storage, AccessMode::Write);
-    a[i] = value;
-  }
-  template <typename T> T& edit(const Array<T>& a, int i) const {
-    checkedIndex(i, length(a));
-    touch(a.view.storage, AccessMode::ReadWrite);
-    return a[i];
+  template <typename U, typename T>
+  void write(const Array<T>& a, int i, const U& value, size_t field = 0) const {
+    writeBytes(a.view, offset<U>(a, i, field), std::as_bytes(std::span(&value, 1)));
   }
 
-  template <typename T, size_t size, size_t stride> Array<T> array(int count) const {
+  template <typename T, size_t size, size_t stride>
+  Array<T> array(int count, ArrayRole role = ArrayRole::Data) const {
     static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
-    static_assert(stride >= size && stride % alignof(T) == 0);
-    auto view = allocate(count, stride);
-    for (int i = 0; i < count; ++i)
-      std::construct_at(reinterpret_cast<T*>(view.data + size_t(i) * stride));
-    return {view};
+    static_assert(stride >= size && stride % 4 == 0);
+    return {allocate(count, stride, role)};
   }
   template <typename T> static int fixedLength(const Array<T>& a) {
     if (a.view.length)
@@ -138,18 +142,18 @@ struct Frames {
     return a.length();
   }
   template <typename T> Array<T> bounded(Array<T> a) const {
-    a.view.length = std::make_shared<ArrayView>(array<int, 4, 4>(4).view);
+    a.view.length = std::make_shared<ArrayView>(array<int, 4, 4>(4, ArrayRole::Control).view);
     return a;
   }
   // Both scalar results and dispatch packets keep the value in the last word.
   template <typename T> T word(Array<T> value) const { return read(value, value.length() - 1); }
   template <typename T> Array<T> pack(T value) const {
     auto dst = array<T, 4, 4>(1);
-    dst[0] = value;
+    write(dst, 0, value);
     return dst;
   }
   template <typename T> Array<T> snapshot(Array<T> src) const {
-    auto dst = array<T, 4, 4>(src.length());
+    auto dst = array<T, 4, 4>(src.length(), src.view.role);
     copyValue(src.view, dst.view, 0);
     return dst;
   }
@@ -163,10 +167,9 @@ struct Frames {
   template <typename T> Array<int> domain(const Array<T>& a, int workgroupSize) const {
     if (a.view.length)
       return {*a.view.length};
-    auto packet = array<int, 4, 4>(4);
-    packet[0] = 1 + (a.length() - 1) / workgroupSize;
-    packet[1] = packet[2] = 1;
-    packet[3] = a.length();
+    auto packet = array<int, 4, 4>(4, ArrayRole::Control);
+    int command[] = {1 + (a.length() - 1) / workgroupSize, 1, 1, a.length()};
+    writeBytes(packet.view, 0, std::as_bytes(std::span(command)));
     return packet;
   }
   static int mapSize(int src, int dst) {

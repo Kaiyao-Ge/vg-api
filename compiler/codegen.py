@@ -23,8 +23,34 @@ def function_name(name):
     return name if name in ("main", "print") else "fn_" + name
 
 
+def host_access(node):
+    # Only the VG type determines the bytes accessed, even if a host math
+    # function returns a wider scalar. Struct members can end in a vector lane.
+    base, fields = node, []
+    while base.op == "member":
+        fields.append(base.name)
+        base = base.args[0]
+    if base.op not in ("load", "store"):
+        return None
+    kind = base.args[0].type.element
+    args = [emit(arg, True) for arg in base.args]
+    write = base.op == "store"
+    method = f"write<{typename(base.args[2].type)}>" if write else "read"
+    field = base.name if write else ".".join(reversed(fields))
+    if field:
+        if not write:
+            method = f"read<{typename(node.type)}>"
+        path = ("" if kind in WIDTH else "m_") + field
+        args.append(f"offsetof({typename(kind)}, {path})")
+    return f"vg.{method}({', '.join(args)})"
+
+
 def emit(node, cpu):
     op = node.op
+    if cpu and op in ("member", "load", "store"):
+        access = host_access(node)
+        if access:
+            return access
     args = [emit(a, cpu) for a in node.args]
     if op in ("allocate", "shadow"):
         if node.type.array:
@@ -97,11 +123,9 @@ def emit(node, cpu):
     if op == "emit":
         return f"vgOutput = vec4({args[0]}, 1.0)"
     if op in ("load", "store"):
-        if cpu and not node.name:
-            return f"vg.{'read' if op == 'load' else 'write'}({', '.join(args)})"
-        element = f"vg.edit({args[0]}, {args[1]})" if cpu else f"{args[0]}[{args[1]}]"
-        if node.name:
-            element += ("." if node.args[0].type.element in WIDTH else ".m_") + node.name
+        kind = node.args[0].type.element
+        field = ("" if kind in WIDTH else "m_") + node.name if node.name else ""
+        element = f"{args[0]}[{args[1]}]" + ("." + field if field else "")
         return element if op == "load" else f"{element} = {args[2]}"
     if op in ("let", "assign"):
         prefix = typename(node.args[0].type, cpu) + " " if op == "let" else ""
@@ -361,14 +385,20 @@ def lower(program, overrides=None):
     abi = layouts(program.records)
     data, offsets = globals_data(program, abi, overrides)
     fields, init, methods = [records(program, abi, True)], [], []
+    controls = set(program.counts.values()) | {
+        a.name for fn in program.functions.values() for step in fn.body
+        for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
     for name, (kind, length) in program.arrays.items():
         layout = abi[kind.element]
+        role = ", ArrayRole::Control" if name in controls else ""
+        if program.fault and name == program.fault.name:
+            role = ", ArrayRole::Diagnostic"
         fields.append(f"{typename(kind)} v_{name}{{}};")
         init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, "
-                    f"{layout.align(layout.size)}>({length});")
+                    f"{layout.align(layout.size)}>({length}{role});")
     if program.fault:
         init.append(f"vg.fault = v_{program.fault.name};")
-        init.append("vg.fault[1] = vg.maxItems;")
+        init.append("vg.write(vg.fault, 1, vg.maxItems);")
     for name, value in program.values.items():
         offset, size = offsets[name]
         fields.append(f"{typename(value.type)} v_{name}{{}};")

@@ -56,6 +56,34 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 
 窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
 
+## 用同一份程序比较数组存储方式
+
+默认的 `mapped` 允许 CPU 直接访问映射后的数组。`device` 让主数组缓冲留在 CPU 无法映射的设备本地内存中。两种模式使用相同的 VG 源码、宿主程序、着色器和执行计划。运行器负责把 CPU 的修改交给 GPU，并在 CPU 需要观察结果时取回相应的值。
+
+```powershell
+.\run.cmd chain.vg --storage mapped
+.\run.cmd chain.vg --storage device
+.\run.cmd chain.vg --storage mixed
+.\run.cmd chain.vg --storage mixed-reverse
+.\run.cmd views.vg --storage device --headless --frames 12
+```
+
+`mixed` 按数组声明的实际分配次序交替使用两种存储，从映射开始。`mixed-reverse` 从设备存储开始。编译器生成的临时数组也参与这个次序。别名始终跟随原对象。这两个选项供测试使用。需要设备存储时，如果找不到符合要求的 Vulkan 内存类型，运行器会明确报错。
+
+[chain.vg](examples/chain.vg) 在四种模式下都打印 `129` 和 `66`。设备模式下，CPU 最初连续写入的 65 个浮点数合并为一次 260 字节的上传，随后只修改最后一项，再上传 4 字节。可用[存储回归](tests/test_storage.py)复核。
+
+| 运行统计 | 含义 |
+|---|---|
+| `mapped_arrays`、`device_arrays` | 数组池中两种主缓冲的分配数 |
+| `host_reads` | CPU 逻辑读取，包含实际查询变长数组的有效长度 |
+| `upload_bytes`、`download_bytes`、`copy_bytes` | 数组数据显式上传、回读和设备内复制的字节数 |
+| `control_*`、`diagnostic_*` | 单列的长度、派发与绘制参数，以及错误状态的传输 |
+| `zero_bytes`、`staging_bytes` | 设备数组的清零字节数、回读暂存缓冲请求的容量 |
+| `transfer_submits`、`host_waits` | 单独提交的数组传输批次、主机等待队列时间线的次数 |
+| `image_copy_bytes`、`readback` | 离屏图像复制的累计字节数、最终输出的图像字节数 |
+
+这些计数描述程序调用和 Vulkan 命令。映射访问没有显式复制命令，仍然可能发生硬件数据传输或等待。存储策略目前只影响数组，包括由数组承载的标量和有效长度。网格与图像沿用各自的分配方式。
+
 ## 计算和绘制怎样组合
 
 在单视角示例中，`rise` 每帧更新灯笼后，在 GPU 上执行以下计算。
@@ -150,7 +178,7 @@ python demo.py loops.vg --dump-ir --no-fuse
 
 ## 测试与当前限制
 
-Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安装 Khronos 验证层。
+Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安装 Khronos 验证层。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。
 
 ```powershell
 .\run.cmd --test
@@ -162,4 +190,4 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安
 
 整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。
 
-数组下标以当前有效长度为界。编译器能拒绝简单的越界和多个迭代无条件写同一常量下标的情况。其余访问通过启动范围或 GPU 下标检查保护，GPU 发现的越界会在程序结束等待完成时报告。任意间接写入仍需调用者保证没有并行冲突。
+数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。编译器能拒绝简单的越界和多个迭代无条件写同一常量下标的情况。其余访问通过启动范围或 GPU 下标检查保护，GPU 发现的越界会在程序结束等待完成时报告。任意间接写入仍需调用者保证没有并行冲突。

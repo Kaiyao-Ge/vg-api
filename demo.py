@@ -68,7 +68,7 @@ def save_png(path, w, h, rgba):
 
 
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
-           fuse=True, reference=False):
+           fuse=True, reference=False, storage="mapped"):
     ir = parse(source, fuse=fuse, reference=reference)
     plan, shaders, meshes, values, host = codegen.lower(ir, overrides)
     if frames is not None and not 1 <= frames <= 2**31 - 1:
@@ -101,7 +101,7 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
     (out / "plan.txt").write_text("\n".join(headers + plan + [b.row() for b in ir.plan]) + "\n", encoding="utf-8")
     count = frames or (0 if window else 1)
     mode = "compute" if compute else "window" if window else "png"
-    run = subprocess.run([exe, device, mode, str(count)], cwd=out, text=True,
+    run = subprocess.run([exe, device, mode, str(count), storage], cwd=out, text=True,
                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     print(run.stdout, end="")
     run.check_returncode()
@@ -121,6 +121,8 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", nargs="?", type=Path, default=EXAMPLE)
     cli.add_argument("--device", default="RTX", help="Vulkan device name substring")
+    cli.add_argument("--storage", choices=("mapped", "device", "mixed", "mixed-reverse"), default="mapped",
+                     help="Array storage policy for the Vulkan runtime")
     cli.add_argument("--sun", type=float, help="Override the sample sunAngle variable in degrees")
     cli.add_argument("--out", type=Path, default=BUILD / "output")
     cli.add_argument("--frames", type=int, help="Stop after N frames")
@@ -143,7 +145,7 @@ def main():
     opts.out.mkdir(parents=True, exist_ok=True)
     pixels = render(source, opts.out, opts.device, overrides, opts.source,
                     frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
-                    reference=opts.reference)
+                    reference=opts.reference, storage=opts.storage)
     if pixels is not None:
         print(opts.out.resolve() / (opts.source.stem + ".png"))
 

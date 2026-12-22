@@ -18,8 +18,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "queue.hpp"
-#include "schedule.hpp"
+#include "arrays.hpp"
 #include "window.hpp"
 
 constexpr uint32_t width = 1440, height = 1080, shadowSize = 2048;
@@ -31,11 +30,6 @@ using Layout = vk::ImageLayout;
 using Aspect = vk::ImageAspectFlagBits;
 using Shader = vk::ShaderStageFlagBits;
 using Samples = vk::SampleCountFlagBits;
-
-struct Buffer {
-  vk::UniqueDeviceMemory memory;
-  vk::UniqueBuffer buffer;
-};
 
 struct Mesh {
   Buffer storage;
@@ -59,11 +53,6 @@ struct Target {
   Image resolved, samples;
   std::optional<Color> initial{};
   bool readable = false;
-};
-
-struct Allocation {
-  ArrayView view;
-  Buffer buffer;
 };
 
 struct Loop {
@@ -186,7 +175,7 @@ vk::UniquePipeline graphics(vk::Device dev, vk::PipelineLayout layout, const std
 }
 
 int main(int argc, char** argv) try {
-  if (argc != 4)
+  if (argc != 4 && argc != 5)
     throw std::runtime_error("Run demo.py to compile a .vg file first");
   const bool live = std::string(argv[2]) == "window";
   const bool computeOnly = std::string(argv[2]) == "compute";
@@ -253,20 +242,22 @@ int main(int argc, char** argv) try {
     swapchain.emplace(gpu, dev, *surface, colorFormat);
   auto memory = gpu.getMemoryProperties();
   uint64_t allocated = 0;
-  auto allocate = [&](vk::MemoryRequirements req, vk::MemoryPropertyFlags flags) {
+  auto allocate = [&](vk::MemoryRequirements req, vk::MemoryPropertyFlags flags, bool local = false) {
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
       if ((req.memoryTypeBits & (1u << i)) &&
-          (memory.memoryTypes[i].propertyFlags & flags) == flags) {
+          (memory.memoryTypes[i].propertyFlags & flags) == flags &&
+          (!local || !(memory.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible))) {
         allocated += req.size;
         return dev.allocateMemoryUnique({.allocationSize = req.size, .memoryTypeIndex = i});
       }
-    throw std::runtime_error("No compatible Vulkan memory type");
+    throw std::runtime_error(local ? "No compatible non-host-visible device memory for VG arrays"
+                                   : "No compatible Vulkan memory type");
   };
-  auto buffer = [&](size_t size, vk::BufferUsageFlags usage) {
+  auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local = false) {
     auto b = dev.createBufferUnique({.size = size, .usage = usage});
-    auto mem = allocate(dev.getBufferMemoryRequirements(*b),
-                        vk::MemoryPropertyFlagBits::eHostVisible |
-                            vk::MemoryPropertyFlagBits::eHostCoherent);
+    using Mem = vk::MemoryPropertyFlagBits;
+    auto flags = local ? Mem::eDeviceLocal : Mem::eHostVisible | Mem::eHostCoherent;
+    auto mem = allocate(dev.getBufferMemoryRequirements(*b), flags, local);
     dev.bindBufferMemory(*b, *mem, 0);
     return Buffer{std::move(mem), std::move(b)};
   };
@@ -444,7 +435,10 @@ int main(int argc, char** argv) try {
     }
     return img;
   };
-  std::vector<Allocation> arrays;
+  auto queue = dev.getQueue(family, 0);
+  GpuQueue jobs(dev, queue, family);
+  ArrayStore arrays(dev, jobs, schedule, buffer, limits.maxStorageBufferRange,
+                    argc == 5 ? argv[4] : "mapped");
   for (size_t i = 0; i < loops.size(); ++i) {
     auto& loop = loops[i];
     std::string id = std::to_string(i);
@@ -482,65 +476,21 @@ int main(int argc, char** argv) try {
     }
     index = arrayBase;
     for (const auto& arg : args)
-      bindStorage(set, index++, arrays.at(arg.view.storage->slot).buffer);
+      bindStorage(set, index++, arrays.buffer(arg.view.storage->slot));
     return set;
   };
 
-  auto queue = dev.getQueue(family, 0);
-  GpuQueue jobs(dev, queue, family);
   using Clock = std::chrono::steady_clock;
   auto start = Clock::now();
   size_t frame = 0, dispatches = 0, triangles = 0, passes = 0, draws = 0;
-  size_t indirectDispatches = 0, indirectDraws = 0, hostReads = 0;
+  size_t indirectDispatches = 0, indirectDraws = 0, imageCopies = 0;
   bool active = false, presented = false;
   Ref implicit;
   std::string output;
   Frames frames{.values = std::as_writable_bytes(std::span(globals)),
                 .batchCount = schedule.batches.size()};
   frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * 64));
-  frames.allocate = [&](int count, size_t stride) {
-    if (count <= 0 || size_t(count) > limits.maxStorageBufferRange / stride)
-      throw std::runtime_error("Array exceeds device storage buffer limit");
-    using Buf = vk::BufferUsageFlagBits;
-    constexpr auto usage =
-        Buf::eStorageBuffer | Buf::eIndirectBuffer | Buf::eTransferSrc | Buf::eTransferDst;
-    // CPU initialization needs exclusive access. Prefer a completed allocation,
-    // and bound the number of pending candidates by the queue depth.
-    size_t pending = 0;
-    for (const auto& entry : arrays) {
-      const auto& view = entry.view;
-      if (view.storage.use_count() != 1 || view.count != count || view.stride != stride)
-        continue;
-      const auto prior = view.storage->access.lastUse;
-      if (!jobs.ready(prior)) {
-        if (++pending < GpuQueue::capacity)
-          continue;
-        jobs.wait(prior);
-      }
-      return view;
-    }
-    auto storage = buffer(count * stride, usage);
-    auto data = dev.mapMemory(*storage.memory, 0, VK_WHOLE_SIZE);
-    ArrayView view{std::make_shared<Storage>(arrays.size(), "array"), static_cast<std::byte*>(data),
-                   count, stride};
-    arrays.push_back({view, std::move(storage)});
-    return view;
-  };
-  frames.touch = [&](const Ref& ref, AccessMode mode) {
-    if (mode == AccessMode::Read || mode == AccessMode::ReadWrite)
-      ++hostReads;
-    jobs.wait(ref->access.dependency(mode));
-  };
-  frames.copyValue = [&](ArrayView src, ArrayView dst, size_t offset) {
-    schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {},
-                    [&](uint64_t dependency, auto&&) {
-      return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
-        cmd.copyBuffer(*arrays.at(src.storage->slot).buffer.buffer,
-                       *arrays.at(dst.storage->slot).buffer.buffer,
-                       vk::BufferCopy{.srcOffset = offset, .size = dst.count * dst.stride});
-      });
-    });
-  };
+  arrays.bind(frames);
   frames.lookup = [&](const std::string& name) { return schedule.globals.at(name); };
   frames.image = acquire;
   frames.reset = [&](const Ref& ref, Color initial) {
@@ -568,6 +518,7 @@ int main(int argc, char** argv) try {
       vk::BufferImageCopy copy{.imageSubresource = {Aspect::eColor, 0, 0, 1},
                                .imageExtent = {width, height, 1}};
       cmd.copyImageToBuffer(*color.image, Layout::eTransferSrcOptimal, *readback.buffer, copy);
+      ++imageCopies;
     });
     ref->access.record(AccessMode::Read, serial);
   };
@@ -626,6 +577,7 @@ int main(int argc, char** argv) try {
                                                    : Surface::Depth);
       frames.reset(ref, {color ? 0.f : 1.f});
     }
+    arrays.prepare(args);
     schedule.submit(batch, args, bindings, [&](uint64_t dependency, auto&& resolved) {
       auto vertices = [&](const Loop& op) {
         return meshes.at(resolved(op.source + ".vertices")->slot).count;
@@ -645,7 +597,7 @@ int main(int argc, char** argv) try {
             cmd.dispatch(groups, 1, 1);
           } else {
             const auto [launch, src, dst] = std::get<DeviceRange>(work);
-            const auto command = *arrays.at(src).buffer.buffer;
+            const auto command = *arrays.buffer(src).buffer;
             if (launch == DeviceRange::Indirect) {
               cmd.dispatchIndirect(command, 0);
               ++indirectDispatches;
@@ -660,7 +612,8 @@ int main(int argc, char** argv) try {
                 if (arg.view.storage->slot == dst && arg.access == AccessMode::ReadWrite)
                   cmd.pipelineBarrier(Stage::eComputeShader, Stage::eTransfer, {}, {}, {}, {});
               constexpr auto bytes = sizeof(vk::DispatchIndirectCommand) + sizeof(uint32_t);
-              cmd.copyBuffer(command, *arrays.at(dst).buffer.buffer, vk::BufferCopy{.size = bytes});
+              arrays.controlCopy(bytes);
+              cmd.copyBuffer(command, *arrays.buffer(dst).buffer, vk::BufferCopy{.size = bytes});
             }
           }
           ++dispatches;
@@ -690,9 +643,11 @@ int main(int argc, char** argv) try {
                               vk::BufferUsageFlagBits::eTransferDst |
                                   vk::BufferUsageFlagBits::eIndirectBuffer);
             const auto dst = *packet.buffer;
-            const auto src = *arrays.at(items(draw).length->storage->slot).buffer.buffer;
+            const auto src = *arrays.buffer(items(draw).length->storage->slot).buffer;
             const auto n = vertices(draw);
             cmd.updateBuffer(dst, 0, sizeof(n), &n);
+            arrays.controlUpload(sizeof(n));
+            arrays.controlCopy(sizeof(uint32_t));
             cmd.copyBuffer(
                 src, dst,
                 vk::BufferCopy{.srcOffset = sizeof(vk::DispatchIndirectCommand),
@@ -791,20 +746,22 @@ int main(int argc, char** argv) try {
         observe(implicit);
     }
     jobs.wait(jobs.issued);
-    if (frames.fault.view.storage && frames.fault[0])
-      throw std::out_of_range((frames.fault[0] & 2) ? "GPU range out of bounds"
-                                                    : "GPU array index out of bounds");
+    if (frames.fault.view.storage) {
+      int error = frames.read(frames.fault, 0);
+      if (error)
+        throw std::out_of_range((error & 2) ? "GPU range out of bounds"
+                                            : "GPU array index out of bounds");
+    }
   } catch (...) {
     queue.waitIdle();
     throw;
   }
-  for (auto& array : arrays)
-    dev.unmapMemory(*array.buffer.memory);
+  arrays.report();
   std::cout << "targets=" << targets.size() << " | allocated_bytes=" << allocated << " | ";
   if (computeOnly) {
     std::cout << "arrays=" << arrays.size() << " | dispatches=" << dispatches
               << " | host_waits=" << jobs.waits << " | indirect=" << indirectDispatches
-              << " | host_reads=" << hostReads << '\n';
+              << " | host_reads=" << arrays.hostReads << '\n';
     return 0;
   }
   if (!live) {
@@ -819,12 +776,13 @@ int main(int argc, char** argv) try {
       throw std::runtime_error("Cannot write frame.rgba");
   }
   std::cout << "arrays=" << arrays.size() << " | indirect_draws=" << indirectDraws
-            << " | indirect=" << indirectDispatches << " | host_reads=" << hostReads << " | MSAA "
+            << " | indirect=" << indirectDispatches << " | host_reads=" << arrays.hostReads << " | MSAA "
             << unsigned(samples) << "x | globals=" << range.size << " B | meshes=" << meshes.size()
             << ", upload " << uploaded << " B | dispatches=" << dispatches << ", draws=" << draws
             << ", passes=" << passes << (indirectDraws ? ", direct_triangles=" : ", triangles=")
             << triangles << " | output " << output << " | frames=" << frame
             << ", presented=" << (live ? frame : 0) << ", host_waits=" << jobs.waits
+            << ", image_copies=" << imageCopies << ", image_copy_bytes=" << imageCopies * width * height * 4
             << ", readback=" << (live ? 0 : width * height * 4) << " B\n";
 } catch (const std::exception& error) {
   std::cerr << error.what() << '\n';
