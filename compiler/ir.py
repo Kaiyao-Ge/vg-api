@@ -33,6 +33,33 @@ NUMERIC = SCALARS | {v.name: v for v in VECTORS.values()}
 
 
 @dataclass(frozen=True)
+class Site:
+    file: str
+    line: int
+    column: int
+    text: str
+    function: str = ""
+    expanded: tuple[str, ...] = ()
+
+    def label(self):
+        owner = f" in {self.function}()" if self.function else ""
+        return f"{self.file}:{self.line}:{self.column}{owner}"
+
+    def show(self, reason=""):
+        # Keep diagnostics short even for generated one-line programs.
+        text = self.text.expandtabs(4)
+        column = len(self.text[:self.column - 1].expandtabs(4))
+        start = max(0, column - 64)
+        code = text[start:start+128]
+        detail = f"{self.label()}{reason}\n    {code}\n    {' ' * (column-start)}^"
+        return detail + "".join(f"\n  expanded from {s}" for s in reversed(self.expanded))
+
+
+def diagnostic(code, message, site):
+    return f"VG {code}  " + (site.show("  " + message) if site else message)
+
+
+@dataclass(frozen=True)
 class Op:
     """A typed expression or statement. Regions own their statements in source order."""
     op: str
@@ -40,6 +67,8 @@ class Op:
     args: tuple["Op", ...] = ()
     name: str = ""
     body: tuple["Op", ...] = ()
+    # Source origin is metadata. It must never change substitution or CSE.
+    site: Site | None = field(default=None, compare=False, repr=False)
 
     def walk(self):
         yield self
@@ -102,7 +131,7 @@ def merge(uses, name, mode):
 @dataclass
 class Access:
     uses: dict = field(default_factory=dict)
-    samples: dict = field(default_factory=dict)
+    samples: dict[str, Site | None] = field(default_factory=dict)
     lengths: dict = field(default_factory=dict)
     vertex_sample: bool = False
     writes_each: set = field(default_factory=set)
@@ -179,7 +208,7 @@ def inspect(root, functions):
                      "write" if node.name == "clear" else "read_write")
         elif node.op == "sample":
             image = args[0].name
-            sampled[bindings.get(image, image)] = "read"
+            sampled.setdefault(bindings.get(image, image), node.site)
             mark(bindings.get(image, image), "read")
         elif node.op == "call" and node.name in functions:
             for arg in args:
@@ -190,7 +219,7 @@ def inspect(root, functions):
             if fn.stage == "gpu" and not fn.entry:
                 for p in fn.params:
                     if p.type.image:
-                        sampled[actual[p.name]] = "read"
+                        sampled.setdefault(actual[p.name], node.site)
                         mark(actual[p.name], "read")
             key = node.name, tuple(actual.values())
             if key not in visited:
@@ -274,6 +303,7 @@ class Program:
     reserved: set[str] = field(default_factory=set)
     sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
     target: str = ""
+    sites: tuple[str, ...] = ()
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
@@ -348,8 +378,10 @@ class Program:
                     batch.resources[target.name] = "write"
         self.plan = batches
 
-    def dump(self):
+    def dump(self, *, locations=False):
         lines = []
+        if locations:
+            lines.extend(f"site {i} {s.splitlines()[0]}" for i, s in enumerate(self.sites))
         for name, fields in self.records.items():
             lines.append(f"struct {name} " + ", ".join(f"{n}:{t}" for n, t in fields.items()))
         for name, mesh in self.meshes.items():

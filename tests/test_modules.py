@@ -85,7 +85,7 @@ cpu void bump(Array<int> a) { Array<int> b=a; b[0]+=7; }
 gpu int sumOf(Array<int> a) { return sum(a); }
 cpu int total(Array<int> a) { return sumOf(a); }
 gpu void scatter(Array<int> x, int k) {
-    parallel for(int i:range(1)) { x[k]=77; }
+    parallel for(int i:range(1)) { x[0]=99; x[k]=77; }
 }
 """)
             (root / "ops.vg").write_text("""
@@ -99,7 +99,11 @@ gpu void scale(Array<float> src, Array<float> dst, float factor) {
 int main(int argc, char** argv) try {
     vg::run({.device="RTX", .storage=argv[1], .report=true}, [&](auto& app) {
         std::vector<int> a{5,6};
-        if (argc>2) { app.scatter(a,3); std::cout << "escaped\n"; return; }
+        if (argc>2) {
+            try { app.scatter(a,3); }
+            catch (...) { std::cout << "retained=" << a[0] << "\n"; throw; }
+            std::cout << "escaped\n"; return;
+        }
         app.bump(a);
         std::cout << a[0] << " " << a[1] << "\n";
         for (int n : {3, 20000, 2}) {
@@ -139,6 +143,8 @@ int main(int argc, char** argv) try {
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("escaped", p.stdout)
+            self.assertIn("retained=5", p.stdout)
+            self.assertIn("VG E0201", p.stderr)
             self.assertRegex(p.stderr, r"app\.vg.*scatter.*out of bounds")
             # No change to the root or the C++ client. The import must trigger regeneration.
             ops = root / "ops.vg"

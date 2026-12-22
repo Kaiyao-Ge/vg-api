@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
-          python3 -m unittest tests.test_targets
+          python3 -m unittest tests.test_targets tests.test_reference tests.test_diagnostics tests.test_differential
 
       - name: Install Vulkan and build tools
         run: |
@@ -60,4 +60,4 @@ jobs:
           cmake --build build/thermal --target thermal
           build/thermal/thermal assets/heat.png --device llvmpipe --headless --frames 2 --out build/result
           test -s build/result/heat.pgm && test -s build/result/preview.png
-          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest
+          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_diagnostics tests.test_differential.DifferentialTest.test_generated_program

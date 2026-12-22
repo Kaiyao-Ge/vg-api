@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import replace
 
 from .flow import stream_edges
-from .ir import I32, Function, Op, Type
+from .ir import I32, Function, Op, Type, diagnostic
 
 STREAM_OPS = ("map", "reduce", "scan")
 
@@ -75,7 +75,7 @@ def infer_map(loop, arrays, program, bindings):
         return None
     if any(extent_of(a, arrays) != size for a in (dst, *sources)):
         return None
-    return Op("map", args=(dst, *sources, substitute(expr, bindings)))
+    return Op("map", args=(dst, *sources, substitute(expr, bindings)), site=loop.site)
 
 
 def domain(step):
@@ -128,14 +128,15 @@ def materialize(steps, arrays, removed=()):
             bounds.extend(domain(step))
     sizes = tuple(Op("length", I32, (a,)) for a in dict.fromkeys(bounds))
     if last.op in ("reduce", "scan"):
-        return Op(last.op, args=(index, *sizes), name=last.name, body=tuple(body))
-    return Op("parallel", args=(index, *sizes), name="map", body=tuple(body))
+        return Op(last.op, args=(index, *sizes), name=last.name, body=tuple(body), site=last.site)
+    return Op("parallel", args=(index, *sizes), name="map", body=tuple(body), site=last.site)
 
 
 def check_lengths(node, arrays):
     sizes = {arrays[a.name][1] for a in domain(node) if a.name in arrays}
     if len(sizes) > 1:
-        raise ValueError(f"{node.op} requires equal lengths for " + ", ".join(a.name for a in domain(node)))
+        message = f"{node.op} requires equal lengths for " + ", ".join(a.name for a in domain(node))
+        raise ValueError(diagnostic("E0202", message, node.site))
 
 
 def stream_at(stmt, arrays, program, fuse):
@@ -169,7 +170,7 @@ def fused_call(functions, calls, steps):
     while name in functions:
         name += "_next"
     functions[name] = Function("gpu", params, steps)
-    return Op("call", args=params, name=name)
+    return Op("call", args=params, name=name, site=calls[0].site)
 
 
 def groups(body, operations, arrays, dynamic):

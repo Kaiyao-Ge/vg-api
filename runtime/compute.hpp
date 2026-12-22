@@ -25,7 +25,7 @@ template<class... Args> void launch(Frames& f, int kernel, int lanes, Args... ar
 }
 }  // namespace vg
 
-inline bool vgValid(int i, int n) {
-  checkedIndex(i, n);
+inline bool vgValid(int i, int n, int site, int iteration, const Frames& f) {
+  if (i < 0 || i >= n) f.diag.bounds(i, n, f.diag.sites[size_t(site)], iteration);
   return true;
 }

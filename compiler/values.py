@@ -106,14 +106,14 @@ def forward_values(program, temporary):
         return replace(var, type=Type("Array", var.type))
 
     gathers = {}
-    def element(src, index):
+    def element(src, index, site):
         # A fixed array permits a checked 4-byte transfer. A live extent
         # must be checked at the capture point, before any subsequent write.
         kind = src.type
         on_gpu = any(s in deferred or s in ("scalar", "packet", "element") for s in sources(index))
         if not dynamic(src) and not on_gpu:
-            return Op("snapshot", kind, (src, rewrite(index)))
-        key = kind, on_gpu
+            return Op("snapshot", kind, (src, rewrite(index)), site=site)
+        key = kind, on_gpu, site
         if key not in gathers:
             fn_name = temporary("vgGather", None).name
             data = temporary("vgInput", None, kind)
@@ -123,7 +123,7 @@ def forward_values(program, temporary):
             program.domains[fn_name] = {packet.name: data.name}
             i = Op("word", I32, (at,)) if on_gpu else at
             length = Op("device_length", I32, (packet,))
-            valid = Op("valid", BOOL, (fault_buffer(program, temporary), i, length))
+            valid = Op("valid", BOOL, (fault_buffer(program, temporary), i, length), site=site)
             read = Op("load", kind.element, (data, i))
             store = Op("store", args=(dst, ZERO, read))
             loop = single(Op("if", args=(valid,), body=(store,)))
@@ -146,7 +146,7 @@ def forward_values(program, temporary):
             if node.op == "load":
                 src, index = node.args
                 if src not in results:
-                    return element(src, index)
+                    return element(src, index, node.site)
                 return Op("snapshot", kind, (src,)) if save and src.name in program.arrays else src
             if node.op == "length" and dynamic(node.args[0]):
                 packet = Op("packet", kind, node.args)
@@ -207,7 +207,7 @@ def launches(program, temporary, steps, bindings):
             elif count.op in ("word", "load", "select"):
                 packet = temporary("vgWork", 4)
                 n = Op("builtin_var", I32, name="vgN")
-                checked = Op("checked_count", I32, (fault_buffer(program, temporary), count))
+                checked = Op("checked_count", I32, (fault_buffer(program, temporary), count), site=loop.site)
                 yield single(Op("let", args=(n, checked)), Op("publish", args=(packet, n)))
             else:
                 yield loop

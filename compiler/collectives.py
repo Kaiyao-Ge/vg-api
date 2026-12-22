@@ -18,9 +18,11 @@ def serial(program, loop):
     before = tuple(substitute(s, {index: cursor}) for s in loop.body[:-1])
     bindings = {out: dst, Op("length", I32, (src,)): count,
                 Op("load", I32, (src, cursor)): substitute(expr, {index: cursor})}
-    iteration = replace(iteration, body=before + iteration.body)
+    # A serial reduction has one physical lane but visits N logical items.
+    position = Op("assign", args=(Op("builtin_var", I32, name="vgIteration"), cursor))
+    iteration = replace(iteration, body=(position, *before, *iteration.body))
     body = tuple(substitute(iteration if s.op == "for" else s, bindings) for s in region.body)
-    return Op("parallel", args=loop.args, body=body, name="serial")
+    return Op("parallel", args=loop.args, body=body, name="serial", site=loop.site)
 
 
 def scan_passes(loop, size, partial):

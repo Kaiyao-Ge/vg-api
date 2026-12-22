@@ -1,4 +1,5 @@
 #pragma once
+#include "diagnostics.hpp"
 #include <array>
 #include <algorithm>
 #include <cstddef>
@@ -85,11 +86,6 @@ struct DeviceRange {
 };
 using DispatchSize = std::variant<int, DeviceRange>;
 
-inline void checkedIndex(int index, int length) {
-  if (index < 0 || index >= length)
-    throw std::out_of_range("Array index out of bounds");
-}
-
 template <typename T> struct Array {
   ArrayView view{};
   int length() const { return view.count; }
@@ -99,6 +95,36 @@ struct Frames {
   std::span<std::byte> values;
   size_t batchCount;
   Array<int> fault{};
+  mutable Diagnostics diag{};
+
+  void check() const {
+    if (diag.pending.empty()) return;
+    std::array<int, 8> packet{};
+    readBytes(fault.view, 0, std::as_writable_bytes(std::span(packet)));
+    if (packet[0]) diag.report(packet);
+    diag.pending.clear();
+  }
+  int ticket() {
+    if (diag.pending.size() >= 1024) check();
+    diag.pending.push_back(diag.current);
+    return int(diag.pending.size()) - 1;
+  }
+  bool advance() {
+    check();
+    if (!next()) return false;
+    ++diag.current.frame;
+    return true;
+  }
+  [[noreturn]] void fail(std::string message, const char* site) const {
+    check();
+    Diagnostics::fail(diag.current, message, site);
+  }
+  void index(int i, int n, const char* site) const {
+    if (i < 0 || i >= n) {
+      check();
+      diag.bounds(i, n, site);
+    }
+  }
   std::function<bool()> next{};
   std::function<ArrayView(int, size_t, ArrayRole, ArrayUse)> allocate{};
   std::function<void(ArrayView, ArrayView, size_t)> copyValue{};
@@ -127,17 +153,18 @@ struct Frames {
     return a.view.length ? word(Array<int>{*a.view.length}) : a.length();
   }
   template <typename U, typename T>
-  size_t offset(const Array<T>& a, int i, size_t field) const {
-    checkedIndex(i, length(a));
+  size_t offset(const Array<T>& a, int i, size_t field, const char* site) const {
+    index(i, length(a), site);
     static_assert(std::is_trivially_copyable_v<U> && sizeof(U) <= sizeof(T));
     if (field > sizeof(T) - sizeof(U))
       throw std::out_of_range("Invalid field offset");
     return size_t(i) * a.view.stride + field;
   }
   template <typename U, typename T>
-  U read(const Array<T>& a, int i, size_t field) const {
+  U read(const Array<T>& a, int i, size_t field, const char* site = nullptr) const {
+    check();
     U value{};
-    readBytes(a.view, offset<U>(a, i, field), std::as_writable_bytes(std::span(&value, 1)));
+    readBytes(a.view, offset<U>(a, i, field, site), std::as_writable_bytes(std::span(&value, 1)));
     return value;
   }
   template <typename T> T read(const Array<T>& a, int i) const {
@@ -146,13 +173,14 @@ struct Frames {
   // The compiler proves that every iteration reads this element and that no
   // other observer can see the loop until it finishes. Keep CPU evaluation order.
   template <class T, class F>
-  void each(const Array<T>& a, int first, std::optional<int> end, bool modify, F body) const {
+  void each(const Array<T>& a, int first, std::optional<int> end, bool modify, F body, const char* site = nullptr) const {
     if (end && first >= *end)
       return;
     const int n = length(a), last = end.value_or(n);
     if (first >= last)
       return;
-    checkedIndex(first, n);
+    check();
+    index(first, n, site);
     const int stop = std::min(last, n);
     std::vector<T> window(std::min(stop - first, int(65536 / sizeof(T))));
     while (first < stop) {
@@ -167,11 +195,11 @@ struct Frames {
       first += count;
     }
     if (last > n)
-      checkedIndex(n, n);  // Preserve observations made before the invalid iteration.
+      index(n, n, site);  // Preserve observations made before the invalid iteration.
   }
   template <typename U, typename T>
-  void write(const Array<T>& a, int i, const U& value, size_t field = 0) const {
-    writeBytes(a.view, offset<U>(a, i, field), std::as_bytes(std::span(&value, 1)));
+  void write(const Array<T>& a, int i, const U& value, size_t field = 0, const char* site = nullptr) const {
+    writeBytes(a.view, offset<U>(a, i, field, site), std::as_bytes(std::span(&value, 1)));
   }
 
   template <typename T, size_t size, size_t stride>
@@ -201,10 +229,10 @@ struct Frames {
     copyValue(src.view, dst.view, 0);
     return dst;
   }
-  template <typename T> Array<T> snapshot(Array<T> src, int index) const {
-    checkedIndex(index, fixedLength(src));
+  template <typename T> Array<T> snapshot(Array<T> src, int at, const char* site = nullptr) const {
+    index(at, fixedLength(src), site);
     auto dst = array<T, 4, 4>(1);
-    copyValue(src.view, dst.view, size_t(index) * src.view.stride);
+    copyValue(src.view, dst.view, size_t(at) * src.view.stride);
     return dst;
   }
   int maxItems{};
@@ -216,17 +244,24 @@ struct Frames {
     writeBytes(packet.view, 0, std::as_bytes(std::span(command)));
     return packet;
   }
-  static int mapSize(int src, int dst) {
+  int capacity(int count, const char* site) const {
+    if (count <= 0)
+      fail("VG E0202  Expected a positive array length (count " + std::to_string(count) + ")", site);
+    return count;
+  }
+  int mapSize(int src, int dst, const char* site) const {
     if (src != dst)
-      throw std::out_of_range("map requires equal array lengths");
+      fail("VG E0202  map requires equal array lengths (" + std::to_string(src) + " vs "
+           + std::to_string(dst) + ")", site);
     return src;
   }
-  static int range(int count, std::initializer_list<int> lengths) {
+  int range(int count, std::initializer_list<int> lengths, const char* site = nullptr) const {
     if (count < 0)
-      throw std::out_of_range("Negative range length");
+      fail("VG E0202  Negative range length (count " + std::to_string(count) + ")", site);
     for (int length : lengths)
       if (count > length)
-        throw std::out_of_range("GPU range exceeds array length");
+        fail("VG E0202  GPU range exceeds array length (count " + std::to_string(count)
+             + ", length " + std::to_string(length) + ")", site);
     return count;
   }
   void checkSize(size_t bytes) const {

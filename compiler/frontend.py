@@ -4,7 +4,7 @@ import math
 from pathlib import Path
 import re
 
-from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, VEC3, VEC4, VOID, Function, Mesh,
+from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, VEC3, VEC4, VOID, Function, Mesh, Site, diagnostic,
                  Op, Program, Type, inspect, legacy_targets, temporary)
 from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths
@@ -33,20 +33,23 @@ def parse(source, *, target="vulkan", reference=False, **options):
 
 def tokenize(source):
     line = 1
-    for token in TOKEN.findall(source):
+    lines = source.split("\n")
+    for match in TOKEN.finditer(source):
+        token = match.group()
         if not token.isspace() and not token.startswith(("//", "/*")):
-            yield token, line
+            column = match.start() - source.rfind("\n", 0, match.start())
+            yield token, (line, column, lines[line-1])
         line += token.count("\n")
-    yield "", line
+    yield "", (line, len(lines[-1])+1, lines[-1])
 
 
 def module_tokens(path, source, files, active=()):
     """Resolve a module's leading imports once, relative to the declaring file."""
     files.add(path)
     tokens = iter(tokenize(source))
-    token, line = next(tokens)
+    token, loc = next(tokens)
     while token == "import":
-        origin = f"{path} Line {line}"
+        origin = f"{path} Line {loc[0]}"
         file = next(tokens)[0]
         if not file.startswith('"') or len(file) < 3 or next(tokens)[0] != ";":
             raise ValueError(f'{origin}: expected import "path.vg";')
@@ -59,12 +62,22 @@ def module_tokens(path, source, files, active=()):
             except (OSError, UnicodeError) as e:
                 raise ValueError(f"{origin}: cannot import {child}: {e}") from e
             yield from module_tokens(child, code, files, (*active, path))
-        token, line = next(tokens)
+        token, loc = next(tokens)
     while token:
-        yield token, (path, line)
-        token, line = next(tokens)
+        yield token, (path, *loc)
+        token, loc = next(tokens)
     if not active:
-        yield "", (path, line)
+        yield "", (path, *loc)
+
+
+def located(parse):
+    def parse_at(self, *args, **kwargs):
+        site = self.site()
+        result = parse(self, *args, **kwargs)
+        if isinstance(result, Op) and not result.site:
+            return replace(result, site=site)
+        return result
+    return parse_at
 
 
 class Parser:
@@ -77,9 +90,12 @@ class Parser:
         self.root = Path(source_path or "<source>").resolve()
         self.tokens.extend(module_tokens(self.root, source, self.files))
         self.expanding = set()
+        self.context = ()
+        self.function = ""
         self.reserved = {token for token, _ in self.tokens}
         self.pos = 0
         self.arrays = {}
+        self.array_sites = {}
         self.pending = {}
         self.values = {}
         self.vars = {}
@@ -95,13 +111,15 @@ class Parser:
     def token(self):
         return self.tokens[self.pos][0]
 
-    def fail(self, message, pos=None):
+    def site(self, pos=None):
+        path, line, column, text = self.tokens[self.pos if pos is None else pos][1]
+        file = path.relative_to(self.root.parent).as_posix() if path.is_relative_to(self.root.parent) else path.as_posix()
+        return Site(file, line, column, text, self.function, self.context)
+
+    def fail(self, message, pos=None, *, site=None):
         pos = self.pos if pos is None else pos
-        path, line = self.tokens[pos][1]
         origin = "VG library " if pos < self.library_end else ""
-        if path.name != "<source>":
-            origin += f"{path} "
-        raise ValueError(f"{origin}Line {line}: {message}")
+        raise ValueError(diagnostic("E0101", origin + message, site or self.site(pos)))
 
     def accept(self, token):
         if self.token != token:
@@ -207,11 +225,12 @@ class Parser:
         if not self.accept("("):
             self.fail(f"{name} requires an initializer")
         if kind.array:
+            site = self.site()
             count = self.expr()
             if count.type != I32 or count.op == "neg" or (count.op == "literal" and int(count.name) == 0):
-                self.fail(f"Invalid array length for {name}")
+                self.fail(f"Invalid array length for {name}", site=site)
             self.take(")")
-            return Op("allocate", kind, (count,), name)
+            return Op("allocate", kind, (count,), name, site=site)
         shadow = kind == DEPTH and self.accept("shadowSize")
         if shadow or self.accept("size"):
             self.take(",")
@@ -237,6 +256,7 @@ class Parser:
             if self.token == "Array":
                 kind = self.kind()
                 name = self.declaration()
+                self.array_sites[name] = self.site(self.pos - 1)
                 if self.accept(";"):
                     self.arrays[name] = (kind, None)  # Infer capacity from the defining stream.
                     continue
@@ -305,7 +325,7 @@ class Parser:
                         or any(p.type not in (I32, F32) and not
                                (p.type.array and p.type.element in (I32, F32)) for p in params)):
                     self.fail(f"Unsupported export signature for {name}", start - 1)
-                path, line = self.tokens[start - 1][1]
+                path, line, *_ = self.tokens[start - 1][1]
                 public[name] = f"{path.name}:{line}"
             if self.token:
                 self.fail("A module cannot contain top-level loops")
@@ -325,6 +345,7 @@ class Parser:
             if result == AUTO or any(p.type == AUTO for p in params):
                 continue  # Specialize generic helpers at the call site.
             self.stage, self.pos, self.result = stage, start, result
+            self.function = name
             self.vars = {} if start < self.library_end else self.globals.copy()
             self.vars.update((param.name, param) for param in params)
             self.readonly = {n for n, v in self.vars.items() if not v.type.array}
@@ -363,7 +384,7 @@ class Parser:
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
                           exports=public, files=self.files)
-        infer_lengths(program, self.pending)
+        infer_lengths(program, self.pending, self.array_sites)
         check_access(program)
         counts = lower_streams(program, fuse, self.compact)
         program.count_only = {n.name for n in counts}
@@ -392,27 +413,28 @@ class Parser:
                             continue
                         role = self.images.get(arg.name)
                         if not role:
-                            self.fail(f"{arg.name} read before first write")
+                            self.fail(f"{arg.name} read before first write", site=node.site or stmt.site)
                         if (role == "camera-depth" or (arg.type == DEPTH and role != "depth")
                                 or (arg.type == COLOR and role != "color")):
-                            self.fail(f"cannot use {arg.name} as input to {node.name}")
+                            self.fail(f"cannot use {arg.name} as input to {node.name}", site=node.site or stmt.site)
         written = set()
         for fn in entries:
             written.clear()
             for loop in fn.body:
                 access = inspect(loop, program.functions)
-                if loop.op != "coverage" and any(n.op == "instance" for n in loop.walk()):
-                    self.fail("instance requires a vertex expression")
-                if access.vertex_sample:
-                    self.fail("Image sampling requires a fragment")
+                if loop.op != "coverage":
+                    for n in loop.walk():
+                        if n.op == "instance":
+                            self.fail("instance requires a vertex expression", site=n.site or loop.site)
                 targets = {arg.name for arg in loop.args[3:]} if loop.op == "coverage" else set()
-                for resource in access.samples:
-                    if loop.op != "coverage":
-                        self.fail("Image sampling requires a fragment")
+                for resource, site in access.samples.items():
+                    site = site or loop.site
+                    if loop.op != "coverage" or access.vertex_sample:
+                        self.fail("Image sampling requires a fragment", site=site)
                     if resource in targets:
-                        self.fail(f"{resource} feedback in the same draw")
+                        self.fail(f"{resource} feedback in the same draw", site=site)
                     elif resource in self.images and len(entries) == 1 and resource not in written:
-                        self.fail(f"{resource} read before first write")
+                        self.fail(f"{resource} read before first write", site=site)
                 written.update(targets)
         if (self.images or "" in program.functions) and "color" not in self.images.values() and not any(
                 s.op == "coverage" and len(s.args) == 5 for fn in entries for s in fn.body):
@@ -476,11 +498,13 @@ class Parser:
             elif self.token == "Array":
                 kind = self.kind()
                 local = self.identifier()
+                site = self.site(self.pos - 1)
                 if local in self.vars:
                     self.fail(f"Duplicate variable {local}")
                 if self.accept("="):
                     var = self.temporary("vg_" + local, None, kind)
                     self.arrays[var.name] = kind, None
+                    self.array_sites[var.name] = site
                     yield from self.steps(self.stream_assignment(var))
                     self.vars[local] = var
                     continue
@@ -495,6 +519,7 @@ class Parser:
                 if count is None and size.op == "length":
                     var = self.temporary("vg_" + local, None, kind)
                     self.arrays[var.name] = kind, None
+                    self.array_sites[var.name] = site
                     self.pending[var.name] = size.args[0]
                     self.vars[local] = var
                     continue
@@ -548,6 +573,7 @@ class Parser:
             body = tuple(substitute(s, copies) for s in body)
         return body
 
+    @located
     def stream_assignment(self, dst=None, scalar=False):
         self.fragment = None
         if dst is None:
@@ -589,6 +615,7 @@ class Parser:
         *sources, expr = value.args
         return Op("map", args=(dst, *sources, self.convert(expr, dst.type.element)))
 
+    @located
     def parallel(self):
         self.fragment = None
         self.take("parallel")
@@ -679,6 +706,7 @@ class Parser:
         return None if sig and self.pos < self.library_end <= sig[3] else sig
 
     def variable(self, name):
+        start = self.pos - 1
         if name == "gl_FragCoord" and self.fragment:
             return Op("builtin_var", VEC4, name=name)
         if name not in self.vars:
@@ -686,7 +714,7 @@ class Parser:
                 return Op("mesh", Type("Mesh", self.meshes[name].vertex), name=name)
             if self.signature(name):
                 return Op("function", Type("Function"), name=name)
-            self.fail(f"Unknown variable {name}")
+            self.fail(f"Unknown variable {name}", start)
         value = self.vars[name]
         if value.op == "stream" and len(value.args) == 2 and value.args[0].type.array:
             src, expr = value.args
@@ -707,7 +735,7 @@ class Parser:
             if not value.type.array or index.type != I32:
                 self.fail(f"Invalid array index for {name}")
             self.take("]")
-            return Op("load", value.type.element, (value, index))
+            return Op("load", value.type.element, (value, index), site=self.site(start))
         if value.type.array:
             if self.accept("."):
                 self.take("length")
@@ -794,6 +822,13 @@ class Parser:
         return origins, tuple(s.args[-1] for s in sources)
 
     def call(self, name, output=None):
+        site = self.site(self.pos - 1)
+        value = self.call_body(name, output, site)
+        if isinstance(value, Op) and not value.site:
+            return replace(value, site=site)
+        return value
+
+    def call_body(self, name, output, site):
         self.take("(")
         if name in ("depthOnly", "target"):
             if name == "depthOnly":
@@ -851,7 +886,7 @@ class Parser:
         if self.stage == "cpu" and name in CPU:
             return Op("builtin", builtin(name, args, self.fail), args, name)
         if sig:
-            return self.invoke(name, args, output)
+            return self.invoke(name, args, output, site)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
             if (self.stage != "gpu" or self.result != VOID or len(args) != 1
                     or not (args[0].type.array or args[0].op in ("stream", "filter"))):
@@ -878,7 +913,7 @@ class Parser:
                     or args[1].op != "function" or any(a.type.element for a in args[2:])):
                 self.fail("filter expects an Array, a GPU predicate and optional values")
             src = args[0]
-            predicate = self.invoke(args[1].name, (stream(src).args[-1], *args[2:]))
+            predicate = self.invoke(args[1].name, (stream(src).args[-1], *args[2:]), site=site)
             if predicate.type != BOOL:
                 self.fail("filter predicate must return bool")
             return Op("filter", Type("Stream", src.type.element), (src, predicate))
@@ -890,7 +925,7 @@ class Parser:
             values = args[pos + 1:]
             if any(a.type.element for a in values):
                 self.fail("map expects streams before the function and values after it")
-            mapped = self.invoke(args[pos].name, elements + values)
+            mapped = self.invoke(args[pos].name, elements + values, site=site)
             if mapped.type not in NUMERIC.values() and mapped.type.name not in self.records:
                 self.fail(f"Invalid map result {mapped.type}")
             return Op("stream", Type("Stream", mapped.type), (*origins, mapped))
@@ -903,7 +938,7 @@ class Parser:
             return Op("sample", result, (image, *args), name)
         return Op("builtin", result, args, name)
 
-    def invoke(self, name, args, output=None):
+    def invoke(self, name, args, output=None, site=None):
         if name not in self.signatures:
             self.fail(f"Missing VG library function {name}")
         stage, params, result, start = self.signatures[name]
@@ -929,6 +964,10 @@ class Parser:
         # Specialize with typed arguments, never substitute source text.
         self.expanding.add(name)
         saved = self.pos, self.vars, self.fragment, self.readonly
+        caller, context = self.function, self.context
+        if start >= self.library_end:
+            self.context = (*context, (site or self.site(self.pos - 1)).label())
+        self.function = name
         self.pos = start
         self.vars = {} if start < self.library_end else self.globals.copy()
         self.vars.update((p.name, a) for p, a in zip(params, actual))
@@ -963,6 +1002,7 @@ class Parser:
             self.take(";")
             self.take("}")
         self.pos, self.vars, self.fragment, self.readonly = saved
+        self.function, self.context = caller, context
         self.expanding.remove(name)
         return value
 
@@ -1030,10 +1070,11 @@ class Parser:
             while target.op == "member":
                 fields.append(target.name)
                 target = target.args[0]
-            store = Op("store", args=(*base.args, value), name=".".join(reversed(fields)))
+            store = Op("store", args=(*base.args, value), name=".".join(reversed(fields)), site=base.site)
             return Op("sequence", args=(store,), body=(binding,)) if binding else store
         return Op("assign", args=(target, value))
 
+    @located
     def statement(self):
         if self.accept("return"):
             value = self.convert(self.expr(), self.result)

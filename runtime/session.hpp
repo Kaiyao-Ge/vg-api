@@ -62,7 +62,7 @@ protected:
     }
 
     void finish() {
-      check(session.frames);
+      session.frames.check();
       for (auto& s : spans)
         if (!s.output.empty())
           session.frames.readBytes(s.view, 0, s.output);
@@ -85,7 +85,7 @@ protected:
 
 public:
   Session(const Session&) = delete;
-  bool nextFrame() { return frames.next(); }
+  bool nextFrame() { return frames.advance(); }
 
   template <class T> auto array(size_t n) const { return Resident<T>{identity, make<T>(n)}; }
   template <class T> auto array(std::span<const T> data) const {
@@ -97,6 +97,7 @@ public:
     return array<T>(std::span<const T>(data));
   }
   template <class T> std::vector<T> values(const Resident<T>& value) const {
+    frames.check();
     auto a = resolve(value);
     std::vector<T> data(a.length());
     frames.readBytes(a.view, 0, std::as_writable_bytes(std::span(data)));

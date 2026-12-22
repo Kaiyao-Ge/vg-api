@@ -1,0 +1,237 @@
+"""User-visible effects and source provenance are part of the VG contract."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import demo
+from compiler.frontend import analyze, specialize
+
+STEP = """gpu void step(Array<int> src, Array<int> dst, int delta) {
+    parallel for (int i : range(src.length())) {
+        if (i>0) dst[i] = src[i+delta];
+    }
+}
+"""
+MAIN = """import "step.vg";
+cpu void run(Array<int> a, Array<int> b, int f) {
+    step(a,b,0);
+    step(a,b,f);
+}
+cpu void main() {
+    Array<int> a(4);
+    Array<int> b(4);
+    a[3] = 91;
+    int f = 0;
+    while (nextFrame()) {
+        print(42);
+        run(a,b,f);
+        print(b[2]);
+        ++f;
+    }
+}
+"""
+
+
+class DiagnosticTest(unittest.TestCase):
+    def test_location_survives_rewriting_without_affecting_identity(self):
+        source = STEP + MAIN.split("\n", 1)[1]
+        ir = analyze(source)
+        for target in ("cpu-ref", "cuda", "vulkan"):
+            loop = specialize(ir, target).functions["step"].body[0]
+            valid, = (n for n in loop.walk() if n.op == "valid" and n.args[-2].op == "+")
+            self.assertEqual((valid.site.line, valid.site.column), (3, 27))
+            self.assertEqual(valid.site.function, "step")
+        self.assertEqual(ir.functions["step"].body, analyze("\n" + source).functions["step"].body)
+
+    def test_compile_error(self):
+        with self.assertRaisesRegex(ValueError, r"(?s)VG E01\d\d.*oops.vg:2:\d+.*missing.*\^"):
+            analyze("cpu void main() {\n    print(missing);\n}", source_path=Path("oops.vg"))
+
+    def test_image_read_points_at_sample(self):
+        from .test_demo import EYE, COPY, DRAW
+        with self.assertRaisesRegex(ValueError, r"VG E0101.*image.vg:9:12.*pic read before first write"):
+            analyze(EYE + COPY + DRAW, source_path=Path("image.vg"))
+
+    def test_specialized_call_site(self):
+        source = """Array<int> a(4);
+gpu void shift(auto src, int k) {
+    parallel for (int i:range(1)) { src[k]=1; }
+}
+gpu void parent(int x) {
+    shift(a,x);
+}
+cpu void main() { parent(5); }"""
+        ir = specialize(analyze(source, source_path=Path("expand.vg")))
+        self.assertIn("expanded from expand.vg:6:5 in parent()", ir.sites[0])
+        self.assertIn("site 0 expand.vg:3:37 in shift()", ir.dump(locations=True))
+
+    def test_conflict_points_to_the_shifted_read(self):
+        src = """Array<int> a(4);
+gpu void bad() {
+    parallel for (int i : range(4)) {
+        a[i] = i>0 ? a[i-1] : 0;
+    }
+}
+cpu void main() { bad(); }"""
+        with self.assertRaisesRegex(ValueError, r"VG E0203.*bad.vg:4:22.*conflict"):
+            specialize(analyze(src, source_path=Path("bad.vg")))
+
+    def fail_program(self, source, expected, trace=(), frames=1):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "step.vg").write_text(STEP)
+            app = root / "app.vg"
+            app.write_text(source)
+            targets = ["cpu-ref"]
+            if os.getenv("VG_TEST_VULKAN"):
+                targets.append("vulkan")
+            if os.getenv("VG_TEST_CUDA"):
+                targets.append("cuda")
+            for target in targets:
+                with self.subTest(target=target):
+                    cmd = [sys.executable, "-B", demo.__file__, app, "--target", target,
+                           "--frames", str(frames), "--out", root / target]
+                    if target == "vulkan":
+                        cmd.extend(["--device", os.environ["VG_TEST_VULKAN"]])
+                    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    self.assertNotEqual(p.returncode, 0, p.stdout)
+                    self.assertNotRegex(p.stdout, "VUID-|SYNC-HAZARD|Validation Error|Traceback|returned non-zero")
+                    self.assertNotRegex(p.stdout, r"(?m)^(Vulkan:|\d+ kernel )")
+                    self.assertEqual(re.findall(r"(?m)^-?\d+$", p.stdout), list(trace), p.stdout)
+                    for part in expected:
+                        self.assertIn(part, p.stdout)
+                    self.assertEqual(p.stdout.count("VG E02"), 1, p.stdout)
+
+    def test_error_precedes_print(self):
+        self.fail_program(MAIN, ["VG E0201", "step.vg:3:27", "src[i+delta]", "^",
+                                 "index 4", "length 4", "iteration 3", "frame 2",
+                                 "app.vg:4:", "app.vg:13:"], ["42", "0", "42"], 3)
+
+    def test_cpu_bounds(self):
+        self.fail_program("""cpu void main() {
+    Array<int> a(2);
+    print(a[-1]);
+}""", ["VG E0201", "app.vg:3:11", "index -1", "length 2", "a[-1]"])
+
+    def test_runtime_capacity(self):
+        self.fail_program("""cpu void main() {
+    int n=0;
+    Array<int> a(n);
+    print(91);
+}""", ["VG E0202", "app.vg:3:18", "positive array length", "count 0"])
+
+    def test_missing_capacity(self):
+        with self.assertRaisesRegex(ValueError, r"VG E0202.*size.vg:1:12.*Cannot infer capacity for a"):
+            analyze("Array<int> a;\ncpu void main() { print(a.length()); }", source_path=Path("size.vg"))
+
+    def test_unrelated_print_is_an_observation(self):
+        self.fail_program(MAIN.replace("print(b[2]);", "print(777);"),
+                          ["VG E0201", "step.vg:3:27", "frame 2"], ["42", "777", "42"], 3)
+
+    def test_range(self):
+        self.fail_program("""gpu void copy(Array<int> src, Array<int> dst) {
+    parallel for (int i : range(src.length())) { dst[i] = src[i]; }
+}
+cpu void main() { Array<int> a(4); Array<int> b(2); copy(a,b); }
+""", ["VG E0202", "count 4", "length 2", "app.vg:2:", "app.vg:4:"])
+
+    def test_stream_shape(self):
+        with self.assertRaisesRegex(ValueError, r"VG E0202.*shapes.vg:4:.*equal lengths"):
+            analyze("""Array<int> a(2);
+Array<int> b(3);
+gpu int ident(int i) { return i; }
+gpu void run() { b=map(a,ident); }
+cpu void main() { run(); }
+""", source_path=Path("shapes.vg"))
+
+    def test_store_on_exit(self):
+        self.fail_program("""Array<int> a(8);
+gpu void store(int x) {
+    parallel for (int i : range(8)) { if (i==3) a[x] = i; }
+}
+cpu void main() { store(8); }
+""", ["VG E0201", "app.vg:3:", "a[x]", "index 8", "iteration 3", "app.vg:5:"])
+
+    def test_bulk_host_access_uses_element_site(self):
+        self.fail_program("""cpu void main() {
+    Array<int> a(2);
+    for (int j=0; j<3; ++j)
+        print(a[j]);
+}""", ["VG E0201", "app.vg:4:15", "index 2", "length 2"], ["0", "0"])
+
+    def test_gather_preserves_origin(self):
+        self.fail_program("""Array<int> a(4);
+Array<int> selected;
+Array<int> out(1);
+gpu bool keep(int n) { return n>0; }
+gpu void choose() { selected = filter(a,keep); }
+gpu void save(int n) { parallel for(int i:range(1)) { out[i]=n; } }
+cpu void main() {
+    a[0]=7;
+    choose();
+    int old=selected[1];
+    save(old);
+    print(91);
+}
+""", ["VG E0201", "app.vg:10:13", "selected[1]", "index 1", "length 1"])
+
+    def test_collective_reports_logical_item(self):
+        self.fail_program("""Array<int> data(4);
+Array<int> table(1);
+int total = 0;
+gpu int lookup(int k) { return table[k]; }
+gpu void run() { total = sum(map(data,lookup)); }
+cpu void main() { data[3]=2; run(); print(total); }""",
+                          ["VG E0201", "app.vg:4:32", "lookup()", "index 2", "length 1", "iteration 3"])
+
+    def test_checked_launch_history_is_bounded(self):
+        self.fail_program("""Array<int> a(2);
+gpu void write(int k) {
+    parallel for (int i : range(1)) { a[k] = i; }
+}
+cpu void main() {
+    for (int i=0; i<1025; ++i) write(0);
+    write(2);
+    write(1);
+    print(91);
+}""", ["VG E0201", "app.vg:3:", "index 2", "length 2", "app.vg:7:"])
+
+    def test_conflict(self):
+        self.fail_program("""gpu void move(Array<int> src, Array<int> dst) {
+    parallel for (int i : range(src.length())) { dst[i] = i>0 ? src[i-1] : 0; }
+}
+cpu void main() { Array<int> a(4); move(a,a); }
+""", ["VG E0203", "parallel access conflict", "app.vg:2:", "app.vg:4:"])
+
+    @unittest.skipUnless(os.getenv("VG_TEST_VULKAN"), "requires Vulkan")
+    def test_fragment_fault_prevents_presentation(self):
+        src = """struct Point { vec2 p; };
+Mesh<Point> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+Array<int> a(1);
+gpu vec4 project(Point v) { return vec4(v.p,0.5,1); }
+gpu void draw(Image<vec4> image, Depth z, int k) {
+    parallel for (auto f : rasterize(screen,project,target(image,z))) {
+        f.emit(vec3(float(a[k])));
+    }
+}
+cpu void main() {
+    Image<vec4> image(vec4(0));
+    Depth z(1);
+    draw(image,z,2);
+    present(image);
+    print(91);
+}"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "pixel.vg"
+            path.write_text(src)
+            p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--out", folder,
+                                "--device", os.environ["VG_TEST_VULKAN"]],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertNotEqual(p.returncode, 0, p.stdout)
+            self.assertNotRegex(p.stdout, r"(?m)^91$|VUID-|SYNC-HAZARD|Validation Error")
+            self.assertRegex(p.stdout, r"(?s)VG E0201.*pixel\.vg:7:.*frame 1.*pixel \(\d+, \d+\)")
+            self.assertFalse(path.with_suffix(".png").exists())

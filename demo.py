@@ -29,12 +29,19 @@ def build_dir(target):
     return BUILD if target == "vulkan" else BUILD.parent / ("vg-" + target)
 
 
+def cmake(*args):
+    result = subprocess.run(["cmake", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, errors="replace")
+    if result.returncode or "warning" in result.stdout.lower():
+        sys.stderr.write(result.stdout)
+    result.check_returncode()
+
+
 @cache
 def build(target="vulkan"):
     folder = build_dir(target)
-    subprocess.run(["cmake", "-S", HERE, "-B", folder, "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target], check=True)
-    subprocess.run(["cmake", "--build", folder, "--target", "vg"], check=True)
+    cmake("-S", HERE, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target)
+    cmake("--build", folder, "--target", "vg")
 
 
 @cache
@@ -54,12 +61,7 @@ def host_executable(host, target="vulkan"):
     path.parent.mkdir(exist_ok=True)
     if not path.exists() or path.read_bytes() != source:
         path.write_bytes(source)
-    result = subprocess.run(["cmake", "--build", build_dir(target), "--target", name],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace")
-    if result.returncode or "warning" in result.stdout.lower():
-        sys.stderr.write(result.stdout)
-    result.check_returncode()
+    cmake("--build", build_dir(target), "--target", name)
     return path.with_suffix(EXE.suffix)
 
 
@@ -131,7 +133,13 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
     mode = "compute" if compute else "window" if window else "png"
     run = subprocess.run([exe, device, mode, str(count), storage], cwd=out, text=True,
                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(run.stdout, end="")
+    if run.returncode and "VG E0" in run.stdout:
+        prefix, message = run.stdout.split("VG E0", 1)
+        prefix = re.sub(r"(?m)^(?:Vulkan: |\d+ (?:kernel|compute|depth|color) ).*\n", "", prefix)
+        print(prefix, end="", flush=True)
+        print("VG E0" + message, end="", file=sys.stderr)
+    else:
+        print(run.stdout, end="")
     run.check_returncode()
     if re.search("VUID-|SYNC-HAZARD|Validation Error", run.stdout):
         raise ValueError("Vulkan validation failed")
@@ -179,7 +187,7 @@ def main():
         ir = parse(source, source_path=opts.source, exports=opts.exports, target=opts.target,
                    fuse=not opts.no_fuse, reference=opts.reference)
         if opts.dump_ir:
-            print(ir.dump())
+            print(ir.dump(locations=True))
         else:
             opts.out.mkdir(parents=True, exist_ok=True)
             emit_module(ir, opts.out, opts.source)
@@ -197,5 +205,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+    except subprocess.CalledProcessError:
+        # The failing compiler or program already printed the diagnostic.
+        sys.exit(1)
+    except (ValueError, OSError) as error:
         sys.exit(str(error))

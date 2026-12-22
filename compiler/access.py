@@ -1,7 +1,7 @@
 """Check user subscripts and derive access guarantees on the final loops."""
 from dataclasses import replace
 
-from .ir import BOOL, I32, Op
+from .ir import diagnostic, BOOL, I32, Op
 
 
 def accesses(loop):
@@ -100,7 +100,7 @@ def check_parallel(loop, access, name, params, arrays, dynamic):
             if (end := trim(expr.args[0])) is not None:
                 return end + k
 
-    def conflict(a, b, minimum, position, repeated=False):
+    def conflict(a, b, minimum, position, site, repeated=False):
         if size is not None and size < minimum:
             return
         if a != b and (a.type != b.type or (a not in params and b not in params)):
@@ -109,11 +109,11 @@ def check_parallel(loop, access, name, params, arrays, dynamic):
         if not repeated:
             message += f" and {a.name}[{index.name}]"
         if a == b and size is not None:
-            raise ValueError(message)
+            raise ValueError(diagnostic("E0203", message, site or loop.site))
         # The smallest threshold subsumes all other tests for the same pair.
         key = tuple(sorted((a.name, b.name)))
         if key not in access.conflicts or minimum < access.conflicts[key][0]:
-            access.conflicts[key] = minimum, message
+            access.conflicts[key] = minimum, message, site or loop.site
 
     direct, shifted = [], []
     for node, path in accesses(loop):
@@ -128,38 +128,38 @@ def check_parallel(loop, access, name, params, arrays, dynamic):
         if span is None:
             continue
         if write and expr and expr[0] == 0:
-            conflict(a, a, sum(span) + 2, expr[1], repeated=True)
+            conflict(a, a, sum(span) + 2, expr[1], node.site, repeated=True)
         elif write and node.name:
             continue  # Different members may be independent.
         elif expr == (1, 0):
             direct.append((a, write, span))
         elif expr and expr[0] in (1, 0, -1):
-            shifted.append((a, write, span, *expr))
+            shifted.append((a, write, span, *expr, node.site))
         elif sub.op == "-" and sub.args[1] == index and trim(sub.args[0]) == 1:
-            shifted.append((a, write, span, -1, None))  # count - 1 - i
+            shifted.append((a, write, span, -1, None, node.site))  # count - 1 - i
 
     for a, writes_a, (lo, tail) in direct:
-        for b, writes_b, (start, end), slope, offset in shifted:
+        for b, writes_b, (start, end), slope, offset, site in shifted:
             if not (writes_a or writes_b):
                 continue
             if slope == 1:
                 # Iteration j accesses the same element as iteration j + offset.
                 j = max(start, lo - offset)
-                conflict(a, b, max(j + end, j + offset + tail) + 1, f"{index.name}{offset:+d}")
+                conflict(a, b, max(j + end, j + offset + tail) + 1, f"{index.name}{offset:+d}", site)
             elif slope == 0 and offset >= lo:
                 # The reader must be a different lane from the writer at offset.
                 reader = start + (start == offset)
-                conflict(a, b, max(reader + end, offset + tail) + 1, offset)
+                conflict(a, b, max(reader + end, offset + tail) + 1, offset, site)
             elif slope == -1 and not (lo or tail or start or end) and (offset is None or offset > 0):
                 last = "count-1" if offset is None else offset
                 # The closest distinct pair summing to k ends at floor(k/2)+1.
-                conflict(a, b, 2 if offset is None else offset // 2 + 2, f"{last}-{index.name}")
+                conflict(a, b, 2 if offset is None else offset // 2 + 2, f"{last}-{index.name}", site)
 
 
 def fault_buffer(program, temporary):
     if program.fault is None:
         # Vulkan also passes its indirect dispatch limit to the shader.
-        program.fault = temporary("vgFault", 2 if program.target == "vulkan" else 1)
+        program.fault = temporary("vgFault", 8)
     return program.fault
 
 
@@ -195,7 +195,8 @@ def check_access(program):
             span = offset, offset + slope * ((size or 1) - 1)
         # A runtime range may be empty, even when a constant subscript is invalid.
         if span and not guarded and (size or index is None) and (min(span) < 0 or (n and max(span) >= n)):
-            raise ValueError(f"{name}: index out of bounds for {a.name}")
+            raise ValueError(diagnostic("E0201", f"{name}: index out of bounds for {a.name}"
+                                        f" (indices {min(span)}..{max(span)}, length {n})", node.site))
         length = Op("length", I32, (a,))
         if span and n and min(span) >= 0 and max(span) < n:
             return node
@@ -203,7 +204,7 @@ def check_access(program):
                 condition == Op("<", BOOL, (subscript, length))
                 or condition == Op(">", BOOL, (length, subscript))):
             return node
-        valid = Op("valid", BOOL, (subscript, length))
+        valid = Op("valid", BOOL, (subscript, length), site=node.site)
         if node.op == "store":
             return Op("if", args=(valid,), body=(node,))
         return Op("select", node.type, (valid, node, zero(node.type)))

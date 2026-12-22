@@ -98,7 +98,7 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
   };
   program(f);
   verify(cuStreamSynchronize(nullptr));
-  check(f);
+  f.check();
   if (options.report) std::cout << "CUDA: " << name << " kernels=" << launches << '\n';
 }
 }  // namespace vg

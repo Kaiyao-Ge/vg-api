@@ -3,7 +3,7 @@ from pathlib import Path
 
 from .access import direct_accesses
 from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
-                      records, signature, typename)
+                      origin, records, signature, site_table, typename)
 from .collectives import serial
 from .host import array_uses
 from .ir import I32
@@ -24,6 +24,7 @@ def collective(program, loop):
     return f"""
     {typename(value.type)} vgAcc = 0;
     for (int {i}=0; {i}<vgN; ++{i}) {{
+        vgIteration = {i};
         {block(loop.body[:-1], KERNEL)}
         auto vgItem = {item};
         {update}
@@ -44,7 +45,7 @@ def kernel(program, batch, number):
     if not stream:
         direct = sorted({n.args[0].name for n in direct_accesses(loop)})
         fixed = {k: v for k, v in program.arrays.items() if k not in program.dynamic}
-        extent = range_size(count, direct, fn.params, fixed, lambda n: f"vg.length(v_{n})")
+        extent = range_size(count, direct, fn.params, fixed, lambda n: f"vg.length(v_{n})", loop)
     else:
         extent = emit(count, HOST)
         dst = loop.body[-1].args[0] if loop.op != "reduce" else None
@@ -54,7 +55,7 @@ def kernel(program, batch, number):
             if dst is not None and size.args[0] == dst and (
                     dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
                 continue
-            extent = f"vg.mapSize({extent}, {emit(size, HOST)})"
+            extent = f"vg.mapSize({extent}, {emit(size, HOST)}, {origin(loop)})"
 
     # Kernel arguments include globals captured by helpers. Reference identity
     # is checked on the host before converting any arrays into raw slices.
@@ -77,14 +78,19 @@ def kernel(program, batch, number):
             params.append(f"{typename(t)} v_{n}")
             args.append(f"v_{n}")
 
-    body = []
+    checked = any(n.op == "valid" for stmt in (*loop.body, *(s for f in functions.values() for s in f.body))
+                  for n in stmt.walk())
+    body = ["[[maybe_unused]] int vgIteration = -1;"]
+    if checked:
+        params.append("int vgTicket" if cuda else "const Frames& vgTicket")
+        args.append("vg.ticket()" if cuda else "vg")
     for n, helper in functions.items():
         parameters = ", ".join(f"{typename(p.type)} v_{p.name}" for p in helper.params)
         body.append(f"auto fn_{n} = [&]({parameters}) -> {typename(helper.result)} "
                     f"{{ {block(helper.body, KERNEL)} }};")
     i = emit(index, KERNEL)
     if parallel:
-        iteration = block(loop.body, KERNEL)
+        iteration = f"vgIteration = {i};\n" + block(loop.body, KERNEL)
         if cuda:
             body.append(f"int {i} = int(blockIdx.x * blockDim.x + threadIdx.x);\n"
                         f"if ({i} >= vgN) return;\n{iteration}")
@@ -98,7 +104,7 @@ def kernel(program, batch, number):
         call.append(f"checkOutputs({{{', '.join(outputs)}}});")
     if stream and loop.op != "reduce":
         dst = emit(dst, HOST)
-        call.append(f"vg.range(vgN, {{{dst}.length()}});")
+        call.append(f"vg.range(vgN, {{{dst}.length()}}, {origin(loop)});")
     arguments = ", ".join(args)
     if cuda:
         prefix = 'extern "C" __global__'
@@ -119,6 +125,7 @@ def lower_compute(program, overrides):
     abi = layouts(program.records)
     structs = records(program, abi, True)
     host, init, kernels = [structs], [], []
+    site_table(program, host, init)
     for n, value in program.values.items():
         host.append(f"{typename(value.type)} v_{n} = {emit(value, HOST)};")
     for n, (kind, size) in program.arrays.items():
@@ -155,9 +162,16 @@ def lower_compute(program, overrides):
     else:
         header = Path(__file__).resolve().parents[1] / "runtime/slice.hpp"
         program.files.add(header)
-        valid = """__device__ bool vgValid(Slice<int> fault, int i, int n) {
+        valid = """__device__ bool vgValid(Slice<int> fault, int i, int n, int site, int iteration, int ticket) {
     if (i >= 0 && i < n) return true;
-    atomicExch(fault.data, 1);
+    if (atomicCAS(fault.data, 0, 1) == 0) {
+        fault[2] = site;
+        fault[3] = i;
+        fault[4] = n;
+        fault[5] = iteration;
+        fault[6] = ticket;
+        fault[7] = -1;
+    }
     return false;
 }"""
         shaders["kernels.cu"] = "\n".join([header.read_text(encoding="utf8"), valid, structs, *kernels])

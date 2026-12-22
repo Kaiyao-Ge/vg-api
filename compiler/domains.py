@@ -3,10 +3,10 @@ from dataclasses import replace
 
 from .access import direct_accesses
 from .flow import walk_calls
-from .ir import I32, Op, Type
+from .ir import I32, Op, Type, diagnostic
 
 
-def infer_lengths(program, pending):
+def infer_lengths(program, pending, declarations):
     """Solve capacity bounds without equating a bound with a live element count."""
     arrays, dynamic = program.arrays, program.dynamic
     entries = [(name, fn) for name, fn in program.functions.items() if fn.entry]
@@ -43,7 +43,7 @@ def infer_lengths(program, pending):
         size = bound(src)
         if size and size > (capacity(dst) or 0):
             if dst not in inferred:
-                raise ValueError(f"{dst} capacity must be at least {size}")
+                raise ValueError(diagnostic("E0202", f"{dst} capacity must be at least {size}", step.site))
             arrays[dst] = arrays[dst][0], size
 
     # Definitions may appear after consumers. Each bound grows only to an
@@ -58,9 +58,9 @@ def infer_lengths(program, pending):
                 dst, src = step.args[:2]
                 if step.op == "filter":
                     if src == dst:
-                        raise ValueError("filter cannot compact in-place")
+                        raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
                     if not origins(dst):
-                        raise ValueError("filter requires a distinct bounded output")
+                        raise ValueError(diagnostic("E0202", "filter requires a distinct bounded output", step.site))
                 if dst == src:
                     continue
                 if step.op == "filter" or variable(src):
@@ -73,7 +73,8 @@ def infer_lengths(program, pending):
 
     for key, (_, size) in arrays.items():
         if not size:
-            raise ValueError(f"Cannot infer capacity for {key}: expected a bounded input")
+            message = f"Cannot infer capacity for {key}: expected a bounded input"
+            raise ValueError(diagnostic("E0202", message, declarations.get(key)))
     for (entry, param), args in actuals.items():
         if dynamic.intersection(args):
             program.dynamic_params.setdefault(entry, set()).add(param)
@@ -131,29 +132,29 @@ def infer_lengths(program, pending):
                 continue
             dst, *sources, _ = step.args
             if step.op == "filter" and objects(dst) & objects(sources[0]):
-                raise ValueError("filter cannot compact in-place")
+                raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
             if step.op != "reduce" and (step.op == "filter" or variable(sources[0])):
                 # Scratch storage may serve several calls. The result of this
                 # call is bounded by its own input, not the largest allocation.
                 src, out = key(sources[0]), key(dst)
                 limit = limits.get(src, capacity(src)) or bound(sources[0])
                 if dst in fn.params and limit and limit > (capacity(out) or 0):
-                    raise ValueError(f"{dst.name} capacity must be at least {limit}")
+                    raise ValueError(diagnostic("E0202", f"{dst.name} capacity must be at least {limit}", step.site))
                 limits[out] = limit
             if (step.op != "reduce" and dst != sources[0] and variable(sources[0])
                     and not bound(sources[0])):
-                raise ValueError(f"Cannot prove input capacity for {dst.name}")
+                raise ValueError(diagnostic("E0202", f"Cannot prove input capacity for {dst.name}", step.site))
             if step.op == "filter":
                 lengths[key(dst)] = object()
             elif any(map(variable, sources)):
                 if any(token(a) != token(sources[0]) for a in sources[1:]):
-                    raise ValueError("Cannot prove equal lengths for " + ", ".join(a.name for a in sources))
+                    raise ValueError(diagnostic("E0202", "Cannot prove equal lengths for " + ", ".join(a.name for a in sources), step.site))
                 if step.op == "reduce" and step.name != "sum":
-                    raise ValueError(f"{step.name} requires fixed-length arrays")
+                    raise ValueError(diagnostic("E0202", f"{step.name} requires fixed-length arrays", step.site))
                 if step.op != "reduce":
                     lengths[key(dst)] = token(sources[0])
             elif step.op != "reduce" and variable(dst):
-                raise ValueError("Cannot mix fixed and variable-length assignments")
+                raise ValueError(diagnostic("E0202", "Cannot mix fixed and variable-length assignments", step.site))
 
 
 def bind_scalars(program):
@@ -223,17 +224,17 @@ def bind_storage(program, temporary):
             if loop.op != "reduce":
                 dst = loop.body[-1].args[0]
                 if dst not in commands:
-                    raise ValueError(f"Missing result length for {dst.name}")
+                    raise ValueError(diagnostic("E0202", f"Missing result length for {dst.name}", loop.site))
                 extents[dst] = extents.get(src, src)
         else:
             for node in direct_accesses(loop):
                 a = node.args[0]
                 if (count.op in ("literal", "length") and a in commands and a not in fn.params
                         and extents.get(a, a) != extents.get(src, src)):
-                    raise ValueError(f"Use range({a.name}.length()) to traverse {a.name}")
+                    raise ValueError(diagnostic("E0202", f"Use range({a.name}.length()) to traverse {a.name}", loop.site))
                 if src in commands and src not in fn.params and a not in fn.params:
                     if a not in commands and arrays[a.name][1] < arrays[src.name][1]:
-                        raise ValueError(f"Cannot prove range fits {a.name} capacity")
+                        raise ValueError(diagnostic("E0202", f"Cannot prove range fits {a.name} capacity", loop.site))
         if src in commands:
             packets = (commands[src], commands[dst])
             if loop.op in ("scan", "reduce"):

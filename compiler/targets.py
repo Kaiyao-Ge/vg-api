@@ -5,6 +5,7 @@ from .access import fault_buffer
 from .collectives import serial, split_collectives
 from .domains import bind_scalars, bind_storage
 from .values import forward_values
+from .ir import diagnostic
 
 TARGETS = ("vulkan", "cpu-ref", "cuda")
 
@@ -27,12 +28,15 @@ def check_compute(program):
                 if n.op == "call" and n.name in program.functions:
                     visit(n.name)
                 if n.op in ("coverage", "vertices", "sample", "present", "clear") or kind.image:
-                    raise ValueError(f"{program.target}: {entry} requires graphics ({name})")
+                    message = f"{program.target}: {entry} requires graphics ({name})"
+                    raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 if n.op == "builtin" and n.name not in ("seconds", "deltaTime", "nextFrame"):
-                    raise ValueError(f"{program.target}: {entry} uses unsupported builtin {n.name}")
+                    message = f"{program.target}: {entry} uses unsupported builtin {n.name}"
+                    raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 fields = program.records.get(kind.name, {})
                 if any(t.name in ("vec2", "vec3", "vec4", "mat4", "Mesh") for t in (kind, *fields.values())):
-                    raise ValueError(f"{program.target}: {entry} uses unsupported type {kind}")
+                    message = f"{program.target}: {entry} uses unsupported type {kind}"
+                    raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
 
     for entry in program.exports or ["main" if "main" in program.functions else ""]:
         visit(entry)
@@ -72,5 +76,20 @@ def specialize(ir, target="vulkan", reference=False):
     else:
         for name in sorted(program.count_only):
             program.arrays[name] = program.eliminated[name]
+    # Number checks after rewriting, including generated gather and range kernels.
+    sites = {}
+
+    def locate(n):
+        if not (n.args or n.body):
+            return n
+        if n.op in ("valid", "checked_count"):
+            text = n.site.show() if n.site else "generated check"
+            n = replace(n, name=str(sites.setdefault(text, len(sites))))
+        return replace(n, args=tuple(map(locate, n.args)), body=tuple(map(locate, n.body)))
+
+    for name, fn in program.functions.items():
+        if fn.stage == "gpu" and any(n.op in ("valid", "checked_count") for s in fn.body for n in s.walk()):
+            program.functions[name] = replace(fn, body=tuple(map(locate, fn.body)))
+    program.sites = tuple(sites)
     program.finalize()
     return program

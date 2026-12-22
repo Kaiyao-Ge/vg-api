@@ -510,6 +510,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     t.readable = false;
   };
   auto observe = [&](const Ref& ref) {
+    frames.check();
     auto& target = targets.at(ref->slot);
     output = ref->name;
     if (live) {
@@ -756,7 +757,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
         observe(implicit);
     }
     jobs.wait(jobs.issued);
-    check(frames);
+    frames.check();
   } catch (...) {
     queue.waitIdle();
     throw;

@@ -2,6 +2,8 @@
 
 VG 是一门实验性的异构编程语言。用 `cpu`、`gpu` 标记函数在哪里执行，编译器和运行时根据读写关系安排数据绑定、传输和同步。可以直接运行 `.vg` 程序，也可以[从 C++ 调用 VG 模块](examples/thermal/)。
 
+[语言规范](spec.md) 说明值、对象、有效长度、并行冲突和错误发生时哪些结果可以被观察。运行方式及示例见下文。
+
 ![同一片灯海的两个视角，各自保留曝光历史](assets/views.png)
 
 [双视角示例](examples/views.vg) 每帧更新同一批 130 盏灯。两台相机分别筛选可见项，结合上一帧的测光值和这一帧的总权重调节曝光。上图是离屏运行的第 12 帧。也可以从[单视角示例](examples/lanterns.vg)和[它的画面](assets/lanterns.png)开始看。
@@ -313,7 +315,34 @@ Vulkan 上的整数 `sum` 和 `scan` 默认由工作组协作完成。`--referen
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
 - [tests/](tests/) 覆盖编译器语义、GPU 计算、图像结果和生命周期。
 
+## 如何定位错误
+
+当长度为 4 的数组被访问到下标 4 时，错误会指向原始 VG 表达式。下面是一次跨文件调用中第 2 帧的诊断。迭代号从 0 开始，`i` 为 3，`delta` 为 1。
+
+```text
+VG E0201  GPU array index out of bounds (index 4, length 4)
+  step.vg:3:27 in step()
+            if (i>0) dst[i] = src[i+delta];
+                              ^
+  frame 2
+  iteration 3
+  called from app.vg:4:5 in run()
+  called from app.vg:13:9 in main()
+```
+
+一次报告一个真实故障。多个并行迭代同时越界时，不保证哪一个先被报告。图形访问可显示出错像素或顶点。查看 `--dump-ir` 输出时，可通过 `site` 编号将 `valid` 或 `checked_count` 检查对应到 VG 源码。详见[错误类别和观察边界](spec.md#s10)。
+
 ## 测试与当前限制
+
+[独立参考实现](tests/reference.py) 直接解释标量与数组子集的源码。[差分工具](tests/differential.py) 将它的输出和错误与各目标比较。计算子集的参考验证可在没有 GPU 的环境中运行。第三条命令需要全部三个目标和支持指定存储方式的设备。
+
+```powershell
+python -m unittest tests.test_reference tests.test_diagnostics tests.test_differential
+python -m tests.differential --targets cpu-ref --seeds 0 1
+python -m tests.differential --targets cpu-ref vulkan cuda --extended
+```
+
+默认使用 8 个固定种子和一组固定案例。更换 `--seeds` 可以复现随机程序。扩展验证同时切换融合、存储和整数集合算法。数值或错误前缀不匹配时，保留原程序和缩减程序到 `build/differential/`。比较方法及参考子集见[规范第 11 节](spec.md#s11)。
 
 只验证编译器和 CPU 参考目标可运行 `python -m unittest tests.test_targets`，热扩散测试额外需要 libpng 和 zlib。设置 `VG_TEST_CUDA=1` 后还会构建并实际运行 CUDA。设置 `VG_TEST_VULKAN` 为 Vulkan 设备名子串会在热扩散对照中加入该设备。以下命令要求已配置三个目标。
 
@@ -335,7 +364,7 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khrono
 
 整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点归约在不同目标上的求值顺序可能不同，比较时要给出误差范围。颜色和深度图仍为固定规格。
 
-数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。无条件逐项访问可以在启动前检查范围。分支只检查实际执行的访问，例如 `if (i < dst.length()) dst[i] = src[i];` 允许目标短于循环范围。命令行 GPU 程序在结束时检查错误，C++ 模块在导出函数返回之前检查。
+数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。无条件逐项访问可以在启动前检查范围。分支只检查实际执行的访问，例如 `if (i < dst.length()) dst[i] = src[i];` 允许目标短于循环范围。GPU 可以延迟报告错误，但会在 CPU 取得计算结果、打印、呈现、进入下一帧、宿主写回或正常结束前检查此前未确认的工作。已经完成的输出保留，失败之后的输出不会发布。
 
 不同并行迭代之间没有隐含顺序。逐项加一可以原地执行。热扩散需要读取邻居的上一步结果，调用 `diffuse(a,a)` 会在启动前报错。编译器能诊断部分常量、偏移和镜像下标冲突，涉及实参时会核对实际数组。复杂条件、设备决定的迭代数和间接下标仍需调用者保证没有竞争。
 

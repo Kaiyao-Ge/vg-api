@@ -17,12 +17,4 @@ struct Options {
 void execute(const std::filesystem::path& module, const Options& options,
              const std::function<void(Frames&)>& program);
 
-inline void check(Frames& frames) {
-  if (frames.fault.view.storage) {
-    int error = frames.read(frames.fault, 0);
-    if (error)
-      throw std::out_of_range((error & 2) ? "GPU range out of bounds"
-                                          : "GPU array index out of bounds");
-  }
-}
 }  // namespace vg
