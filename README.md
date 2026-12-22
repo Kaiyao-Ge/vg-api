@@ -2,9 +2,9 @@
 
 VG 是一门实验性的 GPU 编程语言。你在同一个 `.vg` 文件里写 CPU 控制逻辑、并行计算和绘制，用函数的 `cpu`、`gpu` 标记决定代码在哪里执行。编译器和运行时根据读写关系安排数据绑定、传输和同步。
 
-![同一片灯海的两个视角，各自筛选可见灯笼并计算曝光](assets/views.png)
+![同一片灯海的两个视角，各自保留曝光历史](assets/views.png)
 
-[双视角示例](examples/views.vg) 每帧更新同一批 130 盏灯。两台相机分别筛选可见项，按各自的总权重调节曝光。上图是离屏运行的第 12 帧。也可以从[单视角示例](examples/lanterns.vg)和[它的画面](assets/lanterns.png)开始看。
+[双视角示例](examples/views.vg) 每帧更新同一批 130 盏灯。两台相机分别筛选可见项，结合上一帧的测光值和这一帧的总权重调节曝光。上图是离屏运行的第 12 帧。也可以从[单视角示例](examples/lanterns.vg)和[它的画面](assets/lanterns.png)开始看。
 
 ## 第一个程序
 
@@ -82,7 +82,7 @@ cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
 
 `Array<T>`、`Image<vec4>`、`Depth` 和 `Mesh<T>` 按对象身份传递，普通数值和结构体按值传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
 
-## 两次调用，各自保留结果
+## 两台相机，各自保留历史
 
 在 [views.vg](examples/views.vg) 中，`prepare` 返回一个新数组，`measure` 返回一个整数。两次调用可以共用输入和函数。
 
@@ -94,18 +94,26 @@ gpu Array<Lamp> prepare(Array<Seed> world, Camera c) {
 gpu int measure(Array<Lamp> items) { return sum(map(items, weight)); }
 ```
 
-CPU 主循环先准备左图，再准备右图，绘制时故意反过来。
+在主循环外声明 `Array<int> history(2);`。每帧先准备左图，再准备右图，绘制时故意反过来。
 
 ```cpp
 Array<Lamp> a = prepare(seeds, west);
 int wa = measure(a);
 Array<Lamp> b = prepare(seeds, east);
 int wb = measure(b);
-Image<vec4> right = render(b, east, wb);
-Image<vec4> left = render(a, west, wa);
+
+int prevA = history[0];
+int prevB = history[1];
+adapt(wa, wb);
+Image<vec4> right = render(b, east, prevB, history[1]);
+Image<vec4> left = render(a, west, prevA, history[0]);
 ```
 
-两个数组各自保留有效长度。`wa` 和 `wb` 经过 CPU 函数转交给 GPU 时仍按值传递。正常运行的 `host_reads=0` 表示 CPU 没有读取数组元素、可见数量或权重。在循环里加一行 `print(wa);`，每帧就会多一次读取。CPU 运算和条件判断同样需要实际的值。
+`adapt` 在 GPU 上用四分之三的旧值和四分之一的新权重更新各自的历史，取最接近的整数。更新后，`prevA` 仍是更新前的左路读数，`history[0]` 已经是新读数。片元用两者的平均值计算本帧曝光。
+
+函数实参从左到右各求值一次。只把 `int` 或 `float` 转交给 GPU 时，即使经过 CPU 局部变量、参数或返回值，也可以保留在 GPU 上。正常运行的 `host_reads=0` 表示 CPU 没有读取这些数据。运行时仍可能在设备上复制旧值。在循环里加一行 `print(prevA);`，每帧就会多一次读取。CPU 运算和条件判断同样需要实际的值。
+
+同样的规则适用于 `parallel for (int i : range(n))`。当 `n` 来自筛选长度时，GPU 复用已有的派发参数。当它来自整数归约或数组元素时，GPU 先检查次数，再生成间接派发参数。负数、超过设备上限的次数和越界访问都会报错。可运行的对照见[值传递测试](tests/test_values.py)。
 
 | 想了解的行为 | 示例 |
 |---|---|
@@ -116,7 +124,7 @@ Image<vec4> left = render(a, west, wa);
 | 从光源和相机分别绘制，生成动态阴影 | [courtyard.vg](examples/courtyard.vg) · [live.vg](examples/live.vg) |
 | 将多个物体画进同一张图，独立重置深度 | [sail.vg](examples/sail.vg) · [split.vg](examples/split.vg) |
 | 筛选实例、绘制、采样和呈现 | [lanterns.vg](examples/lanterns.vg) |
-| 返回独立数组和标量，分别调节两路曝光 | [views.vg](examples/views.vg) |
+| 保存跨帧历史，分别调节两路曝光 | [views.vg](examples/views.vg) |
 
 ## 查看编译器做了什么
 
@@ -130,8 +138,8 @@ python demo.py loops.vg --dump-ir --no-fuse
 整数 `sum` 和 `scan` 默认由工作组协作完成。`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算，也会切换筛选内部的整数扫描。这个选项与 `--no-fuse` 相互独立。以下命令在固定时间步下生成两张可直接比较的第 12 帧图像。
 
 ```powershell
-.\run.cmd lanterns.vg --headless --frames 12 --out build/default
-.\run.cmd lanterns.vg --headless --frames 12 --reference --no-fuse --out build/reference
+.\run.cmd views.vg --headless --frames 12 --out build/default
+.\run.cmd views.vg --headless --frames 12 --reference --no-fuse --out build/reference
 ```
 
 - [compiler/](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，生成执行计划、C++ 与 GLSL。
@@ -152,6 +160,6 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安
 
 变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算要求编译器能证明等长，例如两路结果都保留了同一次筛选的长度。独立筛选即使容量相同也不能直接配对。
 
-整组计算可以通过具名数组参数写出结果，或由 CPU 调用返回数组流或标量归约的 GPU 函数。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。
+整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。
 
 数组下标以当前有效长度为界。编译器能拒绝简单的越界和多个迭代无条件写同一常量下标的情况。其余访问通过启动范围或 GPU 下标检查保护，GPU 发现的越界会在程序结束等待完成时报告。任意间接写入仍需调用者保证没有并行冲突。

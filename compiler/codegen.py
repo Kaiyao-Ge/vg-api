@@ -57,11 +57,13 @@ def emit(node, cpu):
     if op == "packet":
         return f"vg.domain({args[0]}, {GROUP_SIZE})"
     if op in ("pack", "snapshot"):
-        return f"vg.{op}({args[0]})"
+        return f"vg.{op}({', '.join(args)})"
     if op == "word":
         return f"vg.word({args[0]})" if cpu else f"{args[0]}[{args[0]}.length() - 1]"
     if op == "valid":
         return f"vgValid({args[1]}, {args[2]})"
+    if op == "checked_count":
+        return f"vgCheckedCount({args[1]})"
     if op == "publish":
         *packets, n = args
         # VkDispatchIndirectCommand followed by the exact element count.
@@ -85,6 +87,8 @@ def emit(node, cpu):
         return f"(-{args[0]})"
     if op == "select":
         return f"({args[0]} ? {args[1]} : {args[2]})"
+    if op == "sequence":
+        return f"([&]() {{ {block(node.body, True)} return {args[0]}; }}())"
     if op in ("call", "builtin", "sample"):
         name = function_name(node.name) if op == "call" else node.name
         return f"{name}({', '.join(args)})"
@@ -162,10 +166,10 @@ def extent(loop, params, arrays, domains):
     if count.op == "device_length":
         # A single group consumes any number of elements, including zero.
         return str(GROUP_SIZE) if len(count.args) == 1 else emit(count, True)
-    if count.op == "word":
-        return f"vg.work({emit(count.args[0], True)})"
     if count.op == "indirect":
         command = emit(count, True)
+        if not count.name:
+            return command  # The original range has per-access checks.
         source = domains.get(count.args[0].name)
         indexed = sorted({n.args[0].name for n in loop.walk()
                           if n.op in ("load", "store") and n.args[1] == i})
@@ -364,6 +368,7 @@ def lower(program, overrides=None):
                     f"{layout.align(layout.size)}>({length});")
     if program.fault:
         init.append(f"vg.fault = v_{program.fault.name};")
+        init.append("vg.fault[1] = vg.maxItems;")
     for name, value in program.values.items():
         offset, size = offsets[name]
         fields.append(f"{typename(value.type)} v_{name}{{}};")
@@ -435,6 +440,11 @@ bool vgValid(int i, int n) {{
     if (uint(i) < uint(n)) return true;
     atomicOr(v_{program.fault.name}[0], 1);
     return false;
+}}
+int vgCheckedCount(int n) {{
+    if (uint(n) <= uint(v_{program.fault.name}[1])) return n;
+    atomicOr(v_{program.fault.name}[0], 2);
+    return 0;
 }}
 """)
             count = "0"

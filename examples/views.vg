@@ -1,4 +1,4 @@
-// Two cameras see the same rising lights. Each result lives until its own draw.
+// Two cameras see the same rising lights. Each adapts to its own recent frames.
 struct Corner { vec2 p; };
 struct Seed { vec2 position; float depth; float size; };
 struct Camera { vec2 eye; float zoom; float cutoff; };
@@ -10,6 +10,7 @@ Mesh<Corner> quad = {
 };
 Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
 Array<Seed> seeds(130);
+Array<int> history(2);
 float leftCutoff = 0;
 float rightCutoff = 0;
 
@@ -42,6 +43,13 @@ gpu int weight(Lamp l) {
     return 1 + int(1800.0 * l.size * l.size * (0.7 + 0.3 * l.warmth));
 }
 gpu int measure(Array<Lamp> items) { return sum(map(items, weight)); }
+
+gpu void adapt(int west, int east) {
+    parallel for (int i : range(1)) {
+        history[0] = (3 * history[0] + west + 2) / 4;
+        history[1] = (3 * history[1] + east + 2) / 4;
+    }
+}
 
 gpu vec4 place(Corner v, Lamp l) {
     float angle = 0.15 * sin(12.0 * l.center.x);
@@ -83,7 +91,7 @@ gpu vec3 landscape(vec2 p, Camera c) {
     }
     return sky;
 }
-gpu void expose(Image<vec4> layer, Camera c, int energy, Image<vec4> picture, Depth z) {
+gpu void expose(Image<vec4> layer, Camera c, int previous, int energy, Image<vec4> picture, Depth z) {
     parallel for (auto f : rasterize(screen, fullscreen, target(picture,z))) {
         vec2 uv = gl_FragCoord.xy / vec2(textureSize(layer,0));
         vec4 lamp = texture(layer,uv);
@@ -94,17 +102,18 @@ gpu void expose(Image<vec4> layer, Camera c, int energy, Image<vec4> picture, De
             vec2 d = vec2(1.5 * sin(a), cos(a)) * (0.0022 * float(i));
             halo += texture(layer,uv+d).rgb;
         }
-        float exposure = 1.5 / (1.0 + 0.0011 * float(energy));
+        // Integrate exposure across this frame, from the old meter reading to the new one.
+        float exposure = 1.5 / (1.0 + 0.0011 * mix(float(previous), float(energy), 0.5));
         f.emit(landscape(f.p,c) * (1.0 - lamp.a) + exposure * (lamp.rgb + 0.016 * halo));
     }
 }
-cpu Image<vec4> render(Array<Lamp> lights, Camera c, int energy) {
+cpu Image<vec4> render(Array<Lamp> lights, Camera c, int previous, int energy) {
     Image<vec4> layer(vec4(0));
     Image<vec4> picture(vec4(0));
     Depth z(1);
     draw(lights, layer, z);
     clear(z,1);
-    expose(layer, c, energy, picture, z);
+    expose(layer, c, previous, energy, picture, z);
     return picture;
 }
 gpu void combine(Image<vec4> a, Image<vec4> b, Image<vec4> picture, Depth z) {
@@ -123,8 +132,12 @@ cpu void main() {
         int wa = measure(a);
         Array<Lamp> b = prepare(seeds, east);
         int wb = measure(b);
-        Image<vec4> right = render(b, east, wb);
-        Image<vec4> left = render(a, west, wa);
+
+        int prevA = history[0];
+        int prevB = history[1];
+        adapt(wa, wb);
+        Image<vec4> right = render(b, east, prevB, history[1]);
+        Image<vec4> left = render(a, west, prevA, history[0]);
         Image<vec4> picture(vec4(0));
         Depth z(1);
         combine(left, right, picture, z);

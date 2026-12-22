@@ -9,13 +9,15 @@ from .ir import Op, VOID, arguments, inspect, resource_name
 class Definitions:
     def __init__(self):
         self.current = {}
+        self.serial = Counter()
 
     def step(self, reads, writes, *, location=None):
         # Bind every input against the same snapshot, including aliased operands.
         inputs = tuple((key, self.current.get(key, 0)) for key in dict.fromkeys(reads))
         outputs = []
         for key in dict.fromkeys(writes):
-            self.current[key] = location or self.current.get(key, 0) + 1
+            self.serial[key] += 1
+            self.current[key] = location or self.serial[key]
             outputs.append((key, self.current[key]))
         return inputs, tuple(outputs)
 
@@ -80,7 +82,9 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
     def observe(stmt, scope, label, result=()):
         if not explain:
             return
-        reads, writes = [], list(result)
+        reads = [scope[n.name] for n in stmt.walk()
+                 if n.op == "var" and not n.type.resource and n.name in scope]
+        writes = list(result)
         access = inspect(stmt, functions)
         for ref, mode in access.uses.items():
             key = scope.get(ref, ref)
@@ -101,13 +105,52 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
                 writes.append(key + ".length")
         show(label, reads, writes)
 
-    def evaluate(expr, scope):
+    def join(other, declared):
+        for key in other | defs.current:
+            old = other.get(key, 0)
+            if old == defs.current.get(key, 0):
+                continue
+            if (key in declared or (key in other and key in defs.current)
+                    or key.split("@")[0] not in locals_seen):
+                show(f"join {key}#{old} or", (key,), (key,))
+            elif key in other:
+                defs.current.setdefault(key, old)  # Branch-local result.
+
+    def evaluate(expr, scope, owner):
         # Consume calls once, including those nested inside print, local
         # initializers, arithmetic or other calls. Keep a scalar result edge.
+        if expr.op == "sequence":
+            inner = scope.copy()
+            for stmt in expr.body:
+                visit(stmt, inner, owner)
+            return evaluate(expr.args[0], inner, owner)
         if expr.op == "var" and not expr.type.resource and expr.name in scope:
             return Op("global", expr.type, name=scope[expr.name])
+        if expr.op == "select" and any(n.op == "call" for a in expr.args[1:] for n in a.walk()):
+            # Both paths start with the same definitions. Neither arm can
+            # change the test or the inputs of the other arm.
+            test, yes, no = expr.args
+            observe(evaluate(test, scope, owner), scope, "condition")
+
+            def arm(arg):
+                calls.append(None)
+                value = evaluate(arg, scope, owner)
+                if value.type.resource:
+                    return scope.get(value.name, value.name)
+                key = fresh("select.value")
+                observe(value, scope, "arm", (key,))
+                return key
+
+            before, declared = defs.current.copy(), set(locals_seen)
+            left = arm(yes)
+            first, defs.current = defs.current, before
+            right = arm(no)
+            calls.append(None)
+            join(first, declared)
+            result = choice("select.result", (left, right))
+            return Op("var" if expr.type.resource else "global", expr.type, name=result)
         if expr.args:
-            expr = replace(expr, args=tuple(evaluate(a, scope) for a in expr.args))
+            expr = replace(expr, args=tuple(evaluate(a, scope, owner) for a in expr.args))
         if expr.op == "select" and not explain:
             calls.append(None)
         if expr.op == "select" and expr.type.array:
@@ -148,16 +191,12 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
                 lines.append("  }")
             if not explain:
                 calls.append(None)
-            for key, version in list(defs.current.items()):
-                old = before.get(key, 0)
-                if old != version and (key in before or key in declared or
-                                       key.split("@")[0] not in locals_seen):
-                    show(f"join {key}#{old} or", (key,), (key,))
+            join(before, declared)
             return
         if stmt.op == "let":
             var, init = args
             name = resource_name(var)
-            init = evaluate(init, scope)
+            init = evaluate(init, scope, owner)
             if var.type.resource and init.op not in ("allocate", "shadow"):
                 key = resource_name(init)
                 scope[name] = scope.get(key, key)
@@ -176,7 +215,7 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             record(owner, var, scope)
             return
         if stmt.op == "return":
-            value = evaluate(args[0], scope)
+            value = evaluate(args[0], scope, owner)
             if value.type.resource:
                 key = resource_name(value)
                 active[owner].append(scope.get(key, key))
@@ -184,7 +223,7 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             result = fresh(owner + ".result")
             observe(value, scope, "return", (result,))
             return result
-        value = evaluate(stmt, scope)
+        value = evaluate(stmt, scope, owner)
         if value:
             observe(value, scope, stmt.name if stmt.op == "call" else stmt.op)
 

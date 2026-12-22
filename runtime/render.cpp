@@ -497,6 +497,7 @@ int main(int argc, char** argv) try {
   std::string output;
   Frames frames{.values = std::as_writable_bytes(std::span(globals)),
                 .batchCount = schedule.batches.size()};
+  frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * 64));
   frames.allocate = [&](int count, size_t stride) {
     if (count <= 0 || size_t(count) > limits.maxStorageBufferRange / stride)
       throw std::runtime_error("Array exceeds device storage buffer limit");
@@ -530,13 +531,13 @@ int main(int argc, char** argv) try {
       ++hostReads;
     jobs.wait(ref->access.dependency(mode));
   };
-  frames.copyValue = [&](ArrayView src, ArrayView dst) {
+  frames.copyValue = [&](ArrayView src, ArrayView dst, size_t offset) {
     schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {},
                     [&](uint64_t dependency, auto&&) {
       return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
         cmd.copyBuffer(*arrays.at(src.storage->slot).buffer.buffer,
                        *arrays.at(dst.storage->slot).buffer.buffer,
-                       vk::BufferCopy{.size = src.count * src.stride});
+                       vk::BufferCopy{.srcOffset = offset, .size = dst.count * dst.stride});
       });
     });
   };
@@ -791,7 +792,8 @@ int main(int argc, char** argv) try {
     }
     jobs.wait(jobs.issued);
     if (frames.fault.view.storage && frames.fault[0])
-      throw std::out_of_range("GPU array index out of bounds");
+      throw std::out_of_range((frames.fault[0] & 2) ? "GPU range out of bounds"
+                                                    : "GPU array index out of bounds");
   } catch (...) {
     queue.waitIdle();
     throw;

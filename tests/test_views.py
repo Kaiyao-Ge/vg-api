@@ -21,6 +21,7 @@ class ViewGpuTest(GpuTest):
                                  path, frames=frames, headless=True, fuse=fuse, reference=reference)
         if reads is not None:
             self.assertRegex(log.getvalue(), rf"\bhost_reads={reads}\b")
+        self.assertRegex(log.getvalue(), rf"\bindirect_draws={frames * 2}\b")
         values = [int(s) for s in log.getvalue().splitlines() if re.fullmatch(r"-?\d+", s)]
         return pixels, values
 
@@ -40,13 +41,14 @@ class ViewGpuTest(GpuTest):
         self.assertTrue(b == right)
         self.assertTrue(a != left)
         # A change to the exposure argument alone must affect only that view.
-        a, b = halves(self.render(change=lambda s: s.replace("render(b, east, wb)", "render(b, east, 0)"))[0])
+        a, b = halves(self.render(change=lambda s: s.replace(
+            "render(b, east, prevB, history[1])", "render(b, east, prevB, 0)"))[0])
         self.assertTrue(a == left and b != right)
         self.assertTrue(base != self.render(frames=4)[0])
 
     def test_fragment_indices_obey_the_same_bounds(self):
         with self.assertRaises(subprocess.CalledProcessError) as error:
-            self.render(change=lambda s: s.replace("1.5 / (1.0 +", "seeds[energy].size / (1.0 +"))
+            self.render(change=lambda s: s.replace("1.5 / (1.0 +", "seeds[energy+130].size / (1.0 +"))
         self.assertIn("out of bounds", error.exception.stdout)
 
     def test_weights_and_selection_survive_a_full_to_empty_transition(self):
@@ -66,7 +68,8 @@ class ViewGpuTest(GpuTest):
             a, b = code.index("        Array<Lamp> a ="), code.index("        Array<Lamp> b =")
             r, l = code.index("        Image<vec4> right ="), code.index("        Image<vec4> left =")
             end = code.index("        Image<vec4> picture")
-            return code[:a] + code[b:r] + code[a:b] + code[l:end] + code[r:l] + code[end:]
+            h = code.index("        int prevA =")
+            return code[:a] + code[b:h] + code[a:b] + code[h:r] + code[l:end] + code[r:l] + code[end:]
 
         baseline, _ = self.render(frames=3)
         self.assertTrue(baseline == self.render(frames=3, reference=True, fuse=False, change=reverse)[0])
@@ -75,3 +78,34 @@ class ViewGpuTest(GpuTest):
         self.assertTrue(observed == baseline)
         self.assertEqual(len(values), 3)
         self.assertGreater(min(values), 0)
+
+    def test_exposure_history(self):
+        def animate(code):
+            return code.replace("rise(seconds());", """
+                rightCutoff = seconds() < 0.01 ? -10 : (seconds() < 0.05 ? 10 : 0);
+                rise(seconds());""")
+
+        def inspect(code):
+            return animate(code).replace("present(picture);", """
+                print(wa); print(wb); print(prevA); print(prevB);
+                print(history[0]); print(history[1]); present(picture);""")
+
+        frames = 6
+        reference, values = self.render(change=inspect, frames=frames, reads=6*frames)
+        old = [0, 0]
+        self.assertEqual(len(values), frames*6)
+        self.assertEqual(values[1:18:6], [1212, 0, 0])
+        for i in range(0, len(values), 6):
+            self.assertEqual(values[i+2:i+4], old)
+            old = [(3*x + w + 2)//4 for x, w in zip(old, values[i:i+2])]
+            self.assertEqual(values[i+4:i+6], old)
+        output, _ = self.render(change=animate, frames=frames)
+        self.assertTrue(output == reference)
+        self.assertTrue(output == self.render(change=animate, frames=frames, fuse=False, reference=True)[0])
+        printed, left = self.render(change=lambda s: animate(s).replace(
+            "present(picture);", "print(prevA); present(picture);"), frames=frames, reads=frames)
+        self.assertEqual(left, values[2::6])
+        self.assertTrue(printed == reference)
+        no_history, _ = self.render(change=lambda s: animate(s).replace("int prevB = history[1];", "").replace(
+            "render(b, east, prevB, history[1])", "render(b, east, wb, wb)"), frames=frames)
+        self.assertTrue(no_history != reference)

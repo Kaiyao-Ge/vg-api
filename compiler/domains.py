@@ -157,8 +157,7 @@ def infer_lengths(program, pending):
 
 def bind_storage(program, temporary, counts):
     """Bind both scalar results and length metadata in one late traversal."""
-    targets = dict.fromkeys(s.body[-1].args[0] for fn in program.functions.values()
-                            for s in fn.body if s.op == "reduce" and not s.body[-1].args[0].type.array)
+    targets = [v for v in program.scalar_outputs() if not v.type.array]
     if not (targets or program.dynamic):
         return
     zero = Op("literal", I32, name="0")
@@ -213,7 +212,7 @@ def bind_storage(program, temporary, counts):
                 if node.op not in ("load", "store") or node.args[1] != index:
                     continue
                 a = node.args[0]
-                if (count.op != "var" and a in commands and a not in fn.params
+                if (count.op in ("literal", "length") and a in commands and a not in fn.params
                         and extents.get(a, a) != extents.get(src, src)):
                     raise ValueError(f"Use range({a.name}.length()) to traverse {a.name}")
                 if src in commands and src not in fn.params and a not in fn.params:

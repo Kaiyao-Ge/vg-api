@@ -144,7 +144,7 @@ def inspect(root, functions):
         elif node.op == "length":
             name = args[0].name
             mark(bindings.get(name, name), "size")
-        elif node.op == "valid":
+        elif node.op in ("valid", "checked_count"):
             mark(args[0].name, "read_write")
         elif node.op == "publish":
             for dst in args[:-1]:
@@ -267,6 +267,12 @@ class Program:
 
     def effects(self, node):
         return effects(node, self.functions)
+
+    def scalar_outputs(self):
+        # Bounds checking may have wrapped the final store in a guard.
+        return dict.fromkeys(write.args[0] for f in self.functions.values() for s in f.body
+                             if s.op == "reduce" or (s.op == "parallel" and s.name == "scalar")
+                             for write in s.body[-1].walk() if write.op in ("store", "assign"))
 
     def samples(self, loop):
         return list(inspect(loop, self.functions).samples)

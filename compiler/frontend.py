@@ -10,7 +10,7 @@ from .streams import element, lower_streams, stream, substitute
 from .domains import bind_storage, infer_lengths
 from .collectives import split_collectives
 from .access import check_access
-from .values import forward_values
+from .values import ZERO, forward_values, order_values, single
 from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
 
 TOKEN = re.compile(r'"[^"\n]*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
@@ -300,13 +300,14 @@ class Parser:
                         used.add(op.name)
         functions = {n: f for n, f in functions.items() if n in reached}
         self.arrays = {n: info for n, info in self.arrays.items() if n in used}
+        order_values(functions, self.temporary)
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy())
         infer_lengths(program, self.pending)
         check_access(program, self.temporary)
         counts = lower_streams(program, fuse, self.compact)
         bind_storage(program, self.temporary, counts)
-        forward_values(program)
+        forward_values(program, self.temporary)
         split_collectives(program, self.serial if reference else None)
         program.finalize()
         self.check_images(program)
@@ -406,6 +407,14 @@ class Parser:
                 yield from self.steps(self.stream_assignment(output, scalar))
                 self.take("}")
                 return
+            elif self.token in ("int", "float"):
+                kind, local = self.kind(), self.identifier()
+                if local in self.vars:
+                    self.fail(f"Duplicate variable {local}")
+                self.take("=")
+                slot = self.temporary("vg_" + local, 1, Type("Array", kind))
+                yield from self.steps(self.stream_assignment(slot, scalar=True))
+                self.vars[local] = Op("load", kind, (slot, ZERO))
             elif self.token == "Array":
                 kind = self.kind()
                 local = self.identifier()
@@ -448,6 +457,9 @@ class Parser:
             self.fail(f"Missing return from {name}")
 
     def steps(self, step):
+        if isinstance(step, tuple):
+            yield from step
+            return
         # Normalize named and inline streams before inferring lengths.
         if step.args[1].op == "filter":
             origin = step.args[1]
@@ -501,21 +513,30 @@ class Parser:
         if dst is None:
             dst = self.variable(self.identifier())
             self.take("=")
+        kind = dst.type.element if scalar and dst.type.array else dst.type
+        if self.token in self.results and self.tokens[self.pos + 1][0] == "(":
+            name = self.identifier()
+            result = self.signatures[name][2]
+            if result != kind or (not dst.type.array and dst.op != "global"):
+                self.fail(f"Invalid result destination for {name}")
+            steps = self.call(name, dst)
+            self.take(";")
+            return steps
         value = self.expr()
         self.take(";")
-        if scalar:
-            if value.op != "aggregate" or value.name == "scan":
-                self.fail("Expected a scalar reduction")
-            *origins, expr = value.args
-            return Op("reduce", args=(dst, *origins, self.convert(expr, dst.type.element)), name=value.name)
+        if scalar and value.op != "aggregate":
+            expr = self.convert(value, kind)
+            write = (Op("store", args=(dst, ZERO, expr)) if dst.type.array
+                     else Op("assign", args=(dst, expr)))
+            return single(write, name="scalar")
         if value.type.array and value.type == dst.type:
             value = stream(value)
         if value.op == "aggregate":
             *origins, expr = value.args
-            if value.name == "scan" and dst.type.array:
+            if value.name == "scan" and dst.type.array and not scalar:
                 return Op("scan", args=(dst, *origins, self.convert(expr, dst.type.element)), name="sum")
-            if value.name != "scan" and dst.op == "global":
-                return Op("reduce", args=(dst, *origins, self.convert(expr, dst.type)), name=value.name)
+            if value.name != "scan" and (scalar or dst.op == "global"):
+                return Op("reduce", args=(dst, *origins, self.convert(expr, kind)), name=value.name)
             self.fail("Expected an Array for scan or a scalar for reduction")
         if not dst.type.array:
             self.fail("Expected an Array map, scan or scalar reduction")
@@ -542,8 +563,8 @@ class Parser:
         if self.accept("range"):
             self.take("(")
             count = self.expr()
-            if count.type != I32 or count.op not in ("literal", "var", "length"):
-                self.fail("range expects an integer, int parameter or array.length()")
+            if count.type != I32 or count.op not in ("literal", "var", "global", "load", "length"):
+                self.fail("range expects an integer value or array.length()")
             self.take(")")
             op, kind, args = "parallel", I32, (count,)
         else:
@@ -732,7 +753,7 @@ class Parser:
             self.fail("Cannot combine different mesh origins or mix a mesh and an Array")
         return origins, tuple(s.args[-1] for s in sources)
 
-    def call(self, name):
+    def call(self, name, output=None):
         self.take("(")
         if name in ("depthOnly", "target"):
             if name == "depthOnly":
@@ -790,7 +811,7 @@ class Parser:
         if self.stage == "cpu" and name in CPU:
             return Op("builtin", builtin(name, args, self.fail), args, name)
         if sig:
-            return self.invoke(name, args)
+            return self.invoke(name, args, output)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
             if (self.stage != "gpu" or self.result != VOID or len(args) != 1
                     or not (args[0].type.array or args[0].op in ("stream", "filter"))):
@@ -842,18 +863,19 @@ class Parser:
             return Op("sample", result, (image, *args), name)
         return Op("builtin", result, args, name)
 
-    def invoke(self, name, args):
+    def invoke(self, name, args, output=None):
         if name not in self.signatures:
             self.fail(f"Missing VG library function {name}")
         stage, params, result, start = self.signatures[name]
-        region = result == VOID and (any(p.type == AUTO for p in params) or name == self.region_call)
+        region = output is not None or (result == VOID and (
+            any(p.type == AUTO for p in params) or name == self.region_call))
         if name == self.region_call:
             self.region_call = None
         if region and (self.stage != "gpu" or self.result != VOID):
             self.fail("Generic GPU regions require a GPU entry")
         if self.stage == "gpu" and (stage == "cpu" or (result == VOID and not region)):
             self.fail("GPU entry calls require the CPU")
-        if self.stage == "gpu" and name in self.results:
+        if self.stage == "gpu" and name in self.results and output is None:
             self.fail("Calls returning storage require a whole GPU entry")
         if self.stage == "cpu" and stage == "gpu" and result != VOID and name not in self.results:
             self.fail("Cannot call a shader helper from the CPU")
@@ -871,11 +893,30 @@ class Parser:
         self.vars = {} if start < self.library_end else self.globals.copy()
         self.vars.update((p.name, a) for p, a in zip(params, actual))
         if region:
-            for arg in actual:
-                if arg.op != "stream" and any(n.op not in ("var", "global", "literal", "mesh",
-                                                          "function", "cast", "neg") for n in arg.walk()):
+            # Bind scalars separately from object references. Inlining must
+            # not turn an earlier value into a read after a later reduction.
+            bindings = {}
+            for p, arg in zip(params, actual):
+                read = p.type in (I32, F32) and arg.op in ("load", "length")
+                if not read and arg.op != "stream" and any(
+                        n.op not in ("var", "global", "literal", "mesh", "function", "cast", "neg")
+                        for n in arg.walk()):
                     self.fail("GPU region arguments require storage, functions or value snapshots")
-            value = tuple(self.gpu_body(name))
+                if read or (arg.type in (I32, F32) and any(n.op == "global" for n in arg.walk())):
+                    var = self.temporary("vgArg", None, arg.type)
+                    bindings[var] = arg
+                    self.vars[p.name] = var
+            value = tuple(self.gpu_body(name, output, output is not None and not result.array))
+            if bindings:
+                writes = {s.args[0] for s in value if s.op == "reduce"}
+                writes.update(s.body[-1].args[0] for s in value if s.name == "scalar")
+                prefix = []
+                for var, arg in bindings.items():
+                    if arg.op in ("load", "length") or any(n in writes for n in arg.walk()):
+                        slot = self.temporary("vgSaved", 1, Type("Array", arg.type))
+                        prefix.append(single(Op("store", args=(slot, ZERO, arg))))
+                        bindings[var] = Op("load", arg.type, (slot, ZERO))
+                value = (*prefix, *(substitute(s, bindings) for s in value))
         else:
             self.take("return")
             value = self.expr()

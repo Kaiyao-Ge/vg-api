@@ -4,6 +4,13 @@ from dataclasses import replace
 from .ir import BOOL, I32, Op
 
 
+def fault_buffer(program, temporary):
+    if program.fault is None:
+        # Sticky errors followed by the device limit for a 1D dispatch.
+        program.fault = temporary("vgFault", 2)
+    return program.fault
+
+
 def check_access(program, temporary):
     def fixed(a):
         if a not in fn.params and a.name not in program.dynamic:
@@ -55,9 +62,7 @@ def check_access(program, temporary):
                 or condition == Op("<", BOOL, (subscript, length))
                 or condition == Op(">", BOOL, (length, subscript))):
             return node
-        if program.fault is None:
-            program.fault = temporary("vgFault", 1)
-        valid = Op("valid", BOOL, (program.fault, subscript, length))
+        valid = Op("valid", BOOL, (fault_buffer(program, temporary), subscript, length))
         if node.op == "store":
             return Op("if", args=(valid,), body=(node,))
         return Op("select", node.type, (valid, node, zero(node.type)))
@@ -70,7 +75,7 @@ def check_access(program, temporary):
             index = direct = size = None
             if step.op == "parallel":
                 index, count = step.args
-                if count.op != "var":
+                if count.op in ("literal", "length"):
                     direct = index
                 size = (fixed(count.args[0]) if count.op == "length"
                         else int(count.name) if count.op == "literal" else None)
