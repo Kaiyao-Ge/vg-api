@@ -1,0 +1,18 @@
+// First design, rejected at Tape.nodes (E0101). See ../LICENSE.
+struct Node { float data; float grad; int left; int right; int op; };
+struct Tape { Array<Node> nodes; int count; };
+
+cpu int leaf(Tape t, float value) {
+    int i = t.count;
+    t.nodes[i] = Node{value,0,-1,-1,0};
+    ++t.count;
+    return i;
+}
+
+cpu void main() {
+    Array<Node> nodes(16);
+    Tape t = Tape{nodes,0};
+    int x = leaf(t,3.0);
+    int y = leaf(t,4.0);
+    print(t.count);
+}

@@ -204,7 +204,7 @@ def launches(program, temporary, steps, bindings):
             index, count = loop.args[:2]
             if count.op == "word" and count.name == "domain":
                 packet = count.args[0]
-            elif count.op in ("word", "load", "select"):
+            elif any(x.op in ("word", "load", "select") for x in count.walk()):
                 packet = temporary("vgWork", 4)
                 n = Op("builtin_var", I32, name="vgN")
                 checked = Op("checked_count", I32, (fault_buffer(program, temporary), count), site=loop.site)

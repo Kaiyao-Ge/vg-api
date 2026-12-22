@@ -41,7 +41,11 @@ void execute(const std::filesystem::path& module, const Options& options,
     std::memcpy(address(a) + off, src.data(), src.size());
   };
   program(f);
+#ifdef VG_AOT
+  if (options.report) std::cout << "VG native frames=" << frame << '\n';
+#else
   if (options.report) std::cout << "VG cpu-ref frames=" << frame << '\n';
+#endif
 #endif
 }
 }  // namespace vg

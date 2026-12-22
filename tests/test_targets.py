@@ -76,6 +76,22 @@ class ComputeTest(unittest.TestCase):
                     self.assertFalse((out/"plan.txt").exists())
                     self.assertEqual((out/"kernels.ptx").exists(), target == "cuda")
 
+    def test_portable_scalar_math(self):
+        self.run_vg("""
+gpu void math(Array<float> a) {
+    parallel for (int i : range(a.length())) {
+        float x = a[i];
+        a[i] = floor(exp(x)) + abs(x) + sqrt(x*x);
+    }
+}
+cpu void main(){
+    Array<float> a(3);
+    a[0] = -1.5; a[1] = 1.0;
+    math(a);
+    print(int(a[0])); print(int(a[1])); print(int(a[2])); print(int(abs(-2.5)));
+}
+""", [3, 4, 1, 2])
+
     def test_fixed_arrays_and_compound_updates(self):
         for example, values in [("arrays", [84]), ("chain", [129, 66]), ("graph", [32]),
                                 ("scan", [1, 2080, 2145, 8515]), ("reduce", [12299, 3, 8202])]:

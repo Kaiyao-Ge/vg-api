@@ -1,7 +1,13 @@
 #include "native.hpp"
 #include "host.hpp"
+#ifdef VG_AOT
+extern "C" const int usesArguments;
+constexpr auto defaultMode = vg::Mode::Compute;
+void runNative(Frames&, vg_context&);
+#else
 #include "vg_native.h"
 #include "app.hpp"
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -59,9 +65,13 @@ int main(int argc, char** argv) try {
   };
 #endif
   vg::execute(exe.parent_path() / "resources", options, [&](Frames& frames) {
+#ifdef VG_AOT
+    runNative(frames, context);
+#else
     Program app{{frames}, context};
     app.vgInit();
     app.main();
+#endif
   });
   return 0;
 } catch (const std::exception& e) {

@@ -16,15 +16,18 @@ struct Diagnostics {
   std::vector<Trace> pending{};
   std::span<const char* const> sites{};
 
-  template<class F> decltype(auto) call(const char* caller, F body) {
-    const auto saved = current.callers;
-    if (current.depth < saved.size())
+  void enter(const char* caller) {
+    if (current.depth < current.callers.size())
       current.callers[current.depth] = caller;
     else {
-      for (size_t i=1; i<saved.size(); ++i) current.callers[i-1] = saved[i];
+      for (size_t i=1; i<current.callers.size(); ++i) current.callers[i-1] = current.callers[i];
       current.callers.back() = caller;
     }
     ++current.depth;
+  }
+  template<class F> decltype(auto) call(const char* caller, F body) {
+    const auto saved = current.callers;
+    enter(caller);
     struct Restore {
       Trace& trace;
       const decltype(Trace::callers)& saved;

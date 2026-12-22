@@ -20,9 +20,55 @@ def update(path, text):
         path.write_bytes(data)
 
 
-def build(source, target, out, native):
+NATIVE = {"native": "cpu-ref", "native-cuda": "cuda"}
+
+
+def link_native(ir, cache, exe, sources, uses_args):
+    # llvmlite is optional. The other build paths never import LLVM.
+    if (demo.HERE / "build/llvm/llvmlite").is_dir():
+        sys.path.insert(0, str(demo.HERE / "build/llvm"))
+    try:
+        from compiler.aot import compile_object
+    except ModuleNotFoundError as exc:
+        if exc.name != "llvmlite":
+            raise
+        raise ValueError("Install llvmlite with python -m pip install --target build/llvm llvmlite==0.48.0")
+    target = ir.target if ir.plan else "cpu-ref"
+    runtime = demo.HERE / "build/aot" / target
+    obj = cache / "app.obj"
+    obj.write_bytes(compile_object(ir, uses_args))
+    demo.cmake("-S", demo.HERE / "runtime/app", "-B", runtime, "-G", "Ninja",
+               "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target, "-DVG_AOT=ON")
+    demo.cmake("--build", runtime, "--target", "vg_aot")
+    config = dict(line.split("=", 1) for line in (runtime/"CMakeCache.txt").read_text(encoding="utf8").splitlines()
+                  if "=" in line)
+    libs = [runtime/"libvg_aot.a"]
+    if target == "cuda":
+        libs.append(config["CUDA_DRIVER:FILEPATH"])
+    flags = ["-municode", "-static"] if os.name == "nt" else []
+    update(cache/"vg_native.h", header(ir))
+    subprocess.run([config["CMAKE_CXX_COMPILER:FILEPATH"], *flags, "-std=c++20", "-O3", "-I", cache,
+                    obj, *sources, *libs, "-o", exe], check=True)
+
+
+def build(source, target, out, native, dump_plan=False):
     source = source.resolve()
-    ir = parse(source.read_text(encoding="utf8"), source_path=source, target=target)
+    ir = parse(source.read_text(encoding="utf8"), source_path=source, target=NATIVE.get(target, target))
+    if dump_plan:
+        if ir.target == "cuda" and ir.plan:
+            print("storage=host until first device access")
+        for i, batch in enumerate(ir.plan):
+            op = batch.loops[0]
+            site = op.site.label() if op.site else batch.function
+            size = ""
+            if ir.target != "vulkan":
+                from compiler.compute import dispatch_shape
+                count = dispatch_shape(ir, batch)[0]
+                size = " extent=" + (count.dump() if count else "device")
+            print(f"kernel={i} {op.op} {op.name} {site}{size}", *(f"{a}:{m}" for a, _, m in batch.arrays))
+        if not ir.plan:
+            print("host only")
+        sys.stdout.flush()
     key = hashlib.sha256(str(source).encode()).hexdigest()[:16]
     cache = demo.HERE / "build/apps" / target / key
     cache.mkdir(parents=True, exist_ok=True)
@@ -30,6 +76,12 @@ def build(source, target, out, native):
     uses_args = any(name in ir.functions and ir.functions[name].external is not None
                     for name in ("argumentCount", "argument"))
     sources = [p.resolve() for p in native]
+    if target in NATIVE:
+        out = out.resolve()
+        out.mkdir(exist_ok=True, parents=True)
+        exe = out / (source.stem + demo.EXE.suffix)
+        link_native(ir, cache, exe, sources, uses_args)
+        return exe
     for module in ("system", "input", "image"):
         path = LIB / (module + ".vg")
         if path in ir.files or (module == "image" and ir.graphics):
@@ -82,7 +134,8 @@ def main(argv):
     for command in ("run", "build"):
         cmd = commands.add_parser(command)
         cmd.add_argument("source", type=Path)
-        cmd.add_argument("--target", choices=TARGETS, default="vulkan")
+        cmd.add_argument("--target", choices=(*TARGETS, *NATIVE), default="vulkan")
+        cmd.add_argument("--dump-plan", action="store_true", help="Show dispatches, origins and array access")
         cmd.add_argument("--native", type=Path, action="append", default=[], help="Link a C or C++ source file")
         cmd.add_argument("--out", type=Path, help="Application directory")
     commands.add_parser("test")
@@ -98,7 +151,7 @@ def main(argv):
         return subprocess.call([sys.executable, "-B", "-m", "unittest", "discover", "-bv", "-s", "tests", "-t", "."],
                                cwd=demo.HERE)
     out = args.out or demo.HERE / "dist" / args.target / args.source.stem
-    exe = build(args.source, args.target, out, args.native)
+    exe = build(args.source, args.target, out, args.native, args.dump_plan)
     if args.command == "run":
         return subprocess.call([exe, *argv[cut+1:]])
     print(exe)

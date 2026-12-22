@@ -63,4 +63,4 @@ jobs:
           python3 vg.py run examples/thermal/viewer.vg -- assets/heat.png --device llvmpipe --headless --frames 2 --out build/viewer
           cmp build/result/heat.pgm build/viewer/heat.pgm
           cmp build/result/preview.png build/viewer/preview.png
-          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_diagnostics tests.test_differential.DifferentialTest.test_generated_program
+          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_fluid tests.test_diagnostics tests.test_differential.DifferentialTest.test_generated_program

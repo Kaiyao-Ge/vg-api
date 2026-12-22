@@ -1,0 +1,149 @@
+import "state.vg";
+import "../../lib/input.vg";
+
+cpu Brush mouseBrush(int x, int y, int oldX, int oldY, int step) {
+    int hue = step/45-step/135*3;
+    float dx = oldX<0 ? 0.0 : float(x-oldX);
+    float dy = oldX<0 ? 0.0 : float(oldY-y);
+    return Brush{(float(x)+0.5)/1440.0,1.0-(float(y)+0.5)/1080.0,
+                 dx*6000.0/1440.0,dy*6000.0/1440.0,
+                 hue==0 ? 0.9 : 0.03,hue==1 ? 0.8 : 0.04,hue==2 ? 1.2 : 0.15};
+}
+
+cpu void runFluid() {
+    int h = 96;
+    int dh = 384;
+    int frames = 0;
+    int nu = 0;
+    int automatic = 1;
+    string mask = "";
+    string loadPath = "";
+    string savePath = "";
+    string record = "";
+    string replay = "";
+    int setup = 0;
+    int count = argumentCount();
+    for (int i=0; i<count; ++i) {
+        string key = argument(i);
+        if (key=="--quiet") automatic = 0;
+        if (key!="--quiet") {
+            ++i;
+            if (i==count) fail("Missing value for "+key);
+            string value = argument(i);
+            if (key=="--frames") frames = checked(float(parseInt(value)),1,10000000);
+            if (key=="--size" || key=="--dye" || key=="--mask" || key=="--viscosity") setup = 1;
+            if (key=="--size") h = parseInt(value);
+            if (key=="--dye") dh = parseInt(value);
+            if (key=="--viscosity") nu = parseInt(value);
+            if (key=="--mask") mask = value;
+            if (key=="--load") loadPath = value;
+            if (key=="--save") savePath = value;
+            if (key=="--record") record = value;
+            if (key=="--replay") replay = value;
+            if (key=="--preview") previewPath(value);
+            if (key!="--frames" && key!="--size" && key!="--dye" && key!="--viscosity"
+                && key!="--mask" && key!="--load" && key!="--save" && key!="--record"
+                && key!="--replay" && key!="--preview") fail("Unknown option "+key);
+        }
+    }
+    if (record!="" && (replay!="" || record==savePath || record==loadPath || record==mask))
+        fail("Use a separate record path without replay");
+    if (savePath!="" && (savePath==replay || savePath==mask)) fail("Save would overwrite input");
+    int start = 0;
+    Array<float> empty(1);
+    Array<float> data = loadPath=="" ? empty : loadFloats(loadPath,5600000);
+    if (loadPath!="") {
+        if (setup==1) fail("Checkpoint already defines size, dye, mask and viscosity");
+        if (data.length()<8 || data[0]!=1401.0 || data[1]!=1.0) fail("Invalid fluid checkpoint");
+        h = checked(data[3],2,512);
+        dh = checked(data[5],2,1024);
+        start = checked(data[6],0,10000000);
+        int settings = checked(data[7],0,56);
+        if (settings>=32) automatic = 0;
+        nu = settings-settings/32*32;
+    }
+    if (h<2 || h>512 || dh<2 || dh>1024 || nu<0 || nu>24)
+        fail("Outside budget: size 2..512, dye 2..1024, viscosity 0..24");
+    int w = (4*h+1)/3;
+    int dw = (4*dh+1)/3;
+    if (loadPath!="" && (data[2]!=float(w) || data[4]!=float(dw) || data.length()!=8+4*w*h+3*dw*dh))
+        fail("Invalid checkpoint dimensions or length");
+    Array<float> events = replay=="" ? empty : loadFloats(replay,9000000);
+    int offset = 0;
+    if (replay!="") {
+        offset = start-checked(events[0],0,start);
+        int rows = events.length()/9;
+        if (frames==0) frames = rows-offset;
+        if (rows*9!=events.length() || frames<=0 || offset+frames>rows) fail("Incomplete replay");
+    }
+    int live = hasWindow();
+    if (frames==0) frames = live==1 ? 10000000-start : 120;
+    if (frames>10000000-start || (record!="" && frames>1000000 && live==0)) fail("Step budget exceeded");
+
+    Array<Cell> grid(w*h);
+    Array<int> wall(w*h);
+    Array<Flow> a(w*h);
+    Array<Flow> b(w*h);
+    Array<Ink> c(dw*dh);
+    Array<Ink> d(dw*dh);
+    Array<float> pressure(w*h);
+    if (mask!="") obstacle(mask,wall,w);
+    if (loadPath!="") {
+        Array<int> errors(w*h+dw*dh);
+        restore(data,a,pressure,wall,c,errors);
+        if (countFlags(errors)!=0) fail("Invalid checkpoint fields");
+    }
+    int bounded = 0;
+    if (mask!="" || loadPath!="") bounded = int(countFlags(wall)>0);
+    if (bounded==1) topology(wall,grid,w);
+    if (bounded==0) rectangle(grid,w);
+    // Both backtraces use the same workspace. Retain it even on grids
+    // larger than the runtime idle cache.
+    int capacity = w*h > dw*dh ? w*h : dw*dh;
+    Array<Sample> points(bounded==1 ? capacity : 1);
+    Array<float> row(9);
+    int k = 0;
+    int lastX = -1;
+    int lastY = 0;
+    while (k<frames && nextFrame()) {
+        int step = start+k;
+        Brush pen = Brush{-1,0,0,0,0,0,0};
+        if (automatic==1) pen = stimulus(step);
+        if (replay!="") {
+            int j = (offset+k)*9;
+            if (events[j]!=float(step)) fail("Unexpected replay step");
+            nu = checked(events[j+1],0,24);
+            pen = readBrush(events,j);
+        }
+        if (live==1 && replay=="") {
+            nu = nu+keyDown(38)-keyDown(40);
+            if (nu<0) nu=0;
+            if (nu>24) nu=24;
+            int x = mouseDown(1)==1 ? mouseX() : -1;
+            int y = mouseY();
+            if (x>=0) pen = mouseBrush(x,y,lastX,lastY,step);
+            lastX = x;
+            lastY = y;
+        }
+        if (record!="") {
+            if (k>=1000000) fail("Recording budget exceeded");
+            recordStep(record,row,start,step,nu,pen);
+        }
+        int parity = k-k/2*2;
+        Array<Flow> u = parity==0 ? a : b;
+        Array<Flow> next = parity==0 ? b : a;
+        Array<Ink> dye = parity==0 ? c : d;
+        Array<Ink> ink = parity==0 ? d : c;
+        if (pen.x>=0.0) splat(u,w,dye,dw,pen);
+        solve(grid,wall,pressure,w,dw,u,next,dye,ink,nu,bounded,points);
+        displayFluid(ink,dw,wall,w);
+        ++k;
+    }
+    if (savePath!="") {
+        int odd = k-k/2*2;
+        Array<Flow> finalV = odd==0 ? a : b;
+        Array<Ink> finalDye = odd==0 ? c : d;
+        save(savePath,finalV,w,pressure,finalDye,dw,start+k,nu,automatic,wall);
+    }
+    print("step="+intString(start+k)+" viscosity="+intString(nu));
+}

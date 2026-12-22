@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from .access import direct_accesses
 from .flow import walk_calls
-from .ir import I32, Op, Type, diagnostic
+from .ir import F32, I32, Op, Type, diagnostic
 
 
 def infer_lengths(program, pending, declarations):
@@ -155,6 +155,39 @@ def infer_lengths(program, pending, declarations):
                     lengths[key(dst)] = token(sources[0])
             elif step.op != "reduce" and variable(dst):
                 raise ValueError(diagnostic("E0202", "Cannot mix fixed and variable-length assignments", step.site))
+
+
+def inline_scalars(program):
+    """Keep immutable expressions over parameters and fixed extents as values."""
+    from .streams import substitute
+
+    for name, fn in program.functions.items():
+        if not fn.entry:
+            continue
+        live = program.dynamic | program.dynamic_params.get(name, set())
+
+        def stable(x):
+            if x.op == "length":
+                return x.args[0].name not in live
+            if x.op in ("+", "-", "*", "/", "neg", "cast"):
+                return all(map(stable, x.args))
+            return x.type in (I32, F32) and (x.op == "literal" or x in fn.params)
+
+        values, body = {}, []
+        for step in fn.body:
+            step = substitute(step, values) if values else step
+            if step.name == "scalar" and step.body[0].op == "store":
+                dst, index, expr = step.body[0].args
+                # Bound substitution growth for chains such as x = y+y.
+                if dst not in fn.params and dst.name in program.arrays and stable(expr) and sum(
+                        1 for _ in expr.walk()) <= 64:
+                    values[Op("load", expr.type, (dst, index))] = expr
+                    del program.arrays[dst.name]
+                    continue
+            body.append(step)
+        if values:
+            program.functions[name] = replace(fn, body=tuple(body))
+            program.source[name] = program.functions[name]
 
 
 def bind_scalars(program):

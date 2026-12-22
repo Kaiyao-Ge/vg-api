@@ -132,8 +132,8 @@ cpu void main() {
     print(result[64]);
 }
 """
-        # Only the final prints wait. The in-place map updates data but preserves the count.
-        self.assertEqual(self.compute(source, dispatches=7, indirect=2, waits=2, reads=5),
+        # Both maps share the last submission. Waiting for its count also retires the data.
+        self.assertEqual(self.compute(source, dispatches=7, indirect=2, waits=1, reads=5),
                          ["65", "194", "258"])
 
     def test_map_can_read_previous_result_length(self):

@@ -8,7 +8,7 @@ import re
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC3, VEC4, VOID, Function, Mesh, Site, diagnostic,
                  Op, Program, Type, inspect, legacy_targets, temporary)
 from .streams import element, lower_streams, stream, substitute
-from .domains import infer_lengths
+from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import check_access
 from .values import ZERO, order_values, single
@@ -413,6 +413,7 @@ class Parser:
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
                           exports=public, files=self.files)
         infer_lengths(program, self.pending, self.array_sites)
+        inline_scalars(program)
         check_access(program)
         counts = lower_streams(program, fuse, self.compact)
         program.count_only = {n.name for n in counts}

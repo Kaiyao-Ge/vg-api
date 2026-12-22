@@ -78,6 +78,36 @@ cpu void main() {
 
 
 class ApplicationTest(unittest.TestCase):
+    def test_binary_float_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src = root / "binary.vg"
+            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + """
+cpu void main() {
+    string file = argument(0);
+    if (argumentCount() == 2) {
+        Array<float> a(2);
+        a[0] = 1.25;
+        writeFloats(file,a);
+        a[0] = -0.5;
+        appendFloats(file,a);
+    }
+    Array<float> b = loadFloats(file,4);
+    print(b[0]+b[2]);
+}
+""", encoding="utf8")
+            exe = build(root, src, "cpu-ref")
+            path = root / "values.bin"
+            p = run(exe, "cpu-ref", path, "write")
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("0.75", p.stdout)
+            self.assertEqual(path.read_bytes(), bytes.fromhex("0000a03f00000000000000bf00000000"))
+            for bad in (b"", b"abc", bytes(20), bytes.fromhex("0000807f") + bytes(12)):
+                path.write_bytes(bad)
+                p = run(exe, "cpu-ref", path)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("E0301", p.stderr)
+
     def test_run_text_round_trip_and_malformed_input(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

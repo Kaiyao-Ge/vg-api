@@ -243,7 +243,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   if (live)
     swapchain.emplace(gpu, dev, *surface, colorFormat);
   auto memory = gpu.getMemoryProperties();
-  uint64_t allocated = 0;
+  uint64_t allocated = 0, imageBytes = 0;
   auto allocate = [&](vk::MemoryRequirements req, vk::MemoryPropertyFlags flags, bool local = false) {
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
       if ((req.memoryTypeBits & (1u << i)) &&
@@ -276,8 +276,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
                                       .arrayLayers = 1,
                                       .samples = samples,
                                       .usage = usage});
-    auto mem =
-        allocate(dev.getImageMemoryRequirements(*img), vk::MemoryPropertyFlagBits::eDeviceLocal);
+    auto req = dev.getImageMemoryRequirements(*img);
+    auto mem = allocate(req, vk::MemoryPropertyFlagBits::eDeviceLocal);
+    imageBytes += req.size;
     dev.bindImageMemory(*img, *mem, 0);
     vk::ImageSubresourceRange range{fmt == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, 1, 0,
                                     1};
@@ -514,6 +515,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     auto& target = targets.at(ref->slot);
     output = ref->name;
     if (live) {
+      jobs.flush();  // The swapchain submits directly to the same queue.
       dev.resetCommandPool(*commands);
       presentCmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
       auto& color = readable(presentCmd, target);
@@ -751,6 +753,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     });
   };
 
+  auto began = Clock::now();
   try {
     program(frames);
     finishFrame();
@@ -768,6 +771,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   }
   arrays.trim();
   if (options.report) {
+    auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-began).count();
+    std::cout << "program_us=" << us << " queue_submits=" << jobs.submits
+              << " image_bytes=" << imageBytes << " readback_bytes=" << readback.bytes << '\n';
     arrays.report();
     std::cout << "targets=" << targets.size() << " | allocated_bytes=" << allocated << " | ";
   }

@@ -1,0 +1,10 @@
+// Row-major A[m,k], B[k,n], C[m,n]. See ../LICENSE.
+gpu void matrixMul(Array<float> a, Array<float> b, Array<float> c, int k, int n) {
+    parallel for (int i : range(c.length())) {
+        int row = i/n;
+        int col = i-row*n;
+        float value = 0.0;
+        for (int j=0; j<k; ++j) value += a[row*k+j]*b[j*n+col];
+        c[i] = value;
+    }
+}

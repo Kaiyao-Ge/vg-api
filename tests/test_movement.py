@@ -42,6 +42,26 @@ class HostLoopTest(unittest.TestCase):
 
 
 class MovementTest(GpuTest):
+    def test_group_submits_and_observe_partial_groups(self):
+        src = """
+Array<int> a(32);
+gpu void add(int v) {
+    parallel for (int i:range(a.length())) a[i]+=v;
+}
+cpu void main() {
+    for (int j=1; j<=19; ++j) add(j);
+    print(a[0]);
+    a[0]=7;
+    add(42);
+    print(a[0]);
+    print(a[1]);
+}
+"""
+        for mode in ("mapped", "device"):
+            values, stats = self.run_program(src, mode)
+            self.assertEqual(values, [190,49,232])
+            self.assertLess(stats["queue_submits"], stats["dispatches"])
+
     def test_range_and_single_read(self):
         for body, value, size in ((SUM, 524800, 4096), (SUM.replace("i=0", "i=4").replace(
                 "i<a.length()", "i<8"), 26, 16), ("print(a[1023]);", 1024, 4)):

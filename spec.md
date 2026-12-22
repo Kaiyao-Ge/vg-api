@@ -1,6 +1,6 @@
 # VG 语言规范
 
-第十三阶段 · 实验版 0.2
+第十四阶段 · 实验版 0.2
 
 本文件规定当前 VG 程序的含义。它面向写 `.vg` 的人、后端作者和测试作者。构建、依赖与设备选项见 [README](README.md)。下文的“必须”是一条可检验的要求，“可以”给实现留出选择。超出明示范围的语法或数值没有可移植性保证。某一后端碰巧接受一段代码不扩大本规范的范围。
 
@@ -348,6 +348,8 @@ C 返回值是状态码。零表示成功，成功时必须填写声明的结果
 - [image.vg](lib/image.vg) 用两个整数返回 PNG 的宽、高。`readPng` 再次检查尺寸，按从上到下、从左到右的顺序写入恰好 `4*w*h` 个 0 至 255 的整数，每像素依次为红、绿、蓝、透明度。`writePgm` 接收恰好 `w*h` 个 0 至 65535 的整数，输出高字节在前的 16 位 P5 文件。`previewPath` 指定成功结束时离屏图像的输出路径。
 - [input.vg](lib/input.vg) 按成功开始的窗口帧采集一次输入。按键采用 Windows 虚拟键码，鼠标 1、2 表示左、右键，按下返回 1。坐标以画面左上为原点，向右、向下增加，当前画面为 1440 × 1080。指针在窗口外时坐标为 -1，无窗口或窗口失去焦点时按键均为 0、坐标为 -1。时间见第 8.3 节。
 
+`system.vg` 还支持无文件头的小端 binary32 数组。每个元素占 4 字节，读写只接受有限值。`floatCount(path)` 检查字节数可以被 4 整除且元素数可用 `int` 表示。`loadFloats(path, limit)` 先确认数量在 1 到 `limit` 之间，再创建数组。`readFloats(path, dst)` 要求文件恰好包含目标有效长度的元素，多余、截断或非法数值会导致调用失败且不写回。`writeFloats` 覆盖文件，`appendFloats` 追加，两者只读取有效区间。磁盘写入失败时已经产生的文件副作用无法回滚。应用自行定义记录结构、版本和内容校验。
+
 <a id="s10"></a>
 ## 10　错误与诊断
 
@@ -415,6 +417,7 @@ VG E0201  GPU array index out of bounds (index 4, length 4)
 | 能力 | Vulkan | CPU 参考目标 | CUDA |
 |---|---|---|---|
 | 普通标量、标量字段结构体、数值数组、CPU 控制流 | 支持 | 支持 | 支持 |
+| `exp`、`sqrt`、`abs`、`floor` 的 `float` 形式 | 支持 | 支持 | 支持 |
 | 有效长度、标量流、筛选、扫描和归约 | 支持 | 顺序循环 | 逐项并行，扫描和归约当前顺序执行 |
 | 向量图形数学、网格、图像、绘制、窗口 | 支持，窗口限 Windows | 不支持 | 不支持 |
 | 存储策略选择、间接图形派发 | 支持 | 不适用 | 不使用 Vulkan 的策略 |
@@ -444,6 +447,7 @@ python -m tests.differential --targets cpu-ref vulkan cuda --extended
 |---|---|
 | 外部声明、读写方向、短路、原生失败与可搬移应用 | [语言测试](tests/test_native.py)、[互操作测试](tests/test_app.py) |
 | 导入、入口、跨语言借用与写回 | [模块测试](tests/test_modules.py)、[三目标热扩散](tests/test_targets.py) |
+| 浮点场、文件记录、恢复与输入回放 | [三目标流体与独立数值参考](tests/test_fluid.py) |
 | 类型、调用、逐元素融合与中间结果 | [编译和执行测试](tests/test_demo.py)、[函数组合](tests/test_composition.py) |
 | 参数快照、求值顺序与动态派发 | [值语义](tests/test_values.py) |
 | 对象生命周期、存储替换与连续访问 | [生命周期](tests/test_lifetime.py)、[存储](tests/test_storage.py)、[传输](tests/test_movement.py) |

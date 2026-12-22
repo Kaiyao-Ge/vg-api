@@ -1,0 +1,48 @@
+import "application.vg";
+import "first/display.vg";
+
+gpu vec3 pigment(Ink a) { return vec3(a.r,a.g,a.b); }
+
+// The same four taps reconstruct the dye and its local slope. Lighting is
+// display-only; the simulation and its checkpoints never see these colors.
+gpu void shade(Array<Ink> dye, int dw, Array<int> wall, int w, Image<vec4> image, Depth z) {
+    parallel for (auto f : rasterize(screen,project,target(image,z))) {
+        int dh = dye.length()/dw;
+        int h = wall.length()/w;
+        vec2 uv = vec2(0.5)+vec2(0.5,-0.5)*f.pos;
+        Sample s = taps(uv.x*dw-0.5,uv.y*dh-0.5,dw,dh);
+        vec3 a = pigment(dye[s.a]);
+        vec3 b = pigment(dye[s.b]);
+        vec3 c = pigment(dye[s.c]);
+        vec3 d = pigment(dye[s.d]);
+        vec3 bottom = mix(a,b,s.x);
+        vec3 top = mix(c,d,s.x);
+        vec3 ink = mix(bottom,top,s.y);
+        float dx = length(mix(b,d,s.y))-length(mix(a,c,s.y));
+        float dy = length(top)-length(bottom);
+        vec3 normal = normalize(vec3(-dx,-dy,0.065));
+        float light = dot(normal,normalize(vec3(-0.6,0.8,1.0)));
+        float shine = smoothstep(0.84,1.0,light)*min(1.0,9.0*length(ink));
+        vec3 color = 1.0-exp(-3.0*ink);
+        vec3 bg = vec3(0.002,0.004,0.014)*(1.2-0.5*dot(f.pos,f.pos));
+        color = bg+color*(0.58+0.42*light)+shine*0.28;
+        Sample p = taps(uv.x*w-0.5,uv.y*h-0.5,w,h);
+        float cover = lerp(lerp(float(wall[p.a]),float(wall[p.b]),p.x),
+                           lerp(float(wall[p.c]),float(wall[p.d]),p.x),p.y);
+        float rim = 1.0-smoothstep(0.0,0.18,abs(cover-0.5));
+        vec3 solid = vec3(0.022,0.032,0.055);
+        f.emit(mix(color,solid,smoothstep(0.42,0.58,cover))+rim*vec3(0.3,0.4,0.52));
+    }
+}
+
+cpu void displayFluid(Array<Ink> ink, int dw, Array<int> wall, int w) {
+    Image<vec4> image(vec4(0));
+    Depth z(1);
+    shade(ink,dw,wall,w,image,z);
+    present(image);
+}
+
+cpu void main() {
+    previewPath("fluid.png");
+    runFluid();
+}

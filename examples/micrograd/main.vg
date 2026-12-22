@@ -1,0 +1,23 @@
+import "nn.vg";
+
+cpu void main() {
+    Array<Node> t = tape(8);
+    int x = leaf(t,3.0);
+    int z = mul(t,x,x);
+    int y = add(t,z,z);
+    if (argumentCount()>0 && argument(0)=="cubic") y = add(t,mul(t,z,x),z);
+    backward(t,y);
+    print(value(t,y));
+    print(t[x].grad);
+
+    Array<float> weights(9);
+    weights[0]=0.5; weights[1]=-0.25; weights[2]=0.125;
+    weights[3]=-0.5; weights[4]=0.75; weights[5]=0.25;
+    weights[6]=0.5; weights[7]=-0.5; weights[8]=0.125;
+    Array<float> batch(6);
+    batch[0]=1; batch[1]=0.5; batch[2]=1;
+    batch[3]=-1; batch[4]=0.25; batch[5]=-1;
+    Array<float> grads(9);
+    print(train(weights,batch,grads,0.0625));
+    print(train(weights,batch,grads,0.0));
+}

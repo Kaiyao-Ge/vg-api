@@ -1,0 +1,131 @@
+// Core of Pavel Dobryakov's WebGL Fluid Simulation, ported to VG. See ../LICENSE.
+// Rows start at the bottom. Velocity is in simulation cells per second.
+struct Flow { float x; float y; };
+struct Ink { float r; float g; float b; };
+struct Brush { float x; float y; float dx; float dy; float r; float g; float b; };
+struct Cell { int l; int r; int b; int t; };
+struct Sample { int a; int b; int c; int d; float x; float y; };
+
+gpu float clip(float t, float lo, float hi) {
+    return t < lo ? lo : t > hi ? hi : t;
+}
+
+gpu Cell neighbors(int i, int w, int n) {
+    int x = i-i/w*w;
+    return Cell{x>0 ? i-1 : i, x+1<w ? i+1 : i, i>=w ? i-w : i, i+w<n ? i+w : i};
+}
+
+gpu void rectangle(Array<Cell> grid, int w) {
+    parallel for (int i : range(grid.length())) grid[i] = neighbors(i,w,grid.length());
+}
+
+gpu float spot(int i, int w, int h, Brush pen) {
+    int y = i/w;
+    float x = ((float(i-y*w)+0.5)/float(w)-pen.x)*(4.0/3.0);
+    float t = (float(y)+0.5)/float(h)-pen.y;
+    return exp(-300.0*(x*x+t*t));
+}
+
+gpu void splat(Array<Flow> u, int w, Array<Ink> dye, int dw, Brush pen) {
+    parallel for (int i : range(u.length())) {
+        float a = spot(i,w,u.length()/w,pen);
+        u[i] = Flow{u[i].x+a*pen.dx,u[i].y+a*pen.dy};
+    }
+    parallel for (int i : range(dye.length())) {
+        float a = spot(i,dw,dye.length()/dw,pen);
+        dye[i] = Ink{dye[i].r+a*pen.r,dye[i].g+a*pen.g,dye[i].b+a*pen.b};
+    }
+}
+
+// The temporary holds curl, then divergence. No sampling of the velocity
+// field across lanes while it is being updated.
+gpu void forces(Array<Cell> grid, Array<Flow> u, Array<float> tmp, Array<float> p) {
+    parallel for (int i : range(u.length())) {
+        Cell n = grid[i];
+        tmp[i] = 0.5*(u[n.r].y-u[n.l].y-u[n.t].x+u[n.b].x);
+    }
+    parallel for (int i : range(u.length())) {
+        Cell n = grid[i];
+        float x = 0.5*(abs(tmp[n.t])-abs(tmp[n.b]));
+        float y = 0.5*(abs(tmp[n.l])-abs(tmp[n.r]));
+        float f = (30.0*tmp[i])/(sqrt(x*x+y*y)+0.0001)/60.0;
+        u[i] = Flow{clip(u[i].x+x*f,-1000.0,1000.0),clip(u[i].y+y*f,-1000.0,1000.0)};
+    }
+    parallel for (int i : range(u.length())) {
+        Cell n = grid[i];
+        float l = n.l==i ? -u[i].x : u[n.l].x;
+        float r = n.r==i ? -u[i].x : u[n.r].x;
+        float b = n.b==i ? -u[i].y : u[n.b].y;
+        float t = n.t==i ? -u[i].y : u[n.t].y;
+        tmp[i] = 0.5*(r-l+t-b);
+        p[i] *= 0.8;
+    }
+}
+
+gpu void jacobi(Array<Cell> grid, Array<float> rhs, Array<float> p, Array<float> q) {
+    parallel for (int i : range(p.length())) {
+        Cell n = grid[i];
+        q[i] = 0.25*(p[n.l]+p[n.r]+p[n.b]+p[n.t]-rhs[i]);
+    }
+}
+
+gpu void subtractGradient(Array<Cell> grid, Array<float> p, Array<Flow> u) {
+    parallel for (int i : range(p.length())) {
+        Cell n = grid[i];
+        u[i] = Flow{u[i].x-(p[n.r]-p[n.l]),u[i].y-(p[n.t]-p[n.b])};
+    }
+}
+
+cpu void projectFlow(Array<Cell> grid, Array<Flow> u, Array<float> p) {
+    Array<float> rhs(p.length());
+    Array<float> q(p.length());
+    forces(grid,u,rhs,p);
+    for (int k=0; k<10; ++k) {
+        jacobi(grid,rhs,p,q);
+        jacobi(grid,rhs,q,p);
+    }
+    subtractGradient(grid,p,u);
+}
+
+gpu Sample taps(float x, float y, int w, int h) {
+    float s = clip(x,0.0,float(w-1));
+    float t = clip(y,0.0,float(h-1));
+    int a = int(t)*w+int(s);
+    int r = int(s)+1<w ? 1 : 0;
+    int b = int(t)+1<h ? w : 0;
+    return Sample{a,a+r,a+b,a+r+b,s-float(int(s)),t-float(int(t))};
+}
+
+gpu float lerp(float a, float b, float t) { return a+(b-a)*t; }
+
+gpu Flow velocityAt(Sample s, Flow a, Flow b, Flow c, Flow d) {
+    return Flow{lerp(lerp(a.x,b.x,s.x),lerp(c.x,d.x,s.x),s.y),
+                lerp(lerp(a.y,b.y,s.x),lerp(c.y,d.y,s.x),s.y)};
+}
+
+gpu Ink inkAt(Sample s, Ink a, Ink b, Ink c, Ink d) {
+    return Ink{lerp(lerp(a.r,b.r,s.x),lerp(c.r,d.r,s.x),s.y),
+               lerp(lerp(a.g,b.g,s.x),lerp(c.g,d.g,s.x),s.y),
+               lerp(lerp(a.b,b.b,s.x),lerp(c.b,d.b,s.x),s.y)};
+}
+
+gpu void transport(Array<Flow> u, Array<Flow> next, int w,
+                   Array<Ink> dye, Array<Ink> outDye, int dw) {
+    int h = u.length()/w;
+    int dh = dye.length()/dw;
+    parallel for (int i : range(u.length())) {
+        int y = i/w;
+        Sample s = taps(float(i-y*w)-u[i].x/60.0,float(y)-u[i].y/60.0,w,h);
+        Flow v = velocityAt(s,u[s.a],u[s.b],u[s.c],u[s.d]);
+        next[i] = Flow{v.x/(1.0+0.2/60.0),v.y/(1.0+0.2/60.0)};
+    }
+    parallel for (int i : range(dye.length())) {
+        int y = i/dw;
+        int x = i-y*dw;
+        Sample t = taps((float(x)+0.5)*w/dw-0.5,(float(y)+0.5)*h/dh-0.5,w,h);
+        Flow v = velocityAt(t,next[t.a],next[t.b],next[t.c],next[t.d]);
+        Sample s = taps(float(x)-v.x*dw/w/60.0,float(y)-v.y*dh/h/60.0,dw,dh);
+        Ink a = inkAt(s,dye[s.a],dye[s.b],dye[s.c],dye[s.d]);
+        outDye[i] = Ink{a.r/(1.0+1.0/60.0),a.g/(1.0+1.0/60.0),a.b/(1.0+1.0/60.0)};
+    }
+}

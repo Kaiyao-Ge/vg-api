@@ -14,3 +14,17 @@ extern cpu void makeDirectory(string path);
 extern cpu string readText(string path);
 extern cpu void writeText(string path, string text);
 extern cpu void appendText(string path, string text);
+
+// Raw little-endian binary32. Check file size before allocating the result.
+extern cpu int floatCount(string path);
+extern cpu void readFloats(string path, out Array<float> values);
+extern cpu void writeFloats(string path, in Array<float> values);
+extern cpu void appendFloats(string path, in Array<float> values);
+
+cpu Array<float> loadFloats(string path, int limit) {
+    int count = floatCount(path);
+    if (count < 1 || count > limit) fail("Float file outside size budget: "+path);
+    Array<float> values(count);
+    readFloats(path,values);
+    return values;
+}

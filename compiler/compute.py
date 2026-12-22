@@ -1,19 +1,34 @@
-"""The CPU reference and CUDA share a scalar kernel body and C++ call boundary."""
+"""Compute dispatch decisions shared by source and native code generation."""
 from pathlib import Path
 
 from .access import direct_accesses
 from .native import wrapper
 from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
                       origin, records, signature, site_table, typename)
-from .collectives import serial
+from .collectives import serial, warps
 from .host import array_uses
 from .ir import I32
 from .layout import layouts
 
 
 def collective(program, loop):
-    """Exactly one lane completes a collective, even for an empty input."""
+    """Empty reductions still publish the identity."""
     dst, _, value = loop.body[-1].args
+    if loop.name == "warp_sum":
+        i, count, *_ = loop.args
+        cursor = emit(i, KERNEL)
+        return f"""
+    const int vgLane = int(blockIdx.x * blockDim.x + threadIdx.x);
+    const int vgWarp = vgLane / 32;
+    int vgAcc = 0;
+    for (unsigned j = vgLane; j < unsigned({emit(count, KERNEL)}); j += {32*warps(program, loop)}) {{
+        int {cursor} = vgIteration = int(j);
+        {block(loop.body[:-1], KERNEL)}
+        vgAcc += {emit(value, KERNEL)};
+    }}
+    for (int d=16; d; d/=2) vgAcc += __shfl_down_sync(0xffffffff,vgAcc,d);
+    if (!(vgLane & 31)) {emit(dst, KERNEL)}[vgWarp] = vgAcc;
+"""
     if loop.name == "sum" and value.type == I32:
         return block(serial(program, loop).body, KERNEL)
     i = emit(loop.args[0], KERNEL)
@@ -35,27 +50,47 @@ def collective(program, loop):
 """
 
 
+def captures(program, fn, loop):
+    functions = helpers(program, *loop.body)
+    captured = {n.name for f in functions.values() for s in f.body for n in s.walk() if n.op == "global"}
+    captured.update(n.name for stmt in loop.body for n in stmt.walk() if n.op in ("var", "global"))
+    scalars = {n: v.type for n, v in program.values.items()}
+    scalars.update((p.name, p.type) for p in fn.params if not p.type.array)
+    checked = any(n.op == "valid" for stmt in (*loop.body, *(s for f in functions.values() for s in f.body))
+                  for n in stmt.walk())
+    return functions, {n: t for n, t in scalars.items() if n in captured}, checked
+
+
+def dispatch_shape(program, batch):
+    """Specify host observations once, independently of the instruction emitter."""
+    loop, = batch.loops
+    _, count, *checks = loop.args
+    if loop.op == "parallel" and loop.name != "map":
+        return count, sorted({n.args[0].name for n in direct_accesses(loop)}), (), None
+    dst = loop.body[-1].args[0] if loop.op != "reduce" else None
+    # A bounded output acquires a new length, independent of its previous value.
+    if dst and (dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
+        checks = [size for size in checks if size.args[0] != dst]
+    if loop.name == "warp_sum" and not checks:
+        count = None  # The live count stays on the device.
+    return count, None, checks, dst
+
+
 def kernel(program, batch, number):
     loop, = batch.loops
     access, = batch.accesses
-    index, count, *checks = loop.args
+    index = loop.args[0]
     fn = program.functions[batch.function]
     cuda = program.target == "cuda"
     parallel = loop.op == "parallel"
-    stream = not parallel or loop.name == "map"
-    if not stream:
-        direct = sorted({n.args[0].name for n in direct_accesses(loop)})
+    warp = loop.name == "warp_sum"
+    count, direct, checks, dst = dispatch_shape(program, batch)
+    if direct is not None:
         fixed = {k: v for k, v in program.arrays.items() if k not in program.dynamic}
         extent = range_size(count, direct, fn.params, fixed, lambda n: f"vg.length(v_{n})", loop)
     else:
-        extent = emit(count, HOST)
-        dst = loop.body[-1].args[0] if loop.op != "reduce" else None
+        extent = emit(count, HOST) if count else "0"
         for size in checks:
-            # A bounded output acquires the new length, even on its first
-            # call when its previous live count was zero.
-            if dst is not None and size.args[0] == dst and (
-                    dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
-                continue
             extent = f"vg.mapSize({extent}, {emit(size, HOST)}, {origin(loop)})"
 
     # Kernel arguments include globals captured by helpers. Reference identity
@@ -66,21 +101,15 @@ def kernel(program, batch, number):
     outputs = []
     for n, t, mode in batch.arrays:
         params.append(f"Slice<{typename(t.element)}> v_{n}")
-        args.append(f"vg::slice(v_{n})")
+        size_only = ", true" if mode == "size" else ""
+        args.append(f"vg::slice(vg, v_{n}{size_only})")
         if "write" in mode and n not in program.count_only:
             outputs.append(f"{{v_{n}.view, AccessMode::{ACCESS[mode]}}}")
-    functions = helpers(program, *loop.body)
-    captured = {n.name for f in functions.values() for s in f.body for n in s.walk() if n.op == "global"}
-    captured.update(n.name for stmt in loop.body for n in stmt.walk() if n.op in ("var", "global"))
-    scalars = {n: v.type for n, v in program.values.items()}
-    scalars.update((p.name, p.type) for p in fn.params if not p.type.array)
+    functions, scalars, checked = captures(program, fn, loop)
     for n, t in scalars.items():
-        if n in captured:
-            params.append(f"{typename(t)} v_{n}")
-            args.append(f"v_{n}")
+        params.append(f"{typename(t)} v_{n}")
+        args.append(f"v_{n}")
 
-    checked = any(n.op == "valid" for stmt in (*loop.body, *(s for f in functions.values() for s in f.body))
-                  for n in stmt.walk())
     body = ["[[maybe_unused]] int vgIteration = -1;"]
     if checked:
         params.append("int vgTicket" if cuda else "const Frames& vgTicket")
@@ -97,24 +126,26 @@ def kernel(program, batch, number):
                         f"if ({i} >= vgN) return;\n{iteration}")
         else:
             body.append(f"for (int {i} = 0; {i} < vgN; ++{i}) {{\n{iteration}\n}}")
+    elif warp:
+        body.append(collective(program, loop))
     else:
         body.append(f"(void)vgN; [[maybe_unused]] int {i} = 0;\n" + collective(program, loop))
 
     call = [f"const int vgN = {extent};", *conflict_checks(access, "vgN")]
     if len(outputs) > 1:
         call.append(f"checkOutputs({{{', '.join(outputs)}}});")
-    if stream and loop.op != "reduce":
+    if dst is not None:
         dst = emit(dst, HOST)
         call.append(f"vg.range(vgN, {{{dst}.length()}}, {origin(loop)});")
     arguments = ", ".join(args)
     if cuda:
         prefix = 'extern "C" __global__'
-        lanes = "vgN" if parallel else "1"
+        lanes = str(32*warps(program, loop)) if warp else "vgN" if parallel else "1"
         call.append(f"vg::launch(vg, {number}, {lanes}, {arguments});")
     else:
         prefix = "static"
         call.append(f"{name}({arguments});")
-    if stream and loop.op != "reduce":
+    if dst is not None:
         call.append(f"if ({dst}.view.length) vg.write(Array<int>{{*{dst}.view.length}}, 0, vgN);")
     source = f"{prefix} void {name}({', '.join(params)}) {{\n" + "\n".join(body) + "\n}"
     return source, "{\n" + "\n".join(call) + "\n}"

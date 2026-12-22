@@ -1,0 +1,5 @@
+// First attempt only. Ordinary += races for duplicate keys.
+// Precondition: keys are DISTINCT, in 0..255, bins is zeroed. See ../LICENSE.
+gpu void histogramUnique(Array<int> keys, Array<int> bins) {
+    parallel for (int i : range(keys.length())) bins[keys[i]] += 1;
+}

@@ -1,0 +1,47 @@
+import "engine.vg";
+
+// Neuron-major parameters, bias last. The last layer is linear.
+cpu Array<int> layer(Array<Node> t, Array<int> params, int start,
+                     Array<int> x, int width, int activate) {
+    Array<int> y(width);
+    int p = start;
+    for (int i=0; i<width; ++i) {
+        int s = params[p+x.length()];
+        for (int j=0; j<x.length(); ++j) {
+            int product = mul(t,params[p+j],x[j]);
+            s = add(t,s,product);
+        }
+        y[i] = activate==1 ? relu(t,s) : s;
+        p += x.length()+1;
+    }
+    return y;
+}
+
+// The caller can rebuild a graph for new input or a different hidden width.
+// One pair of inputs and a target per sample. All samples share the weights.
+cpu float train(Array<float> weights, Array<float> batch, Array<float> grads, float rate) {
+    int width = (weights.length()-1)/4;
+    int count = batch.length()/3;
+    if (width<1 || width>128 || 4*width+1!=weights.length() || grads.length()!=weights.length())
+        fail("Invalid network dimensions");
+    if (count<1 || count>1024 || count*3!=batch.length()) fail("Expected triples of x, y, target");
+    Array<Node> t = tape(weights.length()+1+count*(7*width+6));
+    Array<int> params(weights.length());
+    for (int i=0; i<params.length(); ++i) params[i] = leaf(t,weights[i]);
+    int loss = leaf(t,0.0);
+    for (int i=0; i<count; ++i) {
+        Array<int> x(2);
+        x[0] = leaf(t,batch[3*i]);
+        x[1] = leaf(t,batch[3*i+1]);
+        Array<int> h = layer(t,params,0,x,width,1);
+        Array<int> y = layer(t,params,3*width,h,1,0);
+        int err = add(t,y[0],leaf(t,-batch[3*i+2]));
+        loss = add(t,loss,mul(t,err,err));
+    }
+    backward(t,loss);
+    for (int i=0; i<params.length(); ++i) {
+        grads[i] = t[params[i]].grad;
+        weights[i] -= rate*grads[i];
+    }
+    return t[loss].data;
+}

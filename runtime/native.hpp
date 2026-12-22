@@ -54,11 +54,12 @@ struct NativeCall {
 // Never expose a backend mapping. Copy only the live prefix, publish only on success.
 template<class T> struct Borrow {
   Frames& frames;
-  const ArrayView& view;
+  ArrayView view;
+  bool writable;
   std::vector<T> data;
 
   Borrow(NativeCall& call, const Array<T>& a, bool read, bool write)
-      : frames(call.frames), view(a.view) {
+      : frames(call.frames), view(a.view), writable(write) {
     static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
     for (auto [storage, writable] : call.borrowed)
       if (storage == view.storage.get() && (write || writable))
@@ -69,7 +70,7 @@ template<class T> struct Borrow {
       frames.readBytes(view, 0, std::as_writable_bytes(std::span(data)));
   }
   void commit() const {
-    if (!data.empty())
+    if (writable && !data.empty())
       frames.writeBytes(view, 0, std::as_bytes(std::span(data)));
   }
 };

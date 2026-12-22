@@ -1,6 +1,10 @@
 #include "native.hpp"
+#ifndef VG_AOT
 #include "vg_native.h"
+#endif
+#include <bit>
 #include <charconv>
+#include <cmath>
 #include <fstream>
 
 namespace fs = std::filesystem;
@@ -82,5 +86,43 @@ int32_t vg_ext_writeText(vg_context* c, const char* path, const char* text) {
 }
 int32_t vg_ext_appendText(vg_context* c, const char* path, const char* text) {
   return writeFile(c, path, text, std::ios::app);
+}
+
+static_assert(sizeof(float) == 4 && std::endian::native == std::endian::little);
+int32_t vg_ext_floatCount(vg_context* c, const char* path, int32_t* result) {
+  return c->invoke([&] {
+    auto bytes = fs::file_size(vg::fromUtf8(path));
+    if (bytes % 4 || bytes / 4 > INT32_MAX)
+      throw std::runtime_error(std::string("Invalid float file length: ") + path);
+    *result = int32_t(bytes / 4);
+  });
+}
+static void checkFloats(const float* a, int32_t n, const char* path) {
+  for (int32_t i = 0; i < n; ++i)
+    if (!std::isfinite(a[i]))
+      throw std::runtime_error(std::string("Nonfinite float in ") + path);
+}
+int32_t vg_ext_readFloats(vg_context* c, const char* path, float* a, int32_t n) {
+  return c->invoke([&] {
+    std::ifstream in(vg::fromUtf8(path), std::ios::binary);
+    if (!in.read(reinterpret_cast<char*>(a), std::streamsize(n)*4) || in.peek() != EOF || in.bad())
+      throw std::runtime_error(std::string("Cannot read exact float count from ") + path);
+    checkFloats(a,n,path);
+  });
+}
+static int32_t saveFloats(vg_context* c, const char* path, const float* a, int32_t n, std::ios::openmode mode) {
+  return c->invoke([&] {
+    checkFloats(a,n,path);
+    std::ofstream out(vg::fromUtf8(path), std::ios::binary | mode);
+    out.write(reinterpret_cast<const char*>(a), std::streamsize(n)*4);
+    out.close();
+    if (!out) throw std::runtime_error(std::string("Cannot write ") + path);
+  });
+}
+int32_t vg_ext_writeFloats(vg_context* c, const char* path, const float* a, int32_t n) {
+  return saveFloats(c,path,a,n,std::ios::trunc);
+}
+int32_t vg_ext_appendFloats(vg_context* c, const char* path, const float* a, int32_t n) {
+  return saveFloats(c,path,a,n,std::ios::app);
 }
 }

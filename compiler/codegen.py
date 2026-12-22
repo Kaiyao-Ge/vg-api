@@ -3,7 +3,7 @@ import json
 
 from .access import direct_accesses
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, COLOR, I32, NUMERIC, STRING, VEC3, diagnostic, resource_name
+from .ir import BOOL, COLOR, F32, I32, NUMERIC, STRING, VEC3, diagnostic, resource_name
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
 from .native import wrapper
@@ -161,6 +161,8 @@ def emit(node, language):
         return f"([&]() {{ {block(node.body, HOST)} return {args[0]}; }}())"
     if op in ("call", "builtin", "sample"):
         name = function_name(node.name) if op == "call" else node.name
+        if language != GLSL and op == "builtin" and node.type == F32:
+            name = {"exp": "expf", "sqrt": "sqrtf", "abs": "fabsf", "floor": "floorf"}.get(name, name)
         call = f"{name}({', '.join(args)})"
         if language == HOST and op == "call" and name != "print" and node.site:
             return f"vg.diag.call({json.dumps(node.site.label())}, [&]() {{ return {call}; }})"

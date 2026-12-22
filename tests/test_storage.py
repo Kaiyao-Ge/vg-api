@@ -77,13 +77,13 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(demo.lower(DEFERRED)[-1].count("vg.word(v_i)"), 1)
 
     def test_member_store_uses_vg_width(self):
-        # An unqualified host math function may return double.
+        # The math call and the field write must both preserve VG's float width.
         source = """
 struct Pair { float x; int n; };
 Array<Pair> a(1);
 cpu void main() { a[0].n=17; a[0].x=sqrt(4.0); print(a[0].n); }
 """
-        self.assertIn("vg.write<float>(v_a, 0, sqrt(", demo.lower(source)[-1])
+        self.assertIn("vg.write<float>(v_a, 0, sqrtf(4.0f), offsetof(T_Pair, m_x)", demo.lower(source)[-1])
 
 
 class BindingGpuTest(GpuTest):

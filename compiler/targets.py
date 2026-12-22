@@ -2,7 +2,7 @@
 from dataclasses import replace
 
 from .access import fault_buffer
-from .collectives import serial, split_collectives
+from .collectives import serial, split_collectives, split_cuda_sums
 from .domains import bind_scalars, bind_storage
 from .values import forward_values
 from .ir import diagnostic
@@ -30,7 +30,8 @@ def check_compute(program):
                 if n.op in ("coverage", "vertices", "sample", "present", "clear") or kind.image:
                     message = f"{program.target}: {entry} requires graphics ({name})"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
-                if n.op == "builtin" and n.name not in ("seconds", "deltaTime", "nextFrame"):
+                if n.op == "builtin" and n.name not in (
+                        "seconds", "deltaTime", "nextFrame", "exp", "abs", "sqrt", "floor"):
                     message = f"{program.target}: {entry} uses unsupported builtin {n.name}"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 fields = program.records.get(kind.name, {})
@@ -76,6 +77,8 @@ def specialize(ir, target="vulkan", reference=False):
     else:
         for name in sorted(program.count_only):
             program.arrays[name] = program.eliminated[name]
+        if target == "cuda":
+            split_cuda_sums(program)
     # Number checks after rewriting, including generated gather and range kernels.
     sites = {}
 

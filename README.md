@@ -78,6 +78,32 @@ $env:VG_CUDA_ROOT = (Resolve-Path build/cuda-tools/nvidia/cuda_runtime).Path
 $env:VG_NVRTC = (Resolve-Path build/cuda-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll).Path
 ```
 
+## 对照开源项目
+
+[CUDA Samples](examples/cuda-samples/) 保留了求和、矩阵乘法、直方图的[首稿](examples/cuda-samples/first/)和[可运行的替代写法](examples/cuda-samples/kernels.vg)。直方图首稿只允许互不重复的键。含重复键时，每个桶由一次迭代独占写入。
+
+[micrograd](examples/micrograd/) 用普通 VG 函数构造标量计算图并反向求导。示例会打印表达式的值、梯度和小网络更新前后的损失。加 `cubic` 可以改变计算图。构造和遍历图均在 CPU 执行，建议用 `cpu-ref` 运行。
+
+```powershell
+.\vg.cmd run examples/cuda-samples/main.vg --target cuda --out dist/cuda/cuda-samples
+.\vg.cmd run examples/micrograd/main.vg --target cpu-ref --out dist/cpu-ref/micrograd -- cubic
+```
+
+[复现实验](tests/ports/README.md) 包括移植限制、上游版本、三后端验证和性能对照。
+
+## 交互式二维流体
+
+[流体模拟器](examples/fluid/README.md) 用 VG 写出了 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) 的求解过程。保留了[首次移植](examples/fluid/first/)，可以对照[加入障碍物、黏性、存档和回放的版本](examples/fluid/application.vg)。CPU、CUDA 和 Vulkan 共用计算代码，窗口由 Windows 上的 Vulkan 提供。构建需要 libpng 和 zlib。
+
+![VG 流体模拟，第 270 步的五色染料](assets/fluid.png)
+
+```powershell
+.\vg.cmd run examples/fluid/viewer.vg --out dist/vulkan/fluid-viewer -- --device RTX
+.\vg.cmd run examples/fluid/main.vg --target cpu-ref --out dist/cpu-ref/fluid-main -- --frames 30 --save basin.bin
+```
+
+按住左键拖动注入染料与速度，上下方向键调节黏性。按 Esc 退出。加 `--quiet` 关闭自动注入，`--mask assets/coffee.png` 将照片的明亮部分变成障碍物。[示例说明](examples/fluid/README.md) 包含录制、恢复、三后端验证和原版对照方法。
+
 ## 用 VG 编写独立应用
 
 [热扩散模拟器](examples/thermal/simulation.vg) 在 VG 里读取命令行参数，按输入图片尺寸创建数组，计算初始温度，逐帧测量、控制热源、推进模拟，最后保存 16 位温度场。静态链接的[原生库](lib/)负责文件、PNG 编解码和窗口输入。应用不需要自己写 C++ 入口。
@@ -403,7 +429,7 @@ python -m tests.differential --targets cpu-ref vulkan cuda --extended
 $env:VG_TEST_CUDA = '1'
 $env:VG_TEST_VULKAN = 'RTX'
 $env:VG_TEST_ALL_FRAMES = '1'
-python -m unittest -v tests.test_native tests.test_app tests.test_targets
+python -m unittest -v tests.test_native tests.test_app tests.test_targets tests.test_fluid
 ```
 
 Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。

@@ -1,0 +1,67 @@
+import "../../examples/cuda-samples/kernels.vg";
+import "../../lib/system.vg";
+extern cpu int tick(float observed);
+
+// Fixture files consist of bounded binary32 values. Keep conversion outside timing.
+gpu void decode(Array<float> src, Array<int> dst) {
+    parallel for (int i : range(dst.length())) dst[i]=int(src[i]);
+}
+gpu void encode(Array<int> src, Array<float> dst) {
+    parallel for (int i : range(dst.length())) dst[i]=float(src[i]);
+}
+
+cpu void main() {
+    string op = argument(0);
+    string path = argument(1);
+    int rounds = parseInt(argument(2));
+    Array<float> a = loadFloats(path+".a",1048576);
+    if (op=="matrix" || op=="pair") {
+        int k = parseInt(argument(3));
+        int n = parseInt(argument(4));
+        Array<float> b = loadFloats(path+".b",1048576);
+        Array<float> c(a.length()/k*n);
+        for (int j=0; j<=rounds; ++j) {
+            tick(0);
+            if (op=="matrix") matrixMul(a,b,c,k,n);
+            if (op=="pair") matrixPair(a,b,c,k,n);
+            int us = tick(c[0]);
+            if (j>0) print(us);
+        }
+        writeFloats(path+".out",c);
+    }
+    if (op=="sum" || op=="partial" || op=="hist") {
+        Array<int> x(a.length());
+        Array<int> scratch(4096);
+        Array<int> bins(256);
+        decode(a,x);
+        int answer = 0;
+        for (int j=0; j<=rounds; ++j) {
+            tick(0);
+            if (op=="sum") answer=total(x);
+            if (op=="partial") {
+                partials(x,scratch);
+                answer=total(scratch);
+            }
+            if (op=="hist") {
+                histogram(x,bins);
+                answer=bins[0];
+            }
+            int us = tick(float(answer));
+            if (j>0) print(us);
+        }
+        Array<float> result(op=="hist" ? 256 : 1);
+        if (op=="hist") encode(bins,result);
+        if (op!="hist") result[0]=float(answer);
+        writeFloats(path+".out",result);
+    }
+    if (op=="unique") {
+        // The only call to the rejected general scatter uses a known permutation.
+        Array<int> ids(256);
+        Array<int> counts(256);
+        for (int i=0; i<256; ++i) ids[i]=255-i;
+        histogramUnique(ids,counts);
+        Array<float> result(256);
+        encode(counts,result);
+        writeFloats(path+".out",result);
+    }
+}

@@ -1,0 +1,5 @@
+import "application.vg";
+
+cpu void showFirst(Array<Ink> dye, int w) {}
+cpu void displayFluid(Array<Ink> dye, int dw, Array<int> wall, int w) {}
+cpu void main() { runFluid(); }

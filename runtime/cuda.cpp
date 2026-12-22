@@ -2,9 +2,14 @@
 #include "backend.hpp"
 #include "compute.hpp"
 #include <cuda.h>
+#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <map>
+
+#ifdef VG_AOT
+extern "C" const char vg_ptx[];
+#endif
 
 namespace vg {
 namespace {
@@ -32,9 +37,13 @@ struct Context {
 
 struct Allocation {
   CUdeviceptr ptr{};
-  std::weak_ptr<Buffer> owner;
+  std::weak_ptr<Storage> owner;
   size_t bytes{};
   ~Allocation() { if (ptr) cuMemFree(ptr); }
+};
+
+struct Deferred : Buffer {
+  std::vector<std::byte> host;
 };
 
 CUdeviceptr pointer(const ArrayView& v) {
@@ -59,17 +68,29 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
     break;
   }
   if (!ctx.handle) throw std::runtime_error("No matching CUDA device: " + options.device);
+#ifdef VG_AOT
+  (void)path;
+  verify(cuModuleLoadData(&ctx.kernels, vg_ptx));
+#else
   std::ifstream file(path / "kernels.ptx", std::ios::binary);
   if (!file) throw std::runtime_error("Cannot open kernels.ptx");
   std::string ptx{std::istreambuf_iterator<char>(file), {}};
   verify(cuModuleLoadData(&ctx.kernels, ptx.c_str()));
+#endif
 
   // Own the device allocations inside this context even if a session handle escapes.
   std::vector<std::unique_ptr<Allocation>> pool;
+  size_t allocations = 0, uploads = 0, downloads = 0, sent = 0, received = 0;
+  const bool trace = std::getenv("VG_TRACE") != nullptr;
   f.allocate = [&](int n, size_t stride, ArrayRole role, ArrayUse) {
     if (n <= 0) throw std::invalid_argument("Expected a positive array length");
-    auto owner = std::make_shared<Buffer>();
-    size_t bytes = size_t(n)*stride;
+    return ArrayView{std::make_shared<Deferred>(), n, stride, role};
+  };
+  // The first device consumer binds the storage, including all aliases.
+  // A host-only array never acquires a device address.
+  f.materialize = [&](const ArrayView& v) {
+    auto& owner = static_cast<Deferred&>(*v.storage);
+    size_t bytes = size_t(v.count)*v.stride;
     Allocation* reuse = nullptr;
     for (auto& a : pool)
       if (a->owner.expired() && a->bytes >= bytes && (!reuse || a->bytes < reuse->bytes))
@@ -78,18 +99,41 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
       std::erase_if(pool, [](const auto& a) { return a->owner.expired(); });
       reuse = pool.emplace_back(std::make_unique<Allocation>()).get();
       verify(cuMemAlloc(&reuse->ptr, bytes));
+      ++allocations;
       reuse->bytes = bytes;
     }
-    verify(cuMemsetD8(reuse->ptr, 0, bytes));
-    reuse->owner = owner;
-    owner->data = reinterpret_cast<std::byte*>(reuse->ptr);
-    return ArrayView{owner, n, stride, role};
+    if (owner.host.empty()) {
+      verify(cuMemsetD8(reuse->ptr, 0, bytes));
+    } else {
+      verify(cuMemcpyHtoD(reuse->ptr, owner.host.data(), bytes));
+      ++uploads;
+      sent += bytes;
+      std::vector<std::byte>().swap(owner.host);
+    }
+    reuse->owner = v.storage;
+    owner.data = reinterpret_cast<std::byte*>(reuse->ptr);
   };
-  f.readBytes = [](const ArrayView& a, size_t offset, std::span<std::byte> dst) {
+  f.readBytes = [&](const ArrayView& a, size_t offset, std::span<std::byte> dst) {
+    if (!address(a)) {
+      const auto& host = static_cast<Deferred&>(*a.storage).host;
+      if (host.empty()) std::fill(dst.begin(), dst.end(), std::byte{});
+      else std::memcpy(dst.data(), host.data()+offset, dst.size());
+      return;
+    }
     verify(cuMemcpyDtoH(dst.data(), pointer(a) + offset, dst.size()));
+    ++downloads;
+    received += dst.size();
   };
-  f.writeBytes = [](const ArrayView& a, size_t offset, std::span<const std::byte> src) {
+  f.writeBytes = [&](const ArrayView& a, size_t offset, std::span<const std::byte> src) {
+    if (!address(a)) {
+      auto& host = static_cast<Deferred&>(*a.storage).host;
+      if (host.empty()) host.resize(size_t(a.count)*a.stride);
+      std::memcpy(host.data()+offset, src.data(), src.size());
+      return;
+    }
     verify(cuMemcpyHtoD(pointer(a) + offset, src.data(), src.size()));
+    ++uploads;
+    sent += src.size();
   };
   size_t launches = 0;
   std::map<int, CUfunction> functions;
@@ -97,12 +141,15 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
     auto& fn = functions[id];
     if (!fn) verify(cuModuleGetFunction(&fn, ctx.kernels, ("kernel"+std::to_string(id)).c_str()));
     const unsigned block = std::min(lanes, 128);
+    if (trace) std::cerr << "VG kernel=" << id << " lanes=" << lanes << '\n';
     verify(cuLaunchKernel(fn, 1+(lanes-1)/block, 1, 1, block, 1, 1, 0, nullptr, args, nullptr));
     ++launches;
   };
   program(f);
   verify(cuStreamSynchronize(nullptr));
   f.check();
+  if (trace) std::cerr << "VG device_allocations=" << allocations << " uploads=" << uploads
+                       << " bytes=" << sent << " downloads=" << downloads << " bytes=" << received << '\n';
   if (options.report) std::cout << "CUDA: " << name << " kernels=" << launches << '\n';
 }
 }  // namespace vg
