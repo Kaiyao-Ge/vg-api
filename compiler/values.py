@@ -93,6 +93,8 @@ def forward_values(program, temporary):
                     if dst in needed:
                         needed.add(key)
     deferred = {k for k, origins in kinds.items() if origins - {"host"} and k in needed}
+    # C++ calls use the declared scalar ABI even if VG also calls this entry.
+    deferred = {key for key in deferred if key[0] not in program.exports}
 
     writes = {key: {k for s in f.body for k, mode in program.effects(s).items() if "write" in mode}
               for key, f in functions.items() if f.entry}

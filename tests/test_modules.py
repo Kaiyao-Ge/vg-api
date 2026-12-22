@@ -1,0 +1,214 @@
+"""Public module boundaries: imports and a C++ program that owns its main loop."""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import demo
+from .gpu import GpuTest
+
+
+class ModuleTest(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+
+    def load(self, code, *entries):
+        return demo.parse(code, source_path=self.root / "app.vg", exports=entries)
+
+    def put(self, file, code):
+        path = self.root / file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code, encoding="utf8")
+
+    def test_diamond_imports_and_multiple_roots(self):
+        self.put("math/add.vg", "cpu int add(int x) { return x+1; }")
+        self.put("math/a.vg", 'import "add.vg"; cpu int a() { return add(3); }')
+        self.put("b.vg", 'import "math/add.vg"; cpu int b() { return add(4); }')
+        src = 'import "math/a.vg"; import "b.vg"; // import "missing.vg";'
+        ir = self.load(src, "a", "b")
+        self.assertTrue({"a", "b", "add"} <= ir.functions.keys())
+        self.assertIn("add", self.load(src + "\ncpu void main(){ print(b()); }").functions)
+
+    def test_import_errors_include_the_file_and_line(self):
+        self.put("a.vg", '\nimport "b.vg";')
+        self.put("b.vg", 'import "a.vg";')
+        for code, error in (
+            (None, r"b\.vg.*1.*[Cc]ycl"),
+            ('\nimport "missing.vg";', r"b\.vg.*2.*missing.vg"),
+            ('cpu int bad() {\n return missing;\n}', r"b\.vg.*2.*missing"),
+            ("cpu int a(){return 2;}", r"app\.vg.*2.*Duplicate declaration a")):
+            if code is not None:
+                self.put("b.vg", code)
+            with self.assertRaisesRegex(ValueError, error):
+                self.load('import "a.vg";\ncpu int a(){return 1;} cpu void main(){}')
+
+    def test_reject_bad_exports(self):
+        for func, entry in (("cpu int f(){return 0;}", "other"),
+                            ("gpu int f(int x){return x;}", "f"),
+                            ("cpu void f(Array<vec3> x){}", "f")):
+            with self.assertRaisesRegex(ValueError, "export.*" + entry):
+                self.load(func, entry)
+
+    def test_module_diagnostics_preserve_import_location(self):
+        self.put("sub.vg", "\ncpu void api(Array<vec3> a){}")
+        with self.assertRaisesRegex(ValueError, r"sub\.vg.*2.*api"):
+            self.load('import "sub.vg";', "api")
+
+
+def build_app(project, out, target="app"):
+    subprocess.run(["cmake", "-S", project, "-B", out, "-G", "Ninja",
+                    "-DCMAKE_BUILD_TYPE=Release", f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
+    subprocess.run(["cmake", "--build", out, "--target", target], check=True)
+    return out / (target + demo.EXE.suffix)
+
+
+class ExternalTest(GpuTest):
+    def test_cpp_owns_data_and_reuses_one_runtime(self):
+        with tempfile.TemporaryDirectory(dir=demo.BUILD) as folder:
+            root = Path(folder)
+            (root / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.25)
+project(client LANGUAGES CXX)
+add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_executable(app main.cpp)
+vg_add_module(app app.vg scale bump nextValue scatter total)
+""")
+            (root / "app.vg").write_text("""
+import "ops.vg";
+int n=0;
+cpu int nextValue(int delta) { n+=delta; return n; }
+cpu void bump(Array<int> a) { Array<int> b=a; b[0]+=7; }
+gpu int sumOf(Array<int> a) { return sum(a); }
+cpu int total(Array<int> a) { return sumOf(a); }
+gpu void scatter(Array<int> x, int k) {
+    parallel for(int i:range(1)) { x[k]=77; }
+}
+""")
+            (root / "ops.vg").write_text("""
+gpu void scale(Array<float> src, Array<float> dst, float factor) {
+    parallel for (int i:range(src.length())) { dst[i]=factor*src[i]; }
+}
+""")
+            (root / "main.cpp").write_text(r'''
+#include "vg_module.hpp"
+#include <iostream>
+int main(int argc, char** argv) try {
+    vg::run({.device="RTX", .storage=argv[1], .report=true}, [&](auto& app) {
+        std::vector<int> a{5,6};
+        if (argc>2) { app.scatter(a,3); std::cout << "escaped\n"; return; }
+        app.bump(a);
+        std::cout << a[0] << " " << a[1] << "\n";
+        for (int n : {3, 20000, 2}) {
+            const std::vector<float> v(n,1.5f);
+            std::vector<float> out(n+1,11);
+            app.scale(v, out, 2.f);
+            std::cout << out[n-1] << " " << out[n] << " " << app.nextValue(2) << "\n";
+            app.scale(out, out, 3.f);
+            std::cout << out[0] << " " << out[n] << "\n";
+        }
+        auto state=app.array(a);
+        app.bump(state);
+        app.bump(state);
+        std::cout << app.values(state)[0] << "\n";
+        std::vector<float> x(4);
+        try { app.scale(std::span(x).first(3),std::span(x).last(3),1.f); }
+        catch(const std::exception&) { std::cout << "overlap\n"; }
+        try { app.scale(x, std::span(x).first(0),1.f); }
+        catch(const std::exception&) { std::cout << "empty\n"; }
+        std::cout << "sum=" << app.total(state) << "\n";
+    });
+} catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+}
+''')
+            app = build_app(root, root / "build")
+            for mode in ("device", "auto"):
+                p = subprocess.run([app, mode], cwd=root, text=True, capture_output=True)
+                log = p.stdout + p.stderr
+                self.assertEqual(p.returncode, 0, log)
+                self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
+                self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
+                self.assertEqual(log.count("Vulkan:"), 1)
+                self.assertIn("sum=32\n", log)
+                self.assertIn("dispatches=7 ", log)
+            p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertNotIn("escaped", p.stdout)
+            self.assertRegex(p.stderr, r"app\.vg.*scatter.*out of bounds")
+            # No change to the root or the C++ client. The import must trigger regeneration.
+            ops = root / "ops.vg"
+            ops.write_text(ops.read_text().replace("factor*src[i]", "factor*src[i]+1"))
+            subprocess.run(["cmake", "--build", root/"build", "--target", "app"], check=True)
+            updated = subprocess.check_output([app, "auto"], text=True)
+            self.assertIn("4 11 2\n13 34\n", updated)
+
+
+def reference(w, h, pixels, frames):
+    a = [[pixels[y*w+x]*257 for x in range(w)] for y in range(h)]
+    power, r = 55000, min(128, max(1, min(w,h)//18))
+    for frame in range(frames):
+        x = (w-1)*(90-abs((frame+15)%180-90))//90
+        y = (h-1)*(60-abs((frame+30)%120-60))//60
+        mean = sum(a[y])//w
+        power = (3*power + min(65535, max(24000, 49000 + 2*(18000-mean))))//4
+        for step in range(2):
+            wall = [0]*(w+2)
+            b = [wall] + [[0]+row+[0] for row in a] + [wall]
+            a = [[(4*b[j][i]+b[j][i-1]+b[j][i+1]+b[j-1][i]+b[j+1][i])//8
+                  for i in range(1,w+1)] for j in range(1,h+1)]
+            if step == 0:
+                for u,v,t in ((x,y,power), (w-1-x,h-1-y,3*power//4)):
+                    for j in range(max(0,v-r), min(h,v+r+1)):
+                        for i in range(max(0,u-r), min(w,u+r+1)):
+                            d = (i-u)**2+(j-v)**2
+                            if d<r*r:
+                                a[j][i] = max(a[j][i], t*(r*r-d)//(r*r))
+    return [t for row in a for t in row]
+
+
+class ThermalTest(GpuTest):
+    def test_multi_image_host(self):
+        with tempfile.TemporaryDirectory(dir=demo.BUILD) as folder:
+            root = Path(folder)
+            app = build_app(demo.EXAMPLES / "thermal", root / "build", "thermal")
+            inputs = {}
+            for w,h in ((7,3), (1,1), (97,65), (2,31)):
+                path = root / f"{w}x{h}.png"
+                grey = [(i*37+4)%256 for i in range(w*h)]
+                demo.save_png(path, w, h, b"".join(bytes((v,v,v,255)) for v in grey))
+                inputs[path] = (w, h, reference(w, h, grey, 5))
+            previous = None
+            for mode in ("auto", "device"):
+                out = root / mode
+                p = subprocess.run([app,"--device","RTX","--storage",mode,"--headless","--frames","5",
+                                    "--out",out,*inputs], text=True, capture_output=True)
+                log = p.stdout + p.stderr
+                self.assertEqual(p.returncode, 0, log)
+                self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
+                self.assertEqual(log.count("Vulkan:"), 1)
+                self.assertIn("frames=20,", log)
+                for path, (w,h,expected) in inputs.items():
+                    data = (out / (path.stem + ".pgm")).read_bytes()
+                    hdr = f"P5\n{w} {h}\n65535\n".encode()
+                    self.assertTrue(data.startswith(hdr))
+                    self.assertEqual(list(struct.unpack(f">{w*h}H",data[len(hdr):])), expected)
+                image = (out / "preview.png").read_bytes()
+                self.assertTrue(image.startswith(b"\x89PNG"))
+                if previous:
+                    self.assertEqual(image, previous)
+                previous = image
+
+    def test_stencil_import_in_standalone_vg(self):
+        src = """import "diffusion.vg";
+cpu void main() {
+    Array<int> a(4); Array<int> b(4);
+    a[0]=40; diffuse(a,b,2);
+    for (int i=0; i<4; ++i) print(b[i]);
+}"""
+        values, _ = self.run_program(src, source_path=demo.EXAMPLES / "thermal" / "other.vg")
+        self.assertEqual(values, [20,5,5,0])

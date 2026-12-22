@@ -1,0 +1,84 @@
+import "diffusion.vg";
+
+gpu void sampleRow(Array<int> field, Array<int> row, int y) {
+    parallel for (int i : range(row.length())) { row[i] = field[y*row.length()+i]; }
+}
+cpu int measure(Array<int> field, int width, int y) {
+    Array<int> row(width);
+    sampleRow(field,row,y);
+    int sum = 0;
+    for (int i=0; i<width; ++i) sum += row[i];
+    return sum/width;
+}
+
+gpu int heater(int dx, int dy, int r, int t) {
+    int d = dx*dx + dy*dy;
+    return d < r*r ? t*(r*r-d)/(r*r) : 0;
+}
+gpu void heat(Array<int> grid, int w, int x, int y, int r, int power) {
+    parallel for (int i : range(grid.length())) {
+        int v = i/w;
+        int u = i-v*w;
+        int a = heater(u-x,v-y,r,power);
+        int b = heater(w-1-u-x,grid.length()/w-1-v-y,r,3*power/4);
+        int hot = a > b ? a : b;
+        grid[i] = grid[i] > hot ? grid[i] : hot;
+    }
+}
+cpu void advance(Array<int> field, Array<int> temp, int w, int x, int y, int r, int power) {
+    diffuse(field,temp,w);
+    heat(temp,w,x,y,r,power);
+    diffuse(temp,field,w);
+}
+
+struct Corner { vec2 p; };
+Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
+
+gpu vec3 palette(float t) {
+    vec3 c = mix(vec3(0.019,0.035,0.10),vec3(0.05,0.32,0.53),smoothstep(0.0,0.19,t));
+    c = mix(c,vec3(0.39,0.19,0.64),smoothstep(0.16,0.38,t));
+    c = mix(c,vec3(0.93,0.14,0.36),smoothstep(0.31,0.57,t));
+    c = mix(c,vec3(1,0.63,0.06),smoothstep(0.52,0.78,t));
+    return mix(c,vec3(1,1,0.89),smoothstep(0.73,1.0,t));
+}
+
+gpu void draw(Array<int> field, int w, int x, int y, int r, Image<vec4> image, Depth z) {
+    parallel for (auto f : rasterize(screen,project,target(image,z))) {
+        int h = field.length()/w;
+        vec2 size = vec2(w,h);
+        float zoom = min(1440.0/float(w),1080.0/float(h));
+        vec2 p = f.p*vec2(720,540)/zoom + 0.5*size;
+        vec2 q = max(vec2(0),min(size-1.0,p-0.5));
+        int i = int(q.x) + int(q.y)*w;
+        int dx = int(q.x) < w-1 ? 1 : 0;
+        int dy = int(q.y) < h-1 ? w : 0;
+        vec2 top = vec2(field[i],field[i+dx])/65535.0;
+        vec2 bottom = vec2(field[i+dy],field[i+dy+dx])/65535.0;
+        vec2 pair = mix(top,bottom,fract(q.y));
+        float t = mix(pair.x,pair.y,fract(q.x));
+        // Scale contour width by the slope so steep regions stay legible.
+        vec2 slope = bottom-top;
+        float gradient = length(vec2(pair.y-pair.x,mix(slope.x,slope.y,fract(q.x))));
+        float band = min(0.36,12.0*gradient/zoom);
+        float contour = 1.0-smoothstep(0.0,max(0.002,band),abs(fract(12.0*t+0.5)-0.5));
+        vec3 c = palette(t);
+        vec2 source = vec2(x,y)+0.5;
+        float dist = min(length(p-source),length(size-p-source));
+        float ring = abs(dist*zoom-max(6.0,float(r)*zoom*0.76));
+        vec2 edge = min(p,size-p);
+        float inside = step(0.0,min(edge.x,edge.y));
+        vec3 ink = c*c + vec3(0.08,0.10,0.16)*contour*smoothstep(0.005,0.04,band);
+        float dash = step(0.42,fract(p.x*zoom/24.0))*(1.0-smoothstep(0.35,1.4,abs(p.y-source.y)*zoom));
+        ink = mix(ink,vec3(0.42,1,1),0.82*dash);
+        ink = mix(ink,vec3(0.007,0.012,0.03),1.0-smoothstep(1.2,3.2,ring));
+        ink = mix(ink,vec3(1,1,0.81),1.0-smoothstep(0.6,1.3,ring));
+        f.emit(mix(vec3(0.002,0.004,0.013),ink,inside));
+    }
+}
+cpu void display(Array<int> field, int w, int x, int y, int r) {
+    Image<vec4> image(vec4(0));
+    Depth z(1);
+    draw(field,w,x,y,r,image,z);
+    present(image);
+}

@@ -1,0 +1,11 @@
+// One integer diffusion step with a cold exterior. The host supplies the row stride.
+gpu void diffuse(Array<int> src, Array<int> dst, int width) {
+    parallel for (int i : range(src.length())) {
+        int x = i - (i/width)*width;
+        int l = x > 0 ? src[i-1] : 0;
+        int r = x+1 < width ? src[i+1] : 0;
+        int u = i >= width ? src[i-width] : 0;
+        int d = i+width < src.length() ? src[i+width] : 0;
+        dst[i] = (4*src[i] + l+r+u+d) / 8;
+    }
+}

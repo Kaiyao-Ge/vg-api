@@ -255,6 +255,9 @@ class Program:
     counts: dict[str, str] = field(default_factory=dict)
     fault: Op | None = None
     domains: dict[str, dict[str, str]] = field(default_factory=dict)
+    exports: dict[str, str] = field(default_factory=dict)
+    files: set = field(default_factory=set)
+    startup: tuple[Op, ...] = ()
 
     @property
     def graphics(self):

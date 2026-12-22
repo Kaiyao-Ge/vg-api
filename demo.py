@@ -67,18 +67,8 @@ def save_png(path, w, h, rgba):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
-           fuse=True, reference=False, storage="mapped"):
-    ir = parse(source, fuse=fuse, reference=reference)
+def compile_program(ir, out, source_path, overrides=None):
     plan, shaders, meshes, values, host = codegen.lower(ir, overrides)
-    if frames is not None and not 1 <= frames <= 2**31 - 1:
-        raise ValueError("--frames expects a positive frame count")
-    interactive = ir.interactive
-    if not interactive and frames not in (None, 1):
-        raise ValueError("Multiple frames require cpu void main()")
-    compute = not ir.graphics
-    window = interactive and not headless and not compute
-    exe = host_executable(host)
     (out / "globals.bin").write_bytes(values)
     headers = []
     with (out / "meshes.bin").open("wb") as blob:
@@ -86,7 +76,10 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
             data = mesh.data
             if isinstance(data, Path):
                 path = source_path.parent / data
-                data = (path if path.is_file() else sample_assets() / data).read_bytes()
+                if not path.is_file() and not ir.exports:
+                    path = sample_assets() / data
+                data = path.read_bytes()
+                ir.files.add(path.resolve())
                 if not data or len(data) % (3 * mesh.stride):
                     raise ValueError(f"Mesh {name}: expected complete triangles of {mesh.vertex}")
             headers.append(f"mesh {name} {len(data)//mesh.stride} {len(data)}")
@@ -99,6 +92,30 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
                         "-o", spv], cwd=out, check=True)
         subprocess.run(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out, check=True)
     (out / "plan.txt").write_text("\n".join(headers + plan + [b.row() for b in ir.plan]) + "\n", encoding="utf-8")
+    return host
+
+
+def emit_module(ir, out, source_path):
+    host = compile_program(ir, out, source_path)
+    header = out / "vg_module.hpp"
+    header.write_text(host, encoding="utf8")
+    def escape(p):
+        return p.as_posix().replace("$", "$$").replace(" ", "\\ ").replace("#", "\\#")
+    deps = " ".join(escape(p) for p in sorted(ir.files))
+    (out / "module.d").write_text(f"{escape(header)}: {deps}\n", encoding="utf8")
+
+
+def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
+           fuse=True, reference=False, storage="mapped"):
+    ir = parse(source, source_path=source_path, fuse=fuse, reference=reference)
+    if frames is not None and not 1 <= frames <= 2**31 - 1:
+        raise ValueError("--frames expects a positive frame count")
+    interactive = ir.interactive
+    if not interactive and frames not in (None, 1):
+        raise ValueError("Multiple frames require cpu void main()")
+    compute = not ir.graphics
+    window = interactive and not headless and not compute
+    exe = host_executable(compile_program(ir, out, source_path, overrides))
     count = frames or (0 if window else 1)
     mode = "compute" if compute else "window" if window else "png"
     run = subprocess.run([exe, device, mode, str(count), storage], cwd=out, text=True,
@@ -125,6 +142,7 @@ def main():
                      help="Array storage policy for the Vulkan runtime")
     cli.add_argument("--sun", type=float, help="Override the sample sunAngle variable in degrees")
     cli.add_argument("--out", type=Path, default=BUILD / "output")
+    cli.add_argument("--export", dest="exports", nargs="+", default=(), help="Build a C++ module for these entries")
     cli.add_argument("--frames", type=int, help="Stop after N frames")
     cli.add_argument("--headless", action="store_true", help="Use fixed 1/60 s steps and save the last frame")
     cli.add_argument("--dump-ir", action="store_true", help="Print typed IR, resource effects and batches, then exit")
@@ -137,8 +155,14 @@ def main():
         if sample.is_file():
             opts.source = sample
     source = opts.source.read_text(encoding="utf-8")
-    if opts.dump_ir:
-        print(parse(source, fuse=not opts.no_fuse, reference=opts.reference).dump())
+    if opts.dump_ir or opts.exports:
+        ir = parse(source, source_path=opts.source, exports=opts.exports,
+                   fuse=not opts.no_fuse, reference=opts.reference)
+        if opts.dump_ir:
+            print(ir.dump())
+        else:
+            opts.out.mkdir(parents=True, exist_ok=True)
+            emit_module(ir, opts.out, opts.source)
         return
     overrides = {"sunAngle": opts.sun} if opts.sun is not None else {}
     build()

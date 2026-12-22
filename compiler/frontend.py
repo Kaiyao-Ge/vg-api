@@ -19,12 +19,12 @@ TOKEN = re.compile(r'"[^"\n]*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
 PREC = {"==": 1, "!=": 1, "<": 2, "<=": 2, ">": 2, ">=": 2,
         "+": 3, "-": 3, "*": 4, "/": 4}
 LIB = Path(__file__).resolve().parents[1] / "lib"
-LIBRARY = "\n".join((LIB / name).read_text(encoding="utf-8") for name in ("graphics.vg", "streams.vg"))
+PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
 
 
-def parse(source, *, library=LIBRARY, fuse=True, reference=False):
-    return Parser(source, library).program(fuse, reference)
+def parse(source, *, source_path=None, exports=(), library=None, fuse=True, reference=False):
+    return Parser(source, library, source_path).program(fuse, reference, exports)
 
 
 def tokenize(source):
@@ -36,11 +36,42 @@ def tokenize(source):
     yield "", line
 
 
+def module_tokens(path, source, files, active=()):
+    """Resolve a module's leading imports once, relative to the declaring file."""
+    files.add(path)
+    tokens = iter(tokenize(source))
+    token, line = next(tokens)
+    while token == "import":
+        origin = f"{path} Line {line}"
+        file = next(tokens)[0]
+        if not file.startswith('"') or len(file) < 3 or next(tokens)[0] != ";":
+            raise ValueError(f'{origin}: expected import "path.vg";')
+        child = (path.parent / file[1:-1]).resolve()
+        if child == path or child in active:
+            raise ValueError(f"{origin}: Cyclic import of {child}")
+        if child not in files:
+            try:
+                code = child.read_text(encoding="utf8")
+            except (OSError, UnicodeError) as e:
+                raise ValueError(f"{origin}: cannot import {child}: {e}") from e
+            yield from module_tokens(child, code, files, (*active, path))
+        token, line = next(tokens)
+    while token:
+        yield token, (path, line)
+        token, line = next(tokens)
+    if not active:
+        yield "", (path, line)
+
+
 class Parser:
-    def __init__(self, source, library):
-        self.tokens = list(tokenize(library))[:-1]
+    def __init__(self, source, library, source_path):
+        self.files = set()
+        if library is None:
+            library = PRELUDE.read_text(encoding="utf8")
+        self.tokens = list(module_tokens(PRELUDE, library, self.files))[:-1]
         self.library_end = len(self.tokens)
-        self.tokens.extend(tokenize(source))
+        self.root = Path(source_path or "<source>").resolve()
+        self.tokens.extend(module_tokens(self.root, source, self.files))
         self.expanding = set()
         self.reserved = {token for token, _ in self.tokens}
         self.pos = 0
@@ -60,9 +91,13 @@ class Parser:
     def token(self):
         return self.tokens[self.pos][0]
 
-    def fail(self, message):
-        origin = "VG library " if self.pos < self.library_end else ""
-        raise ValueError(f"{origin}Line {self.tokens[self.pos][1]}: {message}")
+    def fail(self, message, pos=None):
+        pos = self.pos if pos is None else pos
+        path, line = self.tokens[pos][1]
+        origin = "VG library " if pos < self.library_end else ""
+        if path.name != "<source>":
+            origin += f"{path} "
+        raise ValueError(f"{origin}Line {line}: {message}")
 
     def accept(self, token):
         if self.token != token:
@@ -142,7 +177,11 @@ class Parser:
             if not path.startswith('"') or len(path) < 3:
                 self.fail("Expected a mesh path")
             self.take(")")
-            mesh = Mesh(vertex, path=path[1:-1])
+            file = Path(path[1:-1])
+            owner = self.tokens[self.pos - 2][1][0]
+            if owner != self.root:
+                file = owner.parent / file
+            mesh = Mesh(vertex, path=str(file))
         else:
             self.take("{")
             vertices = []
@@ -176,7 +215,7 @@ class Parser:
         self.take(")")
         return Op("shadow" if shadow else "allocate", kind, (initial,), name)
 
-    def program(self, fuse, reference):
+    def program(self, fuse, reference, exports):
         # Collect signatures before checking bodies so CPU code can call later definitions.
         while self.token and self.token != "parallel":
             if self.accept("struct"):
@@ -250,7 +289,23 @@ class Parser:
             while level:
                 token = self.take()
                 level += (token == "{") - (token == "}")
-        if self.token == "parallel":
+        public = {}
+        if exports:
+            for name in exports:
+                if name not in self.signatures or name in ("main", "print", "array", "values", "nextFrame",
+                                                          "Module", "impl", "invoke", "Call"):
+                    self.fail(f"Invalid export {name}")
+                stage, params, result, start = self.signatures[name]
+                if (start < self.library_end or result not in (VOID, I32, F32)
+                        or (stage == "gpu" and result != VOID)
+                        or any(p.type not in (I32, F32) and not
+                               (p.type.array and p.type.element in (I32, F32)) for p in params)):
+                    self.fail(f"Unsupported export signature for {name}", start - 1)
+                path, line = self.tokens[start - 1][1]
+                public[name] = f"{path.name}:{line}"
+            if self.token:
+                self.fail("A module cannot contain top-level loops")
+        elif self.token == "parallel":
             if any(s == "cpu" or (t == VOID and not any(p.type == AUTO for p in params))
                    for s, params, t, _ in self.signatures.values()):
                 self.fail("Cannot mix top-level loops with function entries")
@@ -286,7 +341,7 @@ class Parser:
         # Keep main and self-contained kernels (their assignments can size
         # global arrays). Expanded regions need only the caller's scratch.
         reached, used = set(), set(self.globals)
-        stack = [n for n, f in functions.items() if n == "main" or (f.entry and not f.params)]
+        stack = list(public) or [n for n, f in functions.items() if n == "main" or (f.entry and not f.params)]
         while stack:
             name = stack.pop()
             if name in reached:
@@ -302,7 +357,8 @@ class Parser:
         self.arrays = {n: info for n, info in self.arrays.items() if n in used}
         order_values(functions, self.temporary)
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
-                          initializers=self.initializers, merge=fuse, source=functions.copy())
+                          initializers=self.initializers, merge=fuse, source=functions.copy(),
+                          exports=public, files=self.files)
         infer_lengths(program, self.pending)
         check_access(program, self.temporary)
         counts = lower_streams(program, fuse, self.compact)

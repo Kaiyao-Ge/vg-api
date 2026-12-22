@@ -251,7 +251,12 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
 
     for name in program.initializers:
         show("init", (), (name,))
-    enter("main" if "main" in functions else "", {})
+    if program.exports:
+        for name in program.exports:
+            calls.append(None)  # Calls from C++ have no fixed relative order.
+            enter(name, {p.name: f"{name}.{p.name}" for p in functions[name].params})
+    else:
+        enter("main" if "main" in functions else "", {})
     return lines, calls
 
 

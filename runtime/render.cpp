@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 #include "arrays.hpp"
+#include "backend.hpp"
 #include "window.hpp"
 
 constexpr uint32_t width = 1440, height = 1080, shadowSize = 2048;
@@ -65,8 +66,9 @@ struct Loop {
 };
 
 // Mesh rows describe consecutive slices of meshes.bin. Only loop rows select shaders.
-std::vector<Loop> read_plan(Schedule& schedule, uint32_t& arraySlots, auto&& loadMesh) {
-  std::ifstream file("plan.txt");
+std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& arraySlots, auto&& loadMesh) {
+  if (!file)
+    throw std::runtime_error("Cannot read VG plan.txt");
   std::vector<Loop> loops;
   for (std::string line; std::getline(file, line);) {
     std::istringstream fields(line);
@@ -115,30 +117,30 @@ std::vector<Loop> read_plan(Schedule& schedule, uint32_t& arraySlots, auto&& loa
   return loops;
 }
 
-std::vector<uint32_t> readWords(const std::string& path) {
+std::vector<uint32_t> readWords(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   auto size = std::streamoff(file.tellg());
   if (size < 0 || size % 4)
-    throw std::runtime_error(path);
+    throw std::runtime_error(path.string());
   std::vector<uint32_t> words(size / 4);
   if (size && !file.seekg(0).read(reinterpret_cast<char*>(words.data()), size))
-    throw std::runtime_error(path);
+    throw std::runtime_error(path.string());
   return words;
 }
 
-vk::UniqueShaderModule shader(vk::Device dev, const std::string& path) {
+vk::UniqueShaderModule shader(vk::Device dev, const std::filesystem::path& path) {
   const auto code = readWords(path);
   if (code.size() < 5)
-    throw std::runtime_error(path);
+    throw std::runtime_error(path.string());
   return dev.createShaderModuleUnique({.codeSize = code.size() * 4, .pCode = code.data()});
 }
 
-vk::UniquePipeline graphics(vk::Device dev, vk::PipelineLayout layout, const std::string& id,
-                            bool shaded, Samples samples) {
-  auto vs = shader(dev, id + ".vert.spv");
+vk::UniquePipeline graphics(vk::Device dev, vk::PipelineLayout layout, const std::filesystem::path& module,
+                            const std::string& id, bool shaded, Samples samples) {
+  auto vs = shader(dev, module / (id + ".vert.spv"));
   vk::UniqueShaderModule fs;
   if (shaded)
-    fs = shader(dev, id + ".frag.spv");
+    fs = shader(dev, module / (id + ".frag.spv"));
   vk::PipelineShaderStageCreateInfo stages[] = {
       {.stage = Shader::eVertex, .module = *vs, .pName = "main"},
       {.stage = Shader::eFragment, .module = fs.get(), .pName = "main"}};
@@ -174,12 +176,11 @@ vk::UniquePipeline graphics(vk::Device dev, vk::PipelineLayout layout, const std
   return dev.createGraphicsPipelineUnique({}, info).value;
 }
 
-int main(int argc, char** argv) try {
-  if (argc != 4 && argc != 5)
-    throw std::runtime_error("Run demo.py to compile a .vg file first");
-  const bool live = std::string(argv[2]) == "window";
-  const bool computeOnly = std::string(argv[2]) == "compute";
-  const auto limit = std::stoul(argv[3]);
+void vg::execute(const std::filesystem::path& module, const Options& options,
+                 const std::function<void(Frames&)>& program) {
+  const bool live = options.mode == Mode::Window;
+  const bool computeOnly = options.mode == Mode::Compute;
+  const auto limit = options.frames;
 #ifndef _WIN32
   if (live)
     throw std::runtime_error("Window mode requires Windows. Use --headless.");
@@ -194,9 +195,10 @@ int main(int argc, char** argv) try {
   vk::PhysicalDevice gpu;
   for (auto choice : instance->enumeratePhysicalDevices()) {
     auto info = choice.getProperties();
-    if (std::string(info.deviceName.data()).find(argv[1]) != std::string::npos) {
+    if (std::string(info.deviceName.data()).find(options.device) != std::string::npos) {
       gpu = choice;
-      std::cout << "Vulkan: " << info.deviceName.data() << '\n';
+      if (options.report)
+        std::cout << "Vulkan: " << info.deviceName.data() << '\n';
       break;
     }
   }
@@ -287,18 +289,19 @@ int main(int argc, char** argv) try {
   };
 
   const auto limits = gpu.getProperties().limits;
-  auto globals = readWords("globals.bin");
+  auto globals = readWords(module / "globals.bin");
   if (globals.size() > limits.maxPushConstantsSize / 4)
     throw std::runtime_error("Global variables need " + std::to_string(globals.size() * 4) +
                              " bytes, device supports " +
                              std::to_string(limits.maxPushConstantsSize));
   std::vector<Mesh> meshes;
-  std::ifstream blob("meshes.bin", std::ios::binary);
+  std::ifstream blob(module / "meshes.bin", std::ios::binary);
   size_t uploaded = 0;
   uint32_t arraySlots = 0;
   Schedule schedule;
   auto loops =
-      read_plan(schedule, arraySlots, [&](const std::string& name, uint32_t count, size_t bytes) {
+      read_plan(std::ifstream(module / "plan.txt"), schedule, arraySlots,
+                [&](const std::string& name, uint32_t count, size_t bytes) {
         if (bytes > limits.maxStorageBufferRange || schedule.globals.contains(name + ".vertices"))
           throw std::runtime_error("Oversized or duplicate mesh: " + name);
         auto storage = buffer(bytes, vk::BufferUsageFlagBits::eStorageBuffer);
@@ -442,21 +445,21 @@ int main(int argc, char** argv) try {
   };
   auto queue = dev.getQueue(family, 0);
   GpuQueue jobs(dev, queue, family);
-  ArrayStore arrays(dev, jobs, schedule, buffer, limits.maxStorageBufferRange,
-                    argc == 5 ? argv[4] : "mapped");
+  ArrayStore arrays(dev, jobs, schedule, buffer, limits.maxStorageBufferRange, options.storage);
   for (size_t i = 0; i < loops.size(); ++i) {
     auto& loop = loops[i];
-    std::string id = std::to_string(i);
-    std::cout << id << " " << loop.kind << " " << loop.source << '\n';
+    auto id = std::to_string(i);
+    if (options.report)
+      std::cout << i << " " << loop.kind << " " << loop.source << '\n';
     if (loop.depth.empty()) {
-      auto kernel = shader(dev, id + ".comp.spv");
+      auto kernel = shader(dev, module / (id + ".comp.spv"));
       vk::ComputePipelineCreateInfo cs{
           .stage = {.stage = Shader::eCompute, .module = *kernel, .pName = "main"},
           .layout = *layout};
       loop.pipeline = std::move(dev.createComputePipelineUnique({}, cs).value);
     } else {
       const bool shaded = !loop.color.empty();
-      loop.pipeline = graphics(dev, *layout, id, shaded, shaded ? samples : Samples::e1);
+      loop.pipeline = graphics(dev, *layout, module, id, shaded, shaded ? samples : Samples::e1);
     }
   }
 
@@ -743,7 +746,7 @@ int main(int argc, char** argv) try {
   };
 
   try {
-    runProgram(frames);
+    program(frames);
     finishFrame();
     if (!live && !computeOnly) {
       if (!frame)
@@ -752,36 +755,36 @@ int main(int argc, char** argv) try {
         observe(implicit);
     }
     jobs.wait(jobs.issued);
-    if (frames.fault.view.storage) {
-      int error = frames.read(frames.fault, 0);
-      if (error)
-        throw std::out_of_range((error & 2) ? "GPU range out of bounds"
-                                            : "GPU array index out of bounds");
-    }
+    check(frames);
   } catch (...) {
     queue.waitIdle();
     throw;
   }
   arrays.trim();
-  arrays.report();
-  std::cout << "targets=" << targets.size() << " | allocated_bytes=" << allocated << " | ";
+  if (options.report) {
+    arrays.report();
+    std::cout << "targets=" << targets.size() << " | allocated_bytes=" << allocated << " | ";
+  }
   if (computeOnly) {
+    if (!options.report)
+      return;
     std::cout << "arrays=" << arrays.size() << " | dispatches=" << dispatches
               << " | host_waits=" << jobs.waits << " | indirect=" << indirectDispatches
               << " | host_reads=" << arrays.hostReads << '\n';
-    return 0;
+    return;
   }
-  if (!live) {
-    std::ofstream out("frame.rgba", std::ios::binary);
-    out.write(reinterpret_cast<const char*>(&width), 4);
-    out.write(reinterpret_cast<const char*>(&height), 4);
-    auto pixels = dev.mapMemory(*readback.memory, 0, VK_WHOLE_SIZE);
-    out.write(static_cast<const char*>(pixels), width * height * 4);
+  if (!live && options.onImage) {
+    auto pixels = static_cast<const unsigned char*>(dev.mapMemory(*readback.memory, 0, VK_WHOLE_SIZE));
+    try {
+      options.onImage(width, height, {pixels, width * height * 4});
+    } catch (...) {
+      dev.unmapMemory(*readback.memory);
+      throw;
+    }
     dev.unmapMemory(*readback.memory);
-    out.close();
-    if (!out)
-      throw std::runtime_error("Cannot write frame.rgba");
   }
+  if (!options.report)
+    return;
   std::cout << "arrays=" << arrays.size() << " | indirect_draws=" << indirectDraws
             << " | indirect=" << indirectDispatches << " | host_reads=" << arrays.hostReads << " | MSAA "
             << unsigned(samples) << "x | globals=" << range.size << " B | meshes=" << meshes.size()
@@ -791,7 +794,4 @@ int main(int argc, char** argv) try {
             << ", presented=" << (live ? frame : 0) << ", host_waits=" << jobs.waits
             << ", image_copies=" << imageCopies << ", image_copy_bytes=" << imageCopies * width * height * 4
             << ", readback=" << (live ? 0 : width * height * 4) << " B\n";
-} catch (const std::exception& error) {
-  std::cerr << error.what() << '\n';
-  return 1;
 }

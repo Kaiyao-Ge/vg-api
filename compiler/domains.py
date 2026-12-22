@@ -169,6 +169,8 @@ def bind_storage(program, temporary, counts):
         program.arrays[array.name] = array.type, 1
         initial.append(Op("store", args=(array, zero, program.values.pop(target.name))))
 
+    if program.exports:
+        program.startup = tuple(initial)
     packets = {}
     arrays = program.arrays | {k: program.eliminated[k] for k in sorted(n.name for n in counts)}
     for name, (kind, _) in arrays.items():

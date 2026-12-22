@@ -63,11 +63,13 @@ def array_uses(program):
     def keys(fn, name):
         return actuals.get((fn, name), {name})
 
-    gpu, host, traversed = set(), set(), set()
+    gpu, host, traversed, written = set(), set(), set(), set()
     for batch in program.plan:
         for name, _, mode in batch.arrays:
             if mode != "size":
                 gpu.update(keys(batch.function, name))
+            if "write" in mode:
+                written.update(keys(batch.function, name))
     for fn, function in program.functions.items():
         if function.stage != "cpu":
             continue
@@ -75,6 +77,8 @@ def array_uses(program):
             for node in step.walk():
                 if node.op in ("load", "store", "word"):
                     host.update(keys(fn, node.args[0].name))
+                if node.op == "store":
+                    written.update(keys(fn, node.args[0].name))
                 if node.op == "for" and (span := continuous(node)):
                     traversed.update(keys(fn, span[0].name))
                 if node.op in ("length", "load", "store"):
@@ -88,7 +92,7 @@ def array_uses(program):
             return "Host"
         return "Shared" if objects & host else "Gpu"
 
-    return use
+    return use, written
 
 
 def local_uses(node, function, use):

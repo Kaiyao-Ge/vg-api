@@ -390,7 +390,7 @@ def lower(program, overrides=None):
     abi = layouts(program.records)
     data, offsets = globals_data(program, abi, overrides)
     fields, init, methods = [records(program, abi, True)], [], []
-    use = array_uses(program)
+    use, written = array_uses(program)
     controls = set(program.counts.values()) | {
         a.name for fn in program.functions.values() for step in fn.body
         for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
@@ -505,9 +505,57 @@ int vgCheckedCount(int n) {{
                            f'{{{bindings}}}, "{name}");')
         methods.append("}")
     host = None
-    if "main" in program.functions or program.arrays or program.initializers:
+    if program.exports or "main" in program.functions or program.arrays or program.initializers:
+        init.extend(emit(stmt, True) + ";" for stmt in program.startup)
         if "" in program.functions:
             methods.append("void main() { if (nextFrame()) fn_(); }")
         host = "\n".join([*fields, "void vgInit() {", f"vg.checkSize({size});",
                           *init, "}", *methods]) + "\n"
+    if program.exports:
+        host = module_header(program, host, written)
     return plan, shaders, meshes, bytes(data).ljust(size, b"\0"), host
+
+
+def module_header(program, host, written):
+    """The public C++ signature is independent of the selected GPU storage policy."""
+    import json
+    methods = []
+    for name, location in program.exports.items():
+        fn = program.functions[name]
+        params, args = [], []
+        for p in fn.params:
+            arg = "v_" + p.name
+            if p.type.array:
+                const = "" if f"{name}.{p.name}" in written else "const "
+                params.append("auto&& " + arg)
+                arg = f"call.bind<{const}{typename(p.type.element)}>({arg})"
+            else:
+                params.append(f"{typename(p.type)} {arg}")
+            args.append(arg)
+        origin = json.dumps(f"{location} {name}")
+        methods.append(f"""
+  {typename(fn.result)} {name}({', '.join(params)}) {{
+    return invoke({origin}, [&]([[maybe_unused]] Call& call) {{
+      return impl.{function_name(name)}({', '.join(args)});
+    }});
+  }}""")
+    return f"""#pragma once
+#include "host.hpp"
+#include "session.hpp"
+namespace vg {{
+class Module : public Session {{
+  struct Program : Host {{
+{host}
+  }} impl;
+public:
+  explicit Module(Frames& f) : Session(f), impl{{{{f}}}} {{ impl.vgInit(); }}
+{''.join(methods)}
+}};
+inline void run(const Options& options, auto body) {{
+  execute(std::filesystem::path(__FILE__).parent_path(), options, [&](Frames& f) {{
+    Module module(f);
+    body(module);
+  }});
+}}
+}} // namespace vg
+"""

@@ -21,7 +21,7 @@ jobs:
         run: |
           python3 -m unittest \
             tests.test_core.CoreTest tests.test_lifetime.FlowTest tests.test_access.AccessTest \
-            tests.test_movement.HostLoopTest \
+            tests.test_movement.HostLoopTest tests.test_modules.ModuleTest \
             tests.test_instances.InstanceTest tests.test_reductions.ReductionTest \
             tests.test_filter.FilterTest tests.test_scan.ScanTest \
             tests.test_demo.TypedTest tests.test_demo.MapTest \
@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build libglm-dev libvulkan-dev glslc spirv-tools \
+            cmake ninja-build libglm-dev libvulkan-dev libpng-dev glslc spirv-tools \
             mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Run compute and offscreen graphics on llvmpipe
@@ -51,3 +51,7 @@ jobs:
           test -s build/vg/output/feedback.png
           python3 demo.py feedback.vg --storage mapped --device llvmpipe --headless --frames 3 --out build/mapped
           cmp build/vg/output/feedback.png build/mapped/feedback.png
+          cmake -S examples/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/thermal --target thermal
+          build/thermal/thermal assets/heat.png --device llvmpipe --headless --frames 2 --out build/result
+          test -s build/result/heat.pgm && test -s build/result/preview.png

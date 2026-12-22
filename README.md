@@ -1,6 +1,6 @@
 # VG
 
-VG 是一门实验性的 GPU 编程语言。你在同一个 `.vg` 文件里写 CPU 控制逻辑、并行计算和绘制，用函数的 `cpu`、`gpu` 标记决定代码在哪里执行。编译器和运行时根据读写关系安排数据绑定、传输和同步。
+VG 是一门实验性的异构编程语言。用 `cpu`、`gpu` 标记函数在哪里执行，编译器和运行时根据读写关系安排数据绑定、传输和同步。可以直接运行 `.vg` 程序，也可以[从 C++ 调用 VG 模块](examples/thermal/)。
 
 ![同一片灯海的两个视角，各自保留曝光历史](assets/views.png)
 
@@ -57,6 +57,56 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 ```
 
 窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
+
+## 从 C++ 驱动热扩散
+
+[外部 C++ 应用](examples/thermal/main.cpp) 读取 PNG，将亮度作为初始温度。每帧根据虚线所在行的平均温度调节两个移动热源，再调用 [VG 模块](examples/thermal/plate.vg) 更新温度场并绘制。模拟采用输入图像的原始尺寸。预览按比例缩放到 1440 × 1080。
+
+![咖啡照片经过 42 帧热扩散，圆圈标记热源，虚线表示测温行](assets/thermal.png)
+
+构建这个示例额外需要带简化读写接口的 libpng 1.6 和 zlib 开发文件。Windows 下可在仓库根目录执行以下命令。
+
+```powershell
+cmake -S examples/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/thermal
+.\build\thermal\thermal.exe assets/coffee.png --device RTX
+.\build\thermal\thermal.exe assets/views.png assets/coffee.png --device RTX --headless --frames 42 --out build/result
+```
+
+Linux 或 WSL 可用 `./build/thermal/thermal assets/coffee.png --device llvmpipe --headless --frames 42`。应用默认使用 `auto`，可以追加 `--storage device` 等选项。替换输入文件或改变尺寸时无需重新编译。
+
+`--frames` 指定每张图的帧数。单图窗口默认持续到按 Esc，多图或离屏默认每张 90 帧。应用在输出目录中保存每张图的原尺寸 16 位温度场 `<文件名>.pgm`，离屏模式还保存最后一张图的末帧 `preview.png`。默认目录是 `thermal-output/`。输入文件请使用不同的主文件名。
+
+[示例原图](assets/coffee.png) 来自 [scikit-image 的 coffee 数据集](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.coffee)，由 Rachel Michetti 拍摄并以 CC0 发布。这里根据亮度模拟扩散，画面中的温度没有物理测量单位。
+
+### 在自己的工程中使用
+
+在 `.vg` 文件开头用 `import "diffusion.vg";` 复用[扩散函数](examples/thermal/diffusion.vg)。路径相对写出导入语句的文件解析。每个文件只导入一次，所有声明共用一个名字空间。循环导入和重复声明会报错。内置库的入口是 [prelude.vg](lib/prelude.vg)。
+
+像[示例工程](examples/thermal/CMakeLists.txt)一样，用 CMake 指定 C++ 可以调用的函数。以下例子假设 `VG_ROOT` 指向仓库根目录。
+
+```cmake
+add_subdirectory("${VG_ROOT}" vg EXCLUDE_FROM_ALL)
+add_executable(app main.cpp)
+vg_add_module(app "${VG_ROOT}/examples/thermal/diffusion.vg" diffuse)
+```
+
+```cpp
+#include "vg_module.hpp"
+#include <iostream>
+
+int main() {
+    vg::run({}, [](vg::Module& sim) {
+        std::vector<int> src{40, 0, 0, 0}, dst(4);
+        sim.diffuse(src, dst, 2);
+        std::cout << dst[0] << '\n';  // 20
+    });
+}
+```
+
+- 构建时生成 C++ 接口、着色器和运行计划。保留构建目录中的 `<目标名>.vg/`，运行时通过生成的头文件路径查找资源。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
+- 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。传入相同范围会共享修改，部分重叠会报错。
+- 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。详见[模块测试](tests/test_modules.py)。
 
 ## 用同一份程序比较数组存储方式
 
@@ -228,7 +278,7 @@ python demo.py loops.vg --dump-ir --no-fuse
 
 ## 测试与当前限制
 
-Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备，并安装 Khronos 验证层。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。
+Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。
 
 ```powershell
 .\run.cmd --test
