@@ -146,7 +146,7 @@ def inspect(root, functions):
         elif node.op == "length":
             name = args[0].name
             mark(bindings.get(name, name), "size")
-        elif node.op in ("valid", "checked_count"):
+        elif node.op == "checked_count" or (node.op == "valid" and len(args) == 3):
             mark(args[0].name, "read_write")
         elif node.op == "publish":
             for dst in args[:-1]:
@@ -236,6 +236,18 @@ class Batch:
                          *(f"{modes[mode]}:{name}" for name, mode in self.resources.items())])
 
 
+def temporary(reserved, arrays, name, capacity, kind):
+    """Reserve a fresh typed name, optionally backed by an array."""
+    base, suffix = name, 0
+    while name in reserved:
+        suffix += 1
+        name = f"{base}_{suffix}"
+    reserved.add(name)
+    if capacity is not None:
+        arrays[name] = kind, capacity
+    return Op("var", kind, name=name)
+
+
 @dataclass
 class Program:
     arrays: dict[str, tuple[Type, int]]
@@ -258,6 +270,13 @@ class Program:
     exports: dict[str, str] = field(default_factory=dict)
     files: set = field(default_factory=set)
     startup: tuple[Op, ...] = ()
+    count_only: set[str] = field(default_factory=set)
+    reserved: set[str] = field(default_factory=set)
+    sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
+    target: str = ""
+
+    def temporary(self, name, capacity, kind=Type("Array", I32)):
+        return temporary(self.reserved, self.arrays, name, capacity, kind)
 
     @property
     def graphics(self):
@@ -312,7 +331,7 @@ class Program:
             for loop in batch.loops:
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
-                    check_parallel(loop, access, batch.function, params, self.arrays)
+                    check_parallel(loop, access, batch.function, params, self.arrays, self.dynamic)
                 batch.accesses.append(access)
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)

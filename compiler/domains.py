@@ -156,10 +156,10 @@ def infer_lengths(program, pending):
                 raise ValueError("Cannot mix fixed and variable-length assignments")
 
 
-def bind_storage(program, temporary, counts):
-    """Bind both scalar results and length metadata in one late traversal."""
+def bind_scalars(program):
+    """An addressable scalar result uses one element, independently of its location."""
     targets = [v for v in program.scalar_outputs() if not v.type.array]
-    if not (targets or program.dynamic):
+    if not targets:
         return
     zero = Op("literal", I32, name="0")
     scalars, initial = {}, []
@@ -171,13 +171,6 @@ def bind_storage(program, temporary, counts):
 
     if program.exports:
         program.startup = tuple(initial)
-    packets = {}
-    arrays = program.arrays | {k: program.eliminated[k] for k in sorted(n.name for n in counts)}
-    for name, (kind, _) in arrays.items():
-        if name in program.dynamic:
-            packet = temporary("vgCount_" + name, 4)
-            packets[Op("var", kind, name=name)] = packet
-            program.counts[name] = packet.name
 
     def bind(node):
         if node.op == "global" and node in scalars:
@@ -185,6 +178,28 @@ def bind_storage(program, temporary, counts):
         if node.op in ("assign", "store") and node.args[0] in scalars:
             index = zero if node.op == "assign" else node.args[1]
             return Op("store", args=(scalars[node.args[0]], index, bind(node.args[-1])))
+        if not node.args and not node.body:
+            return node
+        return replace(node, args=tuple(map(bind, node.args)), body=tuple(map(bind, node.body)))
+
+    for name, fn in program.functions.items():
+        prefix = tuple(initial) if name == "main" else ()
+        program.functions[name] = replace(fn, body=prefix + tuple(map(bind, fn.body)))
+
+
+def bind_storage(program, temporary):
+    """Vulkan consumes logical lengths as indirect dispatch commands."""
+    if not program.dynamic:
+        return
+    packets = {}
+    arrays = program.arrays | {k: program.eliminated[k] for k in sorted(program.count_only)}
+    for name, (kind, _) in arrays.items():
+        if name in program.dynamic:
+            packet = temporary("vgCount_" + name, 4)
+            packets[Op("var", kind, name=name)] = packet
+            program.counts[name] = packet.name
+
+    def bind(node):
         if node.op == "publish":
             *outputs, n = node.args
             return replace(node, args=(*(commands[dst] for dst in outputs), bind(n)))
@@ -238,10 +253,6 @@ def bind_storage(program, temporary, counts):
 
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
-            commands = {}  # CPU length() observes the actual array handle.
-            if scalars:
-                prefix = tuple(initial) if name == "main" else ()
-                program.functions[name] = replace(fn, body=prefix + tuple(map(bind, fn.body)))
             continue
         extents = {}
         commands = {a: packet for a, packet in packets.items() if a not in fn.params}

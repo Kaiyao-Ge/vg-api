@@ -46,14 +46,7 @@ struct Schedule {
         throw std::runtime_error(name + " read before first write");
       return it->second;
     };
-    auto writes = [](AccessMode mode) {
-      return mode == AccessMode::Write || mode == AccessMode::ReadWrite;
-    };
-    for (auto a = arrays.begin(); a != arrays.end(); ++a)
-      if (writes(a->access))
-        for (auto b = arrays.begin(); b != a; ++b)
-          if (writes(b->access) && a->view.storage == b->view.storage)
-            throw std::runtime_error("Array arguments have overlapping outputs");
+    checkOutputs(arrays);
     auto visit = [&](auto&& apply) {
       for (const auto& [name, mode] : batch.effects)
         apply(resolved(name)->access, mode);

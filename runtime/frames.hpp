@@ -68,6 +68,17 @@ struct ArrayBinding {
   bool writesEach = false;
 };
 using Arrays = std::initializer_list<ArrayBinding>;
+
+inline void checkOutputs(Arrays arrays) {
+  auto writes = [](AccessMode mode) {
+    return mode == AccessMode::Write || mode == AccessMode::ReadWrite;
+  };
+  for (auto a = arrays.begin(); a != arrays.end(); ++a)
+    if (writes(a->access))
+      for (auto b = arrays.begin(); b != a; ++b)
+        if (writes(b->access) && a->view.storage == b->view.storage)
+          throw std::runtime_error("Array arguments have overlapping outputs");
+}
 struct DeviceRange {
   enum Launch { Indirect, SingleGroup } launch;
   size_t source, destination;
@@ -110,8 +121,10 @@ struct Frames {
     return ref;
   }
 
+  // The backend controls how much metadata precedes the live count.
+  int lengthWords = 1;
   template <typename T> int length(const Array<T>& a) const {
-    return a.view.length ? read(Array<int>{*a.view.length}, 3) : a.length();
+    return a.view.length ? word(Array<int>{*a.view.length}) : a.length();
   }
   template <typename U, typename T>
   size_t offset(const Array<T>& a, int i, size_t field) const {
@@ -173,7 +186,7 @@ struct Frames {
     return a.length();
   }
   template <typename T> Array<T> bounded(Array<T> a) const {
-    a.view.length = std::make_shared<ArrayView>(array<int, 4, 4>(4, ArrayRole::Control).view);
+    a.view.length = std::make_shared<ArrayView>(array<int, 4, 4>(lengthWords, ArrayRole::Control).view);
     return a;
   }
   // Both scalar results and dispatch packets keep the value in the last word.

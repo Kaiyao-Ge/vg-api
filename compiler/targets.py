@@ -1,0 +1,76 @@
+"""Turn one analyzed VG program into a plan for the selected execution target."""
+from dataclasses import replace
+
+from .access import fault_buffer
+from .collectives import serial, split_collectives
+from .domains import bind_scalars, bind_storage
+from .values import forward_values
+
+TARGETS = ("vulkan", "cpu-ref", "cuda")
+
+
+def check_compute(program):
+    """Report the selected entry that needs unavailable hardware."""
+    seen, objects, types = set(), set(), set()
+
+    def visit(name):
+        if name in seen:
+            return
+        seen.add(name)
+        fn = program.functions[name]
+        for stmt in fn.body:
+            for n in stmt.walk():
+                if n.op in ("var", "global"):
+                    objects.add(n.name)
+                kind = n.type.element if n.type.array else n.type
+                types.add(kind.name)
+                if n.op == "call" and n.name in program.functions:
+                    visit(n.name)
+                if n.op in ("coverage", "vertices", "sample", "present", "clear") or kind.image:
+                    raise ValueError(f"{program.target}: {entry} requires graphics ({name})")
+                if n.op == "builtin" and n.name not in ("seconds", "deltaTime", "nextFrame"):
+                    raise ValueError(f"{program.target}: {entry} uses unsupported builtin {n.name}")
+                fields = program.records.get(kind.name, {})
+                if any(t.name in ("vec2", "vec3", "vec4", "mat4", "Mesh") for t in (kind, *fields.values())):
+                    raise ValueError(f"{program.target}: {entry} uses unsupported type {kind}")
+
+    for entry in program.exports or ["main" if "main" in program.functions else ""]:
+        visit(entry)
+    program.functions = {n: f for n, f in program.functions.items() if n in seen}
+    program.records = {n: r for n, r in program.records.items() if n in types}
+    program.arrays = {n: a for n, a in program.arrays.items() if n in objects}
+    program.values = {n: v for n, v in program.values.items() if n in objects}
+    program.images, program.meshes, program.initializers = {}, {}, {}
+
+
+def specialize(ir, target="vulkan", reference=False):
+    if ir.target or target not in TARGETS:
+        raise ValueError(f"Expected a logical program and a supported target, got {target}")
+    # Operations and functions are immutable. Only the rewritten tables need copying.
+    program = replace(ir, target=target, functions=ir.functions.copy(), values=ir.values.copy(),
+                      arrays=ir.arrays.copy(), files=ir.files.copy(), reserved=ir.reserved.copy(),
+                      domains={}, counts={})
+    if target != "vulkan":
+        check_compute(program)
+    if target != "cpu-ref":
+        def check(n):
+            if not (n.args or n.body):
+                return n
+            args = tuple(map(check, n.args))
+            if n.op == "valid":
+                args = (fault_buffer(program, program.temporary), *args)
+            return replace(n, args=args, body=tuple(map(check, n.body)))
+
+        for name, fn in program.functions.items():
+            if fn.stage == "gpu" and any(n.op == "valid" for s in fn.body for n in s.walk()):
+                program.functions[name] = replace(fn, body=tuple(map(check, fn.body)))
+    bind_scalars(program)
+    if target == "vulkan":
+        bind_storage(program, program.temporary)
+        forward_values(program, program.temporary)
+        split_collectives(program, (lambda loop: serial(program, loop)) if reference else None)
+    else:
+        for name in sorted(program.count_only):
+            program.arrays[name] = program.eliminated[name]
+    program.finalize()
+    return program

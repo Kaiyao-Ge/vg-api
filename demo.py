@@ -11,7 +11,8 @@ import sys
 import zlib
 
 from compiler import codegen
-from compiler.frontend import parse
+from compiler.frontend import analyze, parse
+from compiler.targets import TARGETS
 
 HERE = Path(__file__).resolve().parent
 BUILD = HERE / "build" / "vg"
@@ -20,15 +21,20 @@ EXAMPLE = EXAMPLES / "courtyard.vg"
 EXE = BUILD / ("vg.exe" if os.name == "nt" else "vg")
 
 
-def lower(source, overrides=None, *, fuse=True, reference=False):
-    return codegen.lower(parse(source, fuse=fuse, reference=reference), overrides)
+def lower(source, overrides=None, *, fuse=True, reference=False, target="vulkan"):
+    return codegen.lower(parse(source, fuse=fuse, reference=reference, target=target), overrides)
+
+
+def build_dir(target):
+    return BUILD if target == "vulkan" else BUILD.parent / ("vg-" + target)
 
 
 @cache
-def build():
-    subprocess.run(["cmake", "-S", HERE, "-B", BUILD, "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release"], check=True)
-    subprocess.run(["cmake", "--build", BUILD, "--target", "vg"], check=True)
+def build(target="vulkan"):
+    folder = build_dir(target)
+    subprocess.run(["cmake", "-S", HERE, "-B", folder, "-G", "Ninja",
+                    "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target], check=True)
+    subprocess.run(["cmake", "--build", folder, "--target", "vg"], check=True)
 
 
 @cache
@@ -37,18 +43,18 @@ def sample_assets():
     return BUILD
 
 
-def host_executable(host):
+def host_executable(host, target="vulkan"):
     """Key by generated C++ only. Ninja tracks the runtime, headers and build flags."""
     if host is None:
         return EXE
     source = ('#include "host.hpp"\nstruct Program : Host {\n' + host +
               '};\nvoid runProgram(Frames& frames) { runHost<Program>(frames); }\n').encode("utf-8")
     name = "vg_" + hashlib.sha256(source).hexdigest()[:24]
-    path = BUILD / "hosts" / (name + ".cpp")
+    path = build_dir(target) / "hosts" / (name + ".cpp")
     path.parent.mkdir(exist_ok=True)
     if not path.exists() or path.read_bytes() != source:
         path.write_bytes(source)
-    result = subprocess.run(["cmake", "--build", BUILD, "--target", name],
+    result = subprocess.run(["cmake", "--build", build_dir(target), "--target", name],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors="replace")
     if result.returncode or "warning" in result.stdout.lower():
@@ -69,6 +75,11 @@ def save_png(path, w, h, rgba):
 
 def compile_program(ir, out, source_path, overrides=None):
     plan, shaders, meshes, values, host = codegen.lower(ir, overrides)
+    if ir.target == "cuda":
+        from compiler.cuda import compile_ptx
+        compile_ptx(shaders["kernels.cu"], out)
+    if ir.target != "vulkan":
+        return host
     (out / "globals.bin").write_bytes(values)
     headers = []
     with (out / "meshes.bin").open("wb") as blob:
@@ -106,8 +117,8 @@ def emit_module(ir, out, source_path):
 
 
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
-           fuse=True, reference=False, storage="mapped"):
-    ir = parse(source, source_path=source_path, fuse=fuse, reference=reference)
+           fuse=True, reference=False, storage="mapped", target="vulkan"):
+    ir = parse(source, source_path=source_path, fuse=fuse, reference=reference, target=target)
     if frames is not None and not 1 <= frames <= 2**31 - 1:
         raise ValueError("--frames expects a positive frame count")
     interactive = ir.interactive
@@ -115,7 +126,7 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         raise ValueError("Multiple frames require cpu void main()")
     compute = not ir.graphics
     window = interactive and not headless and not compute
-    exe = host_executable(compile_program(ir, out, source_path, overrides))
+    exe = host_executable(compile_program(ir, out, source_path, overrides), target)
     count = frames or (0 if window else 1)
     mode = "compute" if compute else "window" if window else "png"
     run = subprocess.run([exe, device, mode, str(count), storage], cwd=out, text=True,
@@ -137,26 +148,35 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", nargs="?", type=Path, default=EXAMPLE)
-    cli.add_argument("--device", default="RTX", help="Vulkan device name substring")
+    cli.add_argument("--target", choices=TARGETS, default="vulkan")
+    cli.add_argument("--device", help="Device name substring (Vulkan defaults to RTX)")
     cli.add_argument("--storage", choices=("mapped", "device", "mixed", "mixed-reverse", "auto"), default="mapped",
                      help="Array storage policy for the Vulkan runtime")
     cli.add_argument("--sun", type=float, help="Override the sample sunAngle variable in degrees")
-    cli.add_argument("--out", type=Path, default=BUILD / "output")
+    cli.add_argument("--out", type=Path)
     cli.add_argument("--export", dest="exports", nargs="+", default=(), help="Build a C++ module for these entries")
     cli.add_argument("--frames", type=int, help="Stop after N frames")
     cli.add_argument("--headless", action="store_true", help="Use fixed 1/60 s steps and save the last frame")
     cli.add_argument("--dump-ir", action="store_true", help="Print typed IR, resource effects and batches, then exit")
+    cli.add_argument("--dump-logical", action="store_true", help="Print shared IR before target selection")
     cli.add_argument("--no-fuse", action="store_true", help="Disable loop inference, fusion and draw grouping")
     cli.add_argument("--reference", action="store_true", help="Use sequential VG definitions for integer sums and scans")
     opts = cli.parse_args()
+    if opts.out is None:
+        opts.out = build_dir(opts.target) / "output"
+    if opts.device is None:
+        opts.device = "RTX" if opts.target == "vulkan" else ""
     # Keep the old examples' command lines working after moving them into examples/.
     if not opts.source.exists() and (opts.source.parent == Path(".") or opts.source.resolve().parent == HERE):
         sample = EXAMPLES / opts.source.name
         if sample.is_file():
             opts.source = sample
     source = opts.source.read_text(encoding="utf-8")
+    if opts.dump_logical:
+        print(analyze(source, source_path=opts.source, exports=opts.exports, fuse=not opts.no_fuse).dump())
+        return
     if opts.dump_ir or opts.exports:
-        ir = parse(source, source_path=opts.source, exports=opts.exports,
+        ir = parse(source, source_path=opts.source, exports=opts.exports, target=opts.target,
                    fuse=not opts.no_fuse, reference=opts.reference)
         if opts.dump_ir:
             print(ir.dump())
@@ -165,11 +185,11 @@ def main():
             emit_module(ir, opts.out, opts.source)
         return
     overrides = {"sunAngle": opts.sun} if opts.sun is not None else {}
-    build()
+    build(opts.target)
     opts.out.mkdir(parents=True, exist_ok=True)
     pixels = render(source, opts.out, opts.device, overrides, opts.source,
                     frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
-                    reference=opts.reference, storage=opts.storage)
+                    reference=opts.reference, storage=opts.storage, target=opts.target)
     if pixels is not None:
         print(opts.out.resolve() / (opts.source.stem + ".png"))
 

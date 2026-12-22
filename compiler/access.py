@@ -76,7 +76,7 @@ def lanes(path, index, trim):
     return first, tail
 
 
-def check_parallel(loop, access, name, params, arrays):
+def check_parallel(loop, access, name, params, arrays, dynamic):
     """Prove a conflicting pair of lanes, then defer only identity/size to binding."""
     index, count = loop.args[:2]
     if count.op == "indirect":
@@ -85,7 +85,7 @@ def check_parallel(loop, access, name, params, arrays):
     def fixed(expr):
         if expr.op == "literal" and expr.type == I32:
             return int(expr.name)
-        if expr.op == "length" and expr.args[0] not in params:
+        if expr.op == "length" and expr.args[0] not in params and expr.args[0].name not in dynamic:
             return arrays[expr.args[0].name][1]
 
     size = fixed(count)
@@ -158,12 +158,12 @@ def check_parallel(loop, access, name, params, arrays):
 
 def fault_buffer(program, temporary):
     if program.fault is None:
-        # Sticky errors followed by the device limit for a 1D dispatch.
-        program.fault = temporary("vgFault", 2)
+        # Vulkan also passes its indirect dispatch limit to the shader.
+        program.fault = temporary("vgFault", 2 if program.target == "vulkan" else 1)
     return program.fault
 
 
-def check_access(program, temporary):
+def check_access(program):
     def fixed(a):
         if a not in fn.params and a.name not in program.dynamic:
             return program.arrays[a.name][1]
@@ -203,7 +203,7 @@ def check_access(program, temporary):
                 condition == Op("<", BOOL, (subscript, length))
                 or condition == Op(">", BOOL, (length, subscript))):
             return node
-        valid = Op("valid", BOOL, (fault_buffer(program, temporary), subscript, length))
+        valid = Op("valid", BOOL, (subscript, length))
         if node.op == "store":
             return Op("if", args=(valid,), body=(node,))
         return Op("select", node.type, (valid, node, zero(node.type)))

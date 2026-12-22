@@ -2,9 +2,25 @@
 from dataclasses import replace
 
 from .ir import BOOL, I32, Op, Type
+from .streams import substitute
 
 GROUP_SIZE = 64
 GROUP = Op("builtin_var", I32, name="vgGroup")
+
+
+def serial(program, loop):
+    """Substitute the fused projection into the sequential VG sum or scan."""
+    index, count, *_ = loop.args
+    dst, _, expr = loop.body[-1].args
+    src, out, region = program.sequential[loop.op]
+    iteration = next(s for s in region.body if s.op == "for")
+    cursor = iteration.args[0].args[0]
+    before = tuple(substitute(s, {index: cursor}) for s in loop.body[:-1])
+    bindings = {out: dst, Op("length", I32, (src,)): count,
+                Op("load", I32, (src, cursor)): substitute(expr, {index: cursor})}
+    iteration = replace(iteration, body=before + iteration.body)
+    body = tuple(substitute(iteration if s.op == "for" else s, bindings) for s in region.body)
+    return Op("parallel", args=loop.args, body=body, name="serial")
 
 
 def scan_passes(loop, size, partial):
@@ -57,6 +73,11 @@ def split_collectives(program, reference=None):
             return (loop,)
         if reference and loop.name == "sum" and loop.body[-1].args[-1].type == I32:
             return (reference(loop),)
+        if loop.op == "reduce":
+            # Only the Vulkan reduction writes one partial per workgroup.
+            dst, _, value = loop.body[-1].args
+            store = Op("store", args=(dst, GROUP, value))
+            loop = replace(loop, body=(*loop.body[:-1], store))
         index, count, *_ = loop.args
         src = count.args[0].name
         if count.op == "device_length" or src in params:

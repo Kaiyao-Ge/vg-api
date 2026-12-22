@@ -47,8 +47,12 @@ void save(const fs::path& path, int w, int h, const std::vector<int>& field) {
     throw std::runtime_error("Cannot write " + path.string());
 }
 
+template<class Module>
+constexpr bool hasDisplay = requires(Module& m, std::vector<int>& field) { m.display(field, 1, 0, 0, 1); };
+
 int main(int argc, char** argv) try {
-  vg::Options options{.device="", .storage="auto", .mode=vg::Mode::Window, .report=true};
+  constexpr bool draw = hasDisplay<vg::Module>;
+  vg::Options options{.device="", .storage="auto", .mode=draw ? vg::Mode::Window : vg::Mode::Compute, .report=true};
   fs::path out = "thermal-output";
   std::vector<fs::path> inputs;
   int frames = 0;
@@ -62,7 +66,7 @@ int main(int argc, char** argv) try {
     if (arg == "--device") options.device = value();
     else if (arg == "--storage") options.storage = value();
     else if (arg == "--out") out = value();
-    else if (arg == "--headless") options.mode = vg::Mode::Offscreen;
+    else if (arg == "--headless") { if (draw) options.mode = vg::Mode::Offscreen; }
     else if (arg == "--frames") {
       frames = std::stoi(value());
       if (frames < 1)
@@ -72,7 +76,7 @@ int main(int argc, char** argv) try {
   }
   if (inputs.empty())
     throw std::invalid_argument("Usage: thermal input.png [...] [--headless] [--frames N] [--out DIR]");
-  if (!frames && (inputs.size() > 1 || options.mode == vg::Mode::Offscreen))
+  if (!frames && (inputs.size() > 1 || options.mode != vg::Mode::Window))
     frames = 90;
   fs::create_directories(out);
   options.onImage = [&](uint32_t w, uint32_t h, std::span<const unsigned char> rgba) {
@@ -85,11 +89,19 @@ int main(int argc, char** argv) try {
       throw std::runtime_error(image.message);
   };
 
-  vg::run(options, [&](vg::Module& sim) {
+  std::ofstream trace;
+  if (!draw) {
+    trace.exceptions(std::ios::badbit | std::ios::failbit);
+    trace.open(out/"feedback.csv");
+    trace << "input,frame,mean,power\n";
+  }
+  vg::run(options, [&](auto& sim) {
+    int input = 0;
     for (const auto& path : inputs) {
+      ++input;
       auto [w,h,pixels] = load(path);
       auto field = sim.array(pixels);
-      auto temp = sim.array<int>(pixels.size());
+      auto temp = sim.template array<int>(pixels.size());
       int radius = std::clamp(std::min(w,h)/18, 1, 128);
       int power = 55000, mean = 0, frame = 0;
       while ((!frames || frame < frames) && sim.nextFrame()) {
@@ -99,7 +111,8 @@ int main(int argc, char** argv) try {
         int demand = std::clamp(49000 + 2*(18000-mean), 24000, 65535);
         power = (3*power + demand)/4;
         sim.advance(field, temp, w, x, y, radius, power);
-        sim.display(field, w, x, y, radius);
+        if constexpr (draw) sim.display(field, w, x, y, radius);
+        else trace << input << ',' << frame+1 << ',' << mean << ',' << power << '\n';
         ++frame;
       }
       save(out/(path.stem().string()+".pgm"), w, h, sim.values(field));
@@ -109,6 +122,7 @@ int main(int argc, char** argv) try {
         break;
     }
   });
+  if (!draw) trace.close();
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';
   return 1;

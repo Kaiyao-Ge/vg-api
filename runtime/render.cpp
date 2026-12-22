@@ -497,6 +497,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   std::string output;
   Frames frames{.values = std::as_writable_bytes(std::span(globals)),
                 .batchCount = schedule.batches.size()};
+  frames.lengthWords = sizeof(vk::DispatchIndirectCommand) / sizeof(int) + 1;
   frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * 64));
   arrays.bind(frames);
   frames.lookup = [&](const std::string& name) { return schedule.globals.at(name); };

@@ -4,7 +4,6 @@ from dataclasses import replace
 
 from .flow import stream_edges
 from .ir import I32, Function, Op, Type
-from .collectives import GROUP
 
 STREAM_OPS = ("map", "reduce", "scan")
 
@@ -111,8 +110,15 @@ def materialize(steps, arrays, removed=()):
             inline[var] = expr
     last = steps[-1]
     for dst, var in outputs.items():
-        address = GROUP if last.op == "reduce" and dst == last.args[0] else index
-        body.append(Op("store", args=(dst, address, inline.get(var, var))))
+        value = inline.get(var, var)
+        if last.op == "reduce" and dst == last.args[0]:
+            if not dst.type.array:
+                body.append(Op("assign", args=(dst, value)))
+                continue
+            address = Op("literal", I32, name="0")
+        else:
+            address = index
+        body.append(Op("store", args=(dst, address, value)))
 
     # Static graphs have one proven extent. Unresolved explicit operations keep all checks.
     first = steps[0].args[1]

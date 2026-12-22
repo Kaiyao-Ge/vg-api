@@ -1,11 +1,14 @@
 #pragma once
 #include "frames.hpp"
 
-#include <glm/glm.hpp>
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 
+#ifdef VG_COMPUTE
+#include "compute.hpp"
+#else
+#include <glm/glm.hpp>
 using glm::mat4;
 using glm::vec2;
 using glm::vec3;
@@ -17,6 +20,7 @@ inline vec3 rotateY(vec3 p, float degreesY) {
   const float a = glm::radians(degreesY);
   return {cos(a) * p.x + sin(a) * p.z, p.y, cos(a) * p.z - sin(a) * p.x};
 }
+#endif
 
 struct Host {
   Frames& vg;

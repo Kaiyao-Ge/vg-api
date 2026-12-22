@@ -35,12 +35,20 @@ cpu void main() {
 python demo.py arrays.vg --dump-ir
 ```
 
-**执行程序**还需要 CMake 3.25+、Ninja、C++20 编译器、GLM 和 Vulkan 1.3 开发环境。请确保 `cmake`、`ninja`、`glslc` 和 `spirv-val` 在 PATH 中。运行器会构建 C++ 宿主程序并编译着色器。请只运行可信的 VG 源码。
+**执行程序**还需要 CMake 3.25+、Ninja 和 C++20 编译器。运行器会构建本机程序，请只运行可信的 VG 源码。构建时用 `--target` 选择目标，外部 CMake 工程用 `-DVG_TARGET=...`。
+
+| 目标 | 执行方式 | 额外依赖 |
+|---|---|---|
+| `vulkan`（默认） | GPU 计算、光栅化、呈现 | GLM、Vulkan 1.3 开发环境、PATH 中的 `glslc` 和 `spirv-val` |
+| `cpu-ref` | 将 GPU 计算编译为同步 C++ 循环，供数值对照 | 无需图形 SDK 或 GPU |
+| `cuda` | 将计算内核编译为 PTX，由 CUDA Driver API 派发 | NVIDIA 驱动、CUDA 头文件和驱动链接库、`nvcc` 或 NVRTC |
 
 Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指定 Python 解释器。
 
 ```powershell
 .\run.cmd arrays.vg
+.\run.cmd chain.vg --target cpu-ref
+.\run.cmd chain.vg --target cuda
 .\run.cmd heat.vg --storage device
 .\run.cmd feedback.vg --storage auto
 .\run.cmd views.vg
@@ -57,6 +65,16 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 ```
 
 窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
+
+三个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。CPU 和 CUDA 首版支持标量、由标量组成的结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。涉及图形、向量或暂不支持的内建函数时会报告入口和原因。程序不会自动换后端。CUDA 使用设备数组和并行内核，扫描与归约先用单线程，部分动态长度和标量会回读。存储策略 `--storage` 只影响 Vulkan。
+
+使用 CUDA Toolkit 时，确保 `nvcc` 在 PATH 中。也可以把 `VG_CUDA_ROOT` 指向含有 `include/cuda.h` 和驱动链接库的目录，把 `VG_NVRTC` 指向完整的 NVRTC 动态库路径。下面是 Windows 上使用 [NVIDIA 独立组件](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html#pip-wheels) 的一种配置，只安装到构建目录。
+
+```powershell
+python -m pip install --target build/cuda-tools nvidia-cuda-runtime-cu12==12.9.79 nvidia-cuda-nvrtc-cu12==12.9.86
+$env:VG_CUDA_ROOT = (Resolve-Path build/cuda-tools/nvidia/cuda_runtime).Path
+$env:VG_NVRTC = (Resolve-Path build/cuda-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll).Path
+```
 
 ## 从 C++ 驱动热扩散
 
@@ -78,6 +96,21 @@ Linux 或 WSL 可用 `./build/thermal/thermal assets/coffee.png --device llvmpip
 `--frames` 指定每张图的帧数。单图窗口默认持续到按 Esc，多图或离屏默认每张 90 帧。应用在输出目录中保存每张图的原尺寸 16 位温度场 `<文件名>.pgm`，离屏模式还保存最后一张图的末帧 `preview.png`。默认目录是 `thermal-output/`。输入文件请使用不同的主文件名。
 
 [示例原图](assets/coffee.png) 来自 [scikit-image 的 coffee 数据集](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.coffee)，由 Rachel Michetti 拍摄并以 CC0 发布。这里根据亮度模拟扩散，画面中的温度没有物理测量单位。
+
+### 在同一份宿主中对照三种目标
+
+`thermal_compute` 使用同一份 [main.cpp](examples/thermal/main.cpp) 和 [plate.vg](examples/thermal/plate.vg)，只导出 `measure`、`advance`。C++ 主循环会将每帧的输入编号、帧号、测温均值和功率写入 `feedback.csv`，并为每张图保存 16 位 PGM。这个目标完全跳过绘制。原有 `thermal --headless` 仍会通过 Vulkan 绘制预览。
+
+```powershell
+foreach ($target in 'cpu-ref', 'vulkan', 'cuda') {
+    $dir = "build/thermal-$target"
+    cmake -S examples/thermal -B $dir -G Ninja -DCMAKE_BUILD_TYPE=Release "-DVG_TARGET=$target"
+    cmake --build $dir --target thermal_compute
+    & "$dir/thermal_compute.exe" assets/views.png assets/coffee.png --frames 42 --out "$dir/results"
+}
+```
+
+可以只选用已有依赖的目标。在 42 帧对照中，双视角图的末帧均温为 22674、功率为 44866，咖啡照片分别为 20081、42664。[自动化验收](tests/test_targets.py) 还逐字节比较 84 帧反馈和两张温度场。
 
 ### 在自己的工程中使用
 
@@ -104,7 +137,7 @@ int main() {
 }
 ```
 
-- 构建时生成 C++ 接口、着色器和运行计划。保留构建目录中的 `<目标名>.vg/`，运行时通过生成的头文件路径查找资源。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
+- 构建时生成 C++ 接口与所选目标的代码。Vulkan 和 CUDA 运行时通过头文件路径查找着色器或 PTX，请保留构建目录中的 `<目标名>.vg/`。CPU 参考目标直接将循环编译进宿主。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
 - 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。传入相同范围会共享修改，部分重叠会报错。
 - 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。详见[模块测试](tests/test_modules.py)。
 
@@ -256,27 +289,39 @@ Image<vec4> left = render(a, west, prevA, history[0]);
 
 ## 查看编译器做了什么
 
+用 `--dump-logical` 查看选择后端之前的类型、依赖和循环。用 `--dump-ir` 查看具体目标的改写和批次。在 [filter.vg](examples/filter.vg) 上，公共表示记录有效长度的来源，Vulkan 版本还会分配派发参数并拆分扫描。
+
 ```sh
+python demo.py filter.vg --dump-logical
+python demo.py filter.vg --target cpu-ref --dump-ir
 python demo.py loops.vg --dump-ir
 python demo.py loops.vg --dump-ir --no-fuse
 ```
 
 比较两份输出中的 `definitions` 和 `batch`。前者解释每次读取依赖哪次写入，后者列出实际提交的批次。`loops.vg` 默认把两个循环合并为一次派发，省去中间数组。关闭融合后保留两个循环，结果同为 `129`。
 
-整数 `sum` 和 `scan` 默认由工作组协作完成。`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算，也会切换筛选内部的整数扫描。这个选项与 `--no-fuse` 相互独立。以下命令在固定时间步下生成两张可直接比较的第 12 帧图像。
+Vulkan 上的整数 `sum` 和 `scan` 默认由工作组协作完成。`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算，也会切换筛选内部的整数扫描。这个选项与 `--no-fuse` 相互独立。以下命令在固定时间步下生成两张可直接比较的第 12 帧图像。
 
 ```powershell
 .\run.cmd views.vg --headless --frames 12 --out build/default
 .\run.cmd views.vg --headless --frames 12 --reference --no-fuse --out build/reference
 ```
 
-- [compiler/](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，生成执行计划、C++ 与 GLSL。
+- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 和 CUDA](compiler/compute.py) 共用计算体，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。
 - [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, dst)`、相机投影、光栅化接口和实例绘制。
-- [runtime/](runtime/) 将实参绑定到 Vulkan 资源，处理提交、同步、存储复用与呈现。
+- [运行时](runtime/) 管理宿主会话和实参绑定。各目标负责存储、执行和同步。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
 - [tests/](tests/) 覆盖编译器语义、GPU 计算、图像结果和生命周期。
 
 ## 测试与当前限制
+
+只验证编译器和 CPU 参考目标可运行 `python -m unittest tests.test_targets`，热扩散测试额外需要 libpng 和 zlib。设置 `VG_TEST_CUDA=1` 后还会构建并实际运行 CUDA。设置 `VG_TEST_VULKAN` 为 Vulkan 设备名子串会在热扩散对照中加入该设备。以下命令要求已配置三个目标。
+
+```powershell
+$env:VG_TEST_CUDA = '1'
+$env:VG_TEST_VULKAN = 'RTX'
+python -m unittest -v tests.test_targets
+```
 
 Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。
 
@@ -288,9 +333,9 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khrono
 
 变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算要求编译器能证明等长，例如两路结果都保留了同一次筛选的长度。独立筛选即使容量相同也不能直接配对。
 
-整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点运算沿用工作组实现。颜色和深度图仍为固定规格。
+整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点归约在不同目标上的求值顺序可能不同，比较时要给出误差范围。颜色和深度图仍为固定规格。
 
-数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。无条件逐项访问可以在启动前检查范围。分支只检查实际执行的访问，例如 `if (i < dst.length()) dst[i] = src[i];` 允许目标短于循环范围。GPU 发现的越界会在程序结束等待完成时报告。
+数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。无条件逐项访问可以在启动前检查范围。分支只检查实际执行的访问，例如 `if (i < dst.length()) dst[i] = src[i];` 允许目标短于循环范围。命令行 GPU 程序在结束时检查错误，C++ 模块在导出函数返回之前检查。
 
 不同并行迭代之间没有隐含顺序。逐项加一可以原地执行。热扩散需要读取邻居的上一步结果，调用 `diffuse(a,a)` 会在启动前报错。编译器能诊断部分常量、偏移和镜像下标冲突，涉及实参时会核对实际数组。复杂条件、设备决定的迭代数和间接下标仍需调用者保证没有竞争。
 

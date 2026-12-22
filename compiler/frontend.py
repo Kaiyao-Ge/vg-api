@@ -5,12 +5,12 @@ from pathlib import Path
 import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, VEC3, VEC4, VOID, Function, Mesh,
-                Op, Program, Type, legacy_targets)
+                 Op, Program, Type, inspect, legacy_targets, temporary)
 from .streams import element, lower_streams, stream, substitute
-from .domains import bind_storage, infer_lengths
-from .collectives import split_collectives
+from .domains import infer_lengths
+from .targets import specialize
 from .access import check_access
-from .values import ZERO, forward_values, order_values, single
+from .values import ZERO, order_values, single
 from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
 
 TOKEN = re.compile(r'"[^"\n]*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
@@ -23,8 +23,12 @@ PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
 
 
-def parse(source, *, source_path=None, exports=(), library=None, fuse=True, reference=False):
-    return Parser(source, library, source_path).program(fuse, reference, exports)
+def analyze(source, *, source_path=None, exports=(), library=None, fuse=True):
+    return Parser(source, library, source_path).program(fuse, exports)
+
+
+def parse(source, *, target="vulkan", reference=False, **options):
+    return specialize(analyze(source, **options), target, reference)
 
 
 def tokenize(source):
@@ -215,7 +219,7 @@ class Parser:
         self.take(")")
         return Op("shadow" if shadow else "allocate", kind, (initial,), name)
 
-    def program(self, fuse, reference, exports):
+    def program(self, fuse, exports):
         # Collect signatures before checking bodies so CPU code can call later definitions.
         while self.token and self.token != "parallel":
             if self.accept("struct"):
@@ -360,12 +364,19 @@ class Parser:
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
                           exports=public, files=self.files)
         infer_lengths(program, self.pending)
-        check_access(program, self.temporary)
+        check_access(program)
         counts = lower_streams(program, fuse, self.compact)
-        bind_storage(program, self.temporary, counts)
-        forward_values(program, self.temporary)
-        split_collectives(program, self.serial if reference else None)
-        program.finalize()
+        program.count_only = {n.name for n in counts}
+        # Specialize the VG library once. No target needs a parser to instantiate it.
+        for fn in program.functions.values():
+            for loop in fn.body:
+                if (loop.op in ("scan", "reduce") and loop.name == "sum"
+                        and loop.body[-1].args[-1].type == I32 and loop.op not in program.sequential):
+                    src, dst = (Op("var", Type("Array", I32), name=n) for n in ("@items", "@out"))
+                    self.stage, self.result = "gpu", VOID
+                    region, = self.invoke("vgScan" if loop.op == "scan" else "vgSum", (src, dst))
+                    program.sequential[loop.op] = src, dst, region
+        program.reserved = self.reserved
         self.check_images(program)
         return program
 
@@ -386,12 +397,10 @@ class Parser:
                                 or (arg.type == COLOR and role != "color")):
                             self.fail(f"cannot use {arg.name} as input to {node.name}")
         written = set()
-        previous = None
-        for batch in program.plan:
-            if batch.function != previous:
-                previous = batch.function
-                written.clear()
-            for loop, access in zip(batch.loops, batch.accesses):
+        for fn in entries:
+            written.clear()
+            for loop in fn.body:
+                access = inspect(loop, program.functions)
                 if loop.op != "coverage" and any(n.op == "instance" for n in loop.walk()):
                     self.fail("instance requires a vertex expression")
                 if access.vertex_sample:
@@ -418,14 +427,7 @@ class Parser:
         return Op("image", Type(role), name=name)
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
-        base, suffix = name, 0
-        while name in self.reserved:
-            suffix += 1
-            name = f"{base}_{suffix}"
-        self.reserved.add(name)
-        if capacity is not None:
-            self.arrays[name] = kind, capacity
-        return Op("var", kind, name=name)
+        return temporary(self.reserved, self.arrays, name, capacity, kind)
 
     def result_entry(self, name, params, result):
         """Turn a whole-stream return into ordinary allocation, launch and return."""
@@ -545,24 +547,6 @@ class Parser:
                       for s in body for n in s.walk() if n.op == "publish"}
             body = tuple(substitute(s, copies) for s in body)
         return body
-
-    def serial(self, loop):
-        """Feed the existing element expression to a sequential VG definition."""
-        index, count, *_ = loop.args
-        dst, _, expr = loop.body[-1].args
-        src = Op("var", Type("Array", I32), name="@items")
-        self.stage, self.result = "gpu", VOID
-        name = "vgScan" if loop.op == "scan" else "vgSum"
-        region, = self.invoke(name, (src, dst))
-        # The reference visits each element once. Preserve fused writes and locals.
-        iteration = next(s for s in region.body if s.op == "for")
-        cursor = iteration.args[0].args[0]
-        before = tuple(substitute(s, {index: cursor}) for s in loop.body[:-1])
-        bindings = {Op("length", I32, (src,)): count,
-                    Op("load", I32, (src, cursor)): substitute(expr, {index: cursor})}
-        iteration = replace(iteration, body=before + iteration.body)
-        body = tuple(substitute(iteration if s.op == "for" else s, bindings) for s in region.body)
-        return Op("parallel", args=loop.args, body=body, name="serial")
 
     def stream_assignment(self, dst=None, scalar=False):
         self.fragment = None
