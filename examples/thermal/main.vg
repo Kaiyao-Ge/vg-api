@@ -1,0 +1,12 @@
+import "simulation.vg";
+
+cpu void beginOutput(string out) {
+    writeText(joinPath(out,"feedback.csv"),"input,frame,mean,power\n");
+}
+
+cpu void afterFrame(string out, Array<int> field, ThermalFrame f) {
+    appendText(joinPath(out,"feedback.csv"),intString(f.input)+","+intString(f.number)+","
+               +intString(f.mean)+","+intString(f.power)+"\n");
+}
+
+cpu void main() { runSimulation(); }

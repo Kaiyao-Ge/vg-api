@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from .access import direct_accesses
+from .native import wrapper
 from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
                       origin, records, signature, site_table, typename)
 from .collectives import serial
@@ -151,6 +152,8 @@ def lower_compute(program, overrides):
                     kernels.append(source)
                     lines.append(call)
             body = "\n".join(lines)
+        elif fn.external is not None:
+            body = wrapper(name, fn)
         elif fn.stage == "cpu":
             body = block(fn.body, HOST)
         else:

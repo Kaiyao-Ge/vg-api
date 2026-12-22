@@ -24,6 +24,7 @@ class Type:
 
 
 I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
+STRING = Type("string")
 DEPTH = Type("depth")
 VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
 COLOR = Type("Image", VEC4)
@@ -80,13 +81,17 @@ class Op:
 
     def dump(self, indent="", functions=None):
         if self.op in ("var", "literal", "global", "mesh", "image", "builtin_var"):
-            return f"{self.name}:{self.type}"
+            name = repr(self.name) if self.op == "literal" and self.type == STRING else self.name
+            return f"{name}:{self.type}"
         args = ", ".join(arg.dump() for arg in self.args)
         text = f"{indent}{self.op}{' ' + self.name if self.name else ''}({args})"
         if self.type != VOID:
             text += f" -> {self.type}"
         if self.op in ("parallel", "reduce", "scan", "vertices", "coverage", "call"):
-            uses = effects(self, functions or {})
+            access = inspect(self, functions or {})
+            if access.ordered:
+                text += " [ordered]"
+            uses = access.uses
             if uses:
                 text += " [" + ", ".join(f"{mode} {name}" for name, mode in uses.items()) + "]"
         return "\n".join([text, *(stmt.dump(indent + "  ", functions) for stmt in self.body)])
@@ -98,6 +103,7 @@ class Function:
     params: tuple[Op, ...]
     body: tuple[Op, ...]
     result: Type = VOID
+    external: tuple[str, ...] | None = None  # One access mode per parameter, empty for values.
 
     @property
     def entry(self):
@@ -133,6 +139,7 @@ class Access:
     uses: dict = field(default_factory=dict)
     samples: dict[str, Site | None] = field(default_factory=dict)
     lengths: dict = field(default_factory=dict)
+    ordered: bool = False
     vertex_sample: bool = False
     writes_each: set = field(default_factory=set)
     conflicts: dict = field(default_factory=dict)
@@ -215,6 +222,14 @@ def inspect(root, functions):
                 visit(arg, bindings)
             fn = functions[node.name]
             actual = arguments(fn.params, args, bindings)
+            if fn.external is not None:
+                access.ordered = True
+                for param, mode in zip(fn.params, fn.external):
+                    if mode:
+                        key = actual[param.name]
+                        mark(key, mode)
+                        access.lengths[key] = None
+                return
             # Non-inlined shader helpers take real sampler arguments.
             if fn.stage == "gpu" and not fn.entry:
                 for p in fn.params:
@@ -391,7 +406,12 @@ class Program:
         lines.extend(f"global {name} = {init.dump()}" for name, init in self.values.items())
         for name, fn in self.functions.items():
             params = ", ".join(param.dump() for param in fn.params)
-            lines.append(f"{fn.stage} @{name or '<static>'}({params}) -> {fn.result}")
+            prefix = ""
+            if fn.external is not None:
+                prefix = "extern "
+                params = ", ".join((mode + " " if mode else "") + p.dump()
+                                   for mode, p in zip(fn.external, fn.params))
+            lines.append(f"{prefix}{fn.stage} @{name or '<static>'}({params}) -> {fn.result}")
             lines.extend(stmt.dump("  ", self.functions) for stmt in fn.body)
         from .flow import trace
         lines.extend(trace(self))

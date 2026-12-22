@@ -1,0 +1,110 @@
+import "plate.vg";
+import "../../lib/system.vg";
+import "../../lib/image.vg";
+import "../../lib/input.vg";
+
+struct ThermalFrame {
+    int input; int number; int mean; int power;
+    int width; int x; int y; int radius;
+};
+
+gpu void initialize(Array<int> field, Array<int> rgba) {
+    parallel for (int i : range(field.length())) {
+        int j = 4*i;
+        int grey = (54*rgba[j] + 183*rgba[j+1] + 19*rgba[j+2] + 128)/256;
+        field[i] = grey*257*rgba[j+3]/255;
+    }
+}
+
+cpu void loadField(string path, int w, int h, Array<int> field) {
+    Array<int> rgba(4*w*h);
+    readPng(path,w,h,rgba);
+    initialize(field,rgba);
+}
+
+cpu int clampInt(int x, int low, int high) {
+    return x < low ? low : x > high ? high : x;
+}
+
+cpu int position(int frame, int offset, int halfPeriod, int size) {
+    int period = halfPeriod*2;
+    int t = frame - frame/period*period + offset;
+    int d = t - t/period*period - halfPeriod;
+    return (size-1)*(halfPeriod - (d < 0 ? -d : d))/halfPeriod;
+}
+
+cpu int simulate(string path, string out, int input, int frames) {
+    Array<int> shape(2);
+    pngSize(path,shape);
+    int w = shape[0];
+    int h = shape[1];
+    if ((w > h ? w : h) > 16384) fail("Image dimensions exceed 16384");
+    Array<int> field(w*h);
+    loadField(path,w,h,field);
+    Array<int> temp(w*h);
+    int radius = clampInt((w < h ? w : h)/18,1,128);
+    int power = 55000;
+    int mean = 0;
+    int frame = 0;
+    int live = hasWindow();
+    while ((frames == 0 || frame < frames) && nextFrame()) {
+        int x = position(frame,15,90,w);
+        int y = position(frame,30,60,h);
+        int bias = 0;
+        if (live == 1) {
+            // The same aspect-preserving transform as draw() in plate.vg.
+            if (mouseDown(1) == 1 && mouseX() >= 0) {
+                float zoom = 1440*h < 1080*w ? 1440.0/w : 1080.0/h;
+                x = clampInt(int((mouseX()-720)/zoom + 0.5*w),0,w-1);
+                y = clampInt(int((mouseY()-540)/zoom + 0.5*h),0,h-1);
+            }
+            bias = (keyDown(38) - keyDown(40))*12000;
+        }
+        mean = measure(field,w,y);
+        int demand = clampInt(49000 + 2*(18000-mean) + bias,24000,65535);
+        power = (3*power+demand)/4;
+        advance(field,temp,w,x,y,radius,power);
+        ++frame;
+        afterFrame(out,field,ThermalFrame{input,frame,mean,power,w,x,y,radius});
+    }
+    writePgm(joinPath(out,fileStem(path)+".pgm"),w,h,field);
+    print(path+" "+intString(w)+"x"+intString(h)+" steps="+intString(frame)
+          +" mean="+intString(mean)+" power="+intString(power));
+    return frame;
+}
+
+cpu void runSimulation() {
+    string usage = "Usage: thermal input.png [...] [--headless] [--frames N] [--out DIR]";
+    int argc = argumentCount();
+    if (argc == 0) fail(usage);
+    Array<int> inputs(argc);
+    int count = 0;
+    int frames = 0;
+    string out = "thermal-output";
+    for (int i=0; i<argc; ++i) {
+        string arg = argument(i);
+        int option = startsWith(arg,"--");
+        if (option == 0) {
+            inputs[count] = i;
+            ++count;
+        }
+        if (option == 1) {
+            if (arg != "--out" && arg != "--frames") fail("Unknown option "+arg);
+            ++i;
+            if (i == argc) fail("Missing value for "+arg);
+            if (arg == "--out") out = argument(i);
+            if (arg == "--frames") {
+                frames = parseInt(argument(i));
+                if (frames < 1) fail("Expected a positive frame count");
+            }
+        }
+    }
+    if (count == 0) fail(usage);
+    if (frames == 0 && (count > 1 || hasWindow() == 0)) frames = 90;
+    makeDirectory(out);
+    beginOutput(out);
+    for (int j=0; j<count; ++j) {
+        int done = simulate(argument(inputs[j]),out,j+1,frames);
+        if (done < frames) j = count;
+    }
+}

@@ -209,6 +209,18 @@ class ThermalTest(GpuTest):
                     self.assertEqual(image, previous)
                 previous = image
 
+            from .test_app import build, run
+            viewer = build(root, demo.EXAMPLES/"thermal/viewer.vg", "vulkan")
+            out = root / "viewer"
+            p = run(viewer, "vulkan", "--headless", "--frames", "5", "--out", out, *inputs)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotRegex(p.stdout + p.stderr, "VUID-|SYNC-HAZARD|Validation Error")
+            self.assertIn("frames=20,", p.stdout)
+            self.assertTrue(previous == (out/"preview.png").read_bytes())
+            for path in inputs:
+                name = path.stem + ".pgm"
+                self.assertEqual((root/"auto"/name).read_bytes(), (out/name).read_bytes())
+
     def test_stencil_import_in_standalone_vg(self):
         src = """import "diffusion.vg";
 cpu void main() {

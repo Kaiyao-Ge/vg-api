@@ -1,0 +1,16 @@
+// CPU-only services. Arguments exclude the executable and VG runtime flags.
+extern cpu int argumentCount();
+extern cpu string argument(int index);
+extern cpu int parseInt(string text);
+extern cpu string intString(int value);
+extern cpu int startsWith(string text, string prefix);
+extern cpu void fail(string message);
+extern cpu string platform();
+extern cpu int hasWindow();
+
+extern cpu string fileStem(string path);
+extern cpu string joinPath(string directory, string file);
+extern cpu void makeDirectory(string path);
+extern cpu string readText(string path);
+extern cpu void writeText(string path, string text);
+extern cpu void appendText(string path, string text);

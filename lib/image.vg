@@ -1,0 +1,5 @@
+// Shape is [width, height]. Channels are consecutive R, G, B, A values in 0..255.
+extern cpu void pngSize(string path, out Array<int> shape);
+extern cpu void readPng(string path, int w, int h, out Array<int> rgba);
+extern cpu void writePgm(string path, int w, int h, in Array<int> pixels);
+extern cpu void previewPath(string path);

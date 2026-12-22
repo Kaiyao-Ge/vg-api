@@ -1,10 +1,11 @@
 """Parse VG into a single typed program for the CPU and GPU."""
 from dataclasses import replace
+import json
 import math
 from pathlib import Path
 import re
 
-from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, VEC3, VEC4, VOID, Function, Mesh, Site, diagnostic,
+from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC3, VEC4, VOID, Function, Mesh, Site, diagnostic,
                  Op, Program, Type, inspect, legacy_targets, temporary)
 from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths
@@ -13,11 +14,11 @@ from .access import check_access
 from .values import ZERO, order_values, single
 from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
 
-TOKEN = re.compile(r'"[^"\n]*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
+TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
-                   r"\+\+|--|[-+*/<>=!]=|.", re.S)
-PREC = {"==": 1, "!=": 1, "<": 2, "<=": 2, ">": 2, ">=": 2,
-        "+": 3, "-": 3, "*": 4, "/": 4}
+                   r"\+\+|--|&&|\|\||[-+*/<>=!]=|.", re.S)
+PREC = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=": 4,
+        "+": 5, "-": 5, "*": 6, "/": 6}
 LIB = Path(__file__).resolve().parents[1] / "lib"
 PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
@@ -102,6 +103,7 @@ class Parser:
         self.records, self.meshes, self.images = {}, {}, {}
         self.initializers = {}
         self.signatures = {}
+        self.externals = {}
         self.results = set()
         self.region_call = None
         self.stage = "cpu"
@@ -139,7 +141,9 @@ class Parser:
             self.fail(f"Expected identifier, got {self.token}")
         return self.take()
 
-    def kind(self):
+    def kind(self, stage=None):
+        if stage == "cpu" and self.accept("string"):
+            return STRING
         if self.accept("Depth"):
             return DEPTH
         container = self.take() if self.token in ("Array", "Mesh", "Image") else None
@@ -167,7 +171,7 @@ class Parser:
     def record(self):
         name = self.declaration()
         if name in NUMERIC or name in ("Array", "Mesh", "Image", "Depth", "auto", "mat4", "i32", "f32",
-                                      "void", "bool", "ivec2"):
+                                      "void", "bool", "ivec2", "string"):
             self.fail(f"Duplicate type {name}")
         self.take("{")
         fields = {}
@@ -267,7 +271,7 @@ class Parser:
                 self.take(")")
                 self.take(";")
                 continue
-            if self.token not in ("cpu", "gpu"):
+            if self.token not in ("cpu", "gpu", "extern"):
                 kind = self.kind()
                 name = self.declaration()
                 self.take("=")
@@ -277,18 +281,30 @@ class Parser:
                     self.fail(f"Invalid initializer for {kind} {name}: {error}")
                 self.take(";")
                 continue
-            stage = self.take()
+            external = self.accept("extern")
+            stage = self.take("cpu" if external else None)
+            modes = []
             if stage == "gpu" and self.accept("auto"):
                 result = AUTO
             elif stage == "gpu" and self.accept("bool"):
                 result = BOOL
             else:
-                result = VOID if self.accept("void") else self.kind()
+                result = VOID if self.accept("void") else self.kind(stage)
             name = self.declaration()
             self.take("(")
             params = {}
             while self.token != ")":
-                kind = AUTO if stage == "gpu" and result in (AUTO, VOID) and self.accept("auto") else self.kind()
+                mode = ""
+                if external and self.token in ("in", "out", "inout"):
+                    mode = {"in": "read", "out": "write", "inout": "read_write"}[self.take()]
+                kind = AUTO if stage == "gpu" and result in (AUTO, VOID) and self.accept("auto") else self.kind(stage)
+                if external:
+                    if kind.array != bool(mode):
+                        self.fail("Only extern array parameters require in, out or inout")
+                    supported = kind.element in (I32, F32) if kind.array else kind in (I32, F32, STRING)
+                    if not supported:
+                        self.fail(f"Unsupported extern parameter {kind}")
+                    modes.append(mode)
                 if stage == "gpu" and result != VOID and kind.name == "Mesh":
                     self.fail("Storage arguments require a GPU entry function")
                 param = self.identifier()
@@ -298,6 +314,15 @@ class Parser:
                 if not self.accept(","):
                     break
             self.take(")")
+            if external:
+                if name in ("main", "print", "clear", "present", "ivec2") or name in CPU or name in NUMERIC:
+                    self.fail(f"Reserved extern name {name}")
+                if result not in (VOID, I32, F32, STRING):
+                    self.fail(f"Unsupported extern result {result}")
+                self.externals[name] = tuple(modes)
+                self.signatures[name] = (stage, tuple(params.values()), result, self.pos)
+                self.take(";")
+                continue
             if stage == "gpu" and (result.array or
                                    (result != VOID and any(p.type.array for p in params.values()))):
                 if not result.array and result not in (I32, F32):
@@ -316,7 +341,7 @@ class Parser:
         public = {}
         if exports:
             for name in exports:
-                if name not in self.signatures or name in ("main", "print", "array", "values", "nextFrame",
+                if name in self.externals or name not in self.signatures or name in ("main", "print", "array", "values", "nextFrame",
                                                           "Module", "impl", "invoke", "Call"):
                     self.fail(f"Invalid export {name}")
                 stage, params, result, start = self.signatures[name]
@@ -342,6 +367,9 @@ class Parser:
         self.globals.update((n, Op("global", v.type, name=n)) for n, v in self.values.items())
         functions = {}
         for name, (stage, params, result, start) in self.signatures.items():
+            if name in self.externals:
+                functions[name] = Function(stage, params, (), result, self.externals[name])
+                continue
             if result == AUTO or any(p.type == AUTO for p in params):
                 continue  # Specialize generic helpers at the call site.
             self.stage, self.pos, self.result = stage, start, result
@@ -687,17 +715,26 @@ class Parser:
 
     def binary(self, op, left, right):
         a, b = left.type, right.type
+        if op in ("&&", "||"):
+            if self.stage != "cpu" or a != BOOL or b != BOOL:
+                self.fail(f"{op} requires CPU boolean operands")
+            # Keep the right operand lazy, including any external calls.
+            arms = (right, Op("literal", BOOL, name="false")) if op == "&&" else (
+                Op("literal", BOOL, name="true"), right)
+            return Op("select", BOOL, (left, *arms))
+        if a == b == STRING and op in ("+", "==", "!="):
+            return Op(op, STRING if op == "+" else BOOL, (left, right))
         if a == MAT4 and b == VEC4 and op == "*":
             return Op(op, VEC4, (left, right))
         if a in WIDTH or b in WIDTH:
             kind = a if a in WIDTH else b
-            if PREC[op] < 3 or any(t not in (kind, I32, F32) for t in (a, b)):
+            if PREC[op] < PREC["+"] or any(t not in (kind, I32, F32) for t in (a, b)):
                 self.fail(f"Invalid {a} {op} {b}")
             return Op(op, kind, tuple(self.convert(v, F32) if v.type == I32 else v for v in (left, right)))
         if a not in (I32, F32) or b not in (I32, F32):
             self.fail(f"Invalid operands of {op}")
         kind = F32 if F32 in (a, b) else I32
-        return Op(op, BOOL if PREC[op] < 3 else kind,
+        return Op(op, BOOL if PREC[op] < PREC["+"] else kind,
                   (self.convert(left, kind), self.convert(right, kind)))
 
     def signature(self, name):
@@ -769,10 +806,21 @@ class Parser:
             value = self.expr()
             self.take(")")
         elif token == "-":
-            value = self.expr(5)
+            value = self.expr(PREC["*"] + 1)
             if value.type not in (I32, F32) and value.type not in WIDTH:
                 self.fail("Expected number")
             value = Op("neg", value.type, (value,))
+        elif token.startswith('"'):
+            if self.stage != "cpu":
+                self.fail("String literals require CPU scope", self.pos - 1)
+            try:
+                text = json.loads(token)
+                text.encode("utf8")
+                if "\0" in text:
+                    raise ValueError()
+            except ValueError:
+                self.fail("Expected a UTF-8 string without NUL", self.pos - 1)
+            value = Op("literal", STRING, name=text)
         elif token[0].isdigit() or token.startswith("."):
             kind = I32 if token.isdecimal() else F32
             if kind == I32 and int(token) >= 2**31:
@@ -880,7 +928,7 @@ class Parser:
                 self.fail("publish expects an output and an integer length")
             return Op("publish", args=args)
         if name == "print":
-            if len(args) != 1 or args[0].type not in (I32, F32, BOOL) or self.stage != "cpu":
+            if len(args) != 1 or args[0].type not in (I32, F32, BOOL, STRING) or self.stage != "cpu":
                 self.fail("print expects a CPU scalar")
             return Op("call", VOID, args, name)
         if self.stage == "cpu" and name in CPU:
@@ -1123,8 +1171,8 @@ class Parser:
             var = Op("mesh" if kind.name == "Mesh" else "var", kind, name=name)
             self.vars[name] = var
             result = Op("let", args=(var, value))
-        elif self.token in NUMERIC or self.token in self.records or self.token == 'mat4':
-            kind = self.kind()
+        elif self.token in NUMERIC or self.token in self.records or self.token in ("mat4", "string"):
+            kind = self.kind(self.stage)
             name = self.identifier()
             if name in self.vars:
                 self.fail(f"Duplicate variable {name}")

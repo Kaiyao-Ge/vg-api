@@ -146,3 +146,41 @@ class ThermalComputeTest(unittest.TestCase):
                 for name in files:
                     self.assertTrue((build/name).read_bytes() == (baseline/name).read_bytes(),
                                     f"{name} differs for {target}")
+                from .test_app import build as package, run
+                standalone = package(root, PLATE.with_name("main.vg"), target)
+                for inputs, count in [([assets/"views.png", assets/"coffee.png"], "42"), (images, "5")]:
+                    out = build / "VG 输出"
+                    p = run(standalone, target, *inputs, "--frames", count, "--out", out)
+                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                    self.assertNotRegex(p.stdout + p.stderr, "VUID-|SYNC-HAZARD|Validation Error")
+                    if count == "42":
+                        for name in files:
+                            self.assertTrue((out/name).read_bytes() == (build/name).read_bytes(),
+                                            f"{name} differs between VG and C++ on {target}")
+                    else:
+                        for path, expected in images.items():
+                            self.assertEqual((out/(path.stem+".pgm")).read_bytes(), expected)
+                p = run(standalone, target, "--frames", "0", *images)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("positive frame count", p.stderr)
+                self.assertIn("simulation.vg:", p.stderr)
+                p = run(standalone, target, "missing.png", "--out", out)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("missing.png", p.stderr)
+                self.assertIn("VG E0301", p.stderr)
+                if os.environ.get("VG_TEST_ALL_FRAMES"):
+                    # Neither application needs instrumentation. Stopping after each
+                    # prefix exposes the complete temperature field of that frame.
+                    reference_dir = build / "prefix"
+                    for frame in range(1, 42):
+                        inputs = [assets/"views.png", assets/"coffee.png", "--frames", str(frame)]
+                        old = subprocess.run([app, "--out", reference_dir, *args[3:], *inputs],
+                                             capture_output=True, text=True, check=True)
+                        p = run(standalone, target, *inputs, "--out", out)
+                        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                        self.assertNotRegex(old.stdout + old.stderr + p.stdout + p.stderr,
+                                            "VUID-|SYNC-HAZARD|Validation Error")
+                        for name in files:
+                            self.assertTrue((out/name).read_bytes() == (reference_dir/name).read_bytes(),
+                                            f"{target} frame {frame} differs in {name}")
+                    print(target, "all 84 frames match (feedback and every temperature)", flush=True)

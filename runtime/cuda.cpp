@@ -2,6 +2,7 @@
 #include "backend.hpp"
 #include "compute.hpp"
 #include <cuda.h>
+#include <fstream>
 #include <iostream>
 #include <map>
 
@@ -58,7 +59,10 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
     break;
   }
   if (!ctx.handle) throw std::runtime_error("No matching CUDA device: " + options.device);
-  verify(cuModuleLoad(&ctx.kernels, (path / "kernels.ptx").string().c_str()));
+  std::ifstream file(path / "kernels.ptx", std::ios::binary);
+  if (!file) throw std::runtime_error("Cannot open kernels.ptx");
+  std::string ptx{std::istreambuf_iterator<char>(file), {}};
+  verify(cuModuleLoadData(&ctx.kernels, ptx.c_str()));
 
   // Own the device allocations inside this context even if a session handle escapes.
   std::vector<std::unique_ptr<Allocation>> pool;

@@ -73,6 +73,14 @@ def array_uses(program):
     for fn, function in program.functions.items():
         if function.stage != "cpu":
             continue
+        if function.external is not None:
+            for param, mode in zip(function.params, function.external):
+                if mode:
+                    objects = keys(fn, param.name)
+                    host.update(objects)
+                    host.update(program.counts[k] for k in objects if k in program.counts)
+                    if "write" in mode:
+                        written.update(objects)
         for step in function.body:
             for node in step.walk():
                 if node.op in ("load", "store", "word"):

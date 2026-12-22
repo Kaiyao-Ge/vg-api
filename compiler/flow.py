@@ -231,6 +231,11 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
         fn = functions[name]
         for p in fn.params:
             record(name, p, scope)
+        if fn.external is not None:
+            result = fresh(name + ".result") if fn.result != VOID else None
+            observe(Op("call", fn.result, fn.params, name), scope, name, (result,) if result else ())
+            # An external borrow cannot resize its arguments. Keep length proofs intact.
+            return result
         if fn.entry:
             if not explain:
                 calls.append((name, scope))

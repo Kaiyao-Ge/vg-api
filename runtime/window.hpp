@@ -49,6 +49,20 @@ struct Window {
     }
   }
 
+  void snapshot(vg::Input& input, int width, int height) const {
+    input = {};
+    if (GetFocus() != handle) return;
+    BYTE keys[256]{};
+    if (GetKeyboardState(keys))
+      for (size_t i = 0; i < input.down.size(); ++i) input.down[i] = (keys[i] & 128) != 0;
+    POINT p{};
+    RECT rect{};
+    if (GetCursorPos(&p) && ScreenToClient(handle, &p) && GetClientRect(handle, &rect) && PtInRect(&rect, p)) {
+      input.x = int(p.x * width / rect.right);
+      input.y = int(p.y * height / rect.bottom);
+    }
+  }
+
   ~Window() {
     if (handle)
       DestroyWindow(handle);

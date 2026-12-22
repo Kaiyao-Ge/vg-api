@@ -1,6 +1,6 @@
 # VG
 
-VG 是一门实验性的异构编程语言。用 `cpu`、`gpu` 标记函数在哪里执行，编译器和运行时根据读写关系安排数据绑定、传输和同步。可以直接运行 `.vg` 程序，也可以[从 C++ 调用 VG 模块](examples/thermal/)。
+VG 是一门实验性的异构编程语言。用 `cpu`、`gpu` 标记函数在哪里执行，编译器和运行时根据读写关系安排数据绑定、传输和同步。可以用 VG 编写[独立应用](examples/thermal/main.vg)，也可以[从 C++ 调用 VG 模块](examples/thermal/main.cpp)。两种入口共用同一份计算代码。
 
 [语言规范](spec.md) 说明值、对象、有效长度、并行冲突和错误发生时哪些结果可以被观察。运行方式及示例见下文。
 
@@ -78,6 +78,59 @@ $env:VG_CUDA_ROOT = (Resolve-Path build/cuda-tools/nvidia/cuda_runtime).Path
 $env:VG_NVRTC = (Resolve-Path build/cuda-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll).Path
 ```
 
+## 用 VG 编写独立应用
+
+[热扩散模拟器](examples/thermal/simulation.vg) 在 VG 里读取命令行参数，按输入图片尺寸创建数组，计算初始温度，逐帧测量、控制热源、推进模拟，最后保存 16 位温度场。静态链接的[原生库](lib/)负责文件、PNG 编解码和窗口输入。应用不需要自己写 C++ 入口。
+
+- [main.vg](examples/thermal/main.vg) 在三个后端上运行计算，每帧在 `feedback.csv` 中记录图号、帧号、行均温和功率。
+- [viewer.vg](examples/thermal/viewer.vg) 在 Vulkan 上调用同一主循环并显示每一帧。按住鼠标左键定位热源，按住上下方向键调高或调低目标功率，按 Esc 退出。离屏运行保存 `preview.png`。
+
+构建热扩散、图像库或图形应用还需要支持简化读写接口的 libpng 1.6 和 zlib 开发文件。Windows 示例使用 PowerShell。Linux 和 WSL 下把 `.\vg.cmd` 换成 `sh ./vg` 或 `python3 vg.py`，图形程序加 `--headless`。
+
+```powershell
+.\vg.cmd run examples/thermal/main.vg --target cpu-ref -- assets/coffee.png --frames 42
+.\vg.cmd run examples/thermal/viewer.vg -- assets/coffee.png --device RTX
+.\vg.cmd build examples/thermal/main.vg --target cuda --out dist/thermal
+.\dist\thermal\main.exe assets/views.png assets/coffee.png --frames 42 --out build/result
+```
+
+`run` 的 `--` 分隔构建选项和应用参数。分隔符前的 `--out` 选择应用目录，分隔符后的 `--out` 交给热扩散程序处理。`build` 默认写入 `dist/<目标>/<源文件主名>/`。每个应用使用独立目录。再次更换图片、帧数或输出路径时，直接启动可执行文件即可。
+
+**分发时复制整个应用目录。** CPU 计算已编译到程序中。Vulkan 的执行计划、网格和 SPIR-V，CUDA 的 PTX 都从可执行文件旁的 `resources/` 加载。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器、CUDA 编译器或着色器工具。输入路径相对启动时的工作目录。
+
+### 从 VG 调用原生函数
+
+写一个 `scale.vg` 文件，把外部接口和普通 VG 调用放在一起。
+
+```cpp
+extern cpu void twice(inout Array<int> a);
+cpu void main() {
+    Array<int> values(1);
+    values[0] = 21;
+    twice(values);
+    print(values[0]);
+}
+```
+
+在同一目录写 `scale.c`。构建器根据 VG 声明生成 `vg_native.h` 并加入头文件搜索路径。
+
+```c
+#include "vg_native.h"
+int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
+    (void)ctx;
+    for (int32_t i = 0; i < n; ++i) a[i] *= 2;
+    return 0;
+}
+```
+
+```powershell
+.\vg.cmd run scale.vg --native scale.c --target cpu-ref
+```
+
+结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
+
+可选的 [system.vg](lib/system.vg)、[image.vg](lib/image.vg) 和 [input.vg](lib/input.vg) 通过相对路径导入。独立应用构建器会链接对应实现。使用 `vg_add_module` 时由 CMake 宿主把需要的原生源文件和依赖加入目标。
+
 ## 从 C++ 驱动热扩散
 
 [外部 C++ 应用](examples/thermal/main.cpp) 读取 PNG，将亮度作为初始温度。每帧根据虚线所在行的平均温度调节两个移动热源，再调用 [VG 模块](examples/thermal/plate.vg) 更新温度场并绘制。模拟采用输入图像的原始尺寸。预览按比例缩放到 1440 × 1080。
@@ -112,7 +165,7 @@ foreach ($target in 'cpu-ref', 'vulkan', 'cuda') {
 }
 ```
 
-可以只选用已有依赖的目标。在 42 帧对照中，双视角图的末帧均温为 22674、功率为 44866，咖啡照片分别为 20081、42664。[自动化验收](tests/test_targets.py) 还逐字节比较 84 帧反馈和两张温度场。
+可以只选用已有依赖的目标。在 42 帧对照中，双视角图的末帧均温为 22674、功率为 44866，咖啡照片分别为 20081、42664。[自动化验收](tests/test_targets.py) 将独立 VG 程序移到新目录，移除开发工具路径，再与原 C++ 宿主逐字节比较 84 帧反馈和两张末帧温度场。设置 `VG_TEST_ALL_FRAMES=1` 后还会让两份程序分别停在每一帧，逐点核对每张中间温度场。
 
 ### 在自己的工程中使用
 
@@ -349,13 +402,15 @@ python -m tests.differential --targets cpu-ref vulkan cuda --extended
 ```powershell
 $env:VG_TEST_CUDA = '1'
 $env:VG_TEST_VULKAN = 'RTX'
-python -m unittest -v tests.test_targets
+$env:VG_TEST_ALL_FRAMES = '1'
+python -m unittest -v tests.test_native tests.test_app tests.test_targets
 ```
 
 Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。
 
 ```powershell
-.\run.cmd --test
+.\vg.cmd test
+# 也可以继续使用 .\run.cmd --test
 ```
 
 测试会逐项显示用例名。首次遇到一段新的 CPU 代码时，VG 会编译并链接对应的宿主程序，保存在 `build/vg/hosts/`。再次运行时，Ninja 会检查源码、头文件和编译选项，复用仍有效的构建结果。GPU 测试仍会编译、验证着色器并在设备上执行。要清理宿主程序缓存，可以在程序退出后删除 `build/vg/hosts/`。

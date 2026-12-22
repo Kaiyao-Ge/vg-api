@@ -110,6 +110,8 @@ def compile_program(ir, out, source_path, overrides=None):
 
 def emit_module(ir, out, source_path):
     host = compile_program(ir, out, source_path)
+    from compiler.native import header as native_header
+    (out / "vg_native.h").write_text(native_header(ir), encoding="utf8")
     header = out / "vg_module.hpp"
     header.write_text(host, encoding="utf8")
     def escape(p):
@@ -123,6 +125,8 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
     ir = parse(source, source_path=source_path, fuse=fuse, reference=reference, target=target)
     if frames is not None and not 1 <= frames <= 2**31 - 1:
         raise ValueError("--frames expects a positive frame count")
+    if any(f.external is not None for f in ir.functions.values()):
+        raise ValueError("Use vg run or vg build for applications with extern cpu declarations")
     interactive = ir.interactive
     if not interactive and frames not in (None, 1):
         raise ValueError("Multiple frames require cpu void main()")

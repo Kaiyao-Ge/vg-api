@@ -556,6 +556,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     finishFrame();
     if ((limit && frame >= limit) || (live && !window.poll()))
       return false;
+#ifdef _WIN32
+    if (live && options.input)
+      window.snapshot(*options.input, width, height);
+#endif
     if (!frame)
       start = Clock::now();
     const auto elapsed =

@@ -3,14 +3,15 @@ import json
 
 from .access import direct_accesses
 from .host import array_uses, continuous, local_uses
-from .ir import COLOR, I32, NUMERIC, VEC3, diagnostic, resource_name
+from .ir import BOOL, COLOR, I32, NUMERIC, STRING, VEC3, diagnostic, resource_name
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
+from .native import wrapper
 from .vgtypes import WIDTH
 
 HOST, KERNEL, GLSL = "host", "kernel", "glsl"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
-    "bool": "bool",
+    "bool": "bool", "string": "std::string",
     "mat4": "mat4", "void": "void", "ivec2": "ivec2", "depth": "sampler2D"}
 ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "Size"}
 QUALIFIER = {"read": "readonly ", "write": "writeonly ", "read_write": "", "size": "readonly "}
@@ -101,6 +102,12 @@ def emit(node, language):
     if op in ("builtin_var", "discard"):
         return node.name or "discard"
     if op == "literal":
+        if node.type == BOOL:
+            return node.name
+        if node.type == STRING:
+            # Encode the actual UTF-8 bytes regardless of the C++ execution charset.
+            text = "".join(f"\\{b:03o}" for b in node.name.encode())
+            return f'std::string("{text}")'
         if node.type == I32:
             return str(int(node.name))
         value = node.name.rstrip("fF")
@@ -192,7 +199,11 @@ def records(program, abi, cpu):
 
 def signature(name, fn):
     host = fn.entry or fn.stage == "cpu"
-    params = ", ".join(f"{typename(p.type, host)} v_{p.name}" for p in fn.params)
+    unused = set()
+    if fn.stage == "cpu" and fn.external is None:
+        unused = set(fn.params).difference(n for s in fn.body for n in s.walk())
+    params = ", ".join(("[[maybe_unused]] " if p in unused else "") + f"{typename(p.type, host)} v_{p.name}"
+                       for p in fn.params)
     return f"{typename(fn.result, host)} {function_name(name)}({params})"
 
 
@@ -499,7 +510,9 @@ def lower(program, overrides=None):
     size, index = len(data), 0
     for name, fn in program.functions.items():
         if not fn.entry:
-            if fn.stage == "cpu":
+            if fn.external is not None:
+                methods.append(f"{signature(name, fn)} {{\n{wrapper(name, fn)}\n}}")
+            elif fn.stage == "cpu":
                 start = "if (!nextFrame()) return;\n" if name == "main" and one_frame else ""
                 body = (local_uses(stmt, name, use) for stmt in fn.body)
                 methods.append(f"{signature(name, fn)} {{\n{start}{block(body, HOST)}\n}}")
@@ -615,8 +628,12 @@ def module_header(program, host, written):
       return impl.{function_name(name)}({', '.join(args)});
     }});
   }}""")
+    includes = ""
+    if any(fn.external is not None for fn in program.functions.values()):
+        includes = '#include "native.hpp"\n#include "vg_native.h"\n'
+        host = "vg_context native{};\n" + host
     return f"""#pragma once
-#include "host.hpp"
+{includes}#include "host.hpp"
 #include "session.hpp"
 namespace vg {{
 class Module : public Session {{

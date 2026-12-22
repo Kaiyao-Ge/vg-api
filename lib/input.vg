@@ -1,0 +1,5 @@
+// Snapshot at nextFrame(). Coordinates in render pixels, -1 outside the window.
+extern cpu int keyDown(int code);
+extern cpu int mouseDown(int button);
+extern cpu int mouseX();
+extern cpu int mouseY();

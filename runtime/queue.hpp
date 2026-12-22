@@ -44,6 +44,16 @@ public:
     }
     cmd.reset();
     cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+    // All submissions share this queue. A barrier covers its entire preceding
+    // prefix, including transfers and indirect commands. The timeline only
+    // tracks completion for the CPU and command-buffer reuse.
+    if (dependency > visible) {
+      vk::MemoryBarrier memory{
+          .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
+          .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
+      cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                          vk::PipelineStageFlagBits::eAllCommands, {}, memory, {}, {});
+    }
     record(cmd, issued % capacity);
     vk::MemoryBarrier host{
         .srcAccessMask = vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferWrite,
@@ -53,21 +63,15 @@ public:
     cmd.end();
 
     const uint64_t next = issued + 1;
-    const uint32_t count = dependency ? 1u : 0u;
-    vk::TimelineSemaphoreSubmitInfo values{.waitSemaphoreValueCount = count,
-                                           .pWaitSemaphoreValues = &dependency,
-                                           .signalSemaphoreValueCount = 1,
+    vk::TimelineSemaphoreSubmitInfo values{.signalSemaphoreValueCount = 1,
                                            .pSignalSemaphoreValues = &next};
-    vk::PipelineStageFlags stage = vk::PipelineStageFlagBits::eAllCommands;
     vk::SubmitInfo submit{.pNext = &values,
-                          .waitSemaphoreCount = count,
-                          .pWaitSemaphores = &*timeline,
-                          .pWaitDstStageMask = &stage,
                           .commandBufferCount = 1,
                           .pCommandBuffers = &cmd,
                           .signalSemaphoreCount = 1,
                           .pSignalSemaphores = &*timeline};
     queue_.submit(submit);
+    if (dependency > visible) visible = issued;
     issued = next;
     return next;
   }
@@ -80,5 +84,5 @@ private:
   vk::UniqueSemaphore timeline;
   vk::UniqueCommandPool pool;
   std::array<vk::CommandBuffer, capacity> slots;
-  uint64_t completed = 0;
+  uint64_t completed = 0, visible = 0;
 };

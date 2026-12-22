@@ -4,6 +4,10 @@
 
 namespace vg {
 enum class Mode { Compute, Window, Offscreen };
+struct Input {
+  std::array<bool, 256> down{};
+  int x = -1, y = -1;
+};
 struct Options {
   std::string device;
   std::string storage = "mapped";
@@ -11,6 +15,7 @@ struct Options {
   size_t frames = 0;
   bool report = false;
   std::function<void(uint32_t, uint32_t, std::span<const unsigned char>)> onImage{};
+  Input* input = nullptr;
 };
 
 // One backend lifetime encloses all host calls, including error unwinding.

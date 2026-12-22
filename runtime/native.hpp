@@ -1,0 +1,76 @@
+#pragma once
+#include "backend.hpp"
+
+// One per application/module instance. The public C header leaves this opaque.
+struct vg_context {
+  std::vector<std::string> args;
+  std::string error, text, preview;
+  bool window = false;
+  vg::Input input{};
+
+  // Native library functions never propagate C++ exceptions across the C ABI.
+  template<class F> int32_t invoke(F body) noexcept {
+    try {
+      body();
+      return 0;
+    } catch (const std::exception& e) {
+      try { error = e.what(); } catch (...) {}
+    } catch (...) {}
+    return 1;
+  }
+  void give(const char** result, std::string value) {
+    text = std::move(value);
+    *result = text.c_str();
+  }
+};
+
+namespace vg {
+inline std::filesystem::path fromUtf8(std::string_view text) {
+  std::u8string bytes(text.size(), u8'\0');
+  std::memcpy(bytes.data(), text.data(), text.size());
+  return std::filesystem::path(bytes);
+}
+
+struct NativeCall {
+  Frames& frames;
+  vg_context& ctx;
+  const char* name;
+  std::vector<std::pair<const Storage*, bool>> borrowed;
+
+  NativeCall(Frames& f, vg_context& c, const char* label) : frames(f), ctx(c), name(label) {
+    frames.check();  // Report earlier GPU faults before *any* external side effect.
+    ctx.error.clear();
+  }
+  [[noreturn]] void fail(std::string detail, const char* code = "E0301") const {
+    frames.fail(std::string("VG ") + code + "  extern " + name + ": " + detail, nullptr);
+  }
+  std::string copyString(const char* value) const;
+  void check(int32_t status) const {
+    if (status)
+      fail(ctx.error.empty() ? "status " + std::to_string(status) : ctx.error);
+  }
+};
+
+// Never expose a backend mapping. Copy only the live prefix, publish only on success.
+template<class T> struct Borrow {
+  Frames& frames;
+  const ArrayView& view;
+  std::vector<T> data;
+
+  Borrow(NativeCall& call, const Array<T>& a, bool read, bool write)
+      : frames(call.frames), view(a.view) {
+    static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
+    for (auto [storage, writable] : call.borrowed)
+      if (storage == view.storage.get() && (write || writable))
+        call.fail("overlapping arguments require read-only borrows", "E0302");
+    call.borrowed.emplace_back(view.storage.get(), write);
+    data.resize(frames.length(a));
+    if (read && !data.empty())
+      frames.readBytes(view, 0, std::as_writable_bytes(std::span(data)));
+  }
+  void commit() const {
+    if (!data.empty())
+      frames.writeBytes(view, 0, std::as_bytes(std::span(data)));
+  }
+};
+}  // namespace vg
