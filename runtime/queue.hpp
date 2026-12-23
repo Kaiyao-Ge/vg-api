@@ -1,6 +1,7 @@
 #pragma once
 #include <vulkan/vulkan.hpp>
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <stdexcept>
 
@@ -8,7 +9,7 @@
 // keeps its own descriptor slot even when several share a command buffer.
 class GpuQueue {
 public:
-  static constexpr uint32_t capacity = 8;
+  static constexpr uint32_t capacity = 64;
 
   GpuQueue(vk::Device device, vk::Queue queue, uint32_t family) : dev(device), queue_(queue) {
     vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline};
@@ -25,13 +26,23 @@ public:
     return value <= completed || (value <= submitted && dev.getSemaphoreCounterValue(*timeline) >= value);
   }
 
-  void wait(uint64_t value) {
+  void wait(uint64_t value, [[maybe_unused]] bool scalarRead = false) {
     if (value <= completed)
       return;
-    if (value > submitted)
+    const bool pending = value > submitted;
+    if (pending)
       flush();
     // A group signals only its final job, never an intermediate serial.
     value = signal[(value - 1) % capacity];
+#ifdef _WIN32
+    // An immediate scalar read often completes before a sleeping thread would
+    // resume. Spend at most 64 us of CPU polling, then always do the host wait.
+    if (scalarRead && pending) {
+      using Clock = std::chrono::steady_clock;
+      const auto deadline = Clock::now() + std::chrono::microseconds(64);
+      while (dev.getSemaphoreCounterValue(*timeline) < value && Clock::now() < deadline) {}
+    }
+#endif
     vk::SemaphoreWaitInfo info{.semaphoreCount = 1, .pSemaphores = &*timeline, .pValues = &value};
     if (dev.waitSemaphores(info, UINT64_MAX) != vk::Result::eSuccess)
       throw std::runtime_error("Compute wait timed out");

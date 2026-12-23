@@ -80,6 +80,8 @@ function(vg_add_module target source)
   set(outputs "${out}/vg_module.hpp" "${out}/vg_native.h")
   if(VG_TARGET STREQUAL "cuda")
     list(APPEND outputs "${out}/kernels.ptx")
+  elseif(VG_TARGET STREQUAL "vulkan")
+    list(APPEND outputs "${out}/plan.txt")
   endif()
   add_custom_command(OUTPUT ${outputs}
     COMMAND "${Python3_EXECUTABLE}" -B "${root}/demo.py" "${src}" --target "${VG_TARGET}" --export ${ARGN} --out "${out}"

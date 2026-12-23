@@ -1,0 +1,29 @@
+# 计算标尺
+
+[第 18.1 阶段五目标实测](results.md) 记录了原版和修改后 Vulkan 与其他四个 VG 目标、手写 CUDA 的中位数和范围。
+
+[手写 CUDA](hand.cu) 用 NVRTC 默认选项编译，由 [Python 标准库](hand.py) 调用 NVIDIA 驱动。指定 `VG_NVRTC` 为 NVRTC 动态库的绝对路径，确保同版本的 builtins 在旁边。在仓库根目录运行以下命令即可单独测量，无需 VG、LLVM 或 nvcc。
+
+```powershell
+python -B tests/bench/measure.py hand
+```
+
+## 与 VG 交替测量
+
+每个目标各构建三个程序。只测 Vulkan 时，构建和测量均只保留 Vulkan 一项。VG 编译依赖见[项目首页](../../README.md)。Vulkan 默认选择设备名含 RTX 的设备，可用 `VG_TEST_VULKAN` 指定。手写标尺选择 NVIDIA 设备 0。计时前关闭验证层和其他 GPU 任务。
+
+```powershell
+foreach ($t in 'vulkan','cuda','native-cuda','cpu-ref','native') {
+    python -B vg.py build tests/bench/kernels.vg --native tests/ports/clock.cpp --target $t --out "build/bench/$t/kernels"
+    python -B vg.py build tests/bench/temps.vg --target $t --out "build/bench/$t/temps"
+    python -B vg.py build examples/fluid/main.vg --target $t --out "build/bench/$t/fluid"
+}
+python -B tests/bench/measure.py hand build/bench/vulkan build/bench/cuda build/bench/native-cuda build/bench/cpu-ref build/bench/native --out build/bench/results.json
+python -B tests/bench/measure.py build/bench/vulkan --delta --cases small psum psum2
+```
+
+把同一份 `tests/bench/` 复制到旧版源树后按上述方法构建，测量时再传入旧版的 `build/bench/vulkan` 路径即可同测。脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写标尺中的 Python 调用开销对短任务影响较大。`--delta` 改用 `VG_PROFILE=1` 的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
+
+逐项更新与四邻域连续更新，其他内核重复读取同一输入。矩阵 A、B 分别用 `(i%13)/4`、`(i%11)/4`。n-body 从同一组 8192 个七浮点数的粒子出发，每轮算一步。整数求和与包含当前位置的扫描用 `i%7`，直方图用 `i%256`。手写求和每块处理 1024 项，递归归约到一个标量。扫描递归计算块偏移。手写直方图每轮清零后用原子加，VG 每桶扫描所有键。
+
+逐项更新、四邻域、矩阵乘及扫描核对六个位置，n-body 核对六个粒子的三轴速度。整数按公式精确核对，包括直方图的 256 个桶。浮点与首个同输入结果比较，相对容差 10⁻⁵、绝对容差 10⁻⁸。流体默认网格运行 120 步，以 `program_us/120` 计时，另存档比较同目标的新旧字节。临时数组用例报告全部 400 轮的 `program_us`，核对结果 796 并记录池峰值与 Vulkan 分配次数。

@@ -3,6 +3,7 @@ import subprocess
 import unittest
 
 import demo
+from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
 
 
@@ -221,20 +222,22 @@ cpu void main() {
         self.assertEqual(self.compute(code, reads=2, indirect=3), ["5", "0"])
 
     def test_boundary_sizes_without_observation(self):
+        g = GROUP_SIZE
+        capacity = 2 * g + 2
         program = """
 Array<int> data(1);
-Array<int> dst(130);
+Array<int> dst(SIZE);
 int count=0;
 gpu void size() { count = sum(data); }
 gpu void fill(int n) { parallel for (int i : range(n)) { dst[i]=n; } }
 cpu void main() { BODY }
-"""
-        sizes = [130, 0, 65, 64, 63, 1, 0]
+""".replace("SIZE", str(capacity))
+        sizes = [capacity, 0, g+1, g, g-1, 1, 0]
         calls = " ".join(f"data[0]={n}; size(); fill(count);" for n in sizes)
-        check = " ".join(f"print(dst[{i}]);" for i in [0,1,62,63,64,65,129])
+        check = " ".join(f"print(dst[{i}]);" for i in [0, 1, g-2, g-1, g, g+1, capacity-1])
         self.assertEqual(self.compute(program.replace("BODY", calls + check), reads=7, indirect=7),
-                         ["1", "63", "63", "64", "65", "130", "130"])
-        for n in (-1, 131, 2147483647):
+                         list(map(str, [1, g-1, g-1, g, g+1, capacity, capacity])))
+        for n in (-1, capacity+1, 2147483647):
             with self.subTest(n=n):
                 with self.assertRaises(subprocess.CalledProcessError) as error:
                     self.compute(program.replace("BODY", f"data[0]={n}; size(); fill(count);"))

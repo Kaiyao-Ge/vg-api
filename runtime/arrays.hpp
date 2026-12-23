@@ -12,6 +12,8 @@ struct Buffer {
 // One allocation per live object. All aliases see the same pending writes.
 // A fresh device allocation denotes zero until a command actually needs it.
 class ArrayStore {
+  // Bound mapped temporaries independently of command-buffer batching.
+  static constexpr size_t pendingLimit = 8;
   using Usage = vk::BufferUsageFlagBits;
   using Factory = std::function<Buffer(size_t, vk::BufferUsageFlags, bool)>;
   struct Allocation {
@@ -84,7 +86,7 @@ class ArrayStore {
       }
       // Device initialization queues behind prior users. CPU memset needs exclusivity.
       if (a.mapped && !overwrite && !jobs.ready(prior)) {
-        if (++pending < GpuQueue::capacity)
+        if (++pending < pendingLimit)
           continue;
         jobs.wait(prior);
       }
@@ -203,7 +205,7 @@ class ArrayStore {
     if (v.role != ArrayRole::Diagnostic)
       hostReads += std::max(size_t(1), dst.size() / v.stride);
     if (a.mapped) {
-      jobs.wait(v.storage->access.writer);
+      jobs.wait(v.storage->access.writer, v.role == ArrayRole::Data && dst.size() == sizeof(uint32_t));
       std::memcpy(dst.data(), a.mapped + at, dst.size());
       return;
     }

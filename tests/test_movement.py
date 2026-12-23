@@ -49,7 +49,7 @@ gpu void add(int v) {
     parallel for (int i:range(a.length())) a[i]+=v;
 }
 cpu void main() {
-    for (int j=1; j<=19; ++j) add(j);
+    for (int j=1; j<=83; ++j) add(j);
     print(a[0]);
     a[0]=7;
     add(42);
@@ -59,8 +59,19 @@ cpu void main() {
 """
         for mode in ("mapped", "device"):
             values, stats = self.run_program(src, mode)
-            self.assertEqual(values, [190,49,232])
+            total = sum(range(1, 84))
+            self.assertEqual(values, [total, 49, total + 42])
             self.assertLess(stats["queue_submits"], stats["dispatches"])
+            if mode == "mapped":
+                # Two full 32-job batches, then two partial batches forced by CPU reads.
+                self.assertEqual(stats["queue_submits"], 4)
+
+    def test_mapped_temporaries_wait_for_reuse(self):
+        source = (demo.HERE / "tests/bench/temps.vg").read_text(encoding="utf-8")
+        values, stats = self.run_program(source, "mapped")
+        self.assertEqual(values, [796])
+        # One accumulator and at most eight inputs awaiting completion.
+        self.assertLessEqual(stats["array_allocations"], 9)
 
     def test_range_and_single_read(self):
         for body, value, size in ((SUM, 524800, 4096), (SUM.replace("i=0", "i=4").replace(

@@ -4,7 +4,7 @@ from dataclasses import replace
 from .ir import BOOL, I32, Op, Type
 from .streams import substitute
 
-GROUP_SIZE = 64
+GROUP_SIZE = 128
 GROUP = Op("builtin_var", I32, name="vgGroup")
 
 
@@ -102,30 +102,32 @@ def split_collectives(program, reference=None):
             program.arrays[name] = key
         return partials[key]
 
-    def passes(loop, params):
+    def passes(loop, params, domains):
         if loop.op not in ("reduce", "scan"):
             return (loop,)
         if reference and loop.name == "sum" and loop.body[-1].args[-1].type == I32:
             return (reference(loop),)
-        if loop.op == "reduce":
-            # Only the Vulkan reduction writes one partial per workgroup.
-            dst, _, value = loop.body[-1].args
-            store = Op("store", args=(dst, GROUP, value))
-            loop = replace(loop, body=(*loop.body[:-1], store))
         index, count, *_ = loop.args
         src = count.args[0].name
-        if count.op == "device_length" or src in params:
-            return (loop,)
-        size = program.arrays[src][1]
+        dynamic = count.op == "device_length" or src in params
         if loop.op == "scan":
-            return scan_passes(loop, size, partial)
-        if size <= GROUP_SIZE:
-            return (loop,)
-        groups = min(GROUP_SIZE, (size + GROUP_SIZE - 1) // GROUP_SIZE)
-        store = loop.body[-1]
-        dst = store.args[0]
-        tmp = partial(dst.type, groups)
-        first = replace(store, args=(tmp, GROUP, store.args[-1]))
+            return (loop,) if dynamic else scan_passes(loop, program.arrays[src][1], partial)
+        # Only the Vulkan reduction writes one partial per workgroup.
+        dst, _, value = loop.body[-1].args
+        store = Op("store", args=(dst, GROUP, value))
+        loop = replace(loop, body=(*loop.body[:-1], store))
+        if dynamic:
+            if loop.name != "sum" or value.type != I32 or domains.get(src, src) not in params:
+                return (loop,)
+            # This binding can target the scalar directly for a single group.
+            tmp = replace(partial(dst.type, GROUP_SIZE), op="partials", args=(dst,))
+        else:
+            size = program.arrays[src][1]
+            if size <= GROUP_SIZE:
+                return (loop,)
+            groups = min(GROUP_SIZE, (size + GROUP_SIZE - 1) // GROUP_SIZE)
+            tmp = partial(dst.type, groups)
+        first = replace(store, args=(tmp, GROUP, value))
         load = Op("load", tmp.type.element, (tmp, index))
         final = replace(store, args=(dst, GROUP, load))
         return (replace(loop, body=(*loop.body[:-1], first)),
@@ -134,5 +136,6 @@ def split_collectives(program, reference=None):
     for name, fn in program.functions.items():
         if fn.entry:
             params = {p.name for p in fn.params}
-            body = tuple(stage for loop in fn.body for stage in passes(loop, params))
+            domains = program.domains.get(name, {})
+            body = tuple(stage for loop in fn.body for stage in passes(loop, params, domains))
             program.functions[name] = replace(fn, body=body)

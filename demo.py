@@ -83,7 +83,7 @@ def compile_program(ir, out, source_path, overrides=None):
     if ir.target != "vulkan":
         return host
     (out / "globals.bin").write_bytes(values)
-    headers = []
+    headers = [f"workgroup {codegen.GROUP_SIZE}"]
     with (out / "meshes.bin").open("wb") as blob:
         for name, mesh in meshes.items():
             data = mesh.data

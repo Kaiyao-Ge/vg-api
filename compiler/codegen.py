@@ -1,12 +1,13 @@
 """Shared expression and host emission, plus the Vulkan shader and plan writer."""
 import json
 
-from .access import dispatch_arrays
+from .access import counted_range, dispatch_arrays
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, COLOR, F32, I32, NUMERIC, STRING, VEC3, diagnostic, resource_name
+from .ir import BOOL, COLOR, F32, I32, NUMERIC, STRING, VEC3, Op, diagnostic, resource_name
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
 from .native import wrapper
+from .streams import substitute
 from .vgtypes import WIDTH
 
 HOST, KERNEL, GLSL = "host", "kernel", "glsl"
@@ -98,7 +99,7 @@ def emit(node, language):
         return f'vg.makeImage("{node.name}", Surface::{surface}, {args[0]})'
     if op in ("clear", "present"):
         return f"vg.{op}({', '.join(args)})"
-    if op in ("var", "global", "image", "mesh"):
+    if op in ("var", "global", "image", "mesh", "partials"):
         return "v_" + node.name
     if op == "instance":
         return f"{args[0]}[gl_InstanceIndex]"
@@ -124,7 +125,7 @@ def emit(node, language):
     if op == "bounded":
         return f"vg.bounded({args[0]})"
     if op == "packet":
-        return f"vg.domain({args[0]}, {GROUP_SIZE})"
+        return f"vg.domain({args[0]})"
     if op == "snapshot" and len(args) == 2:
         args.append(origin(node))
     if op in ("pack", "snapshot", "share"):
@@ -282,6 +283,11 @@ def extent(program, batch, loop):
         return f"vg.fixedLength(v_{name})" if name in formals else f"v_{name}.length()"
 
     if count.op == "device_length":
+        if loop.op == "reduce" and loop.body[-1].args[0].op == "partials":
+            # The host knows the capacity. The shader reads the actual length,
+            # so groups with no live elements still overwrite their sum with 0.
+            src = domains[count.args[0].name]
+            return f"std::min(v_{src}.length(), {GROUP_SIZE * GROUP_SIZE})"
         # A single group consumes any number of elements, including zero.
         return str(GROUP_SIZE) if len(count.args) == 1 else emit(count, HOST)
     if count.op == "indirect":
@@ -455,7 +461,44 @@ void main() {{
 }}"""
 
 
-def shader_code(loop, batch, header, index, shaders, sampler_base, program, access):
+def prefetch_records(loop, access, records, abi):
+    """Overlap independent record loads while evaluating each iteration in order."""
+    if loop.op != "for" or loop.args[0].op != "let" or not (bounds := counted_range(loop)):
+        return
+    index, bound = bounds
+    if bound.op != "length" or int(loop.args[0].args[1].name) != 0:
+        return
+    array, = bound.args
+    kind = array.type.element
+    if kind.name not in records or abi[kind].size > 32 or access.uses.get(array.name) != "read":
+        return
+    item = Op("load", kind, (array, index))
+    nodes = [n for s in loop.body for n in s.walk()]
+    if (nodes.count(item) < 2 or any(s.op not in ("let", "assign") for s in loop.body)
+            or any(n.op in ("call", "valid", "select", "store") for n in nodes)):
+        return
+    # At most 256 bytes per invocation. Keep the original loop for the tail.
+    width = 8
+    cached = Op("builtin_var", kind, name="vgChunk[vgK]")
+    body = tuple(substitute(s, {item: cached}) for s in loop.body)
+    i, size, src = (emit(n, GLSL) for n in (index, bound, array))
+    return f"""{{
+int vgBase = 0;
+for (; vgBase <= {size} - {width}; vgBase += {width}) {{
+    {typename(kind)} vgChunk[{width}];
+    for (int vgK = 0; vgK < {width}; ++vgK) vgChunk[vgK] = {src}[vgBase + vgK];
+    for (int vgK = 0; vgK < {width}; ++vgK) {{
+        int {i} = vgBase + vgK;
+        {block(body, GLSL)}
+    }}
+}}
+for (int {i} = vgBase; {i} < {size}; ++{i}) {{
+    {block(loop.body, GLSL)}
+}}
+}}"""
+
+
+def shader_code(loop, batch, header, index, shaders, sampler_base, program, access, abi):
     var, source = loop.args[:2]
     functions = helper_code(program, *loop.body)
     if loop.op in ("reduce", "scan"):
@@ -465,13 +508,15 @@ def shader_code(loop, batch, header, index, shaders, sampler_base, program, acce
     if loop.op == "parallel":
         iterator = emit(var, GLSL)
         bound = "1" if loop.name == "serial" else emit(source, GLSL)
+        body = "\n".join(prefetch_records(s, access, program.records, abi) or block((s,), GLSL)
+                         for s in loop.body)
         shaders[f"{index}.comp"] = header + functions + f"""
 layout(local_size_x={GROUP_SIZE}) in;
 void main() {{
     int {iterator} = int(gl_GlobalInvocationID.x);
     if ({iterator} >= {bound}) return;
     vgIteration = {iterator};
-{block(loop.body, GLSL)}
+{body}
 }}"""
         return "kernel " + (batch.function or "<static>")
 
@@ -480,7 +525,7 @@ void main() {{
     mesh = f"layout(std430, binding=0) {qualifier}buffer VgMesh {{ {vertex} vgVertices[]; }};"
     if loop.op == "vertices":
         shaders[f"{index}.comp"] = header + functions + f"""
-layout(local_size_x=64) in;
+layout(local_size_x={GROUP_SIZE}) in;
 {mesh}
 void vgUpdate(inout {vertex} v_{var.name}) {{
 {block(loop.body, GLSL)}
@@ -610,7 +655,7 @@ def lower(program, overrides=None):
         for n, (off, length) in params.items():
             methods.append(f"vg.store<{off}, {length}>(v_{n});")
         for symbol, source in program.domains.get(name, {}).items():
-            methods.append(f"auto v_{symbol} = vg.domain(v_{source}, {GROUP_SIZE});")
+            methods.append(f"auto v_{symbol} = vg.domain(v_{source});")
         for batch_id, batch in enumerate(batches):
             if batch.function != name:
                 continue
@@ -667,15 +712,30 @@ int vgCheckedCount(int n, int site) {{
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))
                 plan.append(shader_code(loop, batch, header + "".join(buffers), index,
-                                        shaders, base + slots, program, access))
+                                        shaders, base + slots, program, access, abi))
                 index += 1
+            # Bind only the active prefix for both launches, without changing
+            # the shared scratch array. Schedule sees the actual storage used.
+            finish = loop.op == "reduce" and loop.args[1].args[0].op == "partials"
+            if finish:
+                methods.append(f"if ({emit(loop.args[1].args[0], HOST)}.length() > 1) {{")
             methods.extend(prepare_versions(batch, count))
+            if loop.op == "reduce" and loop.body[-1].args[0].op == "partials":
+                scratch = loop.body[-1].args[0]
+                result = emit(scratch.args[0], HOST)
+                tmp = emit(scratch, HOST)
+                methods.extend(["{", f"const int vgItems = {count};",
+                                f"auto {tmp} = vgItems <= {GROUP_SIZE} ? vg.detach({result}) : this->{tmp};",
+                                f"{tmp}.view.count = 1 + (vgItems - 1) / {GROUP_SIZE};"])
+                count = "vgItems"
             refs = {n: n for n in program.initializers}
             refs.update((resource_name(p), p.name) for p in fn.params if p.type.resource)
             bindings = ", ".join(f'{{"{n}", v_{refs[n]}}}' for n in batch.resources if n in refs)
             methods.append(f'vg.launch({batch_id}, {count}, {{{", ".join(args)}}}, '
                            f'{{{bindings}}}, "{name}");')
             methods.extend(commit_versions(batch))
+            if finish:
+                methods.append("}}")
         methods.append("}")
     host = None
     if program.exports or "main" in program.functions or program.arrays or program.initializers:

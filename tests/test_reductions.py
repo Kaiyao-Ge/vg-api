@@ -3,7 +3,12 @@ import subprocess
 import unittest
 
 import demo
+from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
+from .reference import evaluate
+
+
+BOUNDARIES = (1, GROUP_SIZE - 1, GROUP_SIZE, GROUP_SIZE + 1)
 
 
 class ReductionTest(unittest.TestCase):
@@ -61,7 +66,7 @@ class ReductionGpuTest(GpuTest):
 
     def test_signed_and_partial_groups(self):
         source = """
-Array<int> data(65);
+Array<int> data(N);
 int peak = 3;
 int total = 0;
 int score = 0;
@@ -79,16 +84,56 @@ cpu void main() {
     print(score);
 }
 """
-        for n in (1, 64, 65):
+        for n in BOUNDARIES:
             with self.subTest(n=n):
-                code = source.replace("data(65)", f"data({n})")
+                code = source.replace("data(N)", f"data({n})")
                 expected = ["-2", str(-3 * n + 1), str(9 * n - 5)]
-                self.assertEqual(self.compute(code, dispatches=3 if n <= 64 else 6), expected)
+                self.assertEqual(self.compute(code, dispatches=3 if n <= GROUP_SIZE else 6), expected)
+
+    def test_parameter_sum_reuses_active_partials(self):
+        # A full scratch array followed by a shorter prefix must not leak old sums.
+        sizes = (GROUP_SIZE ** 2 + 3, *BOUNDARIES, 2 * GROUP_SIZE + 1)
+        source = """
+int total = 0;
+Array<int> history(SLOTS);
+gpu int shift(int x) { return x - 3; }
+gpu void record(Array<int> x, int slot) {
+    total = sum(map(x, shift));
+    parallel for (int i : range(1)) { history[slot] = total; }
+}
+cpu void main() {
+    CALLS
+    for (int i = 0; i < history.length(); ++i) print(history[i]);
+}
+"""
+        calls = [f"Array<int> a{i}({n}); a{i}[{n-1}] = {i+1}; record(a{i}, {i});"
+                 for i, n in enumerate(sizes)]
+        source = source.replace("SLOTS", str(len(sizes))).replace("CALLS", "\n".join(calls))
+        expected, error = evaluate(source)
+        self.assertIsNone(error)
+        dispatches = sum(2 + (n > GROUP_SIZE) for n in sizes)
+        actual = self.compute(source, dispatches=dispatches, reads=len(sizes))
+        self.assertEqual(list(map(int, actual)), expected)
+
+    def test_large_parameter_return(self):
+        source = """
+gpu void fill(Array<int>& a) {
+    parallel for (int i : range(a.length())) { a[i] = i - i / 7 * 7; }
+}
+gpu int total(Array<int> a) { return sum(a); }
+cpu void main() {
+    Array<int> a(1000000);
+    Array<int> b(1048576);
+    fill(&a); print(total(a));
+    fill(&b); print(total(b));
+}
+"""
+        self.assertEqual(self.compute(source, dispatches=6, reads=2), ["2999997", "3145722"])
 
     def test_scalar_dependency(self):
         source = """
-Array<float> a(129);
-Array<float> b(129);
+Array<float> a(N);
+Array<float> b(N);
 float peak = 7;
 float total = 0;
 gpu float scale(float x) { return x * peak; }
@@ -100,25 +145,27 @@ gpu void run() {
 cpu void main() {
     print(peak);
     for (int i = 0; i < a.length(); ++i) a[i] = -2;
-    a[128] = -1;
+    a[a.length() - 1] = -1;
     run();
     print(total);
     peak += 5;
     print(peak);
 }
 """
+        source = source.replace("(N)", f"({GROUP_SIZE + 1})")
         program = demo.parse(source)
         self.assertNotIn("b", program.arrays)
         self.assertEqual(program.effects(program.functions["run"].body[2])["peak"], "read")
-        self.assertEqual(self.compute(source, arrays=4, dispatches=4, waits=1), ["7", "257", "4"])
+        expected = ["7", str(2 * GROUP_SIZE + 1), "4"]
+        self.assertEqual(self.compute(source, arrays=4, dispatches=4, waits=1), expected)
         plain = source.replace("b = map(a, scale);",
                                "parallel for (int i : range(a.length())) { b[i] = a[i] * peak; }")
-        self.assertEqual(self.compute(plain, arrays=4, dispatches=4, waits=1), ["7", "257", "4"])
+        self.assertEqual(self.compute(plain, arrays=4, dispatches=4, waits=1), expected)
 
     def test_dynamic_streams(self):
         source = """
-Array<float> a(129);
-Array<float> b(129);
+Array<float> a(N);
+Array<float> b(N);
 float total = 0;
 float score = 0;
 gpu float twice(float x) { return 2 * x; }
@@ -127,22 +174,23 @@ gpu void run(Array<float> x, Array<float> y) {
     score = dot(map(x, twice), y);
 }
 cpu void main() {
-    a[128] = 1.5;
-    b[128] = 4;
+    a[a.length() - 1] = 1.5;
+    b[b.length() - 1] = 4;
     run(a, b);
     print(total);
     print(score);
 }
 """
+        source = source.replace("(N)", f"({GROUP_SIZE + 1})")
         self.assertEqual(self.compute(source, dispatches=2), ["3", "12"])
         with self.assertRaises(subprocess.CalledProcessError) as error:
-            self.compute(source.replace("b(129)", "b(130)"))
+            self.compute(source.replace(f"b({GROUP_SIZE + 1})", f"b({GROUP_SIZE + 2})"))
         self.assertIn("equal array lengths", error.exception.stdout)
 
     def test_vector_dot_and_repeated_call(self):
         source = """
-Array<vec3> x(67);
-Array<vec3> y(67);
+Array<vec3> x(N);
+Array<vec3> y(N);
 float score = 0;
 gpu void run() { score = dot(x, y); }
 cpu void main() {
@@ -150,18 +198,19 @@ cpu void main() {
     y[0] = vec3(2, 3, 4);
     run();
     print(score);
-    x[66] = vec3(2);
-    y[66] = vec3(4);
+    x[x.length() - 1] = vec3(2);
+    y[y.length() - 1] = vec3(4);
     run();
     print(score);
 }
 """
+        source = source.replace("(N)", f"({GROUP_SIZE + 3})")
         self.assertEqual(self.compute(source, dispatches=4, waits=2), ["20", "44"])
 
     def test_two_gpu_calls(self):
         source = """
-Array<float> a(67);
-Array<float> temp(67);
+Array<float> a(N);
+Array<float> temp(N);
 float result = 0;
 gpu void scale(Array<float> src, Array<float>& dst, float k) {
     parallel for (int i : range(src.length())) { dst[i] = src[i] * k; }
@@ -169,11 +218,12 @@ gpu void scale(Array<float> src, Array<float>& dst, float k) {
 gpu void finish(Array<float> x) { result = sum(x); }
 cpu void main() {
     float k = 2;
-    a[66] = 21;
+    a[a.length() - 1] = 21;
     scale(a, &temp, k);
     finish(temp);
     print(result);
 }
 """
+        source = source.replace("(N)", f"({GROUP_SIZE + 3})")
         self.assertNotIn("temp", demo.parse(source).arrays)
         self.assertEqual(self.compute(source, arrays=3, dispatches=2, waits=1), ["42"])

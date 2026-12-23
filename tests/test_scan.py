@@ -4,6 +4,7 @@ import subprocess
 import unittest
 
 import demo
+from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
 
 
@@ -17,7 +18,8 @@ class ScanTest(unittest.TestCase):
         local, offsets, add = program.functions["run"].body
         self.assertEqual([s.op for s in (local, offsets, add)], ["scan", "scan", "parallel"])
         scratch, = program.arrays.keys() - {"values", "prefix"}
-        self.assertEqual(program.arrays[scratch][1], 2)
+        # The last block has no successor and needs no carry.
+        self.assertEqual(program.arrays[scratch][1], (program.arrays["values"][1] - 1) // GROUP_SIZE)
         self.assertEqual(program.effects(local), {"values": "read", "prefix": "write"})
         self.assertEqual(program.effects(offsets), {"prefix": "read", scratch: "write"})
         self.assertEqual(program.effects(add), {"prefix": "read_write", scratch: "read"})
@@ -53,9 +55,11 @@ class ScanTest(unittest.TestCase):
 
 class ScanGpuTest(GpuTest):
     def test_boundaries(self):
-        # The first 4,160 elements form 65 full blocks. Scanning those block
-        # totals requires another level when a final element follows them.
-        for n, stages in [(1, 1), (64, 1), (65, 3), (130, 3), (4161, 5)]:
+        # Scanning G+1 carries needs a third level only when a final block follows.
+        g = GROUP_SIZE
+        two_levels = g * (g + 1)
+        for n, stages in [(1, 1), (g-1, 1), (g, 1), (g+1, 3),
+                          (two_levels, 3), (two_levels+1, 5)]:
             source = f"""
 Array<int> a({n});
 Array<int> prefix({n});
@@ -106,9 +110,9 @@ cpu void main() {
 
     def test_scan_reuses_destination_with_an_observed_branch(self):
         code = """
-Array<int> values(65);
-Array<int> prefix(65);
-Array<int> terms(65);
+Array<int> values(SIZE);
+Array<int> prefix(SIZE);
+Array<int> terms(SIZE);
 gpu int add(int x, int y) { return x + y; }
 gpu void run() {
     prefix = map(values, values, add);
@@ -117,12 +121,12 @@ gpu void run() {
 }
 cpu void main() {
     values[0] = 2;
-    values[64] = 3;
+    values[LAST] = 3;
     run();
-    print(terms[64]);
-    print(prefix[64]);
+    print(terms[LAST]);
+    print(prefix[LAST]);
 }
-"""
+""".replace("SIZE", str(GROUP_SIZE + 1)).replace("LAST", str(GROUP_SIZE))
         self.assertEqual(self.compute(code, dispatches=3), ["9", "15"])
 
     def test_unknown_extent_and_in_place_consumer(self):
@@ -148,21 +152,21 @@ cpu void main() {
 
     def test_cross_call_fusion(self):
         code = """
-Array<int> a(65);
-Array<int> b(65);
-Array<int> temp(65);
-Array<int> prefix(65);
+Array<int> a(SIZE);
+Array<int> b(SIZE);
+Array<int> temp(SIZE);
+Array<int> prefix(SIZE);
 gpu void add(Array<int> x, Array<int> y, Array<int>& z) {
     parallel for (int i : range(x.length())) { z[i] = x[i] + y[i]; }
 }
 gpu void run(Array<int> src, Array<int>& dst) { dst = scan(src); }
 cpu void main() {
     a[0] = 11;
-    b[64] = 31;
+    b[LAST] = 31;
     add(a, b, &temp);
     run(temp, &prefix);
-    print(prefix[64]);
+    print(prefix[LAST]);
 }
-"""
+""".replace("SIZE", str(GROUP_SIZE + 1)).replace("LAST", str(GROUP_SIZE))
         self.assertNotIn("temp", demo.parse(code).arrays)
         self.assertEqual(self.compute(code, dispatches=3, waits=1, arrays=4), ["42"])

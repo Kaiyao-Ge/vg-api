@@ -1,6 +1,7 @@
 """Build the Vulkan demo once, then check results and scheduling counters."""
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -10,13 +11,15 @@ import demo
 
 
 class GpuTest(unittest.TestCase):
+    device = os.environ.get("VG_TEST_VULKAN", "RTX")
+
     @classmethod
     def setUpClass(cls):
         demo.build()
 
     def execute(self, source, storage="device", **options):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            image = demo.render(source, Path(tmp), "RTX", storage=storage, **options)
+            image = demo.render(source, Path(tmp), self.device, storage=storage, **options)
         text = log.getvalue()
         values = [int(s) for s in text.splitlines() if re.fullmatch(r"-?\d+", s)]
         stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", text)}
@@ -34,7 +37,7 @@ class GpuTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             out, log = Path(tmp), io.StringIO()
             with redirect_stdout(log):
-                result = demo.render(source, out, "RTX", fuse=fuse, reference=reference)
+                result = demo.render(source, out, self.device, fuse=fuse, reference=reference)
             self.assertIsNone(result)
             self.assertFalse((out / "frame.rgba").exists())
             self.assertFalse(list(out.glob("*.png")))

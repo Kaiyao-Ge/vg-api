@@ -50,6 +50,15 @@ jobs:
         run: |
           python3 demo.py arrays.vg --device llvmpipe > arrays.log
           grep -x '84' arrays.log
+          VG_TEST_VULKAN=llvmpipe python3 -m unittest \
+            tests.test_record_prefetch \
+            tests.test_reductions.ReductionGpuTest.test_signed_and_partial_groups \
+            tests.test_reductions.ReductionGpuTest.test_parameter_sum_reuses_active_partials \
+            tests.test_reductions.ReductionGpuTest.test_large_parameter_return \
+            tests.test_domains.DomainGpuTest.test_device_and_fixed_sum_in_one_entry \
+            tests.test_scan.ScanGpuTest.test_boundaries \
+            tests.test_movement.MovementTest.test_mapped_temporaries_wait_for_reuse \
+            tests.test_demo.DemoTest.test_sail_gpu
           python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
           test -s build/vg/output/lanterns.png
           python3 demo.py feedback.vg --storage auto --device llvmpipe --headless --frames 3

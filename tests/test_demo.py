@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 
 import demo
+from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
 
 
@@ -1067,10 +1068,12 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
         code = sail.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             out = Path(tmp)
-            demo.render(code, out, "RTX", source_path=sail)
+            demo.render(code, out, self.device, source_path=sail)
             self.assertEqual((out / "globals.bin").stat().st_size, 0)
             self.assertNotIn("push_constant", (out / "1.vert").read_text(encoding="utf-8"))
             rows = (out / "plan.txt").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(rows.pop(0), f"workgroup {GROUP_SIZE}")
+            self.assertIn(f"local_size_x={GROUP_SIZE}", (out / "0.comp").read_text(encoding="utf-8"))
             self.assertEqual(rows[:3], ["mesh boat 15 240", "mesh islands 6 96", "mesh sky 3 48"])
             self.assertEqual(rows[3:8], ["compute boat", "color boat picture z", "color boat picture z",
                                         "color islands picture z", "color sky picture z"])
@@ -1079,6 +1082,12 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertIn("batch 4 picture", rows[9])
             self.assertEqual((out / "meshes.bin").stat().st_size, 384)
             self.assertTrue((out / "sail.png").is_file())
+            # An old plan without the shader's group size cannot be dispatched safely.
+            (out / "plan.txt").write_text("\n".join(rows), encoding="utf-8")
+            old = subprocess.run([demo.EXE, self.device, "png", "1"], cwd=out, text=True,
+                                 capture_output=True)
+            self.assertNotEqual(old.returncode, 0)
+            self.assertIn("workgroup size", old.stderr)
 
     def test_reordered_gpu(self):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:

@@ -40,8 +40,13 @@ def link_native(ir, cache, exe, sources, uses_args):
     demo.cmake("-S", demo.HERE / "runtime/app", "-B", runtime, "-G", "Ninja",
                "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target, "-DVG_AOT=ON")
     demo.cmake("--build", runtime, "--target", "vg_aot")
-    config = dict(line.split("=", 1) for line in (runtime/"CMakeCache.txt").read_text(encoding="utf8").splitlines()
-                  if "=" in line)
+    # CMake may record the compiler as either STRING or FILEPATH.
+    config = {}
+    for line in (runtime/"CMakeCache.txt").read_text(encoding="utf8").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and ":" in key and not key.startswith(("#", "//")):
+            config[key.split(":", 1)[0]] = value
+    compiler = config["CMAKE_CXX_COMPILER"]
     libs = [runtime/"libvg_aot.a"]
     for module in ("input", "image"):
         if LIB / (module + ".vg") in ir.files:
@@ -49,14 +54,14 @@ def link_native(ir, cache, exe, sources, uses_args):
     if LIB / "image.cpp" in sources:
         libs.extend(["-lpng", "-lz"])
     if target == "cuda":
-        libs.append(config["CUDA_DRIVER:FILEPATH"])
+        libs.append(config["CUDA_DRIVER"])
     flags = ["-municode", "-static"] if os.name == "nt" else []
     update(cache/"vg_native.h", header(ir))
-    subprocess.run([config["CMAKE_CXX_COMPILER:FILEPATH"], *flags, "-std=c++20", "-O3", "-I", cache, "-I", demo.HERE/"runtime",
+    subprocess.run([compiler, *flags, "-std=c++20", "-O3", "-I", cache, "-I", demo.HERE/"runtime",
                     obj, *sources, *libs, "-o", exe], check=True)
     if os.name == "nt" and LIB / "image.cpp" in sources:
         # MinGW can expose import libraries even under -static.
-        tools = Path(config["CMAKE_CXX_COMPILER:FILEPATH"]).parent
+        tools = Path(compiler).parent
         for pattern in ("libpng*.dll", "zlib*.dll", "libz-*.dll"):
             for dll in tools.glob(pattern):
                 shutil.copy2(dll, exe.parent)

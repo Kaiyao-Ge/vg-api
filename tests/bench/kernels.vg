@@ -1,0 +1,182 @@
+import "../../lib/system.vg";
+import "../../examples/cuda-samples/first/matrixMul.vg";
+extern cpu int tick(float observed);
+
+gpu void ramp(Array<float>& a, int m) {
+    parallel for (int i : range(a.length())) a[i]=float(i-i/m*m)*0.25;
+}
+
+gpu void axpy(Array<float> a, Array<float>& b) {
+    parallel for (int i : range(b.length())) b[i]=a[i]*1.5+b[i]*0.5;
+}
+
+gpu void stencil(Array<float>& p, int h, int w) {
+    parallel for (int i : range(p.length())) {
+        int y=i/w;
+        int x=i-y*w;
+        float s=0.0;
+        if (x>0) s+=p[i-1];
+        if (x+1<w) s+=p[i+1];
+        if (y>0) s+=p[i-w];
+        if (y+1<h) s+=p[i+w];
+        p[i]=s*0.25;
+    }
+}
+
+Array<int> fixedInput(1048576);
+Array<int> fixedScan(1048576);
+int fixedTotal=0;
+gpu void globalSum() { fixedTotal=sum(fixedInput); }
+gpu int paramSum(Array<int> a) { return sum(a); }
+gpu void prefix() { fixedScan=scan(fixedInput); }
+gpu void keys(Array<int>& a, int m) {
+    parallel for (int i : range(a.length())) a[i]=i-i/m*m;
+}
+
+gpu void histogram(Array<int> a, Array<int>& bins) {
+    parallel for (int i : range(bins.length())) {
+        int count=0;
+        for (int j=0; j<a.length(); ++j) count+=int(a[j]==i);
+        bins[i]=count;
+    }
+}
+
+struct Body {
+    float x;
+    float y;
+    float z;
+    float m;
+    float vx;
+    float vy;
+    float vz;
+};
+
+gpu void bodies(Array<Body>& p) {
+    parallel for (int i : range(p.length()))
+        p[i]=Body{float(i-i/97*97),float(i-i/89*89),float(i-i/83*83),1.0,0.0,0.0,0.0};
+}
+
+gpu void nbody(Array<Body> p, Array<Body>& q) {
+    parallel for (int i : range(q.length())) {
+        Body s=p[i];
+        float ax=0.0;
+        float ay=0.0;
+        float az=0.0;
+        for (int j=0; j<p.length(); ++j) {
+            float dx=p[j].x-s.x;
+            float dy=p[j].y-s.y;
+            float dz=p[j].z-s.z;
+            float d=dx*dx+dy*dy+dz*dz+0.01;
+            float f=p[j].m/(d*sqrt(d));
+            ax+=dx*f;
+            ay+=dy*f;
+            az+=dz*f;
+        }
+        s.vx+=ax*0.001;
+        s.vy+=ay*0.001;
+        s.vz+=az*0.001;
+        s.x+=s.vx*0.001;
+        s.y+=s.vy*0.001;
+        s.z+=s.vz*0.001;
+        q[i]=s;
+    }
+}
+
+cpu int sample(int i, int n) {
+    if (i==0) return 0;
+    if (i==1) return 1;
+    if (i==2) return n/3;
+    if (i==3) return n/2+1;
+    if (i==4) return n-(n>2048 ? 2048 : 2);
+    return n-1;
+}
+
+cpu void main() {
+    string op=argument(0);
+    int n=parseInt(argument(1));
+    int k=parseInt(argument(2));
+    if (op=="axpy" || op=="stencil" || op=="matmul") {
+        Array<float> a(n);
+        ramp(&a,op=="matmul" ? 13 : 97);
+        if (op=="axpy") {
+            Array<float> b(n);
+            ramp(&b,89);
+            axpy(a,&b);
+            tick(b[0]);
+            for (int i=0; i<k; ++i) axpy(a,&b);
+            print(tick(b[0]));
+            for (int i=0; i<6; ++i) print(b[sample(i,n)]);
+        }
+        if (op=="stencil") {
+            stencil(&a,2048,2048);
+            tick(a[0]);
+            for (int i=0; i<k; ++i) stencil(&a,2048,2048);
+            print(tick(a[0]));
+            for (int i=0; i<6; ++i) print(a[sample(i,n)]);
+        }
+        if (op=="matmul") {
+            Array<float> b(n);
+            Array<float> c(n);
+            ramp(&b,11);
+            matrixMul(a,b,&c,512,512);
+            tick(c[0]);
+            for (int i=0; i<k; ++i) matrixMul(a,b,&c,512,512);
+            print(tick(c[0]));
+            for (int i=0; i<6; ++i) print(c[sample(i,n)]);
+        }
+    }
+    if (op=="gsum") {
+        keys(&fixedInput,7);
+        globalSum();
+        tick(float(fixedTotal));
+        int r=0;
+        for (int i=0; i<k; ++i) {
+            globalSum();
+            r=fixedTotal;
+        }
+        print(tick(float(r)));
+        print(r);
+    }
+    if (op=="scan") {
+        keys(&fixedInput,7);
+        prefix();
+        tick(float(fixedScan[0]));
+        for (int i=0; i<k; ++i) prefix();
+        print(tick(float(fixedScan[0])));
+        for (int i=0; i<6; ++i) print(fixedScan[sample(i,n)]);
+    }
+    if (op=="psum" || op=="hist") {
+        Array<int> a(n);
+        keys(&a,op=="hist" ? 256 : 7);
+        if (op=="psum") {
+            int r=paramSum(a);
+            tick(float(r));
+            for (int i=0; i<k; ++i) r=paramSum(a);
+            print(tick(float(r)));
+            print(r);
+        }
+        if (op=="hist") {
+            Array<int> bins(256);
+            histogram(a,&bins);
+            tick(float(bins[0]));
+            for (int i=0; i<k; ++i) histogram(a,&bins);
+            print(tick(float(bins[0])));
+            for (int i=0; i<256; ++i) print(bins[i]);
+        }
+    }
+    if (op=="nbody") {
+        Array<Body> p(n);
+        Array<Body> q(n);
+        bodies(&p);
+        nbody(p,&q);
+        tick(q[0].vx);
+        for (int i=0; i<k; ++i) nbody(p,&q);
+        print(tick(q[0].vx));
+        for (int i=0; i<6; ++i) {
+            Body s=q[sample(i,n)];
+            print(s.vx);
+            print(s.vy);
+            print(s.vz);
+        }
+    }
+}

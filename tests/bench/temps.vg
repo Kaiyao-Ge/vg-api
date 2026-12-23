@@ -1,0 +1,13 @@
+gpu void update(Array<float> t, Array<float>& b) {
+    parallel for (int i : range(b.length())) b[i]=b[i]*0.5+t[i];
+}
+
+cpu void main() {
+    Array<float> b(4096);
+    for (int k=0; k<400; ++k) {
+        Array<float> t(4096);
+        for (int i=0; i<4096; ++i) t[i]=float(k);
+        update(t,&b);
+    }
+    print(b[5]);
+}

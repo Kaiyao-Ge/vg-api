@@ -285,8 +285,8 @@ struct Frames {
     copyValue(src.view, dst.view, size_t(at) * src.view.stride);
     return dst;
   }
-  int maxItems{};
-  template <typename T> Array<int> domain(const Array<T>& a, int workgroupSize) const {
+  int workgroupSize{}, maxItems{};
+  template <typename T> Array<int> domain(const Array<T>& a) const {
     if (a.view.length)
       return {*a.view.length};
     auto packet = array<int, 4, 4>(4, ArrayRole::Control);

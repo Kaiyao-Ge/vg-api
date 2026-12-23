@@ -9,6 +9,7 @@
 #define VULKAN_HPP_NO_STRUCT_CONSTRUCTORS
 #include <vulkan/vulkan.hpp>
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <optional>
 #include <fstream>
@@ -66,9 +67,13 @@ struct Loop {
 };
 
 // Mesh rows describe consecutive slices of meshes.bin. Only loop rows select shaders.
-std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& arraySlots, auto&& loadMesh) {
+std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& arraySlots,
+                            uint32_t& workgroupSize, auto&& loadMesh) {
   if (!file)
     throw std::runtime_error("Cannot read VG plan.txt");
+  std::string header;
+  if (!(file >> header >> workgroupSize) || header != "workgroup" || !std::has_single_bit(workgroupSize))
+    throw std::runtime_error("Missing or invalid workgroup size in plan.txt. Rebuild the VG module.");
   std::vector<Loop> loops;
   for (std::string line; std::getline(file, line);) {
     std::istringstream fields(line);
@@ -298,10 +303,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   std::vector<Mesh> meshes;
   std::ifstream blob(module / "meshes.bin", std::ios::binary);
   size_t uploaded = 0;
-  uint32_t arraySlots = 0;
+  uint32_t arraySlots = 0, workgroupSize = 0;
   Schedule schedule;
   auto loops =
-      read_plan(std::ifstream(module / "plan.txt"), schedule, arraySlots,
+      read_plan(std::ifstream(module / "plan.txt"), schedule, arraySlots, workgroupSize,
                 [&](const std::string& name, uint32_t count, size_t bytes) {
         if (bytes > limits.maxStorageBufferRange || schedule.globals.contains(name + ".vertices"))
           throw std::runtime_error("Oversized or duplicate mesh: " + name);
@@ -315,6 +320,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
         meshes.push_back({std::move(storage), count});
         uploaded += bytes;
       });
+  if (workgroupSize > limits.maxComputeWorkGroupSize[0] ||
+      workgroupSize > limits.maxComputeWorkGroupInvocations)
+    throw std::runtime_error("VG workgroup size exceeds device limits");
   Buffer readback;
   if (!live && !computeOnly)
     readback = buffer(width * height * 4, vk::BufferUsageFlagBits::eTransferDst);
@@ -499,7 +507,8 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   Frames frames{.values = std::as_writable_bytes(std::span(globals)),
                 .batchCount = schedule.batches.size()};
   frames.lengthWords = sizeof(vk::DispatchIndirectCommand) / sizeof(int) + 1;
-  frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * 64));
+  frames.workgroupSize = int(workgroupSize);
+  frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * workgroupSize));
   arrays.bind(frames);
   frames.lookup = [&](const std::string& name) { return schedule.globals.at(name); };
   frames.image = acquire;
@@ -608,7 +617,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *loop.pipeline);
           if (count) {
             const uint32_t items = loop.kind == "kernel" ? uint32_t(*count) : vertices(loop);
-            const uint32_t groups = 1 + (items - 1) / 64;
+            const uint32_t groups = 1 + (items - 1) / workgroupSize;
             if (groups > limits.maxComputeWorkGroupCount[0])
               throw std::runtime_error("Too many elements for one dispatch: " + loop.source);
             cmd.dispatch(groups, 1, 1);

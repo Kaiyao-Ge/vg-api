@@ -3,6 +3,7 @@ import subprocess
 import unittest
 
 import demo
+from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
 
 
@@ -114,14 +115,14 @@ class FilterGpuTest(GpuTest):
 
     def test_gpu_producer_and_chained_maps(self):
         source = """
-Array<int> a(129);
+Array<int> a(SIZE);
 Array<int> selected;
 Array<int> result;
 gpu bool atLeast(int x, int threshold) { return x >= threshold; }
 gpu int offset(int x) { return x + selected.length(); }
 gpu void run() {
     parallel for (int i : range(a.length())) { a[i] = i; }
-    selected = filter(a, atLeast, 64);
+    selected = filter(a, atLeast, GROUP);
     result = map(selected, offset);
     result = map(result, offset);
 }
@@ -129,12 +130,13 @@ cpu void main() {
     run();
     print(result.length());
     print(result[0]);
-    print(result[64]);
+    print(result[GROUP]);
 }
-"""
+""".replace("SIZE", str(2 * GROUP_SIZE + 1)).replace("GROUP", str(GROUP_SIZE))
+        count = GROUP_SIZE + 1
         # Both maps share the last submission. Waiting for its count also retires the data.
         self.assertEqual(self.compute(source, dispatches=7, indirect=2, waits=1, reads=5),
-                         ["65", "194", "258"])
+                         [str(count), str(GROUP_SIZE + 2*count), str(2*GROUP_SIZE + 2*count)])
 
     def test_map_can_read_previous_result_length(self):
         source = SOURCE.replace("2 * x.id + 1", "transformed.length() + x.id")
@@ -147,7 +149,8 @@ cpu void main() {
     parallel for (int i : range(transformed.length())) {
         transformed[i] += i;
     }""").replace("    run();", "    run(); print(transformed[86]);")
-        self.assertEqual(self.compute(source, dispatches=5, indirect=1, reads=2, waits=2), ["345"])
+        # The scan, scatter and indirect consumer fit in a single submission.
+        self.assertEqual(self.compute(source, dispatches=5, indirect=1, reads=2, waits=1), ["345"])
         full = source.replace("range(transformed.length())", "range(objects.length())")
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(full)
@@ -164,20 +167,21 @@ cpu void main() {
 
     def test_one_group_and_exact_boundary(self):
         source = """
-Array<int> data(64);
+Array<int> data(SIZE);
 Array<int> result;
 gpu bool keep(int x) { return x >= 0; }
 gpu int add(int x) { return x + 1; }
 gpu void run() { result = map(filter(data, keep), add); }
 cpu void main() {
-    data[63] = 8;
+    data[LAST] = 8;
     run();
     print(result.length());
-    print(result[63]);
+    print(result[LAST]);
 }
-"""
-        self.assertEqual(self.compute(source, dispatches=2, indirect=0), ["64", "9"])
-        self.assertEqual(self.compute(source, dispatches=3, indirect=1, fuse=False), ["64", "9"])
+""".replace("SIZE", str(GROUP_SIZE)).replace("LAST", str(GROUP_SIZE - 1))
+        expected = [str(GROUP_SIZE), "9"]
+        self.assertEqual(self.compute(source, dispatches=2, indirect=0), expected)
+        self.assertEqual(self.compute(source, dispatches=3, indirect=1, fuse=False), expected)
 
     def test_cardinality_and_order(self):
         source = SOURCE.replace("    run();", """
