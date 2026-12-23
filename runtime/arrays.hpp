@@ -40,6 +40,7 @@ class ArrayStore {
   Factory make;
   size_t limit;
   std::string policy;
+  bool hasDeviceOnly;
   bool nextDevice;
   std::vector<Allocation> pool;
   Buffer scratch;
@@ -68,7 +69,8 @@ class ArrayStore {
     // Dense CPU traversals favor mapping. Keep large GPU workspaces local even
     // when the CPU occasionally patches an element. Forced policies override this.
     const bool overwrite = use == ArrayUse::Overwrite;
-    const bool local = policy == "auto" ? role != ArrayRole::Diagnostic &&
+    // On mapped-only devices, reserve a reusable mapped slot before trim().
+    const bool local = policy == "auto" ? hasDeviceOnly && role != ArrayRole::Diagnostic &&
         (overwrite || use == ArrayUse::Gpu || (use == ArrayUse::Shared && size_t(n) * stride >= 65536)) : nextDevice;
     if (policy.starts_with("mixed"))
       nextDevice = !nextDevice;
@@ -270,9 +272,9 @@ public:
   size_t hostReads = 0;
 
   ArrayStore(vk::Device dev, GpuQueue& jobs, Schedule& schedule, Factory make,
-             size_t limit, const std::string& policy)
+             size_t limit, const std::string& policy, bool hasDeviceOnly)
       : dev(dev), jobs(jobs), schedule(schedule), make(std::move(make)), limit(limit), policy(policy),
-        nextDevice(policy == "device" || policy == "mixed-reverse") {
+        hasDeviceOnly(hasDeviceOnly), nextDevice(policy == "device" || policy == "mixed-reverse") {
     if (policy != "mapped" && policy != "device" && policy != "mixed" && policy != "mixed-reverse" &&
         policy != "auto")
       throw std::runtime_error("Unknown storage policy: " + policy);

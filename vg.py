@@ -20,9 +20,6 @@ def update(path, text):
         path.write_bytes(data)
 
 
-NATIVE = {"native": "cpu-ref", "native-cuda": "cuda"}
-
-
 def link_native(ir, cache, exe, sources, uses_args):
     # llvmlite is optional. The other build paths never import LLVM.
     if (demo.HERE / "build/llvm/llvmlite").is_dir():
@@ -33,12 +30,11 @@ def link_native(ir, cache, exe, sources, uses_args):
         if exc.name != "llvmlite":
             raise
         raise ValueError("Install llvmlite with python -m pip install --target build/llvm llvmlite==0.48.0")
-    target = ir.target if ir.plan else "cpu-ref"
-    runtime = demo.HERE / "build/aot" / target
+    runtime = demo.HERE / "build/aot/cpu-ref"
     obj = cache / "app.obj"
     obj.write_bytes(compile_object(ir, uses_args))
     demo.cmake("-S", demo.HERE / "runtime/app", "-B", runtime, "-G", "Ninja",
-               "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target, "-DVG_AOT=ON")
+               "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=cpu-ref", "-DVG_AOT=ON")
     demo.cmake("--build", runtime, "--target", "vg_aot")
     # CMake may record the compiler as either STRING or FILEPATH.
     config = {}
@@ -53,8 +49,6 @@ def link_native(ir, cache, exe, sources, uses_args):
             sources.append(LIB / (module + ".cpp"))
     if LIB / "image.cpp" in sources:
         libs.extend(["-lpng", "-lz"])
-    if target == "cuda":
-        libs.append(config["CUDA_DRIVER"])
     flags = ["-municode", "-static"] if os.name == "nt" else []
     update(cache/"vg_native.h", header(ir))
     subprocess.run([compiler, *flags, "-std=c++20", "-O3", "-I", cache, "-I", demo.HERE/"runtime",
@@ -69,18 +63,16 @@ def link_native(ir, cache, exe, sources, uses_args):
 
 def build(source, target, out, native, dump_plan=False):
     source = source.resolve()
-    ir = parse(source.read_text(encoding="utf8"), source_path=source, target=NATIVE.get(target, target))
+    ir = parse(source.read_text(encoding="utf8"), source_path=source, target="cpu-ref" if target == "native" else target)
     if dump_plan:
-        if ir.target == "cuda" and ir.plan:
-            print("storage=host until first device access")
         for i, batch in enumerate(ir.plan):
             op = batch.loops[0]
             site = op.site.label() if op.site else batch.function
             size = ""
-            if ir.target != "vulkan":
+            if ir.target == "cpu-ref":
                 from compiler.compute import dispatch_shape
                 count = dispatch_shape(ir, batch)[0]
-                size = " extent=" + (count.dump() if count else "device")
+                size = " extent=" + count.dump()
             print(f"kernel={i} {op.op} {op.name} {site}{size}", *(f"{a}:{m}" for a, _, m in batch.arrays))
             for decision in batch.storage_plan():
                 print(f"  {site} {decision}")
@@ -94,7 +86,7 @@ def build(source, target, out, native, dump_plan=False):
     uses_args = any(name in ir.functions and ir.functions[name].external is not None
                     for name in ("argumentCount", "argument"))
     sources = [p.resolve() for p in native]
-    if target in NATIVE:
+    if target == "native":
         out = out.resolve()
         out.mkdir(exist_ok=True, parents=True)
         exe = out / (source.stem + demo.EXE.suffix)
@@ -133,7 +125,7 @@ struct Program : Host {{
         out.mkdir(exist_ok=True, parents=True)
         exe = out / (source.stem + demo.EXE.suffix)
         for path in assets.iterdir():
-            if path.suffix in (".spv", ".ptx", ".bin", ".txt"):
+            if path.suffix in (".spv", ".bin", ".txt"):
                 (out / "resources").mkdir(exist_ok=True)
                 shutil.copyfile(path, out / "resources" / path.name)
         product = cache
@@ -152,7 +144,7 @@ def main(argv):
     for command in ("run", "build"):
         cmd = commands.add_parser(command)
         cmd.add_argument("source", type=Path)
-        cmd.add_argument("--target", choices=(*TARGETS, *NATIVE), default="vulkan")
+        cmd.add_argument("--target", choices=(*TARGETS, "native"), default="vulkan")
         cmd.add_argument("--dump-plan", action="store_true", help="Show dispatches, origins and array access")
         cmd.add_argument("--native", type=Path, action="append", default=[], help="Link a C or C++ source file")
         cmd.add_argument("--out", type=Path, help="Application directory")

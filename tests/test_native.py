@@ -19,7 +19,7 @@ class NativeTest(unittest.TestCase):
         extern cpu int mixData(in Array<float> src, out Array<int> dst, inout Array<int> state);
         cpu int run(Array<int>& a, Array<float> b, Array<int>& c) { return mixData(b,a,c); }
         """
-        for target in ("vulkan", "cpu-ref", "cuda"):
+        for target in ("vulkan", "cpu-ref"):
             ir = parse(source, exports=["run"], target=target)
             access = inspect(ir.functions["run"].body[0], ir.functions)
             self.assertEqual(access.uses, {"b": "read", "a": "write", "c": "read_write"})
@@ -47,7 +47,7 @@ class NativeTest(unittest.TestCase):
         gpu void join() { result = map(left, right, plus); }
         cpu void main() { choose(3); split(); adjust(left); join(); print(result.length()); }
         """
-        for target in ("vulkan", "cpu-ref", "cuda"):
+        for target in ("vulkan", "cpu-ref"):
             parse(source, target=target)
 
     def test_unsupported_native_signatures_and_string_contexts(self):

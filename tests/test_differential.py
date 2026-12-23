@@ -1,9 +1,9 @@
-"""Small CI slice of the full three-target experiment."""
-import os
+"""Compare generated programs with the independent interpreter."""
 import unittest
 
 from .differential import check, generate, mismatch, shrink, variants
 from .reference import evaluate
+from .test_app import APPLICATIONS
 
 
 class DifferentialTest(unittest.TestCase):
@@ -25,12 +25,7 @@ class DifferentialTest(unittest.TestCase):
         self.assertTrue(evaluate(reduced)[0])
 
     def test_generated_program(self):
-        targets = ["cpu-ref"]
-        if os.environ.get("VG_TEST_CUDA"):
-            targets.append("cuda")
-        if os.environ.get("VG_TEST_VULKAN"):
-            targets.append("vulkan")
-        for target in targets:
+        for target in APPLICATIONS:
             for options in variants(target, False):
                 with self.subTest(target=target, options=options):
                     check("seed12", generate(12), target, options)

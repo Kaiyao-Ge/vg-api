@@ -1,10 +1,10 @@
-"""Typed VG compute bodies -> LLVM object and optional embedded NVPTX."""
+"""Typed VG compute bodies -> native CPU object via LLVM."""
+import copy
 import os
 
 from llvmlite import binding as llvm, ir
 
 from .compute import captures, dispatch_shape
-from .collectives import warps
 from .ir import BOOL, F32, I32, STRING, VOID, Type, diagnostic
 from .layout import layouts
 
@@ -12,21 +12,6 @@ i1, i8, i32, fp, void = ir.IntType(1), ir.IntType(8), ir.IntType(32), ir.FloatTy
 ptr = i8.as_pointer()
 null = ptr(None)
 zero, one = i32(0), i32(1)
-
-
-def machine(nvidia):
-    triple = "nvptx64-nvidia-cuda" if nvidia else (
-        "x86_64-w64-windows-gnu" if os.name == "nt" else llvm.get_default_triple())
-    return llvm.Target.from_triple(triple).create_target_machine(
-        cpu="sm_75" if nvidia else "", codemodel="small", reloc="default" if nvidia else "pic")
-
-
-def emit(module, target, ptx=False):
-    compiled = llvm.parse_assembly(str(module))
-    compiled.verify()
-    with llvm.create_pass_builder(target, llvm.create_pipeline_tuning_options(speed_level=3 if ptx else 2)) as pb:
-        pb.getModulePassManager().run(compiled, pb)
-    return target.emit_assembly(compiled) if ptx else target.emit_object(compiled)
 
 
 def constant(module, name, value, private=True):
@@ -44,13 +29,9 @@ def data(text):
 
 
 class Code:
-    def __init__(self, program, tm):
+    def __init__(self, program, module):
         self.p = program
-        self.module = ir.Module()
-        self.module.triple = tm.triple
-        self.module.data_layout = str(tm.target_data)
-        self.nv = tm.triple.startswith("nvptx")
-        self.contract = ("contract",) if self.nv else ()  # FMA without reassociation.
+        self.module = module
         self.strings = {}
         self.globals = {}
         self.layout = layouts(program.records)
@@ -74,11 +55,10 @@ class Code:
         self.kernel = kernel
         self.slots = self.globals.copy()
         self.slices = {}
-        self.ctx = None if self.nv else fn.args[0]
+        self.ctx = fn.args[0]
         self.entry = ir.IRBuilder(fn.append_basic_block("entry"))
         self.b = ir.IRBuilder(fn.append_basic_block("body"))
-        if not self.nv:
-            fn.attributes.add("uwtable")
+        fn.attributes.add("uwtable")
 
     def finish(self):
         if not self.b.block.is_terminated:
@@ -164,30 +144,26 @@ class Code:
     def valid(self, node):
         b = self.b
         if node.op == "valid":
-            index, size = map(self.expr, node.args[-2:])
+            index, size = map(self.expr, node.args)
             ok = b.icmp_unsigned("<", index, size)
         elif node.op == "claim":
-            old, index = map(self.expr, node.args[-2:])
+            old, index = map(self.expr, node.args)
             me = b.add(self.lane, one)
             ok = b.or_(b.icmp_signed("==",old,zero), b.icmp_signed("==",old,me))
             size = b.sub(old,one)
         else:
-            owner, sub = node.args[-2:]
+            owner, sub = node.args
             index = self.expr(sub)
             address = b.gep(b.bitcast(self.slices[owner.name][0], i32.as_pointer()), [index])
             me = b.add(self.lane, one)
+            old = b.load(address)
             if node.op == "owned":
-                return b.icmp_signed("==", b.atomic_rmw("add",address,zero,"monotonic"), me)
-            return b.extract_value(b.cmpxchg(address, zero, me, "monotonic"), 0)
+                return b.icmp_signed("==", old, me)
+            with b.if_then(b.icmp_signed("==", old, zero)):
+                b.store(me, address)
+            return old
         with b.if_then(b.not_(ok), likely=False):
-            if self.nv:
-                buf = b.bitcast(self.slices[node.args[0].name][0], i32.as_pointer())
-                old = b.extract_value(b.cmpxchg(buf, zero, one if node.op=="valid" else i32(3), "monotonic"), 0)
-                with b.if_then(b.icmp_signed("==", old, zero)):
-                    for k, v in enumerate((i32(int(node.name)), index, size, self.lane, self.ticket, i32(-1)), 2):
-                        b.store(v, b.gep(buf, [i32(k)]))
-            else:
-                self.rt("bounds" if node.op=="valid" else "collision", void, index, size, i32(int(node.name)), self.lane)
+            self.rt("bounds" if node.op=="valid" else "collision", void, index, size, i32(int(node.name)), self.lane)
         return ok
 
     def cast(self, value, ty):
@@ -242,9 +218,6 @@ class Code:
                 return b.icmp_signed("!=", self.rt("next", i32), zero)
             if name in ("deltaTime", "seconds"):
                 return self.rt("clock", fp, i32(int(name=="deltaTime")))
-            if name == "exp" and self.nv:
-                args[0] = b.fmul(args[0], fp(1.4426950408889634))
-                return self.call("llvm.nvvm.ex2.approx.f", fp, *args)
             return self.call("llvm."+("fabs" if name=="abs" else name)+".f32", fp, *args)
         if op == "construct" and node.type.name in self.p.records:
             value = ty(None)
@@ -266,8 +239,7 @@ class Code:
             return compare(op, *args)
         if op in ("+", "-", "*", "/"):
             ops = (b.fadd,b.fsub,b.fmul,b.fdiv) if ty == fp else (b.add,b.sub,b.mul,b.sdiv)
-            flags = self.contract if ty == fp and op != "/" else ()
-            return ops["+-*/".index(op)](*args, flags=flags)
+            return ops["+-*/".index(op)](*args)
         raise ValueError(diagnostic("E0102", f"Unsupported native operation {op}", node.site))
 
     def allocate(self, kind, n, bounded, site=null):
@@ -398,7 +370,7 @@ class Code:
         else:
             self.expr(s)
 
-    def host(self, device):
+    def host(self):
         for name, (kind, _) in self.p.arrays.items():
             self.global_var(name, kind)
         for name, value in self.p.values.items():
@@ -423,7 +395,7 @@ class Code:
             if fn.entry:
                 for idx, batch in enumerate(self.p.plan):
                     if batch.function == name:
-                        self.dispatch(device, idx, batch, fn)
+                        self.dispatch(idx, batch, fn)
             else:
                 for stmt in fn.body:
                     self.stmt(stmt)
@@ -442,8 +414,7 @@ class Code:
         if self.p.sites:
             rows = [self.string(s) for s in self.p.sites]
             table = constant(self.module, "sites", ir.Constant(ir.ArrayType(ptr,len(rows)), rows))
-            self.rt("sites", void, table.gep([zero,zero]), i32(len(rows)),
-                    self.var(self.p.fault.name) if self.p.fault else null)
+            self.rt("sites", void, table.gep([zero,zero]), i32(len(rows)))
         self.b.call(self.module.globals["fn.main"], [self.ctx])
         self.finish()
 
@@ -453,14 +424,13 @@ class Code:
         g.initializer = g.type.pointee(None)
         self.globals[name] = g
 
-    def dispatch(self, device, number, batch, fn):
+    def dispatch(self, number, batch, fn):
         b = self.b
         loop, = batch.loops
         access, = batch.accesses
         site = self.origin(loop)
-        warp = loop.name == "warp_sum"
         count, direct, checks, out = dispatch_shape(self.p, batch)
-        n = self.expr(count) if count else zero
+        n = self.expr(count)
         lengths = {}
         if direct is not None:
             self.rt("range", void, n, i32(2147483647), zero, site)
@@ -475,10 +445,10 @@ class Code:
                 prev, preserve = batch.versions[key]
                 if preserve is None:
                     size = lengths.get(key) or self.call("vg_capacity", i32, self.var(prev))
-                    copy = b.zext(b.icmp_signed("!=", n, size), i32)
+                    keep = b.zext(b.icmp_signed("!=", n, size), i32)
                 else:
-                    copy = i32(int(preserve))
-                self.local(key, self.rt("successor", ptr, self.var(prev), copy))
+                    keep = i32(int(preserve))
+                self.local(key, self.rt("successor", ptr, self.var(prev), keep))
             elif key in batch.owners:
                 capacity = self.call("vg_capacity", i32, self.var(batch.owners[key]))
                 if key in batch.sparse_keys:
@@ -507,28 +477,16 @@ class Code:
                 with b.if_then(b.icmp_unsigned("==", dst, prev)):
                     self.rt("conflict", void, self.string("VG E0203  Array arguments have overlapping outputs"), site)
 
-        _, scalars, checked = captures(self.p, fn, loop)
-        actuals = [n]
+        _, scalars, _ = captures(self.p, fn, loop)
+        actuals = [self.ctx, n]
         for key, _, mode in batch.arrays:
             handle = self.var(key)
-            address = null if mode=="size" or key in self.p.count_only else self.rt("address",ptr,handle,zero)
-            actuals.extend([address, self.rt("address", ptr, handle, one), self.call("vg_capacity",i32,handle)])
+            address = null if mode=="size" or key in self.p.count_only else self.call("vg_address", ptr, handle, zero)
+            actuals.extend([address, self.call("vg_address", ptr, handle, one), self.call("vg_capacity",i32,handle)])
         actuals.extend(self.var(k) for k in scalars)
-        if device.nv and checked:
-            actuals.append(self.rt("ticket", i32))
-        elif not device.nv:
-            actuals.insert(0, self.ctx)
-        func = device.body(number, loop, batch.arrays, scalars, checked, actuals)
-        if device.nv:
-            args = self.entry.alloca(ptr, size=i32(len(actuals)))
-            for i, value in enumerate(actuals):
-                slot = self.entry.alloca(value.type)
-                b.store(value, slot)
-                b.store(b.bitcast(slot, ptr), b.gep(args, [i32(i)]))
-            lanes = n if loop.op=="parallel" else i32(32*warps(self.p,loop)) if warp else one
-            self.rt("launch", void, i32(number), lanes, args)
-        else:
-            b.call(func, actuals)
+        # start() creates fresh function state, sharing module types and interned strings.
+        kernel = copy.copy(self).body(number, loop, batch.arrays, scalars, actuals)
+        b.call(kernel, actuals)
         if out is not None:
             self.rt("publish", void, self.var(out.name), n)
         for key, (prev, _) in batch.versions.items():
@@ -536,94 +494,69 @@ class Code:
         if batch.versions or batch.owners:
             self.rt("release", void, mark, null)
 
-    def body(self, number, loop, arrays, scalars, checked, actuals):
+    def body(self, number, loop, arrays, scalars, actuals):
         func = ir.Function(self.module, ir.FunctionType(void, [v.type for v in actuals]), "kernel"+str(number))
-        if self.nv:
-            func.calling_convention = "ptx_kernel"
-        else:
-            func.linkage = "internal"
+        func.linkage = "internal"
         self.start(func, True)
         # Only publish can change a live extent within a dispatch.
         self.stable_lengths = not any(n.op == "publish" for n in loop.walk())
         self.lengths = {}
-        args = iter(func.args if self.nv else func.args[1:])
+        args = iter(func.args[1:])
         n = next(args)
         for name, _, _ in arrays:
             self.slices[name] = next(args), next(args), next(args)
         for name in scalars:
             self.local(name, next(args))
-        if checked and self.nv:
-            self.ticket = next(args)
 
         b = self.b
-        index = loop.args[0]
-        warp = loop.name=="warp_sum"
-        if self.nv and (loop.op=="parallel" or warp):
-            def reg(name):
-                return self.call("llvm.nvvm.read.ptx.sreg."+name+".x", i32)
-            start = b.add(reg("tid"), b.mul(reg("ctaid"), reg("ntid")))
-        else:
-            start = zero
-        cursor = self.local(index.name, start)
-        if self.nv and loop.op=="parallel":
-            with b.if_then(b.icmp_unsigned("<", start, n)):
-                self.lane = start
-                self.scope(loop.body)
-        else:
-            reduce = loop.op in ("reduce", "scan")
+        cursor = self.local(loop.args[0].name, zero)
+        reduce = loop.op in ("reduce", "scan")
+        if reduce:
+            dst, _, term = loop.body[-1].args
+            ty = self.type(term.type)
+            acc = self.entry.alloca(ty)
+            b.store(ty(None), acc)
+            output = b.bitcast(self.slices[dst.name][0], ty.as_pointer())
+
+        def iteration():
+            self.lane = b.load(cursor)
             if reduce:
-                dst, _, term = loop.body[-1].args
-                ty = self.type(term.type)
-                acc = self.entry.alloca(ty)
-                b.store(ty(None), acc)
-                output = b.bitcast(self.slices[dst.name][0], ty.as_pointer())
-            if warp:
-                n = self.expr(loop.args[1])
-            step = i32(32*warps(self.p, loop)) if warp else one
-
-            def iteration():
-                self.lane = b.load(cursor)
-                if reduce:
-                    for op in loop.body[:-1]:
-                        self.stmt(op)
-                    v, prev = self.expr(term), b.load(acc)
-                    if loop.name=="max":
-                        cmp = b.fcmp_ordered if ty==fp else b.icmp_signed
-                        value = b.select(b.or_(b.icmp_signed("==", self.lane, zero), cmp(">",v,prev)), v, prev)
-                    else:
-                        value = b.fadd(v, prev, flags=self.contract) if ty == fp else b.add(v, prev)
-                    b.store(value, acc)
-                    if loop.op=="scan":
-                        b.store(value, b.gep(output,[self.lane]))
+                for op in loop.body[:-1]:
+                    self.stmt(op)
+                v, prev = self.expr(term), b.load(acc)
+                if loop.name=="max":
+                    cmp = b.fcmp_ordered if ty==fp else b.icmp_signed
+                    value = b.select(b.or_(b.icmp_signed("==", self.lane, zero), cmp(">",v,prev)), v, prev)
                 else:
-                    self.scope(loop.body)
-                b.store(b.add(self.lane, step),cursor)
+                    value = b.fadd(v, prev) if ty == fp else b.add(v, prev)
+                b.store(value, acc)
+                if loop.op=="scan":
+                    b.store(value, b.gep(output,[self.lane]))
+            else:
+                self.scope(loop.body)
+            b.store(b.add(self.lane, one), cursor)
 
-            self.loop(lambda: b.icmp_unsigned("<", b.load(cursor), n), iteration)
-            if warp:
-                v = b.load(acc)
-                for delta in (16,8,4,2,1):
-                    v = b.add(v,self.call("llvm.nvvm.shfl.sync.down.i32",i32,i32(-1),v,i32(delta),i32(31)))
-                with b.if_then(b.icmp_signed("==",b.and_(start,i32(31)),zero)):
-                    b.store(v, b.gep(output,[b.lshr(start,i32(5))]))
-            elif loop.op=="reduce":
-                b.store(b.load(acc), output)
+        self.loop(lambda: b.icmp_unsigned("<", b.load(cursor), n), iteration)
+        if loop.op == "reduce":
+            b.store(b.load(acc), output)
         self.finish()
         return func
 
 
 def compile_object(program, uses_args):
-    llvm.initialize_all_targets()
-    llvm.initialize_all_asmprinters()
-    cuda = program.target == "cuda" and bool(program.plan)
-    cpu = machine(False)
-    gpu = machine(True) if cuda else cpu
-    host, device = Code(program, cpu), Code(program, gpu)
-    if not cuda:
-        device.module = host.module
-    host.host(device)
-    constant(host.module, "usesArguments", i32(int(uses_args)), private=False)
-    if cuda:
-        ptx = emit(device.module, gpu, True)
-        constant(host.module, "vg_ptx", data(ptx), private=False)
-    return emit(host.module, cpu)
+    if program.target != "cpu-ref":
+        raise ValueError("Native code generation requires a cpu-ref program")
+    llvm.initialize_native_target()
+    llvm.initialize_native_asmprinter()
+    triple = "x86_64-w64-windows-gnu" if os.name == "nt" else llvm.get_default_triple()
+    cpu = llvm.Target.from_triple(triple).create_target_machine(codemodel="small", reloc="pic")
+    module = ir.Module()
+    module.triple = cpu.triple
+    module.data_layout = str(cpu.target_data)
+    Code(program, module).host()
+    constant(module, "usesArguments", i32(int(uses_args)), private=False)
+    compiled = llvm.parse_assembly(str(module))
+    compiled.verify()
+    with llvm.create_pass_builder(cpu, llvm.create_pipeline_tuning_options(speed_level=2)) as pb:
+        pb.getModulePassManager().run(compiled, pb)
+    return cpu.emit_object(compiled)

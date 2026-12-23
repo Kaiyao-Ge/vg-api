@@ -248,12 +248,19 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   if (live)
     swapchain.emplace(gpu, dev, *surface, colorFormat);
   auto memory = gpu.getMemoryProperties();
+  using Mem = vk::MemoryPropertyFlagBits;
+  uint32_t deviceOnlyTypes = 0;
+  for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+    auto flags = memory.memoryTypes[i].propertyFlags;
+    if ((flags & Mem::eDeviceLocal) && !(flags & Mem::eHostVisible))
+      deviceOnlyTypes |= 1u << i;
+  }
   uint64_t allocated = 0, imageBytes = 0;
   auto allocate = [&](vk::MemoryRequirements req, vk::MemoryPropertyFlags flags, bool local = false) {
+    if (local) req.memoryTypeBits &= deviceOnlyTypes;
     for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
       if ((req.memoryTypeBits & (1u << i)) &&
-          (memory.memoryTypes[i].propertyFlags & flags) == flags &&
-          (!local || !(memory.memoryTypes[i].propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible))) {
+          (memory.memoryTypes[i].propertyFlags & flags) == flags) {
         allocated += req.size;
         return dev.allocateMemoryUnique({.allocationSize = req.size, .memoryTypeIndex = i});
       }
@@ -263,7 +270,6 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   };
   auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local = false) {
     auto b = dev.createBufferUnique({.size = size, .usage = usage});
-    using Mem = vk::MemoryPropertyFlagBits;
     auto flags = local ? Mem::eDeviceLocal : Mem::eHostVisible | Mem::eHostCoherent;
     auto req = dev.getBufferMemoryRequirements(*b);
     auto mem = allocate(req, flags, local);
@@ -454,7 +460,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   };
   auto queue = dev.getQueue(family, 0);
   GpuQueue jobs(dev, queue, family);
-  ArrayStore arrays(dev, jobs, schedule, buffer, limits.maxStorageBufferRange, options.storage);
+  ArrayStore arrays(dev, jobs, schedule, buffer, limits.maxStorageBufferRange, options.storage, deviceOnlyTypes != 0);
   for (size_t i = 0; i < loops.size(); ++i) {
     auto& loop = loops[i];
     auto id = std::to_string(i);

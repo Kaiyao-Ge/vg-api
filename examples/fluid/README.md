@@ -2,7 +2,7 @@
 
 本例移植了 Pavel Dobryakov 的 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3)，保留 [MIT 许可](LICENSE)。[首版](first/) 可以单独运行。[扩展版](application.vg) 复用原来的求解器，加入图片障碍物、可调黏性、输入回放和状态恢复。应用逻辑和数值计算都用 VG 编写。原生库处理 PNG、字节读写和系统输入。
 
-在仓库根目录执行下列命令。依赖和其他平台说明见[项目首页](../../README.md)。窗口仅支持 Windows Vulkan。除了窗口，Vulkan 还支持离屏绘制。三个后端均可独立运行计算入口。
+在仓库根目录执行下列命令。依赖和其他平台说明见[项目首页](../../README.md)。窗口仅支持 Windows Vulkan。除了窗口，Vulkan 还支持离屏绘制。计算入口 `main.vg` 可选 `vulkan`、`cpu-ref` 或 `native`。
 
 ## 运行及回放
 
@@ -26,7 +26,7 @@
 .\dist\vulkan\fluid-viewer\viewer.exe --device RTX --headless --mask assets/coffee.png --replay brush.bin --preview replay.png --save replay.bin
 
 # 从终点继续计算 60 步。初始场、障碍和参数来自存档。
-.\vg.cmd run examples/fluid/main.vg --target cuda --out dist/cuda/fluid-main -- --load end.bin --frames 60 --save more.bin
+.\vg.cmd run examples/fluid/main.vg --target vulkan --out dist/vulkan/fluid-main -- --device RTX --load end.bin --frames 60 --save more.bin
 
 # 在没有 GPU 的机器上运行小规模计算。
 .\vg.cmd run examples/fluid/main.vg --target cpu-ref --out dist/cpu-ref/fluid-main -- --size 24 --dye 48 --frames 4 --save cpu.bin
@@ -56,11 +56,13 @@
 
 [当前求解器](solver.vg) 只声明一份速度、压力和染料。每轮 Jacobi 用 `relax(grid,rhs,&p)` 更新压力。每格读取本轮开始时的四邻压力，下一轮自动读新值。速度平流结束后，染料平流立即读到新速度。障碍、黏性、显示和存档使用相同的变量，无须根据步数选缓冲。首版保留手动交换，供回归对照。
 
-运行 `.\vg.cmd build examples/fluid/main.vg --target cuda --dump-plan` 可查看每个内核的源码位置和缓冲决策。六处邻域更新均标为 `overwrite`，直接写满下一版本，无须复制旧数据。`preserve` 表示需要保留旧内容，`check writers` 表示运行时检查重复写入。后两种情况在本例中都没有出现。
+运行 `.\vg.cmd build examples/fluid/main.vg --target vulkan --dump-plan` 可查看每个内核的源码位置和缓冲决策。六处邻域更新均标为 `overwrite`，直接写满下一版本，无须复制旧数据。`preserve` 表示需要保留旧内容，`check writers` 表示运行时检查重复写入。后两种情况在本例中都没有出现。
 
-在 Windows、RTX 5070 上对照修改前（基于 `0cd95df`）和当前的 `main.vg`。五条路径各测七组存档，分别为 24/48 网格高度的第 1 至 4 步、12/24 黏性 8 的第 2 步、24/32 黏性 4 加咖啡障碍图的第 8 步、默认尺寸第 120 步。同一路径的新旧存档共 35 对，均逐字节相同。前五组还与 Python 双精度参考逐项比较，速度、压力和染料的最大绝对误差为 1.36 × 10⁻⁴，最大相对 L2 误差为 1.40 × 10⁻⁶。
+### 第十七阶段历史测量
 
-默认 128 × 96 速度网格、512 × 384 染料网格，关闭窗口、存档和验证层。表中顺序均为手动 → 自动。耗时为每步微秒中位数，括号内为中位绝对偏差。GPU 各预跑一组，再交替测 15 对，每组 120 步，CPU 测 9 对。设 `$env:VG_PROFILE='1'`，运行各版本 `main.exe --frames 120`（Vulkan 加 `--device RTX`）。取 `program_us / 120`，包含建场和最终等待，排除编译、进程及设备初始化。旧版 CPU 参考和 CUDA 用相同计时逻辑复测。旧版原生 CPU 和原生 CUDA 用旧编译器生成的目标文件链接当前运行库，以补齐图片和输入库依赖。
+在 Windows、RTX 5070 上对照手动交换版本（基于 `0cd95df`）和自动管理版本（`3a0eede`）的 `main.vg`。以下数据包括当时的两个 CUDA 目标。五条路径各测七组存档，分别为 24/48 网格高度的第 1 至 4 步、12/24 黏性 8 的第 2 步、24/32 黏性 4 加咖啡障碍图的第 8 步、默认尺寸第 120 步。同一路径的新旧存档共 35 对，均逐字节相同。前五组还与 Python 双精度参考逐项比较，速度、压力和染料的最大绝对误差为 1.36 × 10⁻⁴，最大相对 L2 误差为 1.40 × 10⁻⁶。
+
+默认 128 × 96 速度网格、512 × 384 染料网格，关闭窗口、存档和验证层。表中顺序均为手动 → 自动。耗时为每步微秒中位数，括号内为中位绝对偏差。GPU 各预跑一组，再交替测 15 对，每组 120 步，CPU 测 9 对。设 `$env:VG_PROFILE='1'`，运行各版本 `main.exe --frames 120`（Vulkan 加 `--device RTX`）。取 `program_us / 120`，包含建场和最终等待，排除编译、进程及设备初始化。旧版 CPU 参考和 CUDA 用相同计时逻辑复测。旧版原生 CPU 和原生 CUDA 用旧编译器生成的目标文件链接第十七阶段运行库，以补齐图片和输入库依赖。
 
 | 路径 | µs/步 | 120 步内核派发 | 数组池峰值（字节） | 进程峰值工作集（MiB） |
 |---|---:|---:|---:|---:|
@@ -77,13 +79,12 @@
 ## 复核
 
 ```powershell
-$env:VG_TEST_CUDA = '1'
 $env:VG_TEST_VULKAN = 'RTX'
 $env:VG_TEST_ALL_FRAMES = '1'
 python -B -m unittest -v tests.test_fluid
 ```
 
-[测试](../../tests/test_fluid.py) 使用独立 Python 双精度求解器。速度和压力网格为 32 × 24，染料为 64 × 48。逐步核对前四步的全部场值，最大绝对误差要求小于 0.001，相对 L2 误差小于 0.0001。还验证黏性、障碍、记录、中断恢复、损坏输入和尺寸预算。设置 `VG_TEST_ALL_FRAMES` 时额外核对首版与扩展版在同一后端生成的完整存档字节。
+[测试](../../tests/test_fluid.py) 使用独立 Python 双精度求解器核对 `cpu-ref` 和指定的 Vulkan 设备。速度和压力网格为 32 × 24，染料为 64 × 48。逐步核对前四步的全部场值，最大绝对误差要求小于 0.001，相对 L2 误差小于 0.0001。还验证黏性、障碍、记录、中断恢复、损坏输入和尺寸预算。设置 `VG_TEST_ALL_FRAMES` 时额外核对首版与扩展版在同一后端生成的完整存档字节。
 
 若要对照上游，准备指定版本的 `script.js` 和支持 WebGL 2 的 Chromium 浏览器。下面的可选测试在独立临时配置中加载本地页面，校验源码指纹，固定输入和步长，跳过随机初始化、GUI 和可选后处理。
 
@@ -94,7 +95,11 @@ git -C build/webgl-fluid checkout --detach a2d292931f19d9b3b9f564e23e6c32729d212
 python -B -m tests.compare_fluid build/webgl-fluid "C:\Program Files\Google\Chrome\Application\chrome.exe" dist/vulkan/fluid-first-main/main.exe
 ```
 
-[对照程序](../../tests/compare_fluid.py) 每步报告最大绝对误差和相对 L2 误差。Windows RTX 5070 上，第 4 步 VG 与原版的速度、压力、染料相对 L2 误差分别约为 0.53%、1.02%、0.22%。WebGL 使用半精度纹理和硬件过滤，VG 使用 FP32 数组和显式插值。同一步的 VG Vulkan 输出与 Python 参考的三项相对误差均小于 0.000002。长期演化应单独评估，不能据此前四步保证长期逐点一致。
+[对照程序](../../tests/compare_fluid.py) 每步报告最大绝对误差和相对 L2 误差。
+
+### 首次移植的历史测量
+
+以下数据来自第十四阶段，记录收录于 `0cd95df`。Windows RTX 5070 上，第 4 步 VG 与原版的速度、压力、染料相对 L2 误差分别约为 0.53%、1.02%、0.22%。WebGL 使用半精度纹理和硬件过滤，VG 使用 FP32 数组和显式插值。同一步的 VG Vulkan 输出与 Python 参考的三项相对误差均小于 0.000002。长期演化应单独评估，不能据此前四步保证长期逐点一致。
 
 同台机器上，速度网格设为 128 × 96，染料网格设为 512 × 384，每组 108 步，预跑一组后取九组中位数。WebGL 约 0.058 ms/步，VG 首版 Vulkan 约 0.334 ms/步。前者在 Chrome ANGLE D3D11 的持续会话中计时，末尾读一个像素等待完成。后者每组重新进入 VG 主程序，计入建场、数组检查与等待，排除进程、管线创建和文件输出。两边均关闭显示。这里报告应用级时间，无法从该实验单独推断 GPU 内核性能。
 

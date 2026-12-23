@@ -1,24 +1,26 @@
 # 计算标尺
 
-[第 18.1 阶段五目标实测](results.md) 记录了原版和修改后 Vulkan 与其他四个 VG 目标、手写 CUDA 的中位数和范围。
+[第 18.1 阶段历史数据](results.md) 记录了当时五个 VG 目标和手写 CUDA 的中位数和范围。复测全部旧目标请使用标签 `vg-18.1-last-cuda`（`e0d60b6`）中的脚本和说明。
 
-[手写 CUDA](hand.cu) 用 NVRTC 默认选项编译，由 [Python 标准库](hand.py) 调用 NVIDIA 驱动。指定 `VG_NVRTC` 为 NVRTC 动态库的绝对路径，确保同版本的 builtins 在旁边。在仓库根目录运行以下命令即可单独测量，无需 VG、LLVM 或 nvcc。
+[手写 CUDA](hand.cu) 用 NVRTC 默认选项编译，由 [Python 标准库](hand.py) 调用 NVIDIA 驱动。指定 `VG_NVRTC` 为 NVRTC 动态库的绝对路径，确保同版本的 builtins 在旁边。可以在仓库根目录单独测量，无需 VG、LLVM 或 `nvcc`。Windows 下若尚未安装 NVRTC，可单独安装该组件。已有 NVRTC 时直接指定本机路径即可。
 
 ```powershell
+python -m pip install --target build/bench-tools nvidia-cuda-nvrtc-cu12==12.9.86
+$env:VG_NVRTC = (Resolve-Path build/bench-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll).Path
 python -B tests/bench/measure.py hand
 ```
 
 ## 与 VG 交替测量
 
-每个目标各构建三个程序。只测 Vulkan 时，构建和测量均只保留 Vulkan 一项。VG 编译依赖见[项目首页](../../README.md)。Vulkan 默认选择设备名含 RTX 的设备，可用 `VG_TEST_VULKAN` 指定。手写标尺选择 NVIDIA 设备 0。计时前关闭验证层和其他 GPU 任务。
+每个目标各构建三个程序。只测 VG 时可省去 `hand`，无需 NVRTC。只测 Vulkan 时，构建和测量均只保留 Vulkan 一项。VG 编译依赖见[项目首页](../../README.md)。Vulkan 默认选择设备名含 RTX 的设备，可用 `VG_TEST_VULKAN` 指定。手写标尺选择 NVIDIA 设备 0。计时前关闭验证层和其他 GPU 任务。
 
 ```powershell
-foreach ($t in 'vulkan','cuda','native-cuda','cpu-ref','native') {
+foreach ($t in 'vulkan','cpu-ref','native') {
     python -B vg.py build tests/bench/kernels.vg --native tests/ports/clock.cpp --target $t --out "build/bench/$t/kernels"
     python -B vg.py build tests/bench/temps.vg --target $t --out "build/bench/$t/temps"
     python -B vg.py build examples/fluid/main.vg --target $t --out "build/bench/$t/fluid"
 }
-python -B tests/bench/measure.py hand build/bench/vulkan build/bench/cuda build/bench/native-cuda build/bench/cpu-ref build/bench/native --out build/bench/results.json
+python -B tests/bench/measure.py hand build/bench/vulkan build/bench/cpu-ref build/bench/native --out build/bench/results.json
 python -B tests/bench/measure.py build/bench/vulkan --delta --cases small psum psum2
 ```
 

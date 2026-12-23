@@ -1,4 +1,4 @@
-"""Run with python -m tests.differential --targets cpu-ref vulkan cuda."""
+"""Run with python -m tests.differential --targets cpu-ref vulkan native."""
 import argparse
 from contextlib import redirect_stdout, redirect_stderr
 import io
@@ -61,6 +61,8 @@ cpu void main() {{
 
 def variants(target, extended):
     yield {}
+    if target == "native":
+        return
     yield {"fuse": False}
     if target == "vulkan" and extended:
         yield {"storage": "auto", "reference": True}
@@ -68,26 +70,37 @@ def variants(target, extended):
 
 
 def observe(source, target, options):
-    demo.build(target)
+    if target != "native":
+        demo.build(target)
     device = os.environ.get("VG_TEST_VULKAN", "RTX") if target == "vulkan" else ""
     with tempfile.TemporaryDirectory() as tmp:
         out, log = Path(tmp), io.StringIO()
         path = out / "case.vg"
         path.write_text(source, encoding="utf8")
         code = None
-        with redirect_stdout(log), redirect_stderr(log):
-            try:
-                demo.render(source, out, device, source_path=path, target=target, **options)
-            except (subprocess.CalledProcessError, ValueError) as ex:
-                found = re.search(r"(?m)^VG (E\d{4})\b", log.getvalue() + str(ex))
-                if not found:
-                    raise RuntimeError(log.getvalue() + str(ex)) from ex
-                code = found[1]
-        text = log.getvalue()
+        if target == "native":
+            from .test_app import build, run
+            result = run(build(out, path, target), target)
+            text = result.stdout + result.stderr
+            failed = result.returncode != 0
+        else:
+            failed = False
+            with redirect_stdout(log), redirect_stderr(log):
+                try:
+                    demo.render(source, out, device, source_path=path, target=target, **options)
+                except (subprocess.CalledProcessError, ValueError) as ex:
+                    failed = True
+                    print(ex)
+            text = log.getvalue()
+        if failed:
+            found = re.search(r"(?m)^VG (E\d{4})\b", text)
+            if not found:
+                raise RuntimeError(text)
+            code = found[1]
         if re.search(r"VUID-|SYNC-HAZARD|Validation Error", text):
             raise RuntimeError(text)
         if code is None:
-            tag = {"cpu-ref": "VG cpu-ref", "cuda": "CUDA:", "vulkan": "Vulkan:"}[target]
+            tag = {"cpu-ref": "VG cpu-ref", "native": "VG native", "vulkan": "Vulkan:"}[target]
             if tag not in text:
                 raise RuntimeError("No execution evidence for " + target + "\n" + text)
         values = []
@@ -172,7 +185,7 @@ cpu void main() {
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--targets", nargs="+", choices=("cpu-ref", "cuda", "vulkan"), default=["cpu-ref"])
+    cli.add_argument("--targets", nargs="+", choices=("cpu-ref", "vulkan", "native"), default=["cpu-ref"])
     cli.add_argument("--seeds", nargs="+", type=int, default=list(range(8)))
     cli.add_argument("--extended", action="store_true", help="also test Vulkan auto/reference and device modes")
     args = cli.parse_args()

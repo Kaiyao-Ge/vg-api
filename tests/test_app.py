@@ -1,4 +1,5 @@
 """Build and move a real application. No compiler or project directory at run time."""
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -9,10 +10,11 @@ import unittest
 
 import demo
 from .test_domains import BASE, FILL
-from .test_targets import TARGETS
 
 DEVICE = os.environ.get("VG_TEST_VULKAN")
-BACKENDS = TARGETS + (("vulkan",) if DEVICE else ())
+BACKENDS = ("cpu-ref", "vulkan") if DEVICE else ("cpu-ref",)
+HAS_LLVM = importlib.util.find_spec("llvmlite") is not None or (demo.HERE / "build/llvm/llvmlite").is_dir()
+APPLICATIONS = BACKENDS + (("native",) if HAS_LLVM else ())
 CLI = [sys.executable, "-B", demo.HERE / "vg.py"]
 
 
@@ -27,7 +29,7 @@ def build(root, source, target, *flags):
 def run(exe, target, *args):
     device = ["--device", DEVICE or "RTX"] if target == "vulkan" else []
     env = dict(os.environ, PATH=os.path.join(os.environ.get("SystemRoot", ""), "System32") if os.name == "nt" else "")
-    for key in ("VG_PYTHON", "VG_NVRTC", "CUDA_PATH", "VG_CUDA_ROOT", "VULKAN_SDK"):
+    for key in ("VG_PYTHON", "VULKAN_SDK"):
         env.pop(key, None)
     return subprocess.run([exe, *device, *args], cwd=exe.parent.parent, env=env,
                           capture_output=True, text=True, encoding="utf8", errors="replace")

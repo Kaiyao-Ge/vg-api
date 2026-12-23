@@ -6,7 +6,7 @@ import unittest
 
 from compiler.frontend import parse
 from .reference import evaluate
-from .test_app import BACKENDS, build, run
+from .test_app import APPLICATIONS, build, run
 
 
 STATE = """
@@ -73,7 +73,7 @@ EXPECTED = [1,3,11,2,4,20,1,5,1,20,2,4,5,7,8,11,9,4,9,21,5,11,3,1,2,2,20,19,1,19
 class RecordReturnTest(unittest.TestCase):
     def test_fields(self):
         self.assertEqual(evaluate(PROGRAM), (EXPECTED,None))
-        for target in ("cpu-ref", "cuda", "vulkan"):
+        for target in ("cpu-ref", "vulkan"):
             with self.subTest(target=target):
                 program = parse(PROGRAM, target=target)
                 self.assertNotIn("State", program.records)
@@ -99,12 +99,10 @@ class RecordReturnTest(unittest.TestCase):
                 parse(STATE + extra + "cpu void main(){}")
 
     def test_execution(self):
-        from .test_aot import NATIVE, NativeTest
-        targets = BACKENDS + (() if getattr(NativeTest, "__unittest_skip__", False) else NATIVE)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"records.vg"
             path.write_text(PROGRAM)
-            for target in targets:
+            for target in APPLICATIONS:
                 with self.subTest(target=target):
                     result = run(build(Path(tmp),path,target), target)
                     self.assertEqual(result.returncode, 0, result.stderr)

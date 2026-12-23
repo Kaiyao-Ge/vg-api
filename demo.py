@@ -77,9 +77,6 @@ def save_png(path, w, h, rgba):
 
 def compile_program(ir, out, source_path, overrides=None):
     plan, shaders, meshes, values, host = codegen.lower(ir, overrides)
-    if ir.target == "cuda":
-        from compiler.cuda import compile_ptx
-        compile_ptx(shaders["kernels.cu"], out)
     if ir.target != "vulkan":
         return host
     (out / "globals.bin").write_bytes(values)

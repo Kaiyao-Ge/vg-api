@@ -9,7 +9,9 @@ import unittest
 
 import demo
 from compiler import frontend
+from compiler.targets import TARGETS
 from .test_access import CROP, STEP
+from .test_app import BACKENDS, DEVICE
 from .test_composition import RETURNS
 from .test_domains import BASE, FILL, SUM, ZIP
 from .test_modules import reference
@@ -19,14 +21,17 @@ PLATE = demo.EXAMPLES / "thermal/plate.vg"
 LENGTH_ONLY = BASE + "cpu void main() {" + FILL + """
     choose(65); print(selected.length()); choose(0); print(selected.length());
 }"""
-TARGETS = ("cpu-ref", "cuda") if os.environ.get("VG_TEST_CUDA") else ("cpu-ref",)
 
 
 class TargetTest(unittest.TestCase):
+    def test_compiler_targets(self):
+        self.assertCountEqual(TARGETS, ("cpu-ref", "vulkan"))
+        with self.assertRaisesRegex(ValueError, "supported target.*unknown"):
+            frontend.parse("cpu void main() {}", target="unknown")
+
     def test_count_only_has_no_element_storage(self):
-        for target in ("cpu-ref", "cuda"):
-            host = demo.lower(LENGTH_ONLY, target=target)[-1]
-            self.assertNotRegex(host, r"v_selected = .*vg\.array")
+        host = demo.lower(LENGTH_ONLY, target="cpu-ref")[-1]
+        self.assertNotRegex(host, r"v_selected = .*vg\.array")
 
     def test_logical_program_is_independent_of_target_order(self):
         cases = [(PLATE, ("measure", "advance"))]
@@ -36,7 +41,7 @@ class TargetTest(unittest.TestCase):
             before = ir.dump()
             self.assertNotRegex(before, "vgFault|vgGroup|vgPartial|indirect|device_length|vgCount_")
             self.assertFalse(ir.plan)
-            for target in ("vulkan", "cuda", "cpu-ref", "vulkan"):
+            for target in ("vulkan", "cpu-ref", "vulkan"):
                 backend = frontend.specialize(ir, target)
                 self.assertEqual(ir.dump(), before)
                 self.assertTrue(backend.plan)
@@ -46,10 +51,9 @@ class TargetTest(unittest.TestCase):
                 self.assertFalse(ir.graphics)
 
     def test_only_reachable_graphics_require_a_graphics_target(self):
-        for target in ("cpu-ref", "cuda"):
-            with self.assertRaisesRegex(ValueError, target + ".*display.*graphics"):
-                frontend.parse(PLATE.read_text(encoding="utf8"), source_path=PLATE,
-                               exports=["measure", "advance", "display"], target=target)
+        with self.assertRaisesRegex(ValueError, "cpu-ref.*display.*graphics"):
+            frontend.parse(PLATE.read_text(encoding="utf8"), source_path=PLATE,
+                           exports=["measure", "advance", "display"], target="cpu-ref")
 
 
 class ComputeTest(unittest.TestCase):
@@ -57,24 +61,21 @@ class ComputeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "app.vg"
             path.write_text(source, encoding="utf8")
-            for target in TARGETS:
-                with self.subTest(target=target):
-                    out = Path(tmp) / target
-                    p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--target", target,
-                                        "--out", out, *flags], stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, text=True)
-                    if error:
-                        self.assertNotEqual(p.returncode, 0, p.stdout)
-                        self.assertRegex(p.stdout, error)
-                        continue
-                    self.assertEqual(p.returncode, 0, p.stdout)
-                    self.assertIn("CUDA:" if target == "cuda" else "VG cpu-ref", p.stdout)
-                    self.assertNotIn("Vulkan:", p.stdout)
-                    self.assertEqual([int(x) for x in p.stdout.splitlines() if x.lstrip("-").isdigit()],
-                                     expected, p.stdout)
-                    self.assertFalse(list(out.glob("*.spv")))
-                    self.assertFalse((out/"plan.txt").exists())
-                    self.assertEqual((out/"kernels.ptx").exists(), target == "cuda")
+            out = Path(tmp) / "cpu-ref"
+            p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--target", "cpu-ref",
+                                "--out", out, *flags], stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True)
+            if error:
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertRegex(p.stdout, error)
+                return
+            self.assertEqual(p.returncode, 0, p.stdout)
+            self.assertIn("VG cpu-ref", p.stdout)
+            self.assertNotIn("Vulkan:", p.stdout)
+            self.assertEqual([int(x) for x in p.stdout.splitlines() if x.lstrip("-").isdigit()],
+                             expected, p.stdout)
+            self.assertFalse(list(out.glob("*.spv")))
+            self.assertFalse((out/"plan.txt").exists())
 
     def test_portable_scalar_math(self):
         self.run_vg("""
@@ -130,8 +131,7 @@ class ThermalComputeTest(unittest.TestCase):
                 images[path] = f"P5\n{w} {h}\n65535\n".encode() + struct.pack(f">{w*h}H", *expected)
             # Compare every byte, including every intermediate feedback decision.
             baseline = None
-            device = os.environ.get("VG_TEST_VULKAN")
-            for target in TARGETS + (("vulkan",) if device else ()):
+            for target in BACKENDS:
                 build = root / target
                 subprocess.run(["cmake", "-S", PLATE.parent, "-B", build, "-G", "Ninja",
                                 "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET="+target,
@@ -142,7 +142,7 @@ class ThermalComputeTest(unittest.TestCase):
                 app = build / ("thermal_compute" + demo.EXE.suffix)
                 args = [app, "--out", build]
                 if target == "vulkan":
-                    args += ["--device", device]
+                    args += ["--device", DEVICE]
                 subprocess.run([*args, *images, "--frames", "5"], check=True)
                 for path, expected in images.items():
                     self.assertEqual((build / (path.stem+".pgm")).read_bytes(), expected)
@@ -150,7 +150,7 @@ class ThermalComputeTest(unittest.TestCase):
                 result = subprocess.run([*args, assets/"views.png", assets/"coffee.png", "--frames", "42"],
                                         capture_output=True, text=True, check=True)
                 self.assertNotRegex(result.stdout + result.stderr, "VUID-|SYNC-HAZARD|Validation Error")
-                counter = {"cpu-ref": "frames=84", "cuda": "kernels=336", "vulkan": "dispatches=336"}
+                counter = {"cpu-ref": "frames=84", "vulkan": "dispatches=336"}
                 self.assertIn(counter[target], result.stdout)
                 trace = (build/"feedback.csv").read_text().splitlines()
                 self.assertEqual(len(trace), 85)

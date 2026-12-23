@@ -37,20 +37,20 @@ cpu void main() {
 python demo.py arrays.vg --dump-ir
 ```
 
-**执行程序**还需要 CMake 3.25+、Ninja 和 C++20 编译器。运行器会构建本机程序，请只运行可信的 VG 源码。`demo.py`、`run.cmd` 和独立应用构建器 `vg.py` 均可用 `--target` 选择下表中的目标。外部 CMake 工程用 `-DVG_TARGET=...`。
+**执行程序**还需要 CMake 3.25+、Ninja 和 C++20 编译器。运行器会构建本机程序，请只运行可信的 VG 源码。独立应用构建器 `vg.py build` 和 `vg.py run` 可用 `--target` 选择下表中的目标。`demo.py` 和 `run.cmd` 支持 `vulkan` 和 `cpu-ref`，外部 CMake 工程用 `-DVG_TARGET=...` 在这两者之间选择。
 
 | 目标 | 执行方式 | 额外依赖 |
 |---|---|---|
 | `vulkan`（默认） | GPU 计算、光栅化、呈现 | GLM、Vulkan 1.3 开发环境、PATH 中的 `glslc` 和 `spirv-val` |
 | `cpu-ref` | 将 GPU 计算编译为同步 C++ 循环，供数值对照 | 无需图形 SDK 或 GPU |
-| `cuda` | 将计算内核编译为 PTX，由 CUDA Driver API 派发 | NVIDIA 驱动、CUDA 头文件和驱动链接库、`nvcc` 或 NVRTC |
+| `native` | 用 LLVM 编译为 CPU 机器码，仅供独立计算程序使用 | llvmlite 和 GNU 兼容的 C++20 工具链，Windows 使用 64 位 MinGW |
 
 Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指定 Python 解释器。
 
 ```powershell
 .\run.cmd arrays.vg
 .\run.cmd chain.vg --target cpu-ref
-.\run.cmd chain.vg --target cuda
+.\run.cmd chain.vg --target vulkan
 .\run.cmd heat.vg --storage device
 .\run.cmd feedback.vg --storage auto
 .\run.cmd views.vg
@@ -68,27 +68,19 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 
 窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
 
-这三个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。CPU 和 CUDA 支持标量、标量字段结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。遇到图形、向量或不支持的内建函数时会报告入口和原因。CUDA 对整数 `sum` 使用线程束并行归约，必要时再合并部分和。浮点求和、`max` 和扫描仍顺序执行，部分动态长度和标量会回读。存储策略 `--storage` 只影响 Vulkan。
-
-使用 CUDA Toolkit 时，确保 `nvcc` 在 PATH 中。也可以把 `VG_CUDA_ROOT` 指向含有 `include/cuda.h` 和驱动链接库的目录，把 `VG_NVRTC` 指向完整的 NVRTC 动态库路径。下面是 Windows 上使用 [NVIDIA 独立组件](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html#pip-wheels) 的一种配置，只安装到构建目录。
-
-```powershell
-python -m pip install --target build/cuda-tools nvidia-cuda-runtime-cu12==12.9.79 nvidia-cuda-nvrtc-cu12==12.9.86
-$env:VG_CUDA_ROOT = (Resolve-Path build/cuda-tools/nvidia/cuda_runtime).Path
-$env:VG_NVRTC = (Resolve-Path build/cuda-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll).Path
-```
+三个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。Vulkan 是唯一的 GPU 目标，支持计算与图形。两个 CPU 目标都支持标量、标量字段结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。遇到图形、向量或不支持的内建函数时会报告入口和原因。存储策略 `--storage` 只影响 Vulkan。
 
 ### 可选的 LLVM 原生构建
 
-独立应用的 `vg.py build` 和 `vg.py run` 另有两个计算目标。[`native`](compiler/aot.py) 用 LLVM 生成宿主目标文件，GPU 循环在 CPU 上执行。`native-cuda` 用同一路径编译宿主，并将 LLVM 生成的 PTX 嵌入可执行文件。两者都需要 llvmlite、CMake、Ninja 和 GNU 兼容的 C++20 工具链，Windows 使用 64 位 MinGW。有 CUDA 内核时，`native-cuda` 还需要支持 NVPTX 的 LLVM、CUDA 头文件和驱动链接库，以及兼容 `sm_75` 的设备和驱动，可省去 `nvcc` 和 NVRTC。纯 CPU 程序直接链接 CPU 运行时。
+[`native`](compiler/aot.py) 复用 `cpu-ref` 的计算计划，把宿主逻辑和 GPU 循环一并编译为 CPU 机器码。
 
 ```powershell
 python -m pip install --target build/llvm llvmlite==0.48.0
 python vg.py run examples/micrograd/main.vg --target native -- cubic
-python vg.py build examples/chain.vg --target native-cuda --dump-plan
+python vg.py run examples/chain.vg --target native --dump-plan
 ```
 
-这两个目标仅供独立计算程序使用。图形应用选 Vulkan，C++ 宿主和 `demo.py` 使用上表的三个目标。`--native file.cpp` 是链接外部函数的独立选项。
+`--native file.cpp` 用于链接外部函数，三个目标都可使用。
 
 ## 对照开源项目
 
@@ -97,15 +89,15 @@ python vg.py build examples/chain.vg --target native-cuda --dump-plan
 [micrograd](examples/micrograd/) 用普通 VG 函数构造标量计算图并反向求导。[工厂函数](examples/micrograd/engine.vg) `tape(capacity)` 返回含节点数组和整数计数的 `Tape`。只读查询传 `t`，插入节点和反向传播传 `&t`。[首稿](examples/micrograd/first/engine.vg) 在只读参数上写入，触发 `E0103`。示例会打印表达式的值、梯度和小网络更新前后的损失。加 `cubic` 可以改变计算图。构造和遍历图均在 CPU 执行，建议用 `cpu-ref` 运行。
 
 ```powershell
-.\vg.cmd run examples/cuda-samples/main.vg --target cuda --out dist/cuda/cuda-samples
+.\vg.cmd run examples/cuda-samples/main.vg --target vulkan --out dist/vulkan/cuda-samples
 .\vg.cmd run examples/micrograd/main.vg --target cpu-ref --out dist/cpu-ref/micrograd -- cubic
 ```
 
-[复现实验](tests/ports/README.md) 包括移植限制、上游版本、三后端验证和性能对照。
+[复现实验](tests/ports/README.md) 包括移植限制、上游版本、三个目标的数值验证和 NVIDIA 原版对照。另有[手写 CUDA 标尺](tests/bench/README.md)可单独运行。构建 VG 应用无需安装 CUDA 工具包。
 
 ## 交互式二维流体
 
-[流体模拟器](examples/fluid/README.md) 用 VG 写出了 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) 的求解过程。保留了[首次移植](examples/fluid/first/)，可以对照[加入障碍物、黏性、存档和回放的版本](examples/fluid/application.vg)。CPU、CUDA 和 Vulkan 共用计算代码，窗口由 Windows 上的 Vulkan 提供。构建需要 libpng 和 zlib。
+[流体模拟器](examples/fluid/README.md) 用 VG 写出了 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) 的求解过程。保留了[首次移植](examples/fluid/first/)，可以对照[加入障碍物、黏性、存档和回放的版本](examples/fluid/application.vg)。两个 CPU 目标和 Vulkan 共用计算代码，窗口由 Windows 上的 Vulkan 提供。构建需要 libpng 和 zlib。
 
 ![VG 流体模拟，第 270 步的五色染料](assets/fluid.png)
 
@@ -114,13 +106,13 @@ python vg.py build examples/chain.vg --target native-cuda --dump-plan
 .\vg.cmd run examples/fluid/main.vg --target cpu-ref --out dist/cpu-ref/fluid-main -- --frames 30 --save basin.bin
 ```
 
-按住左键拖动注入染料与速度，上下方向键调节黏性。按 Esc 退出。加 `--quiet` 关闭自动注入，`--mask assets/coffee.png` 将照片的明亮部分变成障碍物。[示例说明](examples/fluid/README.md) 包含录制、恢复、三后端验证和原版对照方法。
+按住左键拖动注入染料与速度，上下方向键调节黏性。按 Esc 退出。加 `--quiet` 关闭自动注入，`--mask assets/coffee.png` 将照片的明亮部分变成障碍物。[示例说明](examples/fluid/README.md) 包含录制、恢复、数值验证和原版对照方法。
 
 ## 用 VG 编写独立应用
 
 [热扩散模拟器](examples/thermal/simulation.vg) 在 VG 里读取命令行参数，按输入图片尺寸创建数组，计算初始温度，逐帧测量、控制热源、推进模拟，最后保存 16 位温度场。静态链接的[原生库](lib/)负责文件、PNG 编解码和窗口输入。应用不需要自己写 C++ 入口。
 
-- [main.vg](examples/thermal/main.vg) 在三个后端上运行计算，每帧在 `feedback.csv` 中记录图号、帧号、行均温和功率。
+- [main.vg](examples/thermal/main.vg) 可用 `vulkan`、`cpu-ref` 或 `native` 运行计算，每帧在 `feedback.csv` 中记录图号、帧号、行均温和功率。
 - [viewer.vg](examples/thermal/viewer.vg) 在 Vulkan 上调用同一主循环并显示每一帧。按住鼠标左键定位热源，按住上下方向键调高或调低目标功率，按 Esc 退出。离屏运行保存 `preview.png`。
 
 构建热扩散、图像库或图形应用还需要支持简化读写接口的 libpng 1.6 和 zlib 开发文件。Windows 示例使用 PowerShell。Linux 和 WSL 下把 `.\vg.cmd` 换成 `sh ./vg` 或 `python3 vg.py`，图形程序加 `--headless`。
@@ -128,13 +120,13 @@ python vg.py build examples/chain.vg --target native-cuda --dump-plan
 ```powershell
 .\vg.cmd run examples/thermal/main.vg --target cpu-ref -- assets/coffee.png --frames 42
 .\vg.cmd run examples/thermal/viewer.vg -- assets/coffee.png --device RTX
-.\vg.cmd build examples/thermal/main.vg --target cuda --out dist/thermal
+.\vg.cmd build examples/thermal/main.vg --target vulkan --out dist/thermal
 .\dist\thermal\main.exe assets/views.png assets/coffee.png --frames 42 --out build/result
 ```
 
 `run` 的 `--` 分隔构建选项和应用参数。分隔符前的 `--out` 选择应用目录，分隔符后的 `--out` 交给热扩散程序处理。`build` 默认写入 `dist/<目标>/<源文件主名>/`。每个应用使用独立目录。再次更换图片、帧数或输出路径时，直接启动可执行文件即可。
 
-**分发时复制整个应用目录。** CPU 计算已编译到程序中。`vulkan` 的执行计划、网格和 SPIR-V，以及 `cuda` 的 PTX，从可执行文件旁的 `resources/` 加载。`native-cuda` 将 PTX 嵌入程序。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器、CUDA 编译器或着色器工具。输入路径相对启动时的工作目录。
+**分发时复制整个应用目录。** CPU 计算已编译到程序中。`vulkan` 从可执行文件旁的 `resources/` 加载执行计划、网格和 SPIR-V。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器或着色器工具。输入路径相对启动时的工作目录。
 
 ### 从 VG 调用原生函数
 
@@ -190,12 +182,12 @@ Linux 或 WSL 可用 `./build/thermal/thermal assets/coffee.png --device llvmpip
 
 [示例原图](assets/coffee.png) 来自 [scikit-image 的 coffee 数据集](https://scikit-image.org/docs/stable/api/skimage.data.html#skimage.data.coffee)，由 Rachel Michetti 拍摄并以 CC0 发布。这里根据亮度模拟扩散，画面中的温度没有物理测量单位。
 
-### 在同一份宿主中对照三种目标
+### 在同一份 C++ 宿主中对照 CPU 参考目标和 Vulkan
 
 `thermal_compute` 使用同一份 [main.cpp](examples/thermal/main.cpp) 和 [plate.vg](examples/thermal/plate.vg)，只导出 `measure`、`advance`。C++ 主循环会将每帧的输入编号、帧号、测温均值和功率写入 `feedback.csv`，并为每张图保存 16 位 PGM。这个目标完全跳过绘制。原有 `thermal --headless` 仍会通过 Vulkan 绘制预览。
 
 ```powershell
-foreach ($target in 'cpu-ref', 'vulkan', 'cuda') {
+foreach ($target in 'cpu-ref', 'vulkan') {
     $dir = "build/thermal-$target"
     cmake -S examples/thermal -B $dir -G Ninja -DCMAKE_BUILD_TYPE=Release "-DVG_TARGET=$target"
     cmake --build $dir --target thermal_compute
@@ -203,7 +195,7 @@ foreach ($target in 'cpu-ref', 'vulkan', 'cuda') {
 }
 ```
 
-可以只选用已有依赖的目标。在 42 帧对照中，双视角图的末帧均温为 22674、功率为 44866，咖啡照片分别为 20081、42664。[自动化验收](tests/test_targets.py) 将独立 VG 程序移到新目录，移除开发工具路径，再与原 C++ 宿主逐字节比较 84 帧反馈和两张末帧温度场。设置 `VG_TEST_ALL_FRAMES=1` 后还会让两份程序分别停在每一帧，逐点核对每张中间温度场。
+可以只选用已有依赖的目标。在 42 帧对照中（初测记录见 `6436655`），双视角图的末帧均温为 22674、功率为 44866，咖啡照片分别为 20081、42664。[自动化验收](tests/test_targets.py) 将独立 VG 程序移到新目录，移除开发工具路径，再与原 C++ 宿主逐字节比较 84 帧反馈和两张末帧温度场。设置 `VG_TEST_ALL_FRAMES=1` 后还会让两份程序分别停在每一帧，逐点核对每张中间温度场。
 
 ### 在自己的工程中使用
 
@@ -230,7 +222,7 @@ int main() {
 }
 ```
 
-- 构建时生成 C++ 接口与所选目标的代码。Vulkan 和 CUDA 运行时通过头文件路径查找着色器或 PTX，请保留构建目录中的 `<目标名>.vg/`。CPU 参考目标直接将循环编译进宿主。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
+- 构建时生成 C++ 接口与所选目标的代码。Vulkan 运行时通过头文件路径查找着色器，请保留构建目录中的 `<目标名>.vg/`。CPU 参考目标直接将循环编译进宿主。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
 - 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。同一范围可同时用作输入和一个输出，输入保留调用前的值。部分重叠或重复输出会报错。
 - 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。详见[模块测试](tests/test_modules.py)。
 
@@ -267,11 +259,11 @@ int main() {
 
 这些计数描述程序调用和 Vulkan 命令。映射访问没有显式复制命令，仍然可能发生硬件数据传输或等待。存储策略目前只影响数组，包括由数组承载的标量和有效长度。网格与图像沿用各自的分配方式。
 
-CPU、CUDA 和 Vulkan 的数组池都可把较大的缓冲交给较短的数组，程序只看得到新数组的长度。分配时先选可复用的缓冲。CPU 和 CUDA 只在没有可复用的缓冲、需要新分配时回收，Vulkan 每次分配都会回收。回收后最多保留 8 个空闲缓冲，合计不超过 4 MiB。两次回收之间的空闲缓冲、活跃对象和仍在执行的任务可以使总量高于这一预算。Vulkan 复用缓冲时还需满足存储类型和队列时序约束。
+CPU 和 Vulkan 的数组池都可把较大的缓冲交给较短的数组，程序只看得到新数组的长度。分配时先选可复用的缓冲。CPU 只在没有可复用的缓冲、需要新分配时回收，Vulkan 每次分配都会回收。回收后最多保留 8 个空闲缓冲，合计不超过 4 MiB。两次回收之间的空闲缓冲、活跃对象和仍在执行的任务可以使总量高于这一预算。Vulkan 复用缓冲时还需满足存储类型和队列时序约束。
 
 `vg.py build` 或 `run` 加 `--dump-plan` 可查看每次派发的读写、版本和写冲突检查。`overwrite` 表示完整覆盖，`preserve by copy` 表示复制旧值以保留未改动部分，`dynamic overwrite` 在运行时比较范围和长度。实际复制量还取决于是否有其他值共享存储。
 
-执行 CPU 或 CUDA 计算程序时，设置 `VG_PROFILE=1` 可在标准错误中查看 `program_us` 和 `peak_pool_bytes`。CUDA 还报告分配、上传、下载、清零和派发统计。`copies` 和 `copy_bytes` 只计设备内复制。设置 `VG_TRACE=1` 另逐条列出内核和设备内复制。
+`cpu-ref` 和 `native` 程序在设置 `VG_PROFILE=1` 后会向标准错误输出 `program_us` 和 `peak_pool_bytes`。Vulkan 独立应用默认将这些数据和上表的运行统计写到标准输出。
 
 ## 二维热扩散
 
@@ -310,7 +302,7 @@ cpu int average(Array<int> row) {
 .\run.cmd feedback.vg --storage auto --headless --frames 42
 ```
 
-在支持设备存储的两台测试设备上，`auto` 把两张温度表放在设备端，测温数组映射给 CPU。改成 `device` 后，每帧显式下载一次测温数组。两种模式每帧都只上传两个温度值。
+`cc6f5b0` 在两台支持设备存储的机器上测得相同的传输行为。`auto` 把两张温度表放在设备端，测温数组映射给 CPU。改成 `device` 后，每帧显式下载一次测温数组。两种模式每帧都只上传两个温度值。
 
 编译器对可证明连续的单数组 `int` 或 `float` 循环按最多 64 KiB 分块读写，保留 CPU 求值顺序。条件访问、间接下标和可能改变数组的调用仍按原循环执行。单独读一个整数只需 4 字节。详见[传输与复用测试](tests/test_movement.py)。
 
@@ -412,7 +404,7 @@ Vulkan 的计算着色器每组运行 128 个线程。[编译器](compiler/colle
 .\run.cmd views.vg --headless --frames 12 --reference --no-fuse --out build/reference
 ```
 
-- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 和 CUDA](compiler/compute.py) 共用计算体，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。
+- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 参考目标](compiler/compute.py) 生成 C++ 循环，[原生目标](compiler/aot.py) 生成 CPU 机器码，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。
 - [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、相机投影、光栅化接口和实例绘制。
 - [运行时](runtime/) 管理宿主会话和实参绑定。各目标负责存储、执行和同步。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
@@ -437,20 +429,19 @@ VG E0201  GPU array index out of bounds (index 4, length 4)
 
 ## 测试与当前限制
 
-[独立参考实现](tests/reference.py) 直接解释标量与数组子集的源码。[差分工具](tests/differential.py) 将它的输出和错误与各目标比较。计算子集的参考验证可在没有 GPU 的环境中运行。第三条命令需要全部三个目标和支持指定存储方式的设备。
+[独立参考实现](tests/reference.py) 直接解释标量与数组子集的源码。[差分工具](tests/differential.py) 将它的输出和错误与 `cpu-ref`、`vulkan`、`native` 比较。计算子集的参考验证可在没有 GPU 的环境中运行。第三条命令要求安装 llvmlite 并使用支持指定存储方式的 Vulkan 设备。
 
 ```powershell
 python -m unittest tests.test_reference tests.test_diagnostics tests.test_differential
 python -m tests.differential --targets cpu-ref --seeds 0 1
-python -m tests.differential --targets cpu-ref vulkan cuda --extended
+python -m tests.differential --targets cpu-ref vulkan native --extended
 ```
 
-默认使用 8 个固定种子和一组固定案例。更换 `--seeds` 可以复现随机程序。扩展验证同时切换融合、存储和整数集合算法。数值或错误前缀不匹配时，保留原程序和缩减程序到 `build/differential/`。比较方法及参考子集见[规范第 11 节](spec.md#s11)。
+默认使用 8 个固定种子和一组固定案例。更换 `--seeds` 可以复现随机程序。扩展验证还会切换 Vulkan 的融合、存储和整数集合算法。数值或错误前缀不匹配时，保留原程序和缩减程序到 `build/differential/`。比较方法及参考子集见[规范第 11 节](spec.md#s11)。
 
-只验证编译器和 CPU 参考目标可运行 `python -m unittest tests.test_targets`，热扩散测试额外需要 libpng 和 zlib。设置 `VG_TEST_CUDA=1` 后还会构建并实际运行 CUDA。设置 `VG_TEST_VULKAN` 为 Vulkan 设备名子串会在热扩散对照中加入该设备。以下命令要求已配置三个目标。
+未设置 `VG_TEST_VULKAN` 时，`python -m unittest tests.test_targets` 验证编译器和 CPU 参考目标，热扩散测试额外需要 libpng 和 zlib。将该变量设为设备名子串后，热扩散和流体测试会同时运行 `cpu-ref` 和 `vulkan`。
 
 ```powershell
-$env:VG_TEST_CUDA = '1'
 $env:VG_TEST_VULKAN = 'RTX'
 $env:VG_TEST_ALL_FRAMES = '1'
 python -m unittest -v tests.test_native tests.test_app tests.test_targets tests.test_fluid

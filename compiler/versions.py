@@ -463,7 +463,7 @@ def version_loop(program, batch, loop, access, scope):
             owner = owners[a]
             probe, old = reserve_writer(program, owner, index, owner.name in batch.sparse_keys)
             args = (old, index)
-            if program.target != "cpu-ref":
+            if program.target == "vulkan":
                 fault = fault_buffer(program,program.temporary)
                 scope[fault.name] = fault.type
                 args = (fault, *args)

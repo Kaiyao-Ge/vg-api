@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from compiler.frontend import LIB, parse
-from .test_app import BACKENDS, build, run
+from .test_app import APPLICATIONS, DEVICE, build, run
 
 
 SOURCE = """
@@ -73,7 +73,7 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
 
     def test_plan(self):
         from .test_versions import SCATTER
-        for target in ("vulkan", "cuda", "cpu-ref"):
+        for target in ("vulkan", "cpu-ref"):
             with self.subTest(target=target):
                 src = SOURCE.split("Array<int> data")[0]
                 src += "cpu void main() { Array<int> a(4); shift(&a,4); guarded(&a,4); }"
@@ -86,53 +86,12 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
                 scatter, = parse(SCATTER, target=target).plan
                 self.assertIn("check writers b", " ".join(scatter.storage_plan()))
 
-    @unittest.skipUnless(os.environ.get("VG_TEST_CUDA"), "requires CUDA")
-    def test_loop_reuses_buffers_of_different_sizes(self):
-        from .test_aot import NATIVE, NativeTest
-        targets = [t for t in BACKENDS + NATIVE if "cuda" in t]
-        if getattr(NativeTest, "__unittest_skip__", False):
-            targets.remove("native-cuda")
-        source = """
-gpu void fill(Array<int> src, Array<int>& dst) {
-    parallel for (int i:range(dst.length())) dst[i]=src[i]+1;
-}
-cpu void main() {
-    int rounds=parseInt(argument(0));
-    int total=0;
-    Array<int> p(1400000);
-    for (int t=0; t<rounds; ++t) {
-        Array<int> a(1400000); fill(p,&a);
-        Array<int> b(1000000); fill(a,&b);
-        Array<int> c(600000); fill(b,&c);
-        total+=c[0];
-    }
-    print(total);
-}
-"""
-        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
-            root = Path(folder)
-            path = root / "sizes.vg"
-            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + source)
-            for target in targets:
-                with self.subTest(target=target):
-                    exe = build(root, path, target)
-                    counts = {}
-                    for rounds, expected in ((2, "6"), (12, "36")):
-                        result = run(exe, target, str(rounds))
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(result.stdout.splitlines()[0], expected)
-                        counts[rounds] = int(re.search(r"device_allocations=(\d+)", result.stderr)[1])
-                    # Later rounds only revisit sizes the first rounds already allocated.
-                    self.assertEqual(counts[12], counts[2])
-
     def test_execution(self):
-        from .test_aot import NATIVE, NativeTest
-        targets = BACKENDS + (() if getattr(NativeTest, "__unittest_skip__", False) else NATIVE)
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
             root = Path(folder)
             path = root / "storage.vg"
             path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + SOURCE)
-            for target in targets:
+            for target in APPLICATIONS:
                 exe = build(root, path, target)
                 for n, expected in [(4, [10,13,7,8,2]), (2, [10,13,5,6,2]), (0, [10,4,5,6,2]),
                                     (-4, [10,13,7,8,2]), (-6, [10,13,7,8,2]), (8, [80]),
@@ -146,16 +105,11 @@ cpu void main() {
                         stats = {k:int(v) for k,v in re.findall(r"\b(\w+)=(\d+)", log)}
                         if n == 8:
                             self.assertLessEqual(stats["peak_pool_bytes"], 9*4400000 + 65536)
-                        if target in ("cuda", "native-cuda", "vulkan"):
+                        if target == "vulkan":
                             if n in (4, -4, 8):
                                 self.assertEqual((stats["copies"], stats["copy_bytes"]), (0,0))
                             if n == 2:
                                 self.assertEqual((stats["copies"], stats["copy_bytes"]), (1,16))
-                if target in ("cuda", "native-cuda"):
-                    with patch.dict(os.environ, VG_TRACE="1"):
-                        trace = run(exe, target, "2")
-                    self.assertIn("VG device_copy bytes=16", trace.stderr)
-                    self.assertIn("copies=1 copy_bytes=16", trace.stderr)
                 bad = run(exe, target, "5")
                 self.assertNotEqual(bad.returncode, 0)
                 self.assertRegex(bad.stderr, r"E0202.*count 5.*length 4")
@@ -165,3 +119,95 @@ cpu void main() {
                     self.assertNotEqual(bad.returncode, 0)
                     self.assertIn("E0201", bad.stderr)
                     self.assertIn("storage.vg:", bad.stderr)
+
+
+@unittest.skipUnless(DEVICE, "requires Vulkan")
+class VulkanStorageTest(unittest.TestCase):
+    def counters(self, result, expected, storage):
+        log = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, log)
+        self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
+        self.assertIn("Vulkan:", result.stdout)
+        self.assertIn("storage=" + storage, result.stdout)
+        self.assertEqual(re.findall(r"(?m)^-?\d+$", result.stdout), [str(expected)])
+        return {k: int(v) for k, v in re.findall(r"\b(\w+)=(\d+)", result.stdout)}
+
+    def test_only_observed_path_moves_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "mixed.vg"
+            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + """
+cpu Array<float> make() { Array<float> x(4); x[0]=3; return x; }
+gpu void twice(Array<float>& a) {
+    parallel for (int i:range(a.length())) a[i] *= 2;
+}
+cpu void main() {
+    Array<float> a=make();
+    Array<float> b=a;
+    if (argumentCount()>0) {
+        string path=argument(0);
+        if (a[0]>0) path=path+".bin";
+        twice(&b);
+        writeFloats(path,b);
+    }
+    print(a[0]);
+}
+""")
+            exe = build(root, path, "vulkan")
+            storage = "device"
+            result = run(exe, "vulkan", "--storage", storage)
+            if result.returncode and "No compatible non-host-visible device memory for VG arrays" in result.stderr:
+                self.assertNotRegex(result.stdout + result.stderr, "VUID-|SYNC-HAZARD|Validation Error")
+                storage = "mapped"
+                result = run(exe, "vulkan", "--storage", storage)
+            cpu = self.counters(result, 3, storage)
+            self.assertEqual((cpu["array_allocations"], cpu["dispatches"]), (1, 0))
+            self.assertEqual((cpu["uploads"], cpu["downloads"], cpu["transfer_submits"]), (0, 0, 0))
+            self.assertFalse((root/"result.bin").exists())
+            gpu = self.counters(run(exe, "vulkan", "--storage", storage, root/"result"), 3, storage)
+            self.assertEqual((gpu["array_allocations"], gpu["dispatches"]), (2, 1))
+            self.assertEqual((gpu["copies"], gpu["copy_bytes"]), (1, 16))
+            # Only x[0] was patched. Read back b for the file and a[0] for print.
+            self.assertEqual((gpu["uploads"], gpu["upload_bytes"], gpu["downloads"], gpu["download_bytes"]),
+                             (1, 4, 2, 20) if storage == "device" else (0, 0, 0, 0))
+            self.assertEqual((root/"result.bin").read_bytes(), bytes.fromhex("0000c040") + bytes(12))
+
+    def test_loop_reuses_buffers_of_different_sizes(self):
+        source = """
+gpu void fill(Array<int> src, Array<int>& dst) {
+    parallel for (int i:range(dst.length())) dst[i]=src[i]+1;
+}
+cpu void main() {
+    int rounds=parseInt(argument(0));
+    int total=0;
+    int unit=parseInt(argument(1));
+    Array<int> p(14*unit);
+    for (int t=0; t<rounds; ++t) {
+        Array<int> a(14*unit); fill(p,&a);
+        Array<int> b(10*unit); fill(a,&b);
+        Array<int> c(6*unit); fill(b,&c);
+        total+=c[0];
+    }
+    print(total);
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "sizes.vg"
+            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + source)
+            exe = build(root, path, "vulkan")
+            for unit in (25000, 100000):
+                with self.subTest(unit=unit):
+                    counts = {}
+                    for rounds in (2, 12):
+                        result = run(exe, "vulkan", str(rounds), str(unit))
+                        stats = self.counters(result, 3 * rounds, "auto")
+                        self.assertEqual(stats["dispatches"], 3 * rounds)
+                        self.assertGreater(stats["array_reuses"], 0)
+                        counts[rounds] = stats["array_allocations"]
+                    # Below the 4 MiB idle budget the entire set survives. Above it
+                    # at least two of the three temporaries must still be reused.
+                    if unit == 25000:
+                        self.assertEqual(counts[12], counts[2])
+                    else:
+                        self.assertLessEqual(counts[12] - counts[2], 12 - 2)

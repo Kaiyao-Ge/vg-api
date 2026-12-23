@@ -5,23 +5,44 @@
 #include <iostream>
 
 namespace vg {
-#ifdef VG_CUDA
-void runCuda(Compute&, const std::filesystem::path&, const Options&,
-             const std::function<void(Frames&)>&);
-#else
 struct HostBuffer {
   std::weak_ptr<Storage> owner;
   size_t bytes;
   std::unique_ptr<std::byte[]> ptr;
   explicit HostBuffer(size_t n) : bytes(n), ptr(std::make_unique_for_overwrite<std::byte[]>(n)) {}
 };
-#endif
 
-void execute(const std::filesystem::path& module, const Options& options,
+// Reuse a slot as soon as its last logical reference disappears.
+// Trim idle slots only when the pool has to grow.
+struct BufferPool {
+  std::vector<std::unique_ptr<HostBuffer>> pool;
+  size_t peak = 0;
+
+  HostBuffer& acquire(const Ref& owner, size_t bytes) {
+    HostBuffer* best = nullptr;
+    for (auto& a : pool)
+      if (a->owner.expired() && a->bytes >= bytes && (!best || a->bytes < best->bytes))
+        best = a.get();
+    if (!best) {
+      IdleBudget budget;
+      std::erase_if(pool, [&](const auto& a) {
+        return a->owner.expired() && !budget.keep(a->bytes);
+      });
+      best = pool.emplace_back(std::make_unique<HostBuffer>(bytes)).get();
+      size_t total = 0;
+      for (const auto& a : pool) total += a->bytes;
+      peak = std::max(peak, total);
+    }
+    best->owner = owner;
+    return *best;
+  }
+};
+
+void execute(const std::filesystem::path&, const Options& options,
              const std::function<void(Frames&)>& program) {
   if (options.mode != Mode::Compute)
     throw std::invalid_argument("This target requires compute mode");
-  Compute f{};
+  Frames f{};
   size_t frame = 0;
   f.next = [&] {
     if (options.frames && frame >= options.frames) return false;
@@ -30,11 +51,7 @@ void execute(const std::filesystem::path& module, const Options& options,
     f.elapsed = now;
     return true;
   };
-#ifdef VG_CUDA
-  runCuda(f, module, options, program);
-#else
-  (void)module;
-  BufferPool<HostBuffer> pool;
+  BufferPool pool;
   f.allocate = [&](int n, size_t stride, ArrayRole role, ArrayUse use) {
     if (n <= 0) throw std::invalid_argument("Expected a positive array length");
     auto owner = std::make_shared<Buffer>();
@@ -61,7 +78,6 @@ void execute(const std::filesystem::path& module, const Options& options,
   if (options.report) std::cout << "VG native frames=" << frame << '\n';
 #else
   if (options.report) std::cout << "VG cpu-ref frames=" << frame << '\n';
-#endif
 #endif
 }
 }  // namespace vg

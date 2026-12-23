@@ -324,7 +324,7 @@ cpu void main() {
 | `texture(image,vec2)`、`textureLod(image,vec2,float)`、`texelFetch(image,ivec2,int)` | 返回 `vec4`。前两种使用归一化坐标，后一种使用有效整数像素。当前图像只有第 0 级。读取阴影深度使用 `.r` |
 | `textureSize(image,int)` | 返回 `ivec2`，依次为宽、高 |
 
-可移植的三目标计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。图形内建不保证能在 CPU 上调用。接口的参数类型和构造规则见 [vgtypes.py](compiler/vgtypes.py)。
+`vulkan`、`cpu-ref` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。图形内建不保证能在 CPU 上调用。接口的参数类型和构造规则见 [vgtypes.py](compiler/vgtypes.py)。
 
 ### 8.3　帧
 
@@ -446,7 +446,7 @@ VG E0201  GPU array index out of bounds (index 4, length 4)
 
 ### 10.3　编译器与运行时约束
 
-位置属于元数据，不参与表达式相等判断。优化替换和临时变量不得把用户下标错标到生成的 C++、GLSL 或 CUDA 行。运行时报告错误时使用与实际派发相对应的调用记录，即使同一内核在同一帧调用多次。查看 `--dump-ir` 输出时，`valid 0` 表示下标检查，`checked_count 0` 表示派发范围检查，其中编号 `0` 对应同一次编译的 `site 0` 行。编号在不同构建之间不保证相同。
+位置属于元数据，不参与表达式相等判断。优化替换和临时变量不得把用户下标错标到生成的 C++、GLSL 或 LLVM IR 行。运行时报告错误时使用与实际派发相对应的调用记录，即使同一内核在同一帧调用多次。查看 `--dump-ir` 输出时，`valid 0` 表示下标检查，`checked_count 0` 表示派发范围检查，其中编号 `0` 对应同一次编译的 `site 0` 行。编号在不同构建之间不保证相同。
 
 当前 GPU 只传回一条 8 个 32 位字的错误记录，源码留在主机。保留最近 6 层 CPU 调用，最多积累 1024 次带检查的派发后主动检查。无待检查工作时观察边界无需读取诊断缓冲。上述容量是实现选择。
 
@@ -455,23 +455,23 @@ VG E0201  GPU array index out of bounds (index 4, length 4)
 
 ### 11.1　目标能力
 
-| 能力 | Vulkan | CPU 参考目标 | CUDA |
+| 能力 | Vulkan（`vulkan`） | CPU 参考目标（`cpu-ref`） | LLVM 原生 CPU（`native`） |
 |---|---|---|---|
-| 普通标量、标量字段结构体、数值数组、CPU 控制流 | 支持 | 支持 | 支持 |
+| 普通标量、标量字段结构体、数值数组、含数组的 CPU 记录和 CPU 控制流 | 支持 | 支持 | 支持 |
 | `exp`、`sqrt`、`abs`、`floor` 的 `float` 形式 | 支持 | 支持 | 支持 |
-| 有效长度、标量流、筛选、扫描和归约 | 支持 | 顺序循环 | 逐项计算与整数 `sum` 并行，扫描、浮点求和及 `max` 顺序执行 |
+| 有效长度、标量流、筛选、扫描和归约 | 支持 | 顺序循环 | 顺序循环 |
 | 向量图形数学、网格、图像、绘制、窗口 | 支持，窗口限 Windows | 不支持 | 不支持 |
-| 存储策略选择、间接图形派发 | 支持 | 不适用 | 不使用 Vulkan 的策略 |
+| 存储策略选择、间接图形派发 | 支持 | 不适用 | 不适用 |
 | CPU 字符串、外部 C 函数与独立计算程序 | 支持 | 支持 | 支持 |
-| 独立入口与 C++ 计算模块 | 支持 | 支持 | 支持 |
+| `demo.py` 运行与 C++ 模块导出 | 支持 | 支持 | 不支持 |
 
-上表对应 `vulkan`、`cpu-ref` 和 `cuda`。独立应用构建器 `vg.py` 还提供 LLVM 目标 `native` 与 `native-cuda`，分别复用 CPU 和 CUDA 的计算计划。两者都支持含数组的 CPU 记录。它们不提供图形或 C++ 模块导出，GPU 辅助函数只支持末尾返回。工具链和命令见[可选的 LLVM 原生构建](README.md#可选的-llvm-原生构建)。
+Vulkan 是唯一的 GPU 目标。两个 CPU 目标都在主机上执行 `gpu` 循环。`native` 复用 `cpu-ref` 的计算计划，仅用于 `vg.py build` 和 `vg.py run` 构建的独立程序，GPU 辅助函数只支持末尾返回。工具链和命令见[可选的 LLVM 原生构建](README.md#可选的-llvm-原生构建)。
 
 资源上限取决于设备和运行环境。Vulkan 的全局值、标量参数和需要检查的调用标识共用推送常量空间，带错误记录的批次需要额外一个 32 位字。二进制网格使用当前布局，`int` 和 `float` 占 4 字节，`vec2` 占 8 字节并按 8 对齐，`vec3` 占 12 字节并按 16 对齐，`vec4` 占 16 字节并按 16 对齐。字段依次对齐，结构体步长补齐到最大字段对齐。不得按宿主结构体的默认填充推测布局。
 
 ### 11.2　独立判据
 
-[源码解释器](tests/reference.py) 直接解析测试子集。它用独立的词法、语法和求值器，按值复制数组，记录每次迭代自己的修改，循环结束后合并。它不读取 VG 编译器 IR，不调用代码生成器，不执行标准库生成的内核。`cpu-ref` 仍和另两个后端共享前端，单独比较三个后端无法排除共享优化中的错误。
+[源码解释器](tests/reference.py) 直接解析测试子集。它用独立的词法、语法和求值器，按值复制数组，记录每次迭代自己的修改，循环结束后合并。它不读取 VG 编译器 IR，不调用代码生成器，不执行标准库生成的内核。三个编译目标共用前端，仅比较它们的输出无法排除共享优化中的错误。
 
 参考子集用于有界、已知类型正确的单文件程序，包含普通函数、局部控制流、数组值、可写借用、简单记录、推导容量的整组结果、下标、并行循环、`map`、`filter`、`sum`、`max`、`dot`、`scan` 和可观察错误。首次发布前的长度推导只覆盖从全局数组直接定义的筛选、映射和扫描。它不验证完整声明类型系统，不模拟图形、导入、任意泛型、真实时钟、字符串、原生调用或 C++ ABI。借用和并行访问检查只覆盖本次实际执行的路径。解释器拒绝或不能计算的样本不能计作后端通过。
 
@@ -479,18 +479,18 @@ VG E0201  GPU array index out of bounds (index 4, length 4)
 
 ```powershell
 python -m unittest tests.test_reference tests.test_diagnostics tests.test_differential
-python -m tests.differential --targets cpu-ref vulkan cuda --extended
+python -m tests.differential --targets cpu-ref vulkan native --extended
 ```
 
-第一行默认只执行 CPU 目标。设置 `VG_TEST_CUDA=1` 或设置 `VG_TEST_VULKAN` 为设备名子串可加入对应设备。第二行明确要求三目标，缺少工具或设备时失败。用 `--seeds 12 13` 选择随机程序，固定案例仍会执行。出现语义差异时保留原始程序，逐次删减可独立移除的输入轮次，将复现程序放到 `build/differential/`。这是一种受限缩减，不保证找到全局最小程序。
+第一行默认验证 `cpu-ref`，检测到 llvmlite 时还会在随机程序测试中运行 `native`。设置 `VG_TEST_VULKAN` 为设备名子串可加入 Vulkan。第二行明确要求全部三个目标，缺少工具或设备时失败。用 `--seeds 12 13` 选择随机程序，固定案例仍会执行。出现语义差异时保留原始程序，逐次删减可独立移除的输入轮次，将复现程序放到 `build/differential/`。这是一种受限缩减，不保证找到全局最小程序。
 
 ### 11.3　规则与回归用例
 
 | 规则 | 最小可复核入口 |
 |---|---|
 | 外部声明、读写方向、短路、原生失败与可搬移应用 | [语言测试](tests/test_native.py)、[互操作测试](tests/test_app.py) |
-| 导入、入口、跨语言借用与写回 | [模块测试](tests/test_modules.py)、[三目标热扩散](tests/test_targets.py) |
-| 浮点场、文件记录、恢复与输入回放 | [三目标流体与独立数值参考](tests/test_fluid.py) |
+| 导入、入口、跨语言借用与写回 | [模块测试](tests/test_modules.py)、[CPU 参考目标与 Vulkan 热扩散](tests/test_targets.py) |
+| 浮点场、文件记录、恢复与输入回放 | [流体与独立数值参考](tests/test_fluid.py) |
 | 类型、调用、逐元素融合与中间结果 | [编译和执行测试](tests/test_demo.py)、[函数组合](tests/test_composition.py) |
 | 参数快照、求值顺序与动态派发 | [值语义](tests/test_values.py) |
 | 对象生命周期、存储替换与连续访问 | [生命周期](tests/test_lifetime.py)、[存储](tests/test_storage.py)、[传输](tests/test_movement.py) |

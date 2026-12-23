@@ -40,7 +40,7 @@ class DiagnosticTest(unittest.TestCase):
     def test_location_survives_rewriting_without_affecting_identity(self):
         source = STEP + MAIN.split("\n", 1)[1]
         ir = analyze(source)
-        for target in ("cpu-ref", "cuda", "vulkan"):
+        for target in ("cpu-ref", "vulkan"):
             loop = specialize(ir, target).functions["step"].body[0]
             valid, = (n for n in loop.walk() if n.op == "valid" and n.args[-2].op == "+")
             self.assertEqual((valid.site.line, valid.site.column), (3, 27))
@@ -89,8 +89,6 @@ cpu void main() { bad(); }"""
             targets = ["cpu-ref"]
             if os.getenv("VG_TEST_VULKAN"):
                 targets.append("vulkan")
-            if os.getenv("VG_TEST_CUDA"):
-                targets.append("cuda")
             for target in targets:
                 with self.subTest(target=target):
                     cmd = [sys.executable, "-B", demo.__file__, app, "--target", target,

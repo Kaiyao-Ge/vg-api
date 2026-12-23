@@ -2,12 +2,12 @@
 from dataclasses import replace
 
 from .access import fault_buffer
-from .collectives import serial, split_collectives, split_cuda_sums
+from .collectives import serial, split_collectives
 from .domains import bind_scalars, bind_storage
 from .values import forward_values
 from .ir import diagnostic
 
-TARGETS = ("vulkan", "cpu-ref", "cuda")
+TARGETS = ("vulkan", "cpu-ref")
 
 
 def check_compute(program):
@@ -55,9 +55,9 @@ def specialize(ir, target="vulkan", reference=False):
     program = replace(ir, target=target, functions=ir.functions.copy(), values=ir.values.copy(),
                       arrays=ir.arrays.copy(), files=ir.files.copy(), reserved=ir.reserved.copy(),
                       domains={}, counts={})
-    if target != "vulkan":
+    if target == "cpu-ref":
         check_compute(program)
-    if target != "cpu-ref":
+    else:
         def check(n):
             if not (n.args or n.body):
                 return n
@@ -77,8 +77,6 @@ def specialize(ir, target="vulkan", reference=False):
     else:
         for name in sorted(program.count_only):
             program.arrays[name] = program.eliminated[name]
-        if target == "cuda":
-            split_cuda_sums(program)
     # Number checks after rewriting, including generated gather and range kernels.
     sites = {}
 

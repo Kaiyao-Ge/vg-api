@@ -14,7 +14,7 @@ class PortTest(unittest.TestCase):
         conflict = """Array<int> bins(256);
 gpu void hist(){parallel for (int i:range(4)) bins[0]+=1;}
 cpu void main(){hist();print(bins[0]);}"""
-        for target in ("cpu-ref","vulkan","cuda"):
+        for target in ("cpu-ref","vulkan"):
             with self.assertRaisesRegex(ValueError, "E0103.*read-only"):
                 demo.lower(first.read_text(encoding="utf8"),target=target)
             borrowed = first.read_text().replace("leaf(Tape t", "leaf(Tape& t").replace("leaf(t,", "leaf(&t,")

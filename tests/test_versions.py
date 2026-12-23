@@ -137,10 +137,8 @@ DUPLICATE = SCATTER.replace("keys[1]=1", "keys[1]=2")
 
 class VersionTest(unittest.TestCase):
     def test_execution(self):
-        from .test_app import BACKENDS, build, run
-        from .test_aot import NATIVE, NativeTest
+        from .test_app import APPLICATIONS, build, run
         from compiler.frontend import LIB
-        targets = BACKENDS + (() if getattr(NativeTest, "__unittest_skip__", False) else NATIVE)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"values.vg"
             src = f'import "{(LIB/"system.vg").as_posix()}";\n'
@@ -148,7 +146,7 @@ class VersionTest(unittest.TestCase):
                 src += code.replace("void main()", f"void trial{i}()")
             src = src.replace("keys[1]=1;", "keys[1]=1; if (argumentCount()>0) keys[1]=2;")
             path.write_text(src+"cpu void main() {"+"".join(f"trial{i}();" for i in range(len(VALID)))+"}")
-            for target in targets:
+            for target in APPLICATIONS:
                 with self.subTest(target=target):
                     exe = build(Path(tmp),path,target)
                     result = run(exe,target)
@@ -163,7 +161,7 @@ class VersionTest(unittest.TestCase):
 
     def test_storage_choice(self):
         from compiler.frontend import parse
-        for target in ("cpu-ref", "vulkan", "cuda"):
+        for target in ("cpu-ref", "vulkan"):
             with self.subTest(target=target):
                 shift, = parse(SHIFT,target=target).plan
                 self.assertEqual(list(shift.versions.values()),[("a",False)])
@@ -196,7 +194,7 @@ cpu void main() { reverse(); }"""
     def test_fluid_versions(self):
         from compiler.frontend import parse
         path = Path(__file__).resolve().parents[1] / "examples/fluid/main.vg"
-        for target in ("cpu-ref", "vulkan", "cuda"):
+        for target in ("cpu-ref", "vulkan"):
             with self.subTest(target=target):
                 batches = parse(path.read_text(), source_path=path, target=target).plan
                 self.assertFalse(any(b.owners for b in batches))

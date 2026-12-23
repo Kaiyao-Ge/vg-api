@@ -70,7 +70,7 @@ EXPECTED = [1, 102, 3, 22, 37, 50, 40, 12, 1, 2, 3, 2, 43]
 
 class IndexedUpdatesTest(unittest.TestCase):
     def test_plan(self):
-        for target in ("cpu-ref", "vulkan", "cuda"):
+        for target in ("cpu-ref", "vulkan"):
             with self.subTest(target=target):
                 row, mul, scatter, mix, sparse, advance = parse(SOURCE, target=target).plan
                 self.assertEqual(list(advance.owners.values()), ["ticks"])
@@ -103,18 +103,16 @@ class IndexedUpdatesTest(unittest.TestCase):
         self.assertTrue(scatter.versions and scatter.owners)
 
     def test_execution(self):
-        from .test_app import BACKENDS, build, run
-        from .test_aot import NATIVE, NativeTest
+        from .test_app import APPLICATIONS, build, run
         self.assertEqual(evaluate(SOURCE), (EXPECTED, None))
         errors = ("E0201", "E0203", "E0203", "E0203")
         for mode, error in enumerate(errors, 1):
             self.assertEqual(evaluate(SOURCE.replace("mode=0", f"mode={mode}"))[1], error)
-        targets = BACKENDS + (() if getattr(NativeTest, "__unittest_skip__", False) else NATIVE)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"indexed.vg"
             path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' +
                             SOURCE.replace("mode=0", "mode=argumentCount()"))
-            for target in targets:
+            for target in APPLICATIONS:
                 with self.subTest(target=target):
                     exe = build(Path(tmp), path, target)
                     result = run(exe, target)

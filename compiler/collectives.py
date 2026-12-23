@@ -54,38 +54,6 @@ def scan_passes(loop, size, partial):
     return (replace(loop, name="blocks"), *scan_passes(offset_scan, count, partial), add)
 
 
-def split_cuda_sums(program):
-    """One partial per warp, then one warp. One stream orders scratch reuse."""
-    scratch = None
-    for name, fn in program.functions.items():
-        if not fn.entry:
-            continue
-        body = []
-        for loop in fn.body:
-            if loop.op != "reduce" or loop.name != "sum" or loop.body[-1].args[-1].type != I32:
-                body.append(loop)
-                continue
-            index, count, *_ = loop.args
-            store = loop.body[-1]
-            dst, _, expr = store.args
-            loop = replace(loop, name="warp_sum")
-            src = count.args[0]
-            if src in fn.params or program.arrays[src.name][1] > 128:
-                if scratch is None:
-                    scratch = program.temporary("vgSums", 1024)
-                first = replace(store, args=(scratch, Op("builtin_var", I32, name="vgWarp"), expr))
-                body.append(replace(loop, body=(*loop.body[:-1], first)))
-                final = replace(store, args=(dst, store.args[1], Op("load", I32, (scratch, index))))
-                loop = replace(loop, args=(index, Op("length", I32, (scratch,))), body=(final,))
-            body.append(loop)
-        program.functions[name] = replace(fn, body=tuple(body))
-
-
-def warps(program, loop):
-    dst, at, _ = loop.body[-1].args
-    return program.arrays[dst.name][1] if at.name == "vgWarp" else 1
-
-
 def split_collectives(program, reference=None):
     """Reuse partial arrays by type and extent. The scheduler tracks each use."""
     partials = {}

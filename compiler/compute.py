@@ -1,12 +1,11 @@
 """Compute dispatch decisions shared by source and native code generation."""
-from pathlib import Path
 
 from .access import dispatch_arrays
 from .native import wrapper
 from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
                       prepare_versions, commit_versions,
                       origin, records, signature, site_table, typename)
-from .collectives import serial, warps
+from .collectives import serial
 from .host import array_uses
 from .ir import I32
 from .layout import layouts
@@ -15,21 +14,6 @@ from .layout import layouts
 def collective(program, loop):
     """Empty reductions still publish the identity."""
     dst, _, value = loop.body[-1].args
-    if loop.name == "warp_sum":
-        i, count, *_ = loop.args
-        cursor = emit(i, KERNEL)
-        return f"""
-    const int vgLane = int(blockIdx.x * blockDim.x + threadIdx.x);
-    const int vgWarp = vgLane / 32;
-    int vgAcc = 0;
-    for (unsigned j = vgLane; j < unsigned({emit(count, KERNEL)}); j += {32*warps(program, loop)}) {{
-        int {cursor} = vgIteration = int(j);
-        {block(loop.body[:-1], KERNEL)}
-        vgAcc += {emit(value, KERNEL)};
-    }}
-    for (int d=16; d; d/=2) vgAcc += __shfl_down_sync(0xffffffff,vgAcc,d);
-    if (!(vgLane & 31)) {emit(dst, KERNEL)}[vgWarp] = vgAcc;
-"""
     if loop.name == "sum" and value.type == I32:
         return block(serial(program, loop).body, KERNEL)
     i = emit(loop.args[0], KERNEL)
@@ -72,8 +56,6 @@ def dispatch_shape(program, batch):
     # A bounded output acquires a new length, independent of its previous value.
     if dst and (dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
         checks = [size for size in checks if size.args[0] != dst]
-    if loop.name == "warp_sum" and not checks:
-        count = None  # The live count stays on the device.
     return count, None, checks, dst
 
 
@@ -82,9 +64,7 @@ def kernel(program, batch, number):
     access, = batch.accesses
     index = loop.args[0]
     fn = program.functions[batch.function]
-    cuda = program.target == "cuda"
     parallel = loop.op == "parallel"
-    warp = loop.name == "warp_sum"
     count, direct, checks, dst = dispatch_shape(program, batch)
     call, lengths = [], {}
     if direct is not None:
@@ -98,7 +78,7 @@ def kernel(program, batch, number):
                     lengths[key] = f"vgLength_{key}"
         extent = range_size(count, direct, fn.params, fixed, lambda n: lengths.get(n, f"vg.length(v_{n})"), loop)
     else:
-        extent = emit(count, HOST) if count else "0"
+        extent = emit(count, HOST)
         for size in checks:
             extent = f"vg.mapSize({extent}, {emit(size, HOST)}, {origin(loop)})"
 
@@ -110,8 +90,7 @@ def kernel(program, batch, number):
     outputs = []
     for n, t, mode in batch.arrays:
         params.append(f"Slice<{typename(t.element)}> v_{n}")
-        size_only = ", true" if mode == "size" else ""
-        args.append(f"vg::slice(vg, v_{n}{size_only})")
+        args.append(f"vg::slice(v_{n})")
         if "write" in mode and n not in program.count_only:
             outputs.append(f"{{v_{n}.view, AccessMode::{ACCESS[mode]}}}")
     functions, scalars, checked = captures(program, fn, loop)
@@ -121,8 +100,8 @@ def kernel(program, batch, number):
 
     body = ["[[maybe_unused]] int vgIteration = -1;"]
     if checked:
-        params.append("int vgTicket" if cuda else "const Frames& vgTicket")
-        args.append("vg.ticket()" if cuda else "vg")
+        params.append("const Frames& vgFrames")
+        args.append("vg")
     for n, helper in functions.items():
         parameters = ", ".join(f"{typename(p.type)} v_{p.name}" for p in helper.params)
         body.append(f"auto fn_{n} = [&]({parameters}) -> {typename(helper.result)} "
@@ -130,13 +109,7 @@ def kernel(program, batch, number):
     i = emit(index, KERNEL)
     if parallel:
         iteration = f"vgIteration = {i};\n" + block(loop.body, KERNEL)
-        if cuda:
-            body.append(f"int {i} = int(blockIdx.x * blockDim.x + threadIdx.x);\n"
-                        f"if ({i} >= vgN) return;\n{iteration}")
-        else:
-            body.append(f"for (int {i} = 0; {i} < vgN; ++{i}) {{\n{iteration}\n}}")
-    elif warp:
-        body.append(collective(program, loop))
+        body.append(f"for (int {i} = 0; {i} < vgN; ++{i}) {{\n{iteration}\n}}")
     else:
         body.append(f"(void)vgN; [[maybe_unused]] int {i} = 0;\n" + collective(program, loop))
 
@@ -148,22 +121,17 @@ def kernel(program, batch, number):
     if dst is not None:
         dst = emit(dst, HOST)
         call.append(f"vg.range(vgN, {{{dst}.length()}}, {origin(loop)});")
-    arguments = ", ".join(args)
-    if cuda:
-        prefix = 'extern "C" __global__'
-        lanes = str(32*warps(program, loop)) if warp else "vgN" if parallel else "1"
-        call.append(f"vg::launch(vg, {number}, {lanes}, {arguments});")
-    else:
-        prefix = "static"
-        call.append(f"{name}({arguments});")
+    call.append(f"{name}({', '.join(args)});")
     if dst is not None:
         call.append(f"if ({dst}.view.length) vg.write(Array<int>{{*{dst}.view.length}}, 0, vgN);")
     call.extend(commit_versions(batch))
-    source = f"{prefix} void {name}({', '.join(params)}) {{\n" + "\n".join(body) + "\n}"
+    source = f"static void {name}({', '.join(params)}) {{\n" + "\n".join(body) + "\n}"
     return source, "{\n" + "\n".join(call) + "\n}"
 
 
 def lower_compute(program, overrides):
+    if program.target != "cpu-ref":
+        raise ValueError("CPU code generation requires a cpu-ref program")
     if overrides:
         raise ValueError("Graphics overrides require Vulkan")
     abi = layouts(program.records)
@@ -182,8 +150,6 @@ def lower_compute(program, overrides):
         if n in program.dynamic:
             allocation = f"vg.bounded({allocation})"
         init.append(f"v_{n} = {allocation};")
-    if program.fault:
-        init.append(f"vg.fault = v_{program.fault.name};")
     init.append(block(program.startup, HOST))
     host.append("void vgInit() {\n" + "\n".join(init) + "\n}")
     for name, fn in program.functions.items():
@@ -202,37 +168,8 @@ def lower_compute(program, overrides):
         else:
             continue
         host.append(f"{signature(name, fn)} {{\n{body}\n}}")
-    shaders = {}
-    if program.target == "cpu-ref":
-        host.extend(kernels)
-    else:
-        header = Path(__file__).resolve().parents[1] / "runtime/slice.hpp"
-        program.files.add(header)
-        valid = """__device__ bool vgReport(Slice<int> fault, int kind, int i, int n, int site, int iteration, int ticket) {
-    if (atomicCAS(fault.data, 0, kind) == 0) {
-        fault[2] = site;
-        fault[3] = i;
-        fault[4] = n;
-        fault[5] = iteration;
-        fault[6] = ticket;
-        fault[7] = -1;
-    }
-    return false;
-}
-__device__ bool vgValid(Slice<int> fault, int i, int n, int site, int iteration, int ticket) {
-    return (i >= 0 && i < n) || vgReport(fault, 1, i, n, site, iteration, ticket);
-}
-__device__ int vgReserve(Slice<int> owner, int i, int lane) {
-    return atomicCAS(owner.data+i, 0, lane+1);
-}
-__device__ bool vgClaim(Slice<int> fault, int old, int i, int site, int lane, int ticket) {
-    return !old || old==lane+1 || vgReport(fault, 3, i, old-1, site, lane, ticket);
-}
-__device__ bool vgOwned(Slice<int> owner, int i, int lane) {
-    return atomicAdd(owner.data+i,0)==lane+1;
-}"""
-        shaders["kernels.cu"] = "\n".join([header.read_text(encoding="utf8"), valid, structs, *kernels])
+    host.extend(kernels)
     text = "\n".join(host) + "\n"
     if program.exports:
         text = module_header(program, text, array_uses(program)[1])
-    return [], shaders, {}, b"", text
+    return [], {}, {}, b"", text

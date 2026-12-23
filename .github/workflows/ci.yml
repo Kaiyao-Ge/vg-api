@@ -35,7 +35,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
-          python3 -m unittest tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential
+          python3 -m pip install --target build/llvm llvmlite==0.48.0
+          python3 -m unittest tests.test_aot tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential
 
       - name: Install Vulkan and build tools
         run: |
@@ -51,6 +52,7 @@ jobs:
           python3 demo.py arrays.vg --device llvmpipe > arrays.log
           grep -x '84' arrays.log
           VG_TEST_VULKAN=llvmpipe python3 -m unittest \
+            tests.test_version_storage.VulkanStorageTest \
             tests.test_record_prefetch \
             tests.test_reductions.ReductionGpuTest.test_signed_and_partial_groups \
             tests.test_reductions.ReductionGpuTest.test_parameter_sum_reuses_active_partials \

@@ -134,7 +134,7 @@ def emit(node, language):
         return f"vg.word({args[0]})" if language == HOST else f"{args[0]}[{args[0]}.length() - 1]"
     if op == "valid":
         if language == KERNEL:
-            return f"vgValid({', '.join(args)}, {node.name}, vgIteration, vgTicket)"
+            return f"vgValid({', '.join(args)}, {node.name}, vgIteration, vgFrames)"
         return f"vgValid({args[1]}, {args[2]}, {node.name})"
     if op == "reserve":
         if language == KERNEL:
@@ -142,7 +142,7 @@ def emit(node, language):
         return f"atomicCompSwap({args[0]}[{args[1]}], 0, vgIteration+1)"
     if op == "claim":
         if language == KERNEL:
-            return f"vgClaim({', '.join(args)}, {node.name}, vgIteration, vgTicket)"
+            return f"vgClaim({', '.join(args)}, {node.name}, vgIteration, vgFrames)"
         _, old, i = args
         return f"vgClaim({old}, {i}, {node.name})"
     if op == "owned":
@@ -575,7 +575,7 @@ void main() {{
 
 
 def lower(program, overrides=None):
-    if program.target in ("cpu-ref", "cuda"):
+    if program.target == "cpu-ref":
         from .compute import lower_compute
         return lower_compute(program, overrides)
     if program.target != "vulkan":

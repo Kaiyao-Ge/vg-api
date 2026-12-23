@@ -142,7 +142,7 @@ def check(path, args):
 
 if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("targets",nargs="+",choices=("cpu-ref","vulkan","cuda","native","native-cuda"))
+    cli.add_argument("targets",nargs="+",choices=("cpu-ref","vulkan","native"))
     cli.add_argument("--rounds",type=int,default=0)
     args = cli.parse_args()
     with tempfile.TemporaryDirectory(dir=WORK) as tmp:

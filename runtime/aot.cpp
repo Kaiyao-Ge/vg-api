@@ -9,7 +9,7 @@ using Object = std::variant<ArrayView, std::string>;
 using Span = std::variant<vg::Borrow<int>, vg::Borrow<float>>;
 
 struct State {
-  vg::Compute& f;
+  Frames& f;
   vg_context& ctx;
   std::vector<std::unique_ptr<Object>> objects;
   std::vector<Diagnostics::Trace> stack;
@@ -50,9 +50,8 @@ void vg_leave(State* s) {
   current.depth = s->stack.back().depth;
   s->stack.pop_back();
 }
-void vg_sites(State* s, const char** table, int n, ArrayView* fault) {
+void vg_sites(State* s, const char** table, int n) {
   s->f.diag.sites = {table, size_t(n)};
-  if (fault) s->f.fault.view = *fault;
 }
 ArrayView* vg_slot(State* s) { return &s->save(ArrayView{}); }
 ArrayView* vg_alloc(State* s, int n, int stride, int bounded, const char* site) {
@@ -69,9 +68,9 @@ ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
   return &s->save(s->f.successor(*v, preserve));
 }
 void vg_commit(ArrayView* a, ArrayView* result) { Frames::commit(*a, *result); }
-void* vg_address(State* s, ArrayView* v, int length) {
+void* vg_address(ArrayView* v, int length) {
   if (length && !v->length) return nullptr;
-  return vg::deviceAddress(s->f, length ? *v->length : *v);
+  return vg::address(length ? *v->length : *v);
 }
 void vg_publish(State* s, ArrayView* v, int n) {
   if (v->length) s->f.write(Array<int>{*v->length}, 0, n);
@@ -99,10 +98,6 @@ void vg_bounds(State* s, int i, int n, int origin, int lane) {
 }
 void vg_collision(State* s, int i, int previous, int origin, int lane) {
   s->f.diag.collision(i, previous, s->f.diag.sites[origin], lane);
-}
-int vg_ticket(State* s) { return s->f.ticket(); }
-void vg_launch(State* s, int id, int lanes, void** args) {
-  if (lanes) s->f.launchKernel(id, lanes, args);
 }
 int vg_next(State* s) { return s->f.advance(); }
 float vg_clock(State* s, int delta) { return delta ? s->f.delta : s->f.elapsed; }
@@ -140,7 +135,7 @@ const char* vg_end(State* s, int status, const char* text, int stringResult) {
 }
 
 void runNative(Frames& frames, vg_context& context) {
-  State state{static_cast<vg::Compute&>(frames), context, {}, {}, {}, {}};
+  State state{frames, context, {}, {}, {}, {}};
   vg_entry(&state);
   frames.check();
 }

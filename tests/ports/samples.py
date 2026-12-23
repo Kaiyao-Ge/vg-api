@@ -44,11 +44,11 @@ def measure(args):
                 y.astype("<f4").tofile(path+".b")
                 shape = list(map(str,y.shape))
             for target in args.targets:
-                native = target == "nvidia"
-                exe = WORK/"nvidia" if native else WORK/target/"measure"/("measure"+suffix)
+                nvidia = target == "nvidia"
+                exe = WORK/"nvidia" if nvidia else WORK/target/"measure"/("measure"+suffix)
                 opts = ["--device",os.environ.get("VG_TEST_VULKAN","RTX")] if target=="vulkan" else []
                 ops = operations
-                if native:
+                if nvidia:
                     if y is not None:
                         ops = ("naive","matrix") if x.shape[0]%32==0 else ("naive",)
                     else:
@@ -84,7 +84,7 @@ def measure(args):
 
 if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("targets",nargs="+",choices=("cpu-ref","cuda","vulkan","native","native-cuda","wsl","nvidia"))
+    cli.add_argument("targets",nargs="+",choices=("cpu-ref","vulkan","native","nvidia"))
     cli.add_argument("--rounds",type=int,default=0)
     args = cli.parse_args()
     with (WORK/("samples-"+"-".join(args.targets)+".csv")).open("w",newline="") as f:
