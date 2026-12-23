@@ -144,8 +144,9 @@ class PlacementGpuTest(GpuTest):
 
     def test_snapshot_before_alias_write(self):
         values, stats = self.run_program(ALIAS)
-        self.assertEqual(values, [1110, 1199, 1112, 1113])
-        self.assertEqual((stats["upload_bytes"], stats["download_bytes"]), (4, 16))
+        self.assertEqual(values, [1110, 1111, 1112, 1113])
+        # The CPU patch belongs to the saved value. No GPU operation observes it.
+        self.assertEqual((stats["upload_bytes"], stats["download_bytes"]), (0, 16))
         self.assertEqual(stats["copy_bytes"], 4)
 
     def test_member_transfer(self):

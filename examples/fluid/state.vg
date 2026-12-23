@@ -7,7 +7,7 @@ cpu int checked(float v, int lo, int hi) {
     return int(v);
 }
 
-gpu void storeWalls(Array<float> data, Array<int> wall) {
+gpu void storeWalls(Array<float>& data, Array<int> wall) {
     parallel for (int i : range(wall.length())) data[11+4*i] = float(wall[i]);
 }
 
@@ -16,12 +16,12 @@ cpu void save(string path, Array<Flow> v, int w, Array<float> p, Array<Ink> dye,
     Array<float> data = snapshot(v,w,p,dye,dw,step);
     // Low five bits hold viscosity, bit 5 disables the scripted brushes.
     data[7] = float(nu+32*(1-automatic));
-    storeWalls(data,wall);
+    storeWalls(&data,wall);
     writeFloats(path,data);
 }
 
-gpu void restore(Array<float> data, Array<Flow> v, Array<float> p, Array<int> wall,
-                 Array<Ink> dye, Array<int> errors) {
+gpu void restore(Array<float> data, Array<Flow>& v, Array<float>& p, Array<int>& wall,
+                 Array<Ink>& dye, Array<int>& errors) {
     parallel for (int i : range(v.length())) {
         int k = 8+4*i;
         float x = data[k];
@@ -46,7 +46,7 @@ gpu int countFlags(Array<int> flags) { return sum(flags); }
 
 // One fixed-size record per step. Replaying uses the applied brush and
 // viscosity, independent of keyboard polling, mouse history and wall time.
-cpu void recordStep(string path, Array<float> row, int first, int step, int nu, Brush b) {
+cpu void recordStep(string path, Array<float>& row, int first, int step, int nu, Brush b) {
     row[0]=step; row[1]=nu; row[2]=b.x; row[3]=b.y;
     row[4]=b.dx; row[5]=b.dy; row[6]=b.r; row[7]=b.g; row[8]=b.b;
     if (step==first) writeFloats(path,row);

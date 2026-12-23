@@ -15,7 +15,7 @@ gpu void preheat() {
     }
 }
 
-gpu void diffuse(Array<int> src, Array<int> dst) {
+gpu void diffuse(Array<int> src, Array<int>& dst) {
     parallel for (int i : range(src.length())) {
         int x = i - (i / 161) * 161;
         int left  = x > 0   ? src[i-1]   : 0;
@@ -70,11 +70,11 @@ cpu void main() {
         int y = int(54.3 - 31*sin(1.5*t));
         int u = int(80.3 + 43*cos(1.5*t));
         int v = int(65.3 + 35*sin(t));
-        diffuse(a,b);
+        diffuse(a,&b);
         b[161*y+x] = 750000;
         b[161*v+u] = 550000;
-        diffuse(b,a);
-        for (int j=0; j<2; ++j) { diffuse(a,b); diffuse(b,a); }
+        diffuse(b,&a);
+        for (int j=0; j<2; ++j) { diffuse(a,&b); diffuse(b,&a); }
 
         Image<vec4> picture(vec4(0));
         Depth z(1);

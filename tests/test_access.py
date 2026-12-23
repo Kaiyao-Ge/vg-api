@@ -20,12 +20,12 @@ cpu void main() { src[1] = 8; crop(); print(dst[1]); }
 STEP = """
 Array<int> data(4);
 Array<int> other(4);
-gpu void step(Array<int> src, Array<int> dst) {
+gpu void step(Array<int> src, Array<int>& dst) {
     parallel for (int i : range(src.length())) { BODY }
 }
 cpu void main() {
     data[3] = 91;
-    step(data, other);
+    step(data, &other);
     print(other[0]);
 }
 """
@@ -33,7 +33,7 @@ cpu void main() {
 HEAT = """
 Array<int> a(257);
 Array<int> b(257);
-gpu void step(Array<int> src, Array<int> dst) {
+gpu void step(Array<int> src, Array<int>& dst) {
     parallel for (int i : range(src.length())) {
         int left = i > 0 ? src[i-1] : 0;
         int right = i+1 < src.length() ? src[i+1] : 0;
@@ -43,9 +43,9 @@ gpu void step(Array<int> src, Array<int> dst) {
 cpu void main() {
     a[0]=4096; a[128]=65536; b[0]=999;
     for (int k=0; k<6; ++k) {
-        step(a,b);
+        step(a,&b);
         if (k==2) b[256]=1024;
-        step(b,a);
+        step(b,&a);
     }
     for (int i=0; i<a.length(); ++i) print(a[i]);
 }
@@ -60,7 +60,7 @@ class AccessTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exceeds dst"):
                 demo.lower(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse)
 
-    def test_known_cross_lane_conflict(self):
+    def test_snapshot_of_cross_lane_reads(self):
         for expr in ("data[3-i]", "data[data.length()-1-i]", "data[0]", "i>0 ? data[i-1] : 0",
                      "i<data.length()-1 ? data[i+1] : 0", "i<3 ? data[i+1] : 0"):
             code = f"""
@@ -68,8 +68,8 @@ Array<int> data(4);
 gpu void update() {{ parallel for (int i:range(4)) {{ data[i]={expr}; }} }}
 cpu void main() {{ update(); }}
 """
-            with self.subTest(expr=expr), self.assertRaisesRegex(ValueError, "conflict.*data"):
-                demo.parse(code)
+            with self.subTest(expr=expr):
+                self.assertIn("version data", demo.parse(code).dump())
 
     def test_single_active_lane(self):
         code = """
@@ -78,12 +78,10 @@ gpu void update() { parallel for (int i:range(4)) { if (i<1) a[i]=a[i+1]; } }
 cpu void main() { update(); }
 """
         demo.parse(code)
-        with self.assertRaisesRegex(ValueError, "conflict"):
-            demo.parse(code.replace("i<1", "i<2"))
+        demo.parse(code.replace("i<1", "i<2"))
         mirror = code.replace("if (i<1) a[i]=a[i+1]", "a[i]=a[3-i]")
         demo.parse(mirror.replace("range(4)", "range(2)"))
-        with self.assertRaisesRegex(ValueError, "conflict"):
-            demo.parse(mirror.replace("range(4)", "range(3)"))
+        demo.parse(mirror.replace("range(4)", "range(3)"))
 
 
 class AccessGpuTest(GpuTest):
@@ -118,16 +116,16 @@ Array<int> selected;
 Array<int> dst(2);
 gpu bool keep(int x) {return x>0;}
 gpu void choose() {selected=filter(input,keep);}
-gpu void crop(Array<int> src, Array<int> out) {
+gpu void crop(Array<int> src, Array<int>& out) {
     parallel for (int i:range(src.length())) { if (i<out.length()) out[i]=src[i]; }
 }
 gpu void readBack() {
     parallel for (int i:range(4)) {input[i] = i<selected.length() ? selected[i] : 0;}
 }
 cpu void main() {
-    choose(); crop(selected,dst);
+    choose(); crop(selected,&dst);
     input[0]=3; input[1]=5; input[2]=7; choose();
-    crop(selected,dst); readBack();
+    crop(selected,&dst); readBack();
     print(dst[1]); print(input[2]); print(input[3]);
 }
 """
@@ -139,14 +137,12 @@ cpu void main() {
         for expr in ("src[3-i]", "i>0 ? src[i-1] : 0", "src[src.length()-1-i]"):
             src = STEP.replace("BODY", f"dst[i] = {expr} + 1;")
             self.assertEqual(self.run_program(src)[0], [1 if "?" in expr else 92])
-            with self.assertRaises(subprocess.CalledProcessError) as error:
-                self.run_program(src.replace("step(data, other)", "step(data, data)"))
-            self.assertIn("step", error.exception.stdout)
-            self.assertRegex(error.exception.stdout, r"conflict.*src.*dst|conflict.*dst.*src")
+            same = src.replace("step(data, &other)", "step(data, &data)").replace("print(other", "print(data")
+            self.assertEqual(self.run_program(same)[0], [1 if "?" in expr else 92])
         # A single iteration is safe even if both arguments name the same storage.
         one = STEP.replace("BODY", "dst[i]=src[src.length()-1-i]+1;")
         one = one.replace("data(4)", "data(1)").replace("data[3]", "data[0]").replace(
-            "step(data, other)", "step(data, data)").replace("print(other", "print(data")
+            "step(data, &other)", "step(data, &data)").replace("print(other", "print(data")
         self.assertEqual(self.run_program(one)[0], [92])
 
     def test_runtime_duplicate_write(self):
@@ -178,7 +174,7 @@ cpu void main() {a[65535]=91; update(); print(a[65535]);}
             self.assertEqual(self.run_program(code)[0], [91])
 
     def test_alias_read_preserves_pending_value(self):
-        code = STEP.replace("BODY", "dst[i]=src[i]+1;").replace("data, other", "data, data").replace(
+        code = STEP.replace("BODY", "dst[i]=src[i]+1;").replace("data, &other", "data, &data").replace(
             "print(other[0])", "print(data[3])")
         for fuse in (True, False):
             self.assertEqual(self.run_program(code, fuse=fuse)[0], [92])
@@ -195,7 +191,7 @@ cpu void main(){a[1].y=91; set(); print(a[1].x); print(a[1].y);}
     def test_snapshot_before_full_overwrite_and_pool_reuse(self):
         code = """
 Array<int> out(32);
-gpu void paint(Array<int> a, int k) {
+gpu void paint(Array<int>& a, int k) {
     parallel for (int i:range(a.length())) { a[i]=k+i; }
 }
 gpu void save(int k, int old, Array<int> a) {
@@ -206,7 +202,7 @@ cpu void main() {
         Array<int> a(4);
         a[3]=90+k;
         int old=a[3];
-        paint(a,k);
+        paint(&a,k);
         save(k,old,a);
     }
     for (int i=0; i<32; ++i) print(out[i]);

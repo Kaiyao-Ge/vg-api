@@ -1,7 +1,7 @@
 """Shared expression and host emission, plus the Vulkan shader and plan writer."""
 import json
 
-from .access import direct_accesses
+from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
 from .ir import BOOL, COLOR, F32, I32, NUMERIC, STRING, VEC3, diagnostic, resource_name
 from .layout import globals_data, layouts, mesh_data
@@ -74,13 +74,18 @@ def emit(node, language):
         array, index, start, end, write, body = span
         limit = "{}" if end.op == "length" else emit(end, HOST)
         access = next(n for n in node.body[0].walk() if n.op == "load")
-        return (f"vg.each({emit(array, HOST)}, {emit(start, HOST)}, {limit}, {str(write).lower()}, "
+        source = emit(array, HOST)
+        if write:
+            source = f"vg.detach({source})"
+        return (f"vg.each({source}, {emit(start, HOST)}, {limit}, {str(write).lower()}, "
                 f"[&]([[maybe_unused]] int {emit(index, HOST)}, auto& vgItem) {{ {emit(body, HOST)}; }}, {origin(access)});")
     if language == HOST and op in ("member", "load", "store"):
         access = host_access(node)
         if access:
             return access
     args = [emit(a, language) for a in node.args]
+    if op == "slot":
+        return "{}"
     if op in ("allocate", "shadow"):
         if node.type.array:
             t = typename(node.type.element)
@@ -122,7 +127,7 @@ def emit(node, language):
         return f"vg.domain({args[0]}, {GROUP_SIZE})"
     if op == "snapshot" and len(args) == 2:
         args.append(origin(node))
-    if op in ("pack", "snapshot"):
+    if op in ("pack", "snapshot", "share"):
         return f"vg.{op}({', '.join(args)})"
     if op == "word":
         return f"vg.word({args[0]})" if language == HOST else f"{args[0]}[{args[0]}.length() - 1]"
@@ -130,6 +135,19 @@ def emit(node, language):
         if language == KERNEL:
             return f"vgValid({', '.join(args)}, {node.name}, vgIteration, vgTicket)"
         return f"vgValid({args[1]}, {args[2]}, {node.name})"
+    if op == "reserve":
+        if language == KERNEL:
+            return f"vgReserve({args[0]}, {args[1]}, vgIteration)"
+        return f"atomicCompSwap({args[0]}[{args[1]}], 0, vgIteration+1)"
+    if op == "claim":
+        if language == KERNEL:
+            return f"vgClaim({', '.join(args)}, {node.name}, vgIteration, vgTicket)"
+        _, old, i = args
+        return f"vgClaim({old}, {i}, {node.name})"
+    if op == "owned":
+        if language == KERNEL:
+            return f"vgOwned({args[0]}, {args[1]}, vgIteration)"
+        return f"(atomicAdd({args[0]}[{args[1]}], 0) == vgIteration+1)"
     if op == "checked_count":
         return f"vgCheckedCount({args[1]}, {node.name})"
     if op == "publish":
@@ -168,7 +186,7 @@ def emit(node, language):
             return f"vg.diag.call({json.dumps(node.site.label())}, [&]() {{ return {call}; }})"
         return call
     if op == "return":
-        return "return " + args[0]
+        return "return " + args[0] if args else "return"
     if op == "emit":
         return f"vgOutput = vec4({args[0]}, 1.0)"
     if op in ("load", "store"):
@@ -179,8 +197,14 @@ def emit(node, language):
     if op in ("let", "assign"):
         prefix = typename(node.args[0].type, language != GLSL) + " " if op == "let" else ""
         return f"{prefix}{args[0]} = {args[1]}"
+    if op == "for" and node.args[2].op in ("if", "block"):
+        # Guards turn a step into a statement. VG has no continue, so the
+        # step can run after the body's scope ends.
+        return f"for ({args[0]}; {args[1]};) {{\n{{\n{block(node.body, language)}\n}}\n{args[2]}\n}}"
     if op in ("for", "if", "while"):
         return f"{op} ({'; '.join(args)}) {{\n{block(node.body, language)}\n}}"
+    if op == "block":
+        return block(node.body, language)
     return f"({args[0]} {op} {args[1]})"
 
 
@@ -204,8 +228,15 @@ def signature(name, fn):
     unused = set()
     if fn.stage == "cpu" and fn.external is None:
         unused = set(fn.params).difference(n for s in fn.body for n in s.walk())
-    params = ", ".join(("[[maybe_unused]] " if p in unused else "") + f"{typename(p.type, host)} v_{p.name}"
-                       for p in fn.params)
+    def param(p, i):
+        mutable = p.name in fn.writable or fn.external and "write" in fn.external[i]
+        ty = typename(p.type, host)
+        if mutable:
+            ty += "&"
+        elif p.type.array and fn.stage == "cpu":
+            ty = f"const {ty}&"
+        return ("[[maybe_unused]] " if p in unused else "") + f"{ty} v_{p.name}"
+    params = ", ".join(param(p, i) for i,p in enumerate(fn.params))
     return f"{typename(fn.result, host)} {function_name(name)}({params})"
 
 
@@ -238,9 +269,13 @@ def helper_code(program, *roots):
                      for n, fn in result.items())
 
 
-def extent(loop, params, arrays, domains):
+def extent(program, batch, loop):
     _, count, *checks = loop.args
-    indexed = sorted({node.args[0].name for node in direct_accesses(loop)})
+    params = program.functions[batch.function].params
+    domains = program.domains.get(batch.function, {})
+    arrays = {k:v for k,v in program.arrays.items() if k not in program.rebound}
+    indexed = [batch.versions[n][0] if n in batch.versions else n
+               for n in dispatch_arrays(program, batch, loop)]
     formals = {p.name for p in params if p.type.array}
 
     def checked_size(name):
@@ -259,6 +294,8 @@ def extent(loop, params, arrays, domains):
             return command
         if source:
             sizes = ", ".join(checked_size(n) for n in indexed if n != source)
+            if not sizes:
+                return command
             return f"(vg.range(v_{source}.length(), {{{sizes}}}, {origin(loop)}), {command})"
         # A captured variable-length source may only address a parameter
         # if its full capacity fits. The actual count stays on the device.
@@ -305,6 +342,43 @@ def conflict_checks(access, count):
         alias = "" if a == b else f" && v_{a}.view.storage == v_{b}.view.storage"
         detail = json.dumps(site.show()) if site else "nullptr"
         yield f'if ({count} >= {minimum}{alias}) vg.fail("VG E0203  {message}", {detail});'
+
+
+def prepare_versions(batch, count, lengths=None):
+    for n, t, mode in batch.arrays:
+        if n in batch.versions:
+            a, preserve = batch.versions[n]
+            if preserve is None:
+                length = lengths[n] if lengths and n in lengths else f"v_{a}.length()"
+                test = f"{count} != {length}"
+            else:
+                test = str(preserve).lower()
+            yield f"{typename(t)} v_{n}{{vg.successor(v_{a}.view, {test})}};"
+        elif n in batch.owners:
+            size = f"v_{batch.owners[n]}.length()"
+            if n in batch.sparse_keys:
+                keys = f"v_{batch.sparse_keys[n]}.length()"
+                size = f"({keys} <= {size}/2 ? 2*{keys} : {size})"
+            yield f"auto v_{n} = vg.array<int,4,4>({size}, ArrayRole::Data, ArrayUse::Gpu);"
+        elif "write" in mode:
+            yield f"vg.detach(v_{n}.view, {discard_test(batch, n, mode)});"
+
+
+def discard_test(batch, name, mode):
+    if mode != "write" or name not in batch.accesses[0].writes_each:
+        return "false"
+    loop = batch.loops[0]
+    count = loop.args[1]
+    if count.op not in ("length", "literal"):
+        return "false"
+    extent = f"v_{count.args[0].name}.length()" if count.op == "length" else count.name
+    full = f"!v_{count.args[0].name}.view.length && " if count.op == "length" else ""
+    return f"{full}{extent} == v_{name}.length()"
+
+
+def commit_versions(batch):
+    for n, (a, _) in batch.versions.items():
+        yield f"vg.commit(v_{a}.view, v_{n}.view);"
 
 
 def reduction_code(loop):
@@ -570,6 +644,11 @@ bool vgValid(int i, int n, int site) {{
     vgReport(1, site, i, n);
     return false;
 }}
+bool vgClaim(int old, int i, int site) {{
+    if (old == 0 || old == vgIteration+1) return true;
+    vgReport(3, site, i, old-1);
+    return false;
+}}
 int vgCheckedCount(int n, int site) {{
     if (uint(n) <= uint({fault}[1])) return n;
     vgReport(2, site, n, {fault}[1]);
@@ -582,19 +661,21 @@ int vgCheckedCount(int n, int site) {{
             count = "0"
             for loop, access in zip(batch.loops, batch.accesses):
                 if loop.op in ("parallel", "reduce", "scan"):
-                    count = extent(loop, fn.params, program.arrays, program.domains.get(name, {}))
-                if access.conflicts:
+                    count = extent(program, batch, loop)
+                if access.conflicts or any(preserve is None for _, preserve in batch.versions.values()):
                     methods.append(f"const int vgCount{batch_id} = {count};")
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))
                 plan.append(shader_code(loop, batch, header + "".join(buffers), index,
                                         shaders, base + slots, program, access))
                 index += 1
+            methods.extend(prepare_versions(batch, count))
             refs = {n: n for n in program.initializers}
             refs.update((resource_name(p), p.name) for p in fn.params if p.type.resource)
             bindings = ", ".join(f'{{"{n}", v_{refs[n]}}}' for n in batch.resources if n in refs)
             methods.append(f'vg.launch({batch_id}, {count}, {{{", ".join(args)}}}, '
                            f'{{{bindings}}}, "{name}");')
+            methods.extend(commit_versions(batch))
         methods.append("}")
     host = None
     if program.exports or "main" in program.functions or program.arrays or program.initializers:
@@ -613,21 +694,33 @@ def module_header(program, host, written):
     methods = []
     for name, location in program.exports.items():
         fn = program.functions[name]
-        params, args = [], []
-        for p in fn.params:
+        params, args, bindings = [], [], []
+        for i, p in enumerate(fn.params):
             arg = "v_" + p.name
             if p.type.array:
-                const = "" if f"{name}.{p.name}" in written else "const "
+                const = "" if p.name in fn.writable else "const "
                 params.append("auto&& " + arg)
                 arg = f"call.bind<{const}{typename(p.type.element)}>({arg})"
+                bindings.append(f"auto arg{i} = {arg};")
+                arg = f"arg{i}"
             else:
                 params.append(f"{typename(p.type)} {arg}")
             args.append(arg)
+        outputs = [i for i,p in enumerate(fn.params) if p.name in fn.writable]
+        for i in outputs:
+            bindings.append(f"call.output(arg{i});")
+            for j, p in enumerate(fn.params):
+                if j not in outputs and p.type == fn.params[i].type:
+                    bindings.append(f"if (arg{j}.view.storage == arg{i}.view.storage) arg{j} = frames.share(arg{i});")
+        call = f"impl.{function_name(name)}({', '.join(args)})"
+        if outputs:
+            call = f"call.run([&]() {{ return {call}; }}, " + ", ".join(f"arg{i}" for i in outputs) + ")"
         origin = json.dumps(f"{location} {name}")
         methods.append(f"""
   {typename(fn.result)} {name}({', '.join(params)}) {{
     return invoke({origin}, [&]([[maybe_unused]] Call& call) {{
-      return impl.{function_name(name)}({', '.join(args)});
+      {' '.join(bindings)}
+      return {call};
     }});
   }}""")
     includes = ""

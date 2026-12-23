@@ -63,7 +63,13 @@ struct Diagnostics {
     const auto& trace = pending.at(size_t(ticket));
     auto origin = sites[size_t(site)];
     if (kind == 1) bounds(i, n, origin, iteration, row, &trace);
+    if (kind == 3) collision(i, n, origin, iteration, &trace);
     fail(trace, "VG E0202  GPU range out of bounds (count " + std::to_string(i)
          + ", limit " + std::to_string(limit) + ")", origin);
+  }
+  [[noreturn]] void collision(int i, int previous, const char* site, int lane,
+                              const Trace* trace = nullptr) const {
+    fail(trace ? *trace : current, "VG E0203  parallel write conflict at index " + std::to_string(i)
+         + " with iteration " + std::to_string(previous), site, lane);
   }
 };

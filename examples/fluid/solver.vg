@@ -1,0 +1,36 @@
+import "first/scene.vg";
+
+// Each iteration reads its neighbours at the start of this sweep.
+gpu void relax(Array<Cell> grid, Array<float> rhs, Array<float>& p) {
+    parallel for (int i : range(p.length())) {
+        Cell n = grid[i];
+        p[i] = 0.25*(p[n.l]+p[n.r]+p[n.b]+p[n.t]-rhs[i]);
+    }
+}
+
+cpu void projectVelocity(Array<Cell> grid, Array<Flow>& u, Array<float>& p) {
+    Array<float> rhs(p.length());
+    forces(grid,&u,&rhs,&p);
+    for (int k=0; k<20; ++k) relax(grid,rhs,&p);
+    subtractGradient(grid,p,&u);
+}
+
+gpu void advect(Array<Flow>& u, int w, Array<Ink>& dye, int dw) {
+    int h = u.length()/w;
+    int dh = dye.length()/dw;
+    parallel for (int i : range(u.length())) {
+        int y = i/w;
+        Sample s = taps(float(i-y*w)-u[i].x/60.0,float(y)-u[i].y/60.0,w,h);
+        Flow v = velocityAt(s,u[s.a],u[s.b],u[s.c],u[s.d]);
+        u[i] = Flow{v.x/(1.0+0.2/60.0),v.y/(1.0+0.2/60.0)};
+    }
+    parallel for (int i : range(dye.length())) {
+        int y = i/dw;
+        int x = i-y*dw;
+        Sample t = taps((float(x)+0.5)*w/dw-0.5,(float(y)+0.5)*h/dh-0.5,w,h);
+        Flow v = velocityAt(t,u[t.a],u[t.b],u[t.c],u[t.d]);
+        Sample s = taps(float(x)-v.x*dw/w/60.0,float(y)-v.y*dh/h/60.0,dw,dh);
+        Ink a = inkAt(s,dye[s.a],dye[s.b],dye[s.c],dye[s.d]);
+        dye[i] = Ink{a.r/(1.0+1.0/60.0),a.g/(1.0+1.0/60.0),a.b/(1.0+1.0/60.0)};
+    }
+}

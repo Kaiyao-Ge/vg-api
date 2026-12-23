@@ -43,12 +43,23 @@ def link_native(ir, cache, exe, sources, uses_args):
     config = dict(line.split("=", 1) for line in (runtime/"CMakeCache.txt").read_text(encoding="utf8").splitlines()
                   if "=" in line)
     libs = [runtime/"libvg_aot.a"]
+    for module in ("input", "image"):
+        if LIB / (module + ".vg") in ir.files:
+            sources.append(LIB / (module + ".cpp"))
+    if LIB / "image.cpp" in sources:
+        libs.extend(["-lpng", "-lz"])
     if target == "cuda":
         libs.append(config["CUDA_DRIVER:FILEPATH"])
     flags = ["-municode", "-static"] if os.name == "nt" else []
     update(cache/"vg_native.h", header(ir))
-    subprocess.run([config["CMAKE_CXX_COMPILER:FILEPATH"], *flags, "-std=c++20", "-O3", "-I", cache,
+    subprocess.run([config["CMAKE_CXX_COMPILER:FILEPATH"], *flags, "-std=c++20", "-O3", "-I", cache, "-I", demo.HERE/"runtime",
                     obj, *sources, *libs, "-o", exe], check=True)
+    if os.name == "nt" and LIB / "image.cpp" in sources:
+        # MinGW can expose import libraries even under -static.
+        tools = Path(config["CMAKE_CXX_COMPILER:FILEPATH"]).parent
+        for pattern in ("libpng*.dll", "zlib*.dll", "libz-*.dll"):
+            for dll in tools.glob(pattern):
+                shutil.copy2(dll, exe.parent)
 
 
 def build(source, target, out, native, dump_plan=False):
@@ -66,6 +77,8 @@ def build(source, target, out, native, dump_plan=False):
                 count = dispatch_shape(ir, batch)[0]
                 size = " extent=" + (count.dump() if count else "device")
             print(f"kernel={i} {op.op} {op.name} {site}{size}", *(f"{a}:{m}" for a, _, m in batch.arrays))
+            for decision in batch.storage_plan():
+                print(f"  {site} {decision}")
         if not ir.plan:
             print("host only")
         sys.stdout.flush()

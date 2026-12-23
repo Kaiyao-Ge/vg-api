@@ -6,14 +6,14 @@
 
 | 上游 | VG 首稿 | 使用现有 VG 的做法 |
 |---|---|---|
-| [NVIDIA reduction](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu) | [直接求和](../../examples/cuda-samples/first/reduction.vg) | [先分段](../../examples/cuda-samples/kernels.vg)再求和。当前 CUDA 目标对 `sum` 使用单线程 |
+| [NVIDIA reduction](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu) | [直接求和](../../examples/cuda-samples/first/reduction.vg) | [先分段](../../examples/cuda-samples/kernels.vg)再求和。当前 CUDA 已对整数 `sum` 使用并行归约。浮点求和、`max` 和扫描仍顺序执行 |
 | [NVIDIA matrixMul](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/0_Introduction/matrixMul/matrixMul.cu) | [每次迭代计算一个元素](../../examples/cuda-samples/first/matrixMul.vg) | 同时算两列，复用左矩阵的值。没有复刻共享内存分块 |
 | [NVIDIA histogram256](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/histogram/histogram256.cu) | [按键写入](../../examples/cuda-samples/first/histogram256.vg)只对唯一键安全 | 对重复键，每个桶独占一次迭代，扫描所有键。256 个桶需要 256N 次比较 |
-| [micrograd 引擎](https://github.com/karpathy/micrograd/blob/7bc720e951fe422b8f8814aa5aa1b64121d26b4c/micrograd/engine.py) 和[网络](https://github.com/karpathy/micrograd/blob/7bc720e951fe422b8f8814aa5aa1b64121d26b4c/micrograd/nn.py) | [图持有数组](../../examples/micrograd/first/engine.vg) 在三目标均报 E0101 | [节点表](../../examples/micrograd/engine.vg)按创建顺序记录父节点和局部导数，[训练](../../examples/micrograd/nn.vg)支持两个输入、可变隐藏宽度和一个输出 |
+| [micrograd 引擎](https://github.com/karpathy/micrograd/blob/7bc720e951fe422b8f8814aa5aa1b64121d26b4c/micrograd/engine.py) 和[网络](https://github.com/karpathy/micrograd/blob/7bc720e951fe422b8f8814aa5aa1b64121d26b4c/micrograd/nn.py) | [图持有数组](../../examples/micrograd/first/engine.vg) 在只读参数上写入，报 `E0103` | [工厂函数](../../examples/micrograd/engine.vg)返回 `Tape{nodes,0}`，`Tape&` 允许更新节点数组和计数，[训练](../../examples/micrograd/nn.vg)支持两个输入、可变隐藏宽度和一个输出 |
 
 NVIDIA 源码固定在 `0ec046d5`，micrograd 固定在 `7bc720e9`。分发相应示例时请保留 [NVIDIA 许可](../../examples/cuda-samples/LICENSE) 和 [micrograd 许可](../../examples/micrograd/LICENSE)。
 
-`first/histogram256.vg` 使用普通读改写，运行前须保证键在 0 到 255 内、互不重复且桶已清零。[冲突规则](../../spec.md#s6) 仍适用于间接索引。重复键一律走按桶扫描的实现。
+`first/histogram256.vg` 使用普通读改写，运行前须保证键在 0 到 255 内、互不重复且桶已清零。[冲突规则](../../spec.md#s6) 仍适用于间接索引。重复键会触发 `E0203`，允许重复的输入请使用按桶扫描的实现。
 
 每个 micrograd 节点有两个父槽，相同父节点可贡献两次。编号只在所属图内有效，用户负责区分不同图的整数编号。容量在建图时设定，超出时报错。每次反向计算清空梯度并重新播种，和上游连续调用时的累积行为有区别。使用显式函数，覆盖加、乘、ReLU、倒数和组合运算，未实现任意实数幂、运算符重载或通用网络容器。局部导数在前向时保存，更新参数后重建图。
 
@@ -60,7 +60,9 @@ OPENBLAS_NUM_THREADS=1 python3 -B tests/ports/samples.py wsl nvidia --rounds 31
 
 同一进程内预热一次，每轮从发起计算到 CPU 取得首个结果，含同步和必要的诊断检查。排除构建、进程初始化、输入准备、完整结果回读和文件输出。计时器分辨率为 1 微秒。CSV 含逐轮时间、中位数和 P95。
 
-## 首次移植实测
+## 首次移植实测（第十五阶段）
+
+以下数据取自首次移植版本，早于当前的整数并行归约、CPU 驻留和 `Tape` 值语义。
 
 2026-12-22，Windows 上的 CPU 参考、Vulkan 和 CUDA 各通过 23 组数值对照。整数结果完全相同。矩阵相对 L2 误差最大为 4.068 × 10⁻⁷。两组网络共 22 个参数，VG 和上游的梯度最大绝对差为 9.10 × 10⁻⁸。三种键分布的计数、加权和与反传结果逐项吻合。
 

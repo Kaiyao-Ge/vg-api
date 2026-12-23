@@ -17,7 +17,7 @@ class NativeTest(unittest.TestCase):
     def test_external_effects_follow_actuals_and_are_visible_at_host_boundary(self):
         source = """
         extern cpu int mixData(in Array<float> src, out Array<int> dst, inout Array<int> state);
-        cpu int run(Array<int> a, Array<float> b, Array<int> c) { return mixData(b,a,c); }
+        cpu int run(Array<int>& a, Array<float> b, Array<int>& c) { return mixData(b,a,c); }
         """
         for target in ("vulkan", "cpu-ref", "cuda"):
             ir = parse(source, exports=["run"], target=target)

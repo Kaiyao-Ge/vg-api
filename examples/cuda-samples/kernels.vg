@@ -3,7 +3,7 @@ import "first/matrixMul.vg";
 import "first/histogram256.vg";
 
 // Expose more work before the final sum. The caller reuses the scratch space.
-gpu void partials(Array<int> x, Array<int> scratch) {
+gpu void partials(Array<int> x, Array<int>& scratch) {
     parallel for (int i : range(scratch.length())) {
         int s = 0;
         for (int j=i; j<x.length(); j+=scratch.length()) s += x[j];
@@ -12,7 +12,7 @@ gpu void partials(Array<int> x, Array<int> scratch) {
 }
 
 // Reuse a value of A for two columns, including the odd-width tail.
-gpu void matrixPair(Array<float> a, Array<float> b, Array<float> c, int k, int n) {
+gpu void matrixPair(Array<float> a, Array<float> b, Array<float>& c, int k, int n) {
     int pairs = (n+1)/2;
     int work = c.length()/n*pairs;
     parallel for (int i : range(work)) {
@@ -31,7 +31,7 @@ gpu void matrixPair(Array<float> a, Array<float> b, Array<float> c, int k, int n
 }
 
 // One writer per bin. Caller supplies keys in [0, bins.length()).
-gpu void histogram(Array<int> keys, Array<int> bins) {
+gpu void histogram(Array<int> keys, Array<int>& bins) {
     parallel for (int b : range(bins.length())) {
         int count = 0;
         for (int i=0; i<keys.length(); ++i) count += int(keys[i]==b);

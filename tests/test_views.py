@@ -121,13 +121,12 @@ class ViewGpuTest(GpuTest):
     def test_cpu_calibration_during_gpu_history(self):
         def calibrate(code):
             return code.replace("while (nextFrame()) {", """
-                Array<int> alias = history;
                 int frame = 0;
                 while (nextFrame()) {
                     ++frame;""").replace("adapt(wa, wb);", """
-                if (frame == 4) alias[1] = 1024;
+                if (frame == 4) history[1] = 1024;
                 adapt(wa, wb);
-                if (frame == 8) print(alias[1]);""")
+                if (frame == 8) print(history[1]);""")
 
         for n in (4, 12):
             expected = [487] if n == 12 else []

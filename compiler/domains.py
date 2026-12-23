@@ -223,7 +223,7 @@ def bind_scalars(program):
 
 def bind_storage(program, temporary):
     """Vulkan consumes logical lengths as indirect dispatch commands."""
-    if not program.dynamic:
+    if not program.dynamic and not program.rebound:
         return
     packets = {}
     arrays = program.arrays | {k: program.eliminated[k] for k in sorted(program.count_only)}
@@ -258,16 +258,11 @@ def bind_storage(program, temporary):
                 dst = loop.body[-1].args[0]
                 if dst not in commands:
                     raise ValueError(diagnostic("E0202", f"Missing result length for {dst.name}", loop.site))
-                extents[dst] = extents.get(src, src)
-        else:
+        elif src in commands and src not in fn.params:
             for node in direct_accesses(loop):
                 a = node.args[0]
-                if (count.op in ("literal", "length") and a in commands and a not in fn.params
-                        and extents.get(a, a) != extents.get(src, src)):
-                    raise ValueError(diagnostic("E0202", f"Use range({a.name}.length()) to traverse {a.name}", loop.site))
-                if src in commands and src not in fn.params and a not in fn.params:
-                    if a not in commands and arrays[a.name][1] < arrays[src.name][1]:
-                        raise ValueError(diagnostic("E0202", f"Cannot prove range fits {a.name} capacity", loop.site))
+                if a not in fn.params and a not in commands and arrays[a.name][1] < arrays[src.name][1]:
+                    raise ValueError(diagnostic("E0202", f"Cannot prove range fits {a.name} capacity", loop.site))
         if src in commands:
             packets = (commands[src], commands[dst])
             if loop.op in ("scan", "reduce"):
@@ -276,22 +271,17 @@ def bind_storage(program, temporary):
                 size = Op("device_length", I32, packets if src != dst else packets[:1])
             else:
                 size = Op("indirect", I32, packets, src.name)
-            result = replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))
-        else:
-            result = bind(loop)
-        for op in loop.walk():
-            if op.op == "publish":
-                for a in op.args[:-1]:
-                    extents[a] = object()
-        return result
+            return replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))
+        return bind(loop)
 
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
             continue
-        extents = {}
         commands = {a: packet for a, packet in packets.items() if a not in fn.params}
-        for p in fn.params:
-            if p.name not in program.dynamic_params.get(name, ()):
+        rebound = [Op("var", arrays[k][0], name=k) for k in sorted(program.rebound)
+                   if k in arrays and not any(p.name == k for p in fn.params)]
+        for p in (*fn.params, *rebound):
+            if p not in rebound and p.name not in program.dynamic_params.get(name, ()):
                 continue
             if not any(n.op in ("length", "publish", "store") and n.args[0] == p
                        for s in fn.body for n in s.walk()):

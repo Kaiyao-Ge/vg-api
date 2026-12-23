@@ -14,7 +14,7 @@ gpu void preheat() {
     }
 }
 
-gpu void diffuse(Array<int> src, Array<int> dst) {
+gpu void diffuse(Array<int> src, Array<int>& dst) {
     parallel for (int i : range(src.length())) {
         int x = i - (i / 161) * 161;
         int left  = x > 0   ? src[i-1]   : 0;
@@ -25,7 +25,7 @@ gpu void diffuse(Array<int> src, Array<int> dst) {
     }
 }
 
-gpu void measure(Array<int> row, int start) {
+gpu void measure(Array<int>& row, int start) {
     parallel for (int i : range(row.length())) { row[i] = b[start+i]; }
 }
 
@@ -108,12 +108,12 @@ cpu void main() {
         int y = int(54.3 - 31*sin(1.5*t));
         int u = int(80.3 + 43*cos(1.5*t));
         int v = int(65.3 + 35*sin(t));
-        diffuse(a,b);
+        diffuse(a,&b);
         int k = frame - 96*(frame/96);
         int radius = 32 + (k < 48 ? k : 96-k);
         int sensor = (y+v)/2;
         Array<int> samples(2*radius+1);
-        measure(samples,161*sensor+80-radius);
+        measure(&samples,161*sensor+80-radius);
         int mean = average(samples);
 
         // Proportional control with saturation and a smoothed response.
@@ -123,8 +123,8 @@ cpu void main() {
         power = (3*power + demand)/4;
         b[161*y+x] = power;
         b[161*v+u] = power*3/4;
-        diffuse(b,a);
-        for (int j=0; j<2; ++j) { diffuse(a,b); diffuse(b,a); }
+        diffuse(b,&a);
+        for (int j=0; j<2; ++j) { diffuse(a,&b); diffuse(b,&a); }
 
         Image<vec4> picture(vec4(0));
         Depth z(1);

@@ -72,18 +72,18 @@ cpu void main() {{
 
     def test_stable_compaction(self):
         expected = ["5", "7", "3", "7", "1", "9"]
-        # The indirect scatter uses one shared bounds flag.
-        self.assertEqual(self.compute(COMPACT, arrays=6, dispatches=5, fuse=False), expected)
-        self.assertEqual(self.compute(COMPACT, arrays=5, dispatches=4), expected)
+        # The hand-written scatter needs a bounds flag and an owner per output index.
+        self.assertEqual(self.compute(COMPACT, arrays=7, dispatches=5, fuse=False), expected)
+        self.assertEqual(self.compute(COMPACT, arrays=6, dispatches=4), expected)
         empty = COMPACT.replace("x > 0", "x > 10")
-        self.assertEqual(self.compute(empty, arrays=5, dispatches=4), ["0"])
+        self.assertEqual(self.compute(empty, arrays=6, dispatches=4), ["0"])
         all_kept = COMPACT.replace("x > 0", "x > -10")
         values = [0] * 130
         for i, x in [(0, 7), (1, -2), (63, 3), (64, 7), (96, 1), (128, -8), (129, 9)]:
             values[i] = x
         self.assertEqual(list(map(int, self.compute(all_kept))), [130, *values])
         observed = COMPACT.replace("print(count);", "print(flags[64]); print(count);")
-        self.assertEqual(self.compute(observed, arrays=6, dispatches=4), ["1", *expected])
+        self.assertEqual(self.compute(observed, arrays=7, dispatches=4), ["1", *expected])
 
     def test_in_place_and_downstream_reduce(self):
         code = """
@@ -130,13 +130,13 @@ cpu void main() {
 Array<int> a(257);
 Array<int> b(257);
 gpu int twice(int x) { return x * 2; }
-gpu void run(Array<int> x, Array<int> y) {
+gpu void run(Array<int> x, Array<int>& y) {
     y = scan(x);
     y = map(y, twice);
 }
 cpu void main() {
     for (int i = 0; i < a.length(); ++i) a[i] = 2;
-    run(a, b);
+    run(a, &b);
     print(b[64]);
     print(b[256]);
 }
@@ -152,15 +152,15 @@ Array<int> a(65);
 Array<int> b(65);
 Array<int> temp(65);
 Array<int> prefix(65);
-gpu void add(Array<int> x, Array<int> y, Array<int> z) {
+gpu void add(Array<int> x, Array<int> y, Array<int>& z) {
     parallel for (int i : range(x.length())) { z[i] = x[i] + y[i]; }
 }
-gpu void run(Array<int> src, Array<int> dst) { dst = scan(src); }
+gpu void run(Array<int> src, Array<int>& dst) { dst = scan(src); }
 cpu void main() {
     a[0] = 11;
     b[64] = 31;
-    add(a, b, temp);
-    run(temp, prefix);
+    add(a, b, &temp);
+    run(temp, &prefix);
     print(prefix[64]);
 }
 """

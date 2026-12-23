@@ -42,6 +42,9 @@ def wrapper(name, fn):
             args.append(arg + (".c_str()" if p.type == STRING else ""))
             continue
         buf = "buf_" + p.name
+        if mode != "read":
+            discard = f", !{arg}.view.length" if mode == "write" else ""
+            lines.append(f"vg.detach({arg}.view{discard});")
         lines.append(f"vg::Borrow {buf}(call, {arg}, {str(mode != 'write').lower()}, "
                      f"{str(mode != 'read').lower()});")
         args.extend([buf + ".data.data()", f"int32_t({buf}.data.size())"])

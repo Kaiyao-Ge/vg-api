@@ -31,13 +31,13 @@ def main(body):
 
 
 ARRAYS = """
-gpu void add(Array<int> x, Array<int> y) {
+gpu void add(Array<int> x, Array<int>& y) {
     parallel for (int i : range(x.length())) { y[i] = x[i] + 1; }
 }
 cpu Array<int> build(int value) {
     Array<int> a(3);
     a[1] = value;
-    add(a, a);
+    add(a, &a);
     return a;
 }
 cpu void main() {
@@ -45,9 +45,9 @@ cpu void main() {
     Array<int> second = build(99);
     for (int i = 0; i < 24; ++i) {
         Array<int> tmp = build(i);
-        add(tmp, tmp);
+        add(tmp, &tmp);
     }
-    add(first, first);
+    add(first, &first);
     print(first[1]);
     print(second[1]);
     print(first[0]);
@@ -56,18 +56,18 @@ cpu void main() {
 
 
 class FlowTest(unittest.TestCase):
-    def test_versions_follow_actual_aliases_and_preserve_partial_writes(self):
+    def test_versions_preserve_input_value_and_partial_writes(self):
         src = """
 Array<int> a(2);
-cpu void update(Array<int> x, Array<int> y) {
+cpu void update(Array<int>& x, Array<int> y) {
     x[0] = 7;
     print(y[0]);
 }
-gpu void change(Array<int> t) { parallel for (int i : range(t.length())) { t[i] += 1; } }
-cpu void main() { update(a,a); change(a); print(a[1]); }
+gpu void change(Array<int>& t) { parallel for (int i : range(t.length())) { t[i] += 1; } }
+cpu void main() { update(&a,a); change(&a); print(a[1]); }
 """
         dump = demo.parse(src).dump()
-        for edge in ("a#0 -> a#1", "print a#1", "a#1 -> a#2", "print a#2"):
+        for edge in ("value a#0 -> y#1", "a#0 -> a#1", "print y#1", "a#1 -> a#2", "print a#2"):
             self.assertIn(edge, dump)
 
     def test_draw_reads_previous_definitions_and_clear_breaks_only_depth(self):
@@ -254,7 +254,7 @@ cpu void main() {
     print(a[0]);
 }
 """
-        self.assertEqual(self.compute(src, arrays=1, dispatches=0, waits=0), ["18"])
+        self.assertEqual(self.compute(src, dispatches=0), ["17"])
 
     def test_dynamic_alias_length_and_bounds(self):
         source = """
@@ -301,7 +301,7 @@ cpu void main() {
     print(seen[2]);
 }
 """
-        self.assertEqual(self.compute(source, indirect=2, reads=2), ["2", "0"])
+        self.assertEqual(self.compute(source, indirect=2, reads=2), ["4", "0"])
 
     def test_dynamic_reduction_cannot_read_the_capacity(self):
         src = """
@@ -325,14 +325,13 @@ cpu void main() {
     def test_multiple_output_alias_is_rejected_before_dispatch(self):
         source = """
 Array<int> data(8);
-gpu void writeBoth(Array<int> a, Array<int> b) {
+gpu void writeBoth(Array<int>& a, Array<int>& b) {
     parallel for (int i : range(a.length())) { a[i] = i; b[i] = 2; }
 }
-cpu void main() { writeBoth(data, data); }
+cpu void main() { writeBoth(&data, &data); }
 """
-        with self.assertRaises(subprocess.CalledProcessError) as error:
-            self.compute(source)
-        self.assertIn("overlapping outputs", error.exception.stdout)
+        with self.assertRaisesRegex(ValueError, "E0103.*overlapping writable"):
+            demo.parse(source)
 
     def test_persistent_image_across_frames(self):
         src = SCREEN + """

@@ -82,21 +82,19 @@ cpu void runFluid() {
 
     Array<Cell> grid(w*h);
     Array<int> wall(w*h);
-    Array<Flow> a(w*h);
-    Array<Flow> b(w*h);
-    Array<Ink> c(dw*dh);
-    Array<Ink> d(dw*dh);
+    Array<Flow> u(w*h);
+    Array<Ink> dye(dw*dh);
     Array<float> pressure(w*h);
-    if (mask!="") obstacle(mask,wall,w);
+    if (mask!="") obstacle(mask,&wall,w);
     if (loadPath!="") {
         Array<int> errors(w*h+dw*dh);
-        restore(data,a,pressure,wall,c,errors);
+        restore(data,&u,&pressure,&wall,&dye,&errors);
         if (countFlags(errors)!=0) fail("Invalid checkpoint fields");
     }
     int bounded = 0;
     if (mask!="" || loadPath!="") bounded = int(countFlags(wall)>0);
-    if (bounded==1) topology(wall,grid,w);
-    if (bounded==0) rectangle(grid,w);
+    if (bounded==1) topology(wall,&grid,w);
+    if (bounded==0) rectangle(&grid,w);
     // Both backtraces use the same workspace. Retain it even on grids
     // larger than the runtime idle cache.
     int capacity = w*h > dw*dh ? w*h : dw*dh;
@@ -127,23 +125,13 @@ cpu void runFluid() {
         }
         if (record!="") {
             if (k>=1000000) fail("Recording budget exceeded");
-            recordStep(record,row,start,step,nu,pen);
+            recordStep(record,&row,start,step,nu,pen);
         }
-        int parity = k-k/2*2;
-        Array<Flow> u = parity==0 ? a : b;
-        Array<Flow> next = parity==0 ? b : a;
-        Array<Ink> dye = parity==0 ? c : d;
-        Array<Ink> ink = parity==0 ? d : c;
-        if (pen.x>=0.0) splat(u,w,dye,dw,pen);
-        solve(grid,wall,pressure,w,dw,u,next,dye,ink,nu,bounded,points);
-        displayFluid(ink,dw,wall,w);
+        if (pen.x>=0.0) splat(&u,w,&dye,dw,pen);
+        solve(grid,wall,&pressure,w,dw,&u,&dye,nu,bounded,&points);
+        displayFluid(dye,dw,wall,w);
         ++k;
     }
-    if (savePath!="") {
-        int odd = k-k/2*2;
-        Array<Flow> finalV = odd==0 ? a : b;
-        Array<Ink> finalDye = odd==0 ? c : d;
-        save(savePath,finalV,w,pressure,finalDye,dw,start+k,nu,automatic,wall);
-    }
+    if (savePath!="") save(savePath,u,w,pressure,dye,dw,start+k,nu,automatic,wall);
     print("step="+intString(start+k)+" viscosity="+intString(nu));
 }

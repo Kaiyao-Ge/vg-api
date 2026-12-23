@@ -2,6 +2,7 @@
 #include "backend.hpp"
 #include "compute.hpp"
 #include <cuda.h>
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -39,11 +40,13 @@ struct Allocation {
   CUdeviceptr ptr{};
   std::weak_ptr<Storage> owner;
   size_t bytes{};
+  explicit Allocation(size_t n) : bytes(n) { verify(cuMemAlloc(&ptr, n)); }
   ~Allocation() { if (ptr) cuMemFree(ptr); }
 };
 
 struct Deferred : Buffer {
   std::vector<std::byte> host;
+  bool overwrite = false;
 };
 
 CUdeviceptr pointer(const ArrayView& v) {
@@ -79,39 +82,35 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
 #endif
 
   // Own the device allocations inside this context even if a session handle escapes.
-  std::vector<std::unique_ptr<Allocation>> pool;
-  size_t allocations = 0, uploads = 0, downloads = 0, sent = 0, received = 0;
+  BufferPool<Allocation> pool;
+  size_t uploads = 0, downloads = 0, sent = 0, received = 0;
+  size_t copies = 0, copied = 0, cleared = 0;
   const bool trace = std::getenv("VG_TRACE") != nullptr;
-  f.allocate = [&](int n, size_t stride, ArrayRole role, ArrayUse) {
+  const bool summary = trace || std::getenv("VG_PROFILE") != nullptr;
+  f.allocate = [&](int n, size_t stride, ArrayRole role, ArrayUse use) {
     if (n <= 0) throw std::invalid_argument("Expected a positive array length");
-    return ArrayView{std::make_shared<Deferred>(), n, stride, role};
+    auto owner = std::make_shared<Deferred>();
+    owner->overwrite = use == ArrayUse::Overwrite;
+    return ArrayView{std::move(owner), n, stride, role};
   };
   // The first device consumer binds the storage, including all aliases.
   // A host-only array never acquires a device address.
   f.materialize = [&](const ArrayView& v) {
     auto& owner = static_cast<Deferred&>(*v.storage);
     size_t bytes = size_t(v.count)*v.stride;
-    Allocation* reuse = nullptr;
-    for (auto& a : pool)
-      if (a->owner.expired() && a->bytes >= bytes && (!reuse || a->bytes < reuse->bytes))
-        reuse = a.get();
-    if (!reuse) {
-      std::erase_if(pool, [](const auto& a) { return a->owner.expired(); });
-      reuse = pool.emplace_back(std::make_unique<Allocation>()).get();
-      verify(cuMemAlloc(&reuse->ptr, bytes));
-      ++allocations;
-      reuse->bytes = bytes;
-    }
+    const auto ptr = pool.acquire(v.storage, bytes).ptr;
     if (owner.host.empty()) {
-      verify(cuMemsetD8(reuse->ptr, 0, bytes));
+      if (!owner.overwrite) {
+        verify(cuMemsetD8(ptr, 0, bytes));
+        cleared += bytes;
+      }
     } else {
-      verify(cuMemcpyHtoD(reuse->ptr, owner.host.data(), bytes));
+      verify(cuMemcpyHtoD(ptr, owner.host.data(), bytes));
       ++uploads;
       sent += bytes;
       std::vector<std::byte>().swap(owner.host);
     }
-    reuse->owner = v.storage;
-    owner.data = reinterpret_cast<std::byte*>(reuse->ptr);
+    owner.data = reinterpret_cast<std::byte*>(ptr);
   };
   f.readBytes = [&](const ArrayView& a, size_t offset, std::span<std::byte> dst) {
     if (!address(a)) {
@@ -135,6 +134,23 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
     ++uploads;
     sent += src.size();
   };
+  f.copyValue = [&](ArrayView src, ArrayView dst, size_t offset) {
+    auto& output = static_cast<Deferred&>(*dst.storage);
+    size_t bytes = size_t(dst.count) * dst.stride;
+    if (!address(src) && !address(dst)) {
+      const auto& host = static_cast<Deferred&>(*src.storage).host;
+      if (!host.empty()) output.host.assign(host.data()+offset, host.data()+offset+bytes);
+      output.overwrite = false;  // Empty host storage still denotes zero.
+      return;
+    }
+    output.overwrite = true;
+    deviceAddress(f, src);
+    deviceAddress(f, dst);
+    verify(cuMemcpyDtoDAsync(pointer(dst), pointer(src)+offset, bytes, nullptr));
+    ++copies;
+    copied += bytes;
+    if (trace) std::cerr << "VG device_copy bytes=" << bytes << '\n';
+  };
   size_t launches = 0;
   std::map<int, CUfunction> functions;
   f.launchKernel = [&](int id, int lanes, void** args) {
@@ -145,11 +161,17 @@ void runCuda(Compute& f, const std::filesystem::path& path, const Options& optio
     verify(cuLaunchKernel(fn, 1+(lanes-1)/block, 1, 1, block, 1, 1, 0, nullptr, args, nullptr));
     ++launches;
   };
+  const auto start = std::chrono::steady_clock::now();
   program(f);
   verify(cuStreamSynchronize(nullptr));
   f.check();
-  if (trace) std::cerr << "VG device_allocations=" << allocations << " uploads=" << uploads
-                       << " bytes=" << sent << " downloads=" << downloads << " bytes=" << received << '\n';
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  if (summary) std::cerr << "VG device_allocations=" << pool.allocations << " uploads=" << uploads
+                       << " bytes=" << sent << " downloads=" << downloads << " bytes=" << received
+                       << " copies=" << copies << " copy_bytes=" << copied << " zero_bytes=" << cleared
+                       << " dispatches=" << launches << '\n';
+  if (summary) std::cerr << "VG peak_pool_bytes=" << pool.peak << " program_us="
+                         << std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() << '\n';
   if (options.report) std::cout << "CUDA: " << name << " kernels=" << launches << '\n';
 }
 }  // namespace vg

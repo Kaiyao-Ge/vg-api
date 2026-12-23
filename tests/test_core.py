@@ -7,10 +7,10 @@ from .gpu import GpuTest
 
 FIXED = """
 Array<int> a(4);
-gpu void fill(Array<int> x) {
+gpu void fill(Array<int>& x) {
     parallel for (int i : range(4)) { x[i] = x.length(); }
 }
-cpu void main() { fill(a); print(a[0]); }
+cpu void main() { fill(&a); print(a[0]); }
 """
 OTHER = """
 Array<int> other(4);
@@ -28,12 +28,12 @@ LATE = ORDER.replace("BODY", "a[0] = 0; return a[0];")
 MULTI = """
 Array<int> data(5);
 Array<int> result(5);
-gpu void integral(auto src, auto dst) {
+gpu void integral(auto src, auto& dst) {
     Array<int> tmp(src.length());
     tmp = scan(src);
     parallel for (int i : range(src.length())) { dst[i] = tmp[i] + 1; }
 }
-gpu void run() { integral(data, result); integral(result, data); }
+gpu void run() { integral(data, &result); integral(result, &data); }
 cpu void main() { data[1] = 2; run(); print(result[4]); print(data[4]); }
 """
 
@@ -46,7 +46,7 @@ class CoreTest(unittest.TestCase):
                 for other in (OTHER, OTHER + "cpu void wrapper() { choose(); }"):
                     source = base + other
                     if "wrapper" in other:
-                        source = source.replace("fill(a);", "wrapper(); fill(a);")
+                        source = source.replace("fill(&a);", "wrapper(); fill(&a);")
                     ir = demo.parse(source, fuse=fuse)
                     self.assertEqual(ir.functions["fill"], demo.parse(base, fuse=fuse).functions["fill"])
                     self.assertNotIn("vg.domain(", demo.codegen.lower(ir)[-1])
@@ -122,10 +122,10 @@ cpu void main() { choose(); run(); print(b[3]); }
                      "return k > 0 ? selected : other;"):
             code = OTHER + """
 cpu Array<int> get(int k) { BODY }
-gpu void run(Array<int> a) {
+gpu void run(Array<int>& a) {
     parallel for (int i : range(a.length())) { a[i] += 1; }
 }
-cpu void main() { choose(); run(get(1)); }
+cpu void main() { choose(); Array<int> items=get(1); run(&items); }
 """.replace("BODY", body)
             for fuse in (True, False):
                 loop, = demo.parse(code, fuse=fuse).functions["run"].body
@@ -151,9 +151,9 @@ cpu void main() { run(); }
 
     def test_unsafe_generic_arguments_are_rejected(self):
         # A changing array element must not be re-evaluated in each invocation.
-        src = MULTI.replace("auto dst", "auto dst, auto x").replace(" + 1;", " + x;")
-        src = src.replace("integral(data, result)", "integral(data, result, data[0])")
-        src = src.replace("integral(result, data)", "integral(result, data, 1)")
+        src = MULTI.replace("auto& dst", "auto& dst, auto x").replace(" + 1;", " + x;")
+        src = src.replace("integral(data, &result)", "integral(data, &result, data[0])")
+        src = src.replace("integral(result, &data)", "integral(result, &data, 1)")
         with self.assertRaisesRegex(ValueError, "argument|snapshot"):
             demo.parse(src)
 
@@ -175,10 +175,10 @@ class CoreGpuTest(GpuTest):
             self.assertEqual(self.compute(MULTI, fuse=fuse, dispatches=3 if fuse else 4), ["3", "14"])
 
     def test_fixed_and_device_calls(self):
-        code = FIXED.replace("fill(a);", "other[0] = 9; choose(); fill(a); fill(selected);") + OTHER
+        code = FIXED.replace("fill(&a);", "other[0] = 9; choose(); fill(&a); fill(&selected);") + OTHER
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(code)
-        self.assertIn("fixed-length", error.exception.stdout)
+        self.assertIn("E0201", error.exception.stdout)
         valid = code.replace("range(4)", "range(x.length())").replace(
             "print(a[0]);", "print(a[0]); print(selected[0]);")
         self.assertEqual(self.compute(valid), ["4", "1"])
@@ -208,7 +208,7 @@ cpu void main() {
         self.assertEqual(self.compute(src, reads=2), ["8", "11"])
 
     def test_cannot_traverse_the_tail_through_another_parameter(self):
-        code = FIXED.replace("x.length()", "1").replace("fill(a);", "choose(); fill(selected);") + OTHER
+        code = FIXED.replace("x.length()", "1").replace("fill(&a);", "choose(); fill(&selected);") + OTHER
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(code)
-        self.assertIn("fixed-length", error.exception.stdout)
+        self.assertIn("E0201", error.exception.stdout)

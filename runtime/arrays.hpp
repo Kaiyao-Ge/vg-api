@@ -65,12 +65,12 @@ class ArrayStore {
     // Mixed policies alternate by logical allocation, never by use or pool slot.
     // Dense CPU traversals favor mapping. Keep large GPU workspaces local even
     // when the CPU occasionally patches an element. Forced policies override this.
+    const bool overwrite = use == ArrayUse::Overwrite;
     const bool local = policy == "auto" ? role != ArrayRole::Diagnostic &&
-        (use == ArrayUse::Gpu || (use == ArrayUse::Shared && size_t(n) * stride >= 65536)) : nextDevice;
+        (overwrite || use == ArrayUse::Gpu || (use == ArrayUse::Shared && size_t(n) * stride >= 65536)) : nextDevice;
     if (policy.starts_with("mixed"))
       nextDevice = !nextDevice;
     const size_t bytes = size_t(n) * stride;
-    trim();
     Allocation *best = nullptr, *grow = nullptr;
     size_t pending = 0;
     for (auto& a : pool) {
@@ -83,7 +83,7 @@ class ArrayStore {
         continue;
       }
       // Device initialization queues behind prior users. CPU memset needs exclusivity.
-      if (a.mapped && !jobs.ready(prior)) {
+      if (a.mapped && !overwrite && !jobs.ready(prior)) {
         if (++pending < GpuQueue::capacity)
           continue;
         jobs.wait(prior);
@@ -91,6 +91,9 @@ class ArrayStore {
       if (!best || a.buffer.capacity < best->buffer.capacity)
         best = &a;
     }
+    // Reserve the next destination before enforcing the idle budget. Even
+    // buffers larger than the cache can alternate for consecutive dispatches.
+    trim(best ? best : grow);
     if (best) {
       ++reuses;
     } else {
@@ -123,11 +126,11 @@ class ArrayStore {
       peak = std::max(peak, bytesHeld);
     }
     auto& a = *best;
-    if (a.mapped)
+    if (a.mapped && !overwrite)
       std::memset(a.mapped, 0, bytes);
     a.view = {a.view.storage, n, stride, role};
     a.lengthWriter = 0;
-    a.zero = true;
+    a.zero = !overwrite;
     a.pending.clear();
     a.offset = 0;
     return a.view;
@@ -311,19 +314,13 @@ public:
   size_t size() const { return allocations - releases; }
 
   // Only completed, unreferenced storage counts against the idle cache.
-  void trim() {
-    constexpr size_t budget = 4 * 1024 * 1024;
-    size_t kept = 0, count = 0;
+  void trim(const Allocation* reserved = nullptr) {
+    IdleBudget budget;
     for (auto& a : pool) {
       const auto& ref = a.view.storage;
-      if (ref.use_count() != 1 || !jobs.ready(ref->access.lastUse))
+      if (&a == reserved || ref.use_count() != 1 || !jobs.ready(ref->access.lastUse))
         continue;
-      if (count == GpuQueue::capacity || a.buffer.bytes > budget - kept) {
-        release(a);
-        continue;
-      }
-      kept += a.buffer.bytes;
-      ++count;
+      if (!budget.keep(a.buffer.bytes)) release(a);
     }
   }
   void controlUpload(size_t bytes) { stats[size_t(ArrayRole::Control)].upload.add(bytes); }

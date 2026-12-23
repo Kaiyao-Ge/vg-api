@@ -37,7 +37,7 @@ cpu void main() {
 python demo.py arrays.vg --dump-ir
 ```
 
-**执行程序**还需要 CMake 3.25+、Ninja 和 C++20 编译器。运行器会构建本机程序，请只运行可信的 VG 源码。构建时用 `--target` 选择目标，外部 CMake 工程用 `-DVG_TARGET=...`。
+**执行程序**还需要 CMake 3.25+、Ninja 和 C++20 编译器。运行器会构建本机程序，请只运行可信的 VG 源码。`demo.py`、`run.cmd` 和独立应用构建器 `vg.py` 均可用 `--target` 选择下表中的目标。外部 CMake 工程用 `-DVG_TARGET=...`。
 
 | 目标 | 执行方式 | 额外依赖 |
 |---|---|---|
@@ -68,7 +68,7 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 
 窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
 
-三个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。CPU 和 CUDA 首版支持标量、由标量组成的结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。涉及图形、向量或暂不支持的内建函数时会报告入口和原因。程序不会自动换后端。CUDA 使用设备数组和并行内核，扫描与归约先用单线程，部分动态长度和标量会回读。存储策略 `--storage` 只影响 Vulkan。
+这三个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。CPU 和 CUDA 支持标量、标量字段结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。遇到图形、向量或不支持的内建函数时会报告入口和原因。CUDA 对整数 `sum` 使用线程束并行归约，必要时再合并部分和。浮点求和、`max` 和扫描仍顺序执行，部分动态长度和标量会回读。存储策略 `--storage` 只影响 Vulkan。
 
 使用 CUDA Toolkit 时，确保 `nvcc` 在 PATH 中。也可以把 `VG_CUDA_ROOT` 指向含有 `include/cuda.h` 和驱动链接库的目录，把 `VG_NVRTC` 指向完整的 NVRTC 动态库路径。下面是 Windows 上使用 [NVIDIA 独立组件](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html#pip-wheels) 的一种配置，只安装到构建目录。
 
@@ -78,11 +78,23 @@ $env:VG_CUDA_ROOT = (Resolve-Path build/cuda-tools/nvidia/cuda_runtime).Path
 $env:VG_NVRTC = (Resolve-Path build/cuda-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll).Path
 ```
 
+### 可选的 LLVM 原生构建
+
+独立应用的 `vg.py build` 和 `vg.py run` 另有两个计算目标。[`native`](compiler/aot.py) 用 LLVM 生成宿主目标文件，GPU 循环在 CPU 上执行。`native-cuda` 用同一路径编译宿主，并将 LLVM 生成的 PTX 嵌入可执行文件。两者都需要 llvmlite、CMake、Ninja 和 GNU 兼容的 C++20 工具链，Windows 使用 64 位 MinGW。有 CUDA 内核时，`native-cuda` 还需要支持 NVPTX 的 LLVM、CUDA 头文件和驱动链接库，以及兼容 `sm_75` 的设备和驱动，可省去 `nvcc` 和 NVRTC。纯 CPU 程序直接链接 CPU 运行时。
+
+```powershell
+python -m pip install --target build/llvm llvmlite==0.48.0
+python vg.py run examples/micrograd/main.vg --target native -- cubic
+python vg.py build examples/chain.vg --target native-cuda --dump-plan
+```
+
+这两个目标仅供独立计算程序使用。图形应用选 Vulkan，C++ 宿主和 `demo.py` 使用上表的三个目标。`--native file.cpp` 是链接外部函数的独立选项。
+
 ## 对照开源项目
 
 [CUDA Samples](examples/cuda-samples/) 保留了求和、矩阵乘法、直方图的[首稿](examples/cuda-samples/first/)和[可运行的替代写法](examples/cuda-samples/kernels.vg)。直方图首稿只允许互不重复的键。含重复键时，每个桶由一次迭代独占写入。
 
-[micrograd](examples/micrograd/) 用普通 VG 函数构造标量计算图并反向求导。示例会打印表达式的值、梯度和小网络更新前后的损失。加 `cubic` 可以改变计算图。构造和遍历图均在 CPU 执行，建议用 `cpu-ref` 运行。
+[micrograd](examples/micrograd/) 用普通 VG 函数构造标量计算图并反向求导。[工厂函数](examples/micrograd/engine.vg) `tape(capacity)` 返回含节点数组和整数计数的 `Tape`。只读查询传 `t`，插入节点和反向传播传 `&t`。[首稿](examples/micrograd/first/engine.vg) 在只读参数上写入，触发 `E0103`。示例会打印表达式的值、梯度和小网络更新前后的损失。加 `cubic` 可以改变计算图。构造和遍历图均在 CPU 执行，建议用 `cpu-ref` 运行。
 
 ```powershell
 .\vg.cmd run examples/cuda-samples/main.vg --target cuda --out dist/cuda/cuda-samples
@@ -122,7 +134,7 @@ $env:VG_NVRTC = (Resolve-Path build/cuda-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120
 
 `run` 的 `--` 分隔构建选项和应用参数。分隔符前的 `--out` 选择应用目录，分隔符后的 `--out` 交给热扩散程序处理。`build` 默认写入 `dist/<目标>/<源文件主名>/`。每个应用使用独立目录。再次更换图片、帧数或输出路径时，直接启动可执行文件即可。
 
-**分发时复制整个应用目录。** CPU 计算已编译到程序中。Vulkan 的执行计划、网格和 SPIR-V，CUDA 的 PTX 都从可执行文件旁的 `resources/` 加载。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器、CUDA 编译器或着色器工具。输入路径相对启动时的工作目录。
+**分发时复制整个应用目录。** CPU 计算已编译到程序中。`vulkan` 的执行计划、网格和 SPIR-V，以及 `cuda` 的 PTX，从可执行文件旁的 `resources/` 加载。`native-cuda` 将 PTX 嵌入程序。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器、CUDA 编译器或着色器工具。输入路径相对启动时的工作目录。
 
 ### 从 VG 调用原生函数
 
@@ -219,7 +231,7 @@ int main() {
 ```
 
 - 构建时生成 C++ 接口与所选目标的代码。Vulkan 和 CUDA 运行时通过头文件路径查找着色器或 PTX，请保留构建目录中的 `<目标名>.vg/`。CPU 参考目标直接将循环编译进宿主。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
-- 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。传入相同范围会共享修改，部分重叠会报错。
+- 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。同一范围可同时用作输入和一个输出，输入保留调用前的值。部分重叠或重复输出会报错。
 - 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。详见[模块测试](tests/test_modules.py)。
 
 ## 用同一份程序比较数组存储方式
@@ -255,17 +267,21 @@ int main() {
 
 这些计数描述程序调用和 Vulkan 命令。映射访问没有显式复制命令，仍然可能发生硬件数据传输或等待。存储策略目前只影响数组，包括由数组承载的标量和有效长度。网格与图像沿用各自的分配方式。
 
-数组池可以把较大的缓冲交给较短的数组。CPU 和着色器都只看得到新数组的长度。回收时最多保留 8 个已完成且无人引用的空闲缓冲，合计不超过 4 MiB。活跃对象和仍在执行的任务可以使总量高于这个预算。
+CPU、CUDA 和 Vulkan 的数组池都可把较大的缓冲交给较短的数组，程序只看得到新数组的长度。分配时先选可复用的缓冲。CPU 和 CUDA 只在没有可复用的缓冲、需要新分配时回收，Vulkan 每次分配都会回收。回收后最多保留 8 个空闲缓冲，合计不超过 4 MiB。两次回收之间的空闲缓冲、活跃对象和仍在执行的任务可以使总量高于这一预算。Vulkan 复用缓冲时还需满足存储类型和队列时序约束。
+
+`vg.py build` 或 `run` 加 `--dump-plan` 可查看每次派发的读写、版本和写冲突检查。`overwrite` 表示完整覆盖，`preserve by copy` 表示复制旧值以保留未改动部分，`dynamic overwrite` 在运行时比较范围和长度。实际复制量还取决于是否有其他值共享存储。
+
+执行 CPU 或 CUDA 计算程序时，设置 `VG_PROFILE=1` 可在标准错误中查看 `program_us` 和 `peak_pool_bytes`。CUDA 还报告分配、上传、下载、清零和派发统计。`copies` 和 `copy_bytes` 只计设备内复制。设置 `VG_TRACE=1` 另逐条列出内核和设备内复制。
 
 ## 二维热扩散
 
 [heat.vg](examples/heat.vg) 在 161 × 121 的网格上模拟两个移动热源。每一步都从一张温度表读取中心和上下左右四个点，网格外按零处理，再将结果写入另一张表。交换两个参数就能推进下一步。
 
 ```cpp
-diffuse(a,b);
+diffuse(a,&b);
 b[161*y+x] = 750000;
 b[161*v+u] = 550000;
-diffuse(b,a);
+diffuse(b,&a);
 ```
 
 每帧共扩散六步。CPU 在第一步后修改两个点，最后由片元着色器直接读取温度并绘制等温线。[第 42 帧](assets/heat.png)中的两个圆圈标出了热源。下面的命令可以复现这张图。
@@ -322,7 +338,7 @@ cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
 }
 ```
 
-`Array<T>`、`Image<vec4>`、`Depth` 和 `Mesh<T>` 按对象身份传递，普通数值和结构体按值传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
+`Array<T>` 按值传递。CPU 上 `Array<int> b = a;` 之后修改 `b` 不影响 `a`，长度也随值保存。数组形参默认只读，可写形参和对应实参都标 `&`。图像、深度和网格仍按对象身份传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
 
 ## 两台相机，各自保留历史
 
@@ -389,7 +405,7 @@ Vulkan 上的整数 `sum` 和 `scan` 默认由工作组协作完成。`--referen
 ```
 
 - [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 和 CUDA](compiler/compute.py) 共用计算体，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。
-- [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, dst)`、相机投影、光栅化接口和实例绘制。
+- [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、相机投影、光栅化接口和实例绘制。
 - [运行时](runtime/) 管理宿主会话和实参绑定。各目标负责存储、执行和同步。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
 - [tests/](tests/) 覆盖编译器语义、GPU 计算、图像结果和生命周期。
@@ -447,6 +463,6 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khrono
 
 数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。无条件逐项访问可以在启动前检查范围。分支只检查实际执行的访问，例如 `if (i < dst.length()) dst[i] = src[i];` 允许目标短于循环范围。GPU 可以延迟报告错误，但会在 CPU 取得计算结果、打印、呈现、进入下一帧、宿主写回或正常结束前检查此前未确认的工作。已经完成的输出保留，失败之后的输出不会发布。
 
-不同并行迭代之间没有隐含顺序。逐项加一可以原地执行。热扩散需要读取邻居的上一步结果，调用 `diffuse(a,a)` 会在启动前报错。编译器能诊断部分常量、偏移和镜像下标冲突，涉及实参时会核对实际数组。复杂条件、设备决定的迭代数和间接下标仍需调用者保证没有竞争。
+每次并行迭代从循环入口的值开始，只能看见自己的后续写入。内层顺序循环也遵守这个规则。逐项加一和可证明各行互不重叠的行内读写可以就地执行。读取邻居时，既可调用 `diffuse(a,&a)`，也可像[流体求解器](examples/fluid/solver.vg)一样直接在同一数组上更新，VG 负责保留旧版本。两个迭代写同一元素会报告 `E0203`，包括重复键的 `+=`。编译器无法证明写入互斥时，由运行时检查。
 
 当一次计算确定会覆盖固定长度数组的每个完整元素，并且没有任何别名需要旧值时，设备模式可以跳过清零和已经失效的待上传内容。部分写、字段写、读取旧值的原地更新仍保留原内容。详见[访问测试](tests/test_access.py)。

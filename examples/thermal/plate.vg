@@ -1,11 +1,11 @@
 import "diffusion.vg";
 
-gpu void sampleRow(Array<int> field, Array<int> row, int y) {
+gpu void sampleRow(Array<int> field, Array<int>& row, int y) {
     parallel for (int i : range(row.length())) { row[i] = field[y*row.length()+i]; }
 }
 cpu int measure(Array<int> field, int width, int y) {
     Array<int> row(width);
-    sampleRow(field,row,y);
+    sampleRow(field,&row,y);
     int sum = 0;
     for (int i=0; i<width; ++i) sum += row[i];
     return sum/width;
@@ -15,7 +15,7 @@ gpu int heater(int dx, int dy, int r, int t) {
     int d = dx*dx + dy*dy;
     return d < r*r ? t*(r*r-d)/(r*r) : 0;
 }
-gpu void heat(Array<int> grid, int w, int x, int y, int r, int power) {
+gpu void heat(Array<int>& grid, int w, int x, int y, int r, int power) {
     parallel for (int i : range(grid.length())) {
         int v = i/w;
         int u = i-v*w;
@@ -25,10 +25,10 @@ gpu void heat(Array<int> grid, int w, int x, int y, int r, int power) {
         grid[i] = grid[i] > hot ? grid[i] : hot;
     }
 }
-cpu void advance(Array<int> field, Array<int> temp, int w, int x, int y, int r, int power) {
-    diffuse(field,temp,w);
-    heat(temp,w,x,y,r,power);
-    diffuse(temp,field,w);
+cpu void advance(Array<int>& field, Array<int>& temp, int w, int x, int y, int r, int power) {
+    diffuse(field,&temp,w);
+    heat(&temp,w,x,y,r,power);
+    diffuse(temp,&field,w);
 }
 
 struct Corner { vec2 p; };

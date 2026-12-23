@@ -52,15 +52,15 @@ int32_t vg_ext_check(vg_context* c, const int32_t* x, int32_t n, int32_t* b, int
 SOURCE = BASE + r"""
 extern cpu int update(inout Array<int> x, out Array<float> y);
 extern cpu void check(in Array<int> a, out Array<int> b);
-gpu void bad(Array<int> a, int k) { parallel for (int i:range(1)) { a[i] = a[k]; } }
-gpu void apply(Array<int> a) { parallel for (int i:range(a.length())) { a[i] += 2; } }
+gpu void bad(Array<int>& a, int k) { parallel for (int i:range(1)) { a[i] = a[k]; } }
+gpu void apply(Array<int>& a) { parallel for (int i:range(a.length())) { a[i] += 2; } }
 cpu string echo(string s) { return "你好 " + s; }
 cpu void main() {
     FILL
     Array<float> result(1);
     choose(3);
     print(update(selected,result));
-    apply(selected);
+    apply(&selected);
     print(selected[2]);
     print(result[0]);
     choose(0);
@@ -70,9 +70,9 @@ cpu void main() {
     if (op==op || parseInt("unused")==1) {
         if (op!=op && parseInt("unused")==1) fail("wrong arm");
     }
-    if (op=="alias") check(data,data);
+    if (op=="alias") { Array<int> saved=data; check(data,data); print(saved[0]); }
     if (op=="fail") check(data,selected);
-    if (op=="bounds") { bad(data,200); writeText("should-not-exist","bad"); }
+    if (op=="bounds") { bad(&data,200); writeText("should-not-exist","bad"); }
 }
 """.replace("FILL", FILL)
 
@@ -146,7 +146,7 @@ vg_add_module(bridge ops.vg change)
 """)
             (root/"ops.vg").write_text("""
 extern cpu float scale(inout Array<int> x, float k);
-cpu float change(Array<int> data, float k) { return scale(data,k); }
+cpu float change(Array<int>& data, float k) { return scale(data,k); }
 """)
             (root/"main.cpp").write_text(r"""
 #include "vg_module.hpp"

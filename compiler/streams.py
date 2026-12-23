@@ -223,7 +223,7 @@ def groups(body, operations, arrays, dynamic):
 
 def known_arrays(program, fn):
     params = {p.name for p in fn.params}
-    return {n: v for n, v in program.arrays.items() if n not in params}
+    return {n: v for n, v in program.arrays.items() if n not in params and n not in program.rebound}
 
 
 def internal_arrays(functions, regions):

@@ -49,10 +49,10 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(evaluate("cpu void main() { while (nextFrame()) { print(7); } }", frames=3),
                          ([7,7,7], None))
 
-    def test_parallel_identity(self):
-        src = STEP.replace("step(data, other)", "step(data, data)").replace("other[0]", "data[3]")
+    def test_parallel_snapshot(self):
+        src = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0]", "data[3]")
         self.assertEqual(evaluate(src.replace("BODY", "dst[i] = src[i]+1;")), ([92], None))
-        self.assertEqual(evaluate(src.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;")), ([], "E0203"))
+        self.assertEqual(evaluate(src.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;")), ([0], None))
 
     def test_outside_domain(self):
         for expression in ["2147483647+1", "1/0"]:

@@ -35,7 +35,7 @@ struct NativeCall {
   Frames& frames;
   vg_context& ctx;
   const char* name;
-  std::vector<std::pair<const Storage*, bool>> borrowed;
+  std::vector<std::pair<const ArrayView*, bool>> borrowed;
 
   NativeCall(Frames& f, vg_context& c, const char* label) : frames(f), ctx(c), name(label) {
     frames.check();  // Report earlier GPU faults before *any* external side effect.
@@ -58,13 +58,15 @@ template<class T> struct Borrow {
   bool writable;
   std::vector<T> data;
 
-  Borrow(NativeCall& call, const Array<T>& a, bool read, bool write)
+  Borrow(NativeCall& call, const Array<T>& a, bool read, bool write, const ArrayView* slot = nullptr)
       : frames(call.frames), view(a.view), writable(write) {
     static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
-    for (auto [storage, writable] : call.borrowed)
-      if (storage == view.storage.get() && (write || writable))
+    // Two distinct slots may share storage. A write may also detach a single slot.
+    if (!slot) slot = &a.view;
+    for (auto [other, writable] : call.borrowed)
+      if (other == slot && (write || writable))
         call.fail("overlapping arguments require read-only borrows", "E0302");
-    call.borrowed.emplace_back(view.storage.get(), write);
+    call.borrowed.emplace_back(slot, write);
     data.resize(frames.length(a));
     if (read && !data.empty())
       frames.readBytes(view, 0, std::as_writable_bytes(std::span(data)));

@@ -36,6 +36,36 @@ protected:
       std::span<std::byte> output{};
     };
     std::vector<Span> spans{};
+    std::vector<ArrayView> outputs{};
+
+    template<class T> void output(Array<T>& a) {
+      for (const auto& dst : outputs)
+        if (dst.storage == a.view.storage)
+          throw std::invalid_argument("VG E0103  overlapping writable host arguments");
+      outputs.push_back(a.view);
+    }
+
+    template<class F, class... T> auto run(F body, Array<T>&... args) {
+      auto publish = [&] {
+        size_t i = 0;
+        for (auto& view : {args.view...}) {
+          auto& dst = outputs[i++];
+          if (view.storage == dst.storage) continue;
+          session.frames.check();
+          if (view.count != dst.count)
+            throw std::invalid_argument("VG E0202  host output length changed");
+          session.frames.copyArray(view, dst);
+        }
+      };
+      if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
+        body();
+        publish();
+      } else {
+        auto result = body();
+        publish();
+        return result;
+      }
+    }
 
     template <class T>
     auto bind(const Resident<std::remove_const_t<T>>& value) { return session.resolve(value); }

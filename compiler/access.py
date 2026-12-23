@@ -12,8 +12,8 @@ def accesses(loop):
         if node.op in ("if", "select"):
             test, *arms = node.args
             yield from walk(test, path)
-            # Compiler-inserted validity checks protect the original access.
-            yes = path if test.op == "valid" else (*path, (test, True))
+            # Compiler guards must not hide direct accesses from dispatch.
+            yes = path if test.op in ("valid", "claim", "owned") else (*path, (test, True))
             for stmt in node.body or arms[:1]:
                 yield from walk(stmt, yes)
             if arms:
@@ -33,6 +33,18 @@ def direct_accesses(loop):
     for node, path in accesses(loop):
         if not path and node.args[1] == loop.args[0]:
             yield node
+
+
+def live_arrays(program, name):
+    params = {p.name for p in program.functions[name].params}
+    return (program.dynamic | program.rebound) - params | program.dynamic_params.get(name, set())
+
+
+def dispatch_arrays(program, batch, loop):
+    """Live extents are checked per access or supply the dispatch count."""
+    live = live_arrays(program, batch.function)
+    names = {node.args[0].name for node in direct_accesses(loop)}
+    return sorted(n for n in names if (batch.versions[n][0] if n in batch.versions else n) not in live)
 
 
 def affine(expr, index):
@@ -100,60 +112,24 @@ def check_parallel(loop, access, name, params, arrays, dynamic):
             if (end := trim(expr.args[0])) is not None:
                 return end + k
 
-    def conflict(a, b, minimum, position, site, repeated=False):
-        if size is not None and size < minimum:
-            return
-        if a != b and (a.type != b.type or (a not in params and b not in params)):
-            return  # Distinct global allocations cannot alias.
-        message = f"{name}: parallel access conflict on {b.name}[{position}]"
-        if not repeated:
-            message += f" and {a.name}[{index.name}]"
-        if a == b and size is not None:
-            raise ValueError(diagnostic("E0203", message, site or loop.site))
-        # The smallest threshold subsumes all other tests for the same pair.
-        key = tuple(sorted((a.name, b.name)))
-        if key not in access.conflicts or minimum < access.conflicts[key][0]:
-            access.conflicts[key] = minimum, message, site or loop.site
-
-    direct, shifted = [], []
     for node, path in accesses(loop):
+        if node.op != "store":
+            continue
         a, sub = node.args[:2]
-        write = node.op == "store"
         expr = affine(sub, index)
-        if write and not node.name and not path and expr == (1, 0):
+        if not node.name and not path and expr == (1, 0):
             access.writes_each.add(a.name)
-        if loop.name or size == 1:
+        if loop.name or size == 1 or not expr or expr[0]:
             continue
         span = lanes(path, index, trim)
         if span is None:
             continue
-        if write and expr and expr[0] == 0:
-            conflict(a, a, sum(span) + 2, expr[1], node.site, repeated=True)
-        elif write and node.name:
-            continue  # Different members may be independent.
-        elif expr == (1, 0):
-            direct.append((a, write, span))
-        elif expr and expr[0] in (1, 0, -1):
-            shifted.append((a, write, span, *expr, node.site))
-        elif sub.op == "-" and sub.args[1] == index and trim(sub.args[0]) == 1:
-            shifted.append((a, write, span, -1, None, node.site))  # count - 1 - i
-
-    for a, writes_a, (lo, tail) in direct:
-        for b, writes_b, (start, end), slope, offset, site in shifted:
-            if not (writes_a or writes_b):
-                continue
-            if slope == 1:
-                # Iteration j accesses the same element as iteration j + offset.
-                j = max(start, lo - offset)
-                conflict(a, b, max(j + end, j + offset + tail) + 1, f"{index.name}{offset:+d}", site)
-            elif slope == 0 and offset >= lo:
-                # The reader must be a different lane from the writer at offset.
-                reader = start + (start == offset)
-                conflict(a, b, max(reader + end, offset + tail) + 1, offset, site)
-            elif slope == -1 and not (lo or tail or start or end) and (offset is None or offset > 0):
-                last = "count-1" if offset is None else offset
-                # The closest distinct pair summing to k ends at floor(k/2)+1.
-                conflict(a, b, 2 if offset is None else offset // 2 + 2, f"{last}-{index.name}", site)
+        minimum = sum(span) + 2
+        message = f"{name}: parallel access conflict on {a.name}[{expr[1]}]"
+        if size is None:
+            access.conflicts[a.name,a.name] = minimum, message, node.site or loop.site
+        elif size >= minimum:
+            raise ValueError(diagnostic("E0203", message, node.site or loop.site))
 
 
 def fault_buffer(program, temporary):
@@ -163,9 +139,21 @@ def fault_buffer(program, temporary):
     return program.fault
 
 
+def counted_range(loop):
+    """At body entry, 0 <= i < bound. Callers must check bound invariance."""
+    init, test, step = loop.args
+    i, start = init.args
+    if (i.type == I32 and start.op == "literal" and int(start.name) >= 0
+            and test.op == "<" and test.args[0] == i
+            and step.op == "assign" and step.args[0] == i and affine(step.args[1], i) == (1, 1)
+            and not any(n.op == "publish" or (n.op == "assign" and n.args[0] == i)
+                        for s in loop.body for n in s.walk())):
+        return test.args
+
+
 def check_access(program):
     def fixed(a):
-        if a not in fn.params and a.name not in program.dynamic:
+        if a not in fn.params and a.name not in program.dynamic and a.name not in program.rebound:
             return program.arrays[a.name][1]
 
     def zero(kind):
@@ -173,21 +161,26 @@ def check_access(program):
         args = tuple(map(zero, fields.values())) if fields else (Op("literal", I32, name="0"),)
         return Op("construct", kind, args)
 
-    def visit(node, guarded=False, condition=None):
+    def visit(node, guarded=False, condition=None, ranges=()):
         if not (node.args or node.body):
             return node
         if node.op == "select":
             test, yes, no = node.args
-            return replace(node, args=(visit(test, guarded, condition),
-                                       visit(yes, True, test), visit(no, True, condition)))
+            return replace(node, args=(visit(test, guarded, condition, ranges),
+                                       visit(yes, True, test, ranges), visit(no, True, condition, ranges)))
         nested = guarded or node.op in ("for", "while")
-        args = tuple(visit(arg, nested, condition) for arg in node.args)
+        args = tuple(visit(arg, nested, condition, ranges) for arg in node.args)
+        if node.op == "for" and (bounds := counted_range(node)) and bounds[1].op == "length":
+            ranges = (*ranges, bounds)
         inner = node.args[0] if node.op == "if" else condition
-        body = tuple(visit(s, nested or node.op == "if", inner) for s in node.body)
+        body = tuple(visit(s, nested or node.op == "if", inner, ranges) for s in node.body)
         node = replace(node, args=args, body=body)
-        if node.op not in ("load", "store") or (not guarded and args[1] == direct):
-            return node  # Direct traversal is checked at dispatch.
+        if node.op not in ("load", "store"):
+            return node
         a, subscript = args[:2]
+        if not guarded and subscript == direct and (
+                a.name not in live or count == Op("length", I32, (a,))):
+            return node
         n, span = fixed(a), None
         form = affine(subscript, index)
         if form and (size or not form[0]):
@@ -198,7 +191,7 @@ def check_access(program):
             raise ValueError(diagnostic("E0201", f"{name}: index out of bounds for {a.name}"
                                         f" (indices {min(span)}..{max(span)}, length {n})", node.site))
         length = Op("length", I32, (a,))
-        if span and n and min(span) >= 0 and max(span) < n:
+        if (subscript, length) in ranges or (span and n and min(span) >= 0 and max(span) < n):
             return node
         if (subscript == index or (span and min(span) >= 0)) and (
                 condition == Op("<", BOOL, (subscript, length))
@@ -212,6 +205,7 @@ def check_access(program):
     for name, fn in program.functions.items():
         if fn.stage != "gpu":
             continue
+        live = live_arrays(program, name)
         steps = []
         for step in fn.body:
             index = direct = size = None

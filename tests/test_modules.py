@@ -81,15 +81,15 @@ vg_add_module(app app.vg scale bump nextValue scatter total)
 import "ops.vg";
 int n=0;
 cpu int nextValue(int delta) { n+=delta; return n; }
-cpu void bump(Array<int> a) { Array<int> b=a; b[0]+=7; }
+cpu void bump(Array<int>& a) { a[0]+=7; }
 gpu int sumOf(Array<int> a) { return sum(a); }
 cpu int total(Array<int> a) { return sumOf(a); }
-gpu void scatter(Array<int> x, int k) {
+gpu void scatter(Array<int>& x, int k) {
     parallel for(int i:range(1)) { x[0]=99; x[k]=77; }
 }
 """)
             (root / "ops.vg").write_text("""
-gpu void scale(Array<float> src, Array<float> dst, float factor) {
+gpu void scale(Array<float> src, Array<float>& dst, float factor) {
     parallel for (int i:range(src.length())) { dst[i]=factor*src[i]; }
 }
 """)
@@ -225,7 +225,7 @@ class ThermalTest(GpuTest):
         src = """import "diffusion.vg";
 cpu void main() {
     Array<int> a(4); Array<int> b(4);
-    a[0]=40; diffuse(a,b,2);
+    a[0]=40; diffuse(a,&b,2);
     for (int i=0; i<4; ++i) print(b[i]);
 }"""
         values, _ = self.run_program(src, source_path=demo.EXAMPLES / "thermal" / "other.vg")

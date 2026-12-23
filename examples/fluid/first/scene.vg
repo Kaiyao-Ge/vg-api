@@ -13,7 +13,7 @@ cpu Brush stimulus(int step) {
     return pen;
 }
 
-gpu void pack(Array<Flow> v, Array<float> p, Array<Ink> dye, Array<float> data) {
+gpu void pack(Array<Flow> v, Array<float> p, Array<Ink> dye, Array<float>& data) {
     parallel for (int i : range(v.length())) {
         int k = 4*i+8;
         data[k] = v[i].x;
@@ -38,7 +38,7 @@ cpu Array<float> snapshot(Array<Flow> v, int w, Array<float> p, Array<Ink> dye, 
     data[4] = dw;
     data[5] = dye.length()/dw;
     data[6] = step;
-    pack(v,p,dye,data);
+    pack(v,p,dye,&data);
     return data;
 }
 
@@ -56,23 +56,25 @@ cpu void runFirst() {
     Array<Ink> red(dw*dh);
     Array<Ink> blue(dw*dh);
     Array<float> p(w*h);
-    rectangle(grid,w);
+    rectangle(&grid,w);
     int k = 0;
     while (k<steps && nextFrame()) {
         int odd = k-k/2*2;
-        Array<Flow> v = odd==0 ? a : b;
-        Array<Flow> dst = odd==0 ? b : a;
-        Array<Ink> dye = odd==0 ? red : blue;
-        Array<Ink> ink = odd==0 ? blue : red;
-        Brush pen = stimulus(k);
-        if (pen.x>=0.0) splat(v,w,dye,dw,pen);
-        projectFlow(grid,v,p);
-        transport(v,dst,w,dye,ink,dw);
-        showFirst(ink,dw);
+        if (odd==0) firstStep(grid,&p,&a,&b,w,&red,&blue,dw,k,steps);
+        if (odd==1) firstStep(grid,&p,&b,&a,w,&blue,&red,dw,k,steps);
         ++k;
-        if (k==steps && argumentCount()==4) {
-            Array<float> result = snapshot(dst,w,p,ink,dw,k);
-            writeFloats(argument(3),result);
-        }
+    }
+}
+
+cpu void firstStep(Array<Cell> grid, Array<float>& p, Array<Flow>& v, Array<Flow>& dst, int w,
+                   Array<Ink>& dye, Array<Ink>& ink, int dw, int k, int steps) {
+    Brush pen = stimulus(k);
+    if (pen.x>=0.0) splat(&v,w,&dye,dw,pen);
+    projectFlow(grid,&v,&p);
+    transport(v,&dst,w,dye,&ink,dw);
+    showFirst(ink,dw);
+    if (k+1==steps && argumentCount()==4) {
+        Array<float> result = snapshot(dst,w,p,ink,dw,k+1);
+        writeFloats(argument(3),result);
     }
 }

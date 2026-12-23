@@ -6,7 +6,7 @@ from .ir import BOOL, F32, I32, Function, Op, Type
 from .streams import substitute
 
 
-def order_values(functions, temporary):
+def order_values(functions, temporary, state):
     """Bind earlier operands before a later call can change their source."""
     def order(node):
         if not (node.args or node.body):
@@ -17,10 +17,16 @@ def order_values(functions, temporary):
         args, before = list(node.args), []
         # Keep the sequence inside its expression, including in a conditional
         # arm or loop condition. A reference already names a stable object.
-        last = max((i for i, arg in enumerate(args) if any(
-            op.op == "call" or op.name == "nextFrame" for op in arg.walk())), default=0)
+        last = max((i for i, arg in enumerate(args)
+                    if arg.type.name in state and arg.op != "var" or any(
+                        op.op == "call" or op.name == "nextFrame" for op in arg.walk())), default=0)
         for i, arg in enumerate(args[:last]):
-            if arg.op in ("literal", "mesh") or (arg.type.resource and arg.op == "var"):
+            if node.op == "call" and node.name in functions:
+                fn = functions[node.name]
+                if fn.params[i].name in fn.writable or fn.external and "write" in fn.external[i]:
+                    continue
+            if (arg.op in ("literal", "mesh") or node.op == "store" and i == 0
+                    or arg.type.resource and arg.op == "var" and node.op != "construct"):
                 continue
             var = temporary("vgArg", None, arg.type)
             before.append(Op("let", args=(var, arg)))
@@ -63,7 +69,7 @@ def forward_values(program, temporary):
             return {"packet"}
         return {"host"}
 
-    links = {}
+    links, references = {}, set()
     for name, fn in functions.items():
         if fn.stage != "cpu":
             continue
@@ -71,14 +77,17 @@ def forward_values(program, temporary):
             for node in stmt.walk():
                 if node.op in ("let", "assign") and node.args[0].op == "var":
                     pairs = [(name, *node.args)]
-                elif node.op == "return":
+                elif node.op == "return" and node.args:
                     pairs = [(name, None, node.args[0])]
                 elif node.op == "call" and node.name in functions:
-                    pairs = ((node.name, p, a) for p, a in zip(functions[node.name].params, node.args))
+                    callee = functions[node.name]
+                    pairs = ((node.name, p, a) for p, a in zip(callee.params, node.args))
                 else:
                     continue
                 for owner, var, arg in pairs:
                     if arg.type in (I32, F32):
+                        if node.op == "call" and var.name in callee.writable:
+                            references.update(((name, arg), (owner, var)))
                         links.setdefault((owner, var), set()).update(sources(arg))
 
     needed = {key for key in links if functions[key[0]].entry}
@@ -95,6 +104,8 @@ def forward_values(program, temporary):
     deferred = {k for k, origins in kinds.items() if origins - {"host"} and k in needed}
     # C++ calls use the declared scalar ABI even if VG also calls this entry.
     deferred = {key for key in deferred if key[0] not in program.exports and functions[key[0]].external is None}
+    # Writable CPU fields use the same scalar reference ABI at both ends.
+    deferred.difference_update(references)
 
     writes = {key: {k for s in f.body for k, mode in program.effects(s).items() if "write" in mode}
               for key, f in functions.items() if f.entry}

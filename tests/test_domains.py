@@ -199,10 +199,10 @@ cpu void main() { FILL choose(65); print(selected.length()); choose(0); print(se
     def test_length_only_still_checks_destination_capacity(self):
         src = BASE + """
 Array<int> small(4);
-gpu void run(Array<int> out) {
+gpu void run(Array<int>& out) {
     parallel for (int j : range(selected.length())) { out[j] = j; }
 }
-cpu void main() { choose(0); run(small); }
+cpu void main() { choose(0); run(&small); }
 """
         self.assertNotIn("selected", demo.parse(src).arrays)
         with self.assertRaises(subprocess.CalledProcessError) as error:
@@ -251,7 +251,7 @@ cpu void main() {
     def test_exclusive_is_a_library_function(self):
         src = BASE + """
 Array<int> out(130);
-gpu void run() { exclusive(selected, out); }
+gpu void run() { exclusive(selected, &out); }
 cpu void main() {
     FILL
     out[65] = -1;
@@ -266,11 +266,11 @@ cpu void main() {
     def test_exclusive_twice_with_alias_and_fixed_input(self):
         src = BASE + """
 Array<int> prefix(130);
-gpu void run(Array<int> a) { exclusive(a, prefix); exclusive(a, a); }
+gpu void run(Array<int>& a) { exclusive(a, &prefix); exclusive(a, &a); }
 cpu void main() {
     FILL
-    choose(65); run(selected); print(selected[64]); print(prefix[64]);
-    run(data); print(data[129]); print(prefix[129]);
+    choose(65); run(&selected); print(selected[64]); print(prefix[64]);
+    run(&data); print(data[129]); print(prefix[129]);
 }
 """.replace("FILL", FILL)
         for reference in (False, True):

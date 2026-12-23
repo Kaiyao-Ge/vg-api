@@ -15,8 +15,10 @@ class PortTest(unittest.TestCase):
 gpu void hist(){parallel for (int i:range(4)) bins[0]+=1;}
 cpu void main(){hist();print(bins[0]);}"""
         for target in ("cpu-ref","vulkan","cuda"):
-            with self.assertRaisesRegex(ValueError, "E0101.*Unsupported field type Array"):
+            with self.assertRaisesRegex(ValueError, "E0103.*read-only"):
                 demo.lower(first.read_text(encoding="utf8"),target=target)
+            borrowed = first.read_text().replace("leaf(Tape t", "leaf(Tape& t").replace("leaf(t,", "leaf(&t,")
+            demo.lower(borrowed, target=target)
             with self.assertRaisesRegex(ValueError,"E0203"):
                 demo.lower(conflict,target=target)
 

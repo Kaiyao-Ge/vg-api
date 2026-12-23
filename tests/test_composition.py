@@ -40,7 +40,7 @@ PICK = """
 Array<int> data(8);
 gpu bool keep(int x, int limit) { return x > limit; }
 gpu int twice(int x) { return x * 2; }
-gpu void pick(Array<int> src, Array<int> dst, int limit) {
+gpu void pick(Array<int> src, Array<int>& dst, int limit) {
     dst = filter(src, keep, limit);
 }
 """
@@ -107,12 +107,12 @@ cpu int size(Array<int> x) { return x.length(); }
     def test_filter_alias_or_insufficient_space(self):
         for dst, error in (("data", "in.place"), ("small", "capacity")):
             with self.subTest(dst=dst), self.assertRaisesRegex(ValueError, error):
-                demo.parse(PICK + "Array<int> small(2); cpu void main(){pick(data," + dst + ",0);}")
+                demo.parse(PICK + "Array<int> small(2); cpu void main(){pick(data,&" + dst + ",0);}")
 
     def test_cannot_launch_from_one_element(self):
         with self.assertRaisesRegex(ValueError, "entry|region"):
             demo.parse(PICK + """
-gpu void other() { parallel for (int i : range(8)) { pick(data, data, 0); } }
+gpu void other() { parallel for (int i : range(8)) { pick(data, &data, 0); } }
 cpu void main() { other(); }
 """)
 
@@ -124,7 +124,7 @@ cpu void main() { other(); }
         self.assertEqual(set(idle.arrays), {"data"})
         active = demo.parse(source + """
 Array<int> dst(8);
-gpu void run() { pick(data, dst, 3); }
+gpu void run() { pick(data, &dst, 3); }
 cpu void main() { run(); print(dst[0]); }
 """)
         self.assertEqual(sum(n.startswith("vg_projected") for n in active.arrays), 1)
@@ -234,14 +234,14 @@ gpu void probe() { parallel for(int i : range(1)){ answers[i]=head(i); } }
 Array<int> other(8);
 cpu Array<int> choose(Array<int> src, int limit) {
     Array<int> dst(8);
-    pick(src, dst, limit);
+    pick(src, &dst, limit);
     return dst;
 }
 cpu void main() {
     data[0]=2; data[1]=6;
     Array<int> a = choose(data, 0);
     Array<int> b = choose(data, 3);
-    pick(data, other, 6);
+    pick(data, &other, 6);
     print(other.length()); print(b.length()); print(a.length()); print(a[0]);
 }
 """
@@ -250,7 +250,7 @@ cpu void main() {
     def test_typed_gpu_composition(self):
         code = PICK + """
 Array<int> chosen(8);
-gpu void run() { pick(data, chosen, 1); }
+gpu void run() { pick(data, &chosen, 1); }
 cpu void main() { data[3]=5; run(); print(chosen.length()); print(chosen[0]); }
 """
         self.assertEqual(self.compute(code), ["1", "5"])
@@ -261,8 +261,8 @@ Array<int> a(8);
 Array<int> b(8);
 cpu void main() {
     data[2]=3; data[5]=7;
-    pick(data, a, 0);
-    pick(a, b, 4);
+    pick(data, &a, 0);
+    pick(a, &b, 4);
     print(a.length()); print(b.length()); print(b[0]);
 }
 """

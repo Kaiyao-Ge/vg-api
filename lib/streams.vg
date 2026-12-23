@@ -24,7 +24,7 @@ gpu void vgScan(auto src, auto dst) {
 }
 
 // Write the exclusive prefix. A larger fixed destination keeps its tail.
-gpu void exclusive(auto src, auto dst) {
+gpu void exclusive(auto src, auto& dst) {
     Array<int> prefix(src.length());
     prefix = scan(src);
     parallel for (int i : range(src.length())) {

@@ -78,7 +78,7 @@ class ComputeTest(unittest.TestCase):
 
     def test_portable_scalar_math(self):
         self.run_vg("""
-gpu void math(Array<float> a) {
+gpu void math(Array<float>& a) {
     parallel for (int i : range(a.length())) {
         float x = a[i];
         a[i] = floor(exp(x)) + abs(x) + sqrt(x*x);
@@ -87,7 +87,7 @@ gpu void math(Array<float> a) {
 cpu void main(){
     Array<float> a(3);
     a[0] = -1.5; a[1] = 1.0;
-    math(a);
+    math(&a);
     print(int(a[0])); print(int(a[1])); print(int(a[2])); print(int(abs(-2.5)));
 }
 """, [3, 4, 1, 2])
@@ -111,9 +111,9 @@ cpu void main(){
 
     def test_same_bounds_and_parallel_contract(self):
         self.run_vg(CROP, [11])
-        alias = STEP.replace("step(data, other)", "step(data, data)").replace("other[0]", "data[3]")
+        alias = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0]", "data[3]")
         self.run_vg(alias.replace("BODY", "dst[i] = src[i]+1;"), [92])
-        self.run_vg(alias.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;"), error="parallel access conflict")
+        self.run_vg(alias.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;"), [0])
         self.run_vg(STEP.replace("BODY", "if (i>0) dst[i]=src[i+1];"), error="out of bounds")
 
 

@@ -1,9 +1,10 @@
 """Compute dispatch decisions shared by source and native code generation."""
 from pathlib import Path
 
-from .access import direct_accesses
+from .access import dispatch_arrays
 from .native import wrapper
 from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
+                      prepare_versions, commit_versions,
                       origin, records, signature, site_table, typename)
 from .collectives import serial, warps
 from .host import array_uses
@@ -56,7 +57,7 @@ def captures(program, fn, loop):
     captured.update(n.name for stmt in loop.body for n in stmt.walk() if n.op in ("var", "global"))
     scalars = {n: v.type for n, v in program.values.items()}
     scalars.update((p.name, p.type) for p in fn.params if not p.type.array)
-    checked = any(n.op == "valid" for stmt in (*loop.body, *(s for f in functions.values() for s in f.body))
+    checked = any(n.op in ("valid","claim") for stmt in (*loop.body, *(s for f in functions.values() for s in f.body))
                   for n in stmt.walk())
     return functions, {n: t for n, t in scalars.items() if n in captured}, checked
 
@@ -66,7 +67,7 @@ def dispatch_shape(program, batch):
     loop, = batch.loops
     _, count, *checks = loop.args
     if loop.op == "parallel" and loop.name != "map":
-        return count, sorted({n.args[0].name for n in direct_accesses(loop)}), (), None
+        return count, dispatch_arrays(program, batch, loop), (), None
     dst = loop.body[-1].args[0] if loop.op != "reduce" else None
     # A bounded output acquires a new length, independent of its previous value.
     if dst and (dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
@@ -85,9 +86,17 @@ def kernel(program, batch, number):
     parallel = loop.op == "parallel"
     warp = loop.name == "warp_sum"
     count, direct, checks, dst = dispatch_shape(program, batch)
+    call, lengths = [], {}
     if direct is not None:
-        fixed = {k: v for k, v in program.arrays.items() if k not in program.dynamic}
-        extent = range_size(count, direct, fn.params, fixed, lambda n: f"vg.length(v_{n})", loop)
+        fixed = {k: v for k, v in program.arrays.items() if k not in program.dynamic | program.rebound}
+        for key in direct:
+            if key in batch.versions:
+                src, preserve = batch.versions[key]
+                lengths[key] = f"vg.length(v_{src})"
+                if preserve is None:
+                    call.append(f"const int vgLength_{key} = {lengths[key]};")
+                    lengths[key] = f"vgLength_{key}"
+        extent = range_size(count, direct, fn.params, fixed, lambda n: lengths.get(n, f"vg.length(v_{n})"), loop)
     else:
         extent = emit(count, HOST) if count else "0"
         for size in checks:
@@ -131,7 +140,9 @@ def kernel(program, batch, number):
     else:
         body.append(f"(void)vgN; [[maybe_unused]] int {i} = 0;\n" + collective(program, loop))
 
-    call = [f"const int vgN = {extent};", *conflict_checks(access, "vgN")]
+    call.append(f"const int vgN = {extent};")
+    call.extend(conflict_checks(access, "vgN"))
+    call.extend(prepare_versions(batch, "vgN", lengths))
     if len(outputs) > 1:
         call.append(f"checkOutputs({{{', '.join(outputs)}}});")
     if dst is not None:
@@ -147,6 +158,7 @@ def kernel(program, batch, number):
         call.append(f"{name}({arguments});")
     if dst is not None:
         call.append(f"if ({dst}.view.length) vg.write(Array<int>{{*{dst}.view.length}}, 0, vgN);")
+    call.extend(commit_versions(batch))
     source = f"{prefix} void {name}({', '.join(params)}) {{\n" + "\n".join(body) + "\n}"
     return source, "{\n" + "\n".join(call) + "\n}"
 
@@ -196,9 +208,8 @@ def lower_compute(program, overrides):
     else:
         header = Path(__file__).resolve().parents[1] / "runtime/slice.hpp"
         program.files.add(header)
-        valid = """__device__ bool vgValid(Slice<int> fault, int i, int n, int site, int iteration, int ticket) {
-    if (i >= 0 && i < n) return true;
-    if (atomicCAS(fault.data, 0, 1) == 0) {
+        valid = """__device__ bool vgReport(Slice<int> fault, int kind, int i, int n, int site, int iteration, int ticket) {
+    if (atomicCAS(fault.data, 0, kind) == 0) {
         fault[2] = site;
         fault[3] = i;
         fault[4] = n;
@@ -207,6 +218,18 @@ def lower_compute(program, overrides):
         fault[7] = -1;
     }
     return false;
+}
+__device__ bool vgValid(Slice<int> fault, int i, int n, int site, int iteration, int ticket) {
+    return (i >= 0 && i < n) || vgReport(fault, 1, i, n, site, iteration, ticket);
+}
+__device__ int vgReserve(Slice<int> owner, int i, int lane) {
+    return atomicCAS(owner.data+i, 0, lane+1);
+}
+__device__ bool vgClaim(Slice<int> fault, int old, int i, int site, int lane, int ticket) {
+    return !old || old==lane+1 || vgReport(fault, 3, i, old-1, site, lane, ticket);
+}
+__device__ bool vgOwned(Slice<int> owner, int i, int lane) {
+    return atomicAdd(owner.data+i,0)==lane+1;
 }"""
         shaders["kernels.cu"] = "\n".join([header.read_text(encoding="utf8"), valid, structs, *kernels])
     text = "\n".join(host) + "\n"

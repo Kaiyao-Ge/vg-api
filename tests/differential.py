@@ -167,7 +167,7 @@ cpu void main() {
     yield "fault", STEP.replace("BODY", "if (i>0) dst[i]=src[i+1];").replace(
         "step(data", "print(42); step(data").replace("print(other[0])", "print(other[2])")
     yield "alias", STEP.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;").replace(
-        "step(data, other)", "step(data, data)")
+        "step(data, &other)", "step(data, &data)")
 
 
 def main():

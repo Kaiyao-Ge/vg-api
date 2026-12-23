@@ -11,6 +11,7 @@ from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import check_access
+from .versions import bind_values, borrow_error, location, share_values
 from .values import ZERO, order_values, single
 from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
 
@@ -103,6 +104,10 @@ class Parser:
         self.records, self.meshes, self.images = {}, {}, {}
         self.initializers = {}
         self.signatures = {}
+        self.writable = {}
+        self.state = {}
+        self.calls = []
+        self.global_uses = {}
         self.externals = {}
         self.results = set()
         self.region_call = None
@@ -150,6 +155,8 @@ class Parser:
         if container:
             self.take("<")
         name = self.identifier()
+        if name in self.state and (container or stage != "cpu"):
+            self.fail("Records containing arrays require CPU scope")
         if name not in NUMERIC and name not in self.records and name != "mat4":
             self.fail(f"Unknown type {name}")
         if container:
@@ -176,7 +183,7 @@ class Parser:
         self.take("{")
         fields = {}
         while not self.accept("}"):
-            if self.token not in NUMERIC:
+            if self.token not in NUMERIC and self.token != "Array":
                 self.fail(f"Unsupported field type {self.token}")
             kind = self.kind()
             field = self.identifier()
@@ -188,6 +195,8 @@ class Parser:
         if not fields:
             self.fail("Empty struct")
         self.records[name] = fields
+        if any(t.array for t in fields.values()):
+            self.state[name] = fields
 
     def mesh(self):
         self.take("<")
@@ -293,6 +302,7 @@ class Parser:
             name = self.declaration()
             self.take("(")
             params = {}
+            writable = set()
             while self.token != ")":
                 mode = ""
                 if external and self.token in ("in", "out", "inout"):
@@ -307,13 +317,19 @@ class Parser:
                     modes.append(mode)
                 if stage == "gpu" and result != VOID and kind.name == "Mesh":
                     self.fail("Storage arguments require a GPU entry function")
+                borrow = self.accept("&")
                 param = self.identifier()
+                if borrow:
+                    if external or not (kind.array or kind.name in self.state or kind == AUTO):
+                        borrow_error("Expected an array or CPU state parameter", self.site(self.pos-1))
+                    writable.add(param)
                 if param in params:
                     self.fail(f"Duplicate parameter {param}")
                 params[param] = Op("mesh" if kind.name == "Mesh" else "var", kind, name=param)
                 if not self.accept(","):
                     break
             self.take(")")
+            self.writable[name] = frozenset(writable)
             if external:
                 if name in ("main", "print", "clear", "present", "ivec2") or name in CPU or name in NUMERIC:
                     self.fail(f"Reserved extern name {name}")
@@ -374,6 +390,7 @@ class Parser:
                 continue  # Specialize generic helpers at the call site.
             self.stage, self.pos, self.result = stage, start, result
             self.function = name
+            self.global_uses[name] = set()
             self.vars = {} if start < self.library_end else self.globals.copy()
             self.vars.update((param.name, param) for param in params)
             self.readonly = {n for n, v in self.vars.items() if not v.type.array}
@@ -390,7 +407,13 @@ class Parser:
                 self.fail("Expected parallel for")
             if result != VOID and (not body or body[-1].op != "return"):
                 self.fail(f"Missing return from {name}")
-            functions[name] = Function(stage, params, tuple(legacy_targets(body)), result)
+            functions[name] = Function(stage, params, tuple(legacy_targets(body)), result,
+                                       writable=self.writable.get(name, frozenset()))
+        # Sequence arguments while a CPU record is still one operand.
+        order_values(functions, self.temporary, self.state)
+        bind_values(self, functions)
+        for state in self.state:
+            del self.records[state]
         # Keep main and self-contained kernels (their assignments can size
         # global arrays). Expanded regions need only the caller's scratch.
         reached, used = set(), set(self.globals)
@@ -408,7 +431,6 @@ class Parser:
                         used.add(op.name)
         functions = {n: f for n, f in functions.items() if n in reached}
         self.arrays = {n: info for n, info in self.arrays.items() if n in used}
-        order_values(functions, self.temporary)
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
                           exports=public, files=self.files)
@@ -426,6 +448,7 @@ class Parser:
                     self.stage, self.result = "gpu", VOID
                     region, = self.invoke("vgScan" if loop.op == "scan" else "vgSum", (src, dst))
                     program.sequential[loop.op] = src, dst, region
+        share_values(program)
         program.reserved = self.reserved
         self.check_images(program)
         return program
@@ -487,7 +510,7 @@ class Parser:
         entry = self.temporary("vgRun_" + name, None).name
         self.result = VOID
         body = tuple(self.gpu_body(name, dst, not result.array))
-        kernel = Function("gpu", (*params, dst), body)
+        kernel = Function("gpu", (*params, dst), body, writable=self.writable[name] | {dst.name})
         one = Op("literal", I32, name="1")
         if result.array:
             # Follow the output stream back to the argument supplying its bound.
@@ -503,7 +526,8 @@ class Parser:
             value = Op("load", result, (dst, Op("literal", I32, name="0")))
         alloc = Op("let", args=(dst, Op("allocate", kind, (size,), dst.name)))
         call = Op("call", args=(*params, dst), name=entry)
-        wrapper = Function("cpu", params, (alloc, call, Op("return", args=(value,))), result)
+        wrapper = Function("cpu", params, (alloc, call, Op("return", args=(value,))), result,
+                           writable=self.writable[name])
         return {entry: kernel, name: wrapper}
 
     def gpu_body(self, name, output=None, scalar=False):
@@ -593,6 +617,8 @@ class Parser:
         if count_only and dst == selected:
             return self.invoke("vgCount", (flags, selected))
         body = self.invoke("vgCompact", (flags, values, dst))
+        # An increasing inclusive rank assigns one distinct slot per survivor.
+        body = tuple(replace(s, name="compact") if s.op == "parallel" else s for s in body)
         if src.name in dynamic:
             body += self.invoke("vgEmpty", (src, dst))
         if count_only:
@@ -606,7 +632,9 @@ class Parser:
     def stream_assignment(self, dst=None, scalar=False):
         self.fragment = None
         if dst is None:
-            dst = self.variable(self.identifier())
+            name = self.identifier()
+            self.check_writable(name)
+            dst = self.variable(name)
             self.take("=")
         kind = dst.type.element if scalar and dst.type.array else dst.type
         if self.token in self.results and self.tokens[self.pos + 1][0] == "(":
@@ -754,6 +782,11 @@ class Parser:
                 return Op("function", Type("Function"), name=name)
             self.fail(f"Unknown variable {name}", start)
         value = self.vars[name]
+        if (value is self.globals.get(name) and value.type.array
+                and not any(p.name == name for p in self.signatures[self.function][1])):
+            self.global_uses.setdefault(self.function, set()).add(name)
+        if value.type.name in self.state and self.accept("."):
+            value = member(value, self.identifier(), self.records, self.fail)
         if value.op == "stream" and len(value.args) == 2 and value.args[0].type.array:
             src, expr = value.args
             if self.accept("["):
@@ -768,10 +801,13 @@ class Parser:
                 self.take("(")
                 self.take(")")
                 return Op("length", I32, (src,))
+        return self.array_suffix(value, start)
+
+    def array_suffix(self, value, start):
         if self.accept("["):
             index = self.expr()
             if not value.type.array or index.type != I32:
-                self.fail(f"Invalid array index for {name}")
+                self.fail(f"Invalid array index for {value.name}")
             self.take("]")
             return Op("load", value.type.element, (value, index), site=self.site(start))
         if value.type.array:
@@ -788,6 +824,8 @@ class Parser:
                 base = stream(base)
             else:
                 base = member(base, self.identifier(), self.records, self.fail)
+                if base.type.array:
+                    base = self.array_suffix(base, self.pos - 1)
         return base
 
     def initializer(self, kind):
@@ -803,6 +841,8 @@ class Parser:
 
     def expr(self, minimum=1):
         token = self.take()
+        if token == "&":
+            borrow_error("A writable borrow is only valid as a call argument", self.site(self.pos - 1))
         if token == "(":
             value = self.expr()
             self.take(")")
@@ -830,6 +870,8 @@ class Parser:
                 self.fail("Numbers must be finite")
             value = Op("literal", kind, name=token)
         elif token in self.records and self.token == "{":
+            if token in self.state and self.stage != "cpu":
+                self.fail("Records containing arrays require CPU scope")
             value = self.initializer(Type(token))
         elif self.token == "(":
             value = self.call(token)
@@ -902,10 +944,23 @@ class Parser:
             image = self.image_argument(Type("sampled"))
             self.take(",")
         while self.token != ")":
+            borrow = self.accept("&")
+            if borrow:
+                self.check_writable(self.token)
+            if len(args) < len(params):
+                param = params[len(args)]
+                required = param.name in self.writable.get(name, ())
+                if required != borrow:
+                    hint = "pass &" + param.name if required else "remove &"
+                    borrow_error(f"{name}: {hint} for parameter {param.name}", self.site())
+            elif borrow:
+                borrow_error("Unexpected writable argument", self.site())
             if self.stage == "gpu" and len(args) < len(params) and params[len(args)].type.image:
                 args.append(self.image_argument(params[len(args)].type))
             else:
                 args.append(self.expr())
+            if borrow and not location(args[-1]):
+                borrow_error("Borrow a variable or field, not an element or temporary", site)
             if not self.accept(","):
                 break
         self.take(")")
@@ -935,6 +990,7 @@ class Parser:
         if self.stage == "cpu" and name in CPU:
             return Op("builtin", builtin(name, args, self.fail), args, name)
         if sig:
+            self.calls.append((self.function, name, args, site))
             return self.invoke(name, args, output, site)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
             if (self.stage != "gpu" or self.result != VOID or len(args) != 1
@@ -1024,7 +1080,17 @@ class Parser:
             # Bind scalars separately from object references. Inlining must
             # not turn an earlier value into a read after a later reduction.
             bindings = {}
+            copies = {}
+            writable = {a for p,a in zip(params, actual) if p.name in self.writable[name]}
             for p, arg in zip(params, actual):
+                if arg.type.array and arg in writable and p.name not in self.writable[name]:
+                    # Inlining must preserve an input across all loops of the callee.
+                    if arg not in copies:
+                        tmp = self.temporary("vgInput_" + p.name, None, arg.type)
+                        self.arrays[tmp.name] = tmp.type, None
+                        self.array_sites[tmp.name] = site
+                        copies[arg] = tmp
+                    self.vars[p.name] = copies[arg]
                 read = p.type in (I32, F32) and arg.op in ("load", "length")
                 if not read and arg.op != "stream" and any(
                         n.op not in ("var", "global", "literal", "mesh", "function", "cast", "neg")
@@ -1035,6 +1101,23 @@ class Parser:
                     bindings[var] = arg
                     self.vars[p.name] = var
             value = tuple(self.gpu_body(name, output, output is not None and not result.array))
+            for src, tmp in copies.items():
+                # Element stores leave the extent intact. Keep its original binding
+                # even if the elements need a snapshot (including indirect ranges).
+                resize = any(s.op in ("map", "filter", "scan") and s.args[0] == src for s in value)
+                if not resize:
+                    lengths = {Op("length", I32, (tmp,)): Op("length", I32, (src,))}
+                    value = tuple(substitute(s, lengths) for s in value)
+                first = next((i for i,s in enumerate(value)
+                              if "write" in inspect(s, {}).uses.get(src.name, "")), len(value))
+                if any(tmp in s.walk() for s in value[first:]):
+                    value = (Op("map", args=(tmp, src, element(src)), site=site), *value)
+                else:
+                    # E.g. exclusive() finishes consuming its input before writing.
+                    value = tuple(substitute(s, {tmp: src}) for s in value)
+                    for key, origin in self.pending.items():
+                        if origin == tmp:
+                            self.pending[key] = src
             if bindings:
                 writes = {s.args[0] for s in value if s.op == "reduce"}
                 writes.update(s.body[-1].args[0] for s in value if s.name == "scalar")
@@ -1077,6 +1160,13 @@ class Parser:
         vertex = Op("export", args=outputs)
         return Op("coverage", Type("Fragments", payload.type), (mesh, vertex, *targets))
 
+    def check_writable(self, name):
+        if (self.pos >= self.library_end and self.function in self.expanding
+                and name not in self.writable[self.function]
+                and any(p.name == name for p in self.signatures[self.function][1])
+                and self.vars[name].type.array):
+            borrow_error(f"{self.function}: {name} is read-only, mark the parameter and argument with &", self.site())
+
     def assignment(self):
         prefix = self.take() if self.token in ("++", "--") else None
         name = self.identifier()
@@ -1089,9 +1179,12 @@ class Parser:
             args = () if self.token == ")" else (self.convert(self.expr(), VEC3),)
             self.take(")")
             return Op("emit", args=args)
+        self.check_writable(name)
         base = self.variable(name)
         target = self.fields(base)
-        if target.type.resource or base.op not in ("var", "global", "load"):
+        if self.stage == "cpu" and target.type.array and self.accept("="):
+            return Op("assign", args=(target, self.initializer(target.type)))
+        if target.type.resource or base.op not in ("var", "global", "load", "member"):
             self.fail("Invalid assignment target")
         if self.stage == "gpu" and (name in self.readonly or
                                     (base.op == "load" and (self.fragment or self.result != VOID))):
@@ -1126,7 +1219,7 @@ class Parser:
     @located
     def statement(self):
         if self.accept("return"):
-            value = self.convert(self.expr(), self.result)
+            value = self.initializer(self.result)
             self.take(";")
             return Op("return", args=(value,))
         if self.accept("discard"):

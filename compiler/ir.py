@@ -104,6 +104,7 @@ class Function:
     body: tuple[Op, ...]
     result: Type = VOID
     external: tuple[str, ...] | None = None  # One access mode per parameter, empty for values.
+    writable: frozenset[str] = frozenset()
 
     @property
     def entry(self):
@@ -118,6 +119,8 @@ class Mesh:
 
 
 def resource_name(value):
+    if value.op == "share":
+        return resource_name(value.args[0])
     return value.name + (".vertices" if value.type.name == "Mesh" else "")
 
 
@@ -184,6 +187,8 @@ def inspect(root, functions):
             mark(bindings.get(name, name), "size")
         elif node.op == "checked_count" or (node.op == "valid" and len(args) == 3):
             mark(args[0].name, "read_write")
+        elif node.op in ("reserve", "owned") or (node.op == "claim" and len(args) == 3):
+            mark(args[0].name, "read_write")
         elif node.op == "publish":
             for dst in args[:-1]:
                 mark(dst.name, "write")
@@ -204,8 +209,8 @@ def inspect(root, functions):
             dest = args[0]
             while dest.op == "member":
                 dest = dest.args[0]
-            if dest.op == "global":
-                mark(dest.name, "write")
+            if dest.op == "global" or dest.type.array:
+                mark(bindings.get(dest.name,dest.name), "write")
             args = args[1:]
         elif node.op in ("vertices", "coverage"):
             mesh = resource_name(args[1])
@@ -273,6 +278,27 @@ class Batch:
     arrays: list[tuple[str, Type, str]] = field(default_factory=list)
     output: str = ""
     accesses: list[Access] = field(default_factory=list)
+    # output -> (input, copy old contents). None compares extents at dispatch.
+    versions: dict[str, tuple[str, bool | None]] = field(default_factory=dict)
+    owners: dict = field(default_factory=dict)    # per-dispatch write ownership
+    sparse_keys: dict[str, str] = field(default_factory=dict)  # owner -> immutable keys
+
+    def storage_plan(self):
+        for dst, (src, preserve) in self.versions.items():
+            if preserve is None:
+                action = f"dynamic overwrite if extent == {src}.length(), otherwise preserve by copy"
+            elif preserve:
+                action = "preserve by copy (full coverage not proven)"
+            else:
+                action = "overwrite (full coverage)"
+            yield f"version {src} -> {dst} {action}, separate buffer for cross-lane reads"
+        for helper, name in self.owners.items():
+            keys = self.sparse_keys.get(helper)
+            why = f"at most 2 slots per {keys} element" if keys else "computed index may need lane ownership"
+            yield f"check writers {name} with {helper} ({why})"
+        for access in self.accesses:
+            for a, b in access.conflicts:
+                yield f"check writers {a} / {b} (possible conflict at dispatch)"
 
     def row(self):
         modes = {"read": "r", "write": "w", "read_write": "rw"}
@@ -304,6 +330,7 @@ class Program:
     merge: bool = True
     eliminated: dict = field(default_factory=dict)
     dynamic: set[str] = field(default_factory=set)
+    rebound: set[str] = field(default_factory=set)
     dynamic_params: dict[str, set[str]] = field(default_factory=dict)
     capacities: dict[tuple[str, str], int] = field(default_factory=dict)
     plan: list[Batch] = field(default_factory=list, init=False, repr=False)
@@ -352,6 +379,7 @@ class Program:
     def finalize(self):
         """Plan once, after all rewrites. Draws may share identical attachments."""
         from .access import check_parallel
+        from .versions import version_loop
         batches = []
         for name, fn in self.functions.items():
             if not fn.entry:
@@ -373,10 +401,12 @@ class Program:
             scope.update((p.name, p.type) for p in params if p.type.array)
             scope.update((n, Type("Array", I32)) for n in self.domains.get(batch.function, {}))
             uses = {}
-            for loop in batch.loops:
+            for j, loop in enumerate(batch.loops):
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
-                    check_parallel(loop, access, batch.function, params, self.arrays, self.dynamic)
+                    check_parallel(loop, access, batch.function, params, self.arrays, self.dynamic | self.rebound)
+                    if not loop.name:
+                        batch.loops[j], access = version_loop(self, batch, loop, access, scope)
                 batch.accesses.append(access)
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)
@@ -405,7 +435,7 @@ class Program:
         lines.extend(f"storage {name} = {init.dump()}" for name, init in self.initializers.items())
         lines.extend(f"global {name} = {init.dump()}" for name, init in self.values.items())
         for name, fn in self.functions.items():
-            params = ", ".join(param.dump() for param in fn.params)
+            params = ", ".join(("&" if p.name in fn.writable else "") + p.dump() for p in fn.params)
             prefix = ""
             if fn.external is not None:
                 prefix = "extern "
@@ -415,5 +445,7 @@ class Program:
             lines.extend(stmt.dump("  ", self.functions) for stmt in fn.body)
         from .flow import trace
         lines.extend(trace(self))
-        lines.extend(batch.row() for batch in self.plan)
+        for batch in self.plan:
+            lines.extend(batch.storage_plan())
+            lines.append(batch.row())
         return "\n".join(lines)

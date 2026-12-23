@@ -3,47 +3,47 @@ import "../../examples/cuda-samples/kernels.vg";
 extern cpu int tick(float observed);
 
 // Extension exercise: a unary edge is sufficient. No edit to backward.
-cpu int square(Array<Node> t, int x) {
+cpu int square(Tape& t, int x) {
     float a = value(t,x);
-    return push(t,Node{a*a,0,x,0,2.0*a,0});
+    return push(&t,Node{a*a,0,x,0,2.0*a,0});
 }
 
-cpu int sub(Array<Node> t, int a, int b) {
-    return add(t,a,mul(t,b,leaf(t,-1)));
+cpu int sub(Tape& t, int a, int b) {
+    return add(&t,a,mul(&t,b,leaf(&t,-1)));
 }
 
 // Equivalent expressions to the two cases in micrograd/test/test_engine.py.
 cpu void expressions(string path) {
-    Array<Node> t = tape(64);
-    Array<Node> other = tape(64);
+    Tape t = tape(64);
+    Tape other = tape(64);
     Array<float> out(10);
-    int x = leaf(t,-4);
-    int a = leaf(other,-4);
-    int b = leaf(other,2);
-    int two = leaf(t,2);
-    int z = add(t,add(t,mul(t,two,x),two),x);
-    int dead = square(t,z);
-    int q = add(t,relu(t,z),mul(t,z,x));
-    int h = relu(t,mul(t,z,z));
-    int y = add(t,add(t,h,q),mul(t,q,x));
-    backward(t,y);
-    out[0]=value(t,y); out[1]=t[x].grad; out[2]=t[dead].grad;
-    int c = add(other,a,b);
-    int d = add(other,mul(other,a,b),mul(other,square(other,b),b));
-    int one = leaf(other,1);
-    c = add(other,c,add(other,c,one));
-    c = add(other,c,sub(other,add(other,one,c),a));
-    d = add(other,d,add(other,mul(other,d,leaf(other,2)),relu(other,add(other,b,a))));
-    d = add(other,d,add(other,mul(other,leaf(other,3),d),relu(other,sub(other,b,a))));
-    int f = square(other,sub(other,c,d));
-    int g = add(other,mul(other,f,leaf(other,0.5)),mul(other,leaf(other,10),inverse(other,f)));
-    backward(other,g);
-    out[3]=value(other,g); out[4]=other[a].grad; out[5]=other[b].grad;
-    out[6]=t[x].grad;
-    backward(t,dead);
-    out[7]=t[x].grad; out[8]=t[y].grad;
-    backward(t,y);
-    out[9]=t[x].grad;
+    int x = leaf(&t,-4);
+    int a = leaf(&other,-4);
+    int b = leaf(&other,2);
+    int two = leaf(&t,2);
+    int z = add(&t,add(&t,mul(&t,two,x),two),x);
+    int dead = square(&t,z);
+    int q = add(&t,relu(&t,z),mul(&t,z,x));
+    int h = relu(&t,mul(&t,z,z));
+    int y = add(&t,add(&t,h,q),mul(&t,q,x));
+    backward(&t,y);
+    out[0]=value(t,y); out[1]=t.nodes[x].grad; out[2]=t.nodes[dead].grad;
+    int c = add(&other,a,b);
+    int d = add(&other,mul(&other,a,b),mul(&other,square(&other,b),b));
+    int one = leaf(&other,1);
+    c = add(&other,c,add(&other,c,one));
+    c = add(&other,c,sub(&other,add(&other,one,c),a));
+    d = add(&other,d,add(&other,mul(&other,d,leaf(&other,2)),relu(&other,add(&other,b,a))));
+    d = add(&other,d,add(&other,mul(&other,leaf(&other,3),d),relu(&other,sub(&other,b,a))));
+    int f = square(&other,sub(&other,c,d));
+    int g = add(&other,mul(&other,f,leaf(&other,0.5)),mul(&other,leaf(&other,10),inverse(&other,f)));
+    backward(&other,g);
+    out[3]=value(other,g); out[4]=other.nodes[a].grad; out[5]=other.nodes[b].grad;
+    out[6]=t.nodes[x].grad;
+    backward(&t,dead);
+    out[7]=t.nodes[x].grad; out[8]=t.nodes[y].grad;
+    backward(&t,y);
+    out[9]=t.nodes[x].grad;
     writeFloats(path+".out",out);
 }
 
@@ -53,19 +53,19 @@ cpu void network(string path, int rounds) {
     Array<float> grads(params.length());
     for (int i=0; i<=rounds; ++i) {
         tick(0);
-        float loss = train(params,batch,grads,0.0);
+        float loss = train(&params,batch,&grads,0.0);
         int time = tick(loss);
         if (i>0) print(time);
     }
     Array<float> losses(2);
-    losses[0] = train(params,batch,grads,0.0625);
+    losses[0] = train(&params,batch,&grads,0.0625);
     writeFloats(path+".grads",grads);
     writeFloats(path+".params",params);
-    losses[1] = train(params,batch,grads,0.0);
+    losses[1] = train(&params,batch,&grads,0.0);
     writeFloats(path+".out",losses);
 }
 
-gpu void weighted(Array<int> ids, Array<float> delta, Array<float> sums) {
+gpu void weighted(Array<int> ids, Array<float> delta, Array<float>& sums) {
     parallel for (int p : range(sums.length())) {
         float s = 0.0;
         for (int i=0; i<ids.length(); ++i) {
@@ -81,33 +81,33 @@ cpu void contributions(string path) {
     Array<float> edges = loadFloats(path+".a",2048);
     int n = edges.length()/2;
     if (2*n!=edges.length()) fail("Expected pairs");
-    Array<Node> t = tape(257+3*n);
-    for (int p=0; p<256; ++p) leaf(t,float(p+1)/256.0);
+    Tape t = tape(257+3*n);
+    for (int p=0; p<256; ++p) leaf(&t,float(p+1)/256.0);
     Array<int> products(n);
-    int loss = leaf(t,0);
+    int loss = leaf(&t,0);
     for (int i=0; i<n; ++i) {
         float key = edges[2*i];
         if (key<0.0 || key>255.0 || float(int(key))!=key) fail("Invalid key");
-        products[i] = mul(t,1+int(key),leaf(t,edges[2*i+1]));
-        loss = add(t,loss,products[i]);
+        products[i] = mul(&t,1+int(key),leaf(&t,edges[2*i+1]));
+        loss = add(&t,loss,products[i]);
     }
-    backward(t,loss);
+    backward(&t,loss);
     Array<int> ids(n);
     Array<float> delta(n);
     for (int i=0; i<n; ++i) {
-        Node term = t[products[i]];
+        Node term = t.nodes[products[i]];
         ids[i] = term.left-1;
         delta[i] = term.grad*term.dl;
     }
     Array<int> counts(256);
     Array<float> sums(256);
-    histogram(ids,counts);
-    weighted(ids,delta,sums);
+    histogram(ids,&counts);
+    weighted(ids,delta,&sums);
     Array<float> out(768);
     for (int p=0; p<256; ++p) {
         out[p]=float(counts[p]);
         out[256+p]=sums[p];
-        out[512+p]=t[p+1].grad;
+        out[512+p]=t.nodes[p+1].grad;
     }
     writeFloats(path+".out",out);
 }
@@ -119,8 +119,8 @@ cpu void main() {
     if (op=="train") network(path,parseInt(argument(2)));
     if (op=="edges") contributions(path);
     if (op=="full") {
-        Array<Node> t = tape(1);
-        int x = leaf(t,3);
-        square(t,x);
+        Tape t = tape(1);
+        int x = leaf(&t,3);
+        square(&t,x);
     }
 }

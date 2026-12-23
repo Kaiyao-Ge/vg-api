@@ -15,7 +15,7 @@ gpu Cell neighbors(int i, int w, int n) {
     return Cell{x>0 ? i-1 : i, x+1<w ? i+1 : i, i>=w ? i-w : i, i+w<n ? i+w : i};
 }
 
-gpu void rectangle(Array<Cell> grid, int w) {
+gpu void rectangle(Array<Cell>& grid, int w) {
     parallel for (int i : range(grid.length())) grid[i] = neighbors(i,w,grid.length());
 }
 
@@ -26,7 +26,7 @@ gpu float spot(int i, int w, int h, Brush pen) {
     return exp(-300.0*(x*x+t*t));
 }
 
-gpu void splat(Array<Flow> u, int w, Array<Ink> dye, int dw, Brush pen) {
+gpu void splat(Array<Flow>& u, int w, Array<Ink>& dye, int dw, Brush pen) {
     parallel for (int i : range(u.length())) {
         float a = spot(i,w,u.length()/w,pen);
         u[i] = Flow{u[i].x+a*pen.dx,u[i].y+a*pen.dy};
@@ -39,7 +39,7 @@ gpu void splat(Array<Flow> u, int w, Array<Ink> dye, int dw, Brush pen) {
 
 // The temporary holds curl, then divergence. No sampling of the velocity
 // field across lanes while it is being updated.
-gpu void forces(Array<Cell> grid, Array<Flow> u, Array<float> tmp, Array<float> p) {
+gpu void forces(Array<Cell> grid, Array<Flow>& u, Array<float>& tmp, Array<float>& p) {
     parallel for (int i : range(u.length())) {
         Cell n = grid[i];
         tmp[i] = 0.5*(u[n.r].y-u[n.l].y-u[n.t].x+u[n.b].x);
@@ -62,29 +62,29 @@ gpu void forces(Array<Cell> grid, Array<Flow> u, Array<float> tmp, Array<float> 
     }
 }
 
-gpu void jacobi(Array<Cell> grid, Array<float> rhs, Array<float> p, Array<float> q) {
+gpu void jacobi(Array<Cell> grid, Array<float> rhs, Array<float> p, Array<float>& q) {
     parallel for (int i : range(p.length())) {
         Cell n = grid[i];
         q[i] = 0.25*(p[n.l]+p[n.r]+p[n.b]+p[n.t]-rhs[i]);
     }
 }
 
-gpu void subtractGradient(Array<Cell> grid, Array<float> p, Array<Flow> u) {
+gpu void subtractGradient(Array<Cell> grid, Array<float> p, Array<Flow>& u) {
     parallel for (int i : range(p.length())) {
         Cell n = grid[i];
         u[i] = Flow{u[i].x-(p[n.r]-p[n.l]),u[i].y-(p[n.t]-p[n.b])};
     }
 }
 
-cpu void projectFlow(Array<Cell> grid, Array<Flow> u, Array<float> p) {
+cpu void projectFlow(Array<Cell> grid, Array<Flow>& u, Array<float>& p) {
     Array<float> rhs(p.length());
     Array<float> q(p.length());
-    forces(grid,u,rhs,p);
+    forces(grid,&u,&rhs,&p);
     for (int k=0; k<10; ++k) {
-        jacobi(grid,rhs,p,q);
-        jacobi(grid,rhs,q,p);
+        jacobi(grid,rhs,p,&q);
+        jacobi(grid,rhs,q,&p);
     }
-    subtractGradient(grid,p,u);
+    subtractGradient(grid,p,&u);
 }
 
 gpu Sample taps(float x, float y, int w, int h) {
@@ -109,8 +109,8 @@ gpu Ink inkAt(Sample s, Ink a, Ink b, Ink c, Ink d) {
                lerp(lerp(a.b,b.b,s.x),lerp(c.b,d.b,s.x),s.y)};
 }
 
-gpu void transport(Array<Flow> u, Array<Flow> next, int w,
-                   Array<Ink> dye, Array<Ink> outDye, int dw) {
+gpu void transport(Array<Flow> u, Array<Flow>& next, int w,
+                   Array<Ink> dye, Array<Ink>& outDye, int dw) {
     int h = u.length()/w;
     int dh = dye.length()/dw;
     parallel for (int i : range(u.length())) {

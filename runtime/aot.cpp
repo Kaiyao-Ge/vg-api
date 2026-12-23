@@ -54,6 +54,7 @@ void vg_sites(State* s, const char** table, int n, ArrayView* fault) {
   s->f.diag.sites = {table, size_t(n)};
   if (fault) s->f.fault.view = *fault;
 }
+ArrayView* vg_slot(State* s) { return &s->save(ArrayView{}); }
 ArrayView* vg_alloc(State* s, int n, int stride, int bounded, const char* site) {
   auto& f = s->f;
   Array<int> a{f.allocate(f.capacity(n,site), stride, ArrayRole::Data, ArrayUse::Host)};
@@ -61,6 +62,13 @@ ArrayView* vg_alloc(State* s, int n, int stride, int bounded, const char* site) 
 }
 int vg_length(State* s, ArrayView* v) { return s->f.length(Array<int>{*v}); }
 int vg_capacity(ArrayView* v) { return v->count; }
+ArrayView* vg_share(State* s, ArrayView* v) { return &s->save(s->f.share(*v)); }
+void vg_rebind(ArrayView* dst, ArrayView* src) { *dst = *src; }
+void vg_edit(State* s, ArrayView* v, int extent) { s->f.detach(*v, v->count == extent); }
+ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
+  return &s->save(s->f.successor(*v, preserve));
+}
+void vg_commit(ArrayView* a, ArrayView* result) { Frames::commit(*a, *result); }
 void* vg_address(State* s, ArrayView* v, int length) {
   if (length && !v->length) return nullptr;
   return vg::deviceAddress(s->f, length ? *v->length : *v);
@@ -75,7 +83,10 @@ void vg_access(State* s, ArrayView* v, int i, int offset, int size, void* data,
   f.index(i, vg_length(s,v), site);
   auto bytes = std::span(static_cast<std::byte*>(data), size_t(size));
   size_t at = size_t(i)*v->stride + offset;
-  if (write) f.writeBytes(*v, at, bytes);
+  if (write) {
+    f.detach(*v);
+    f.writeBytes(*v, at, bytes);
+  }
   else f.readBytes(*v, at, bytes);
 }
 void vg_range(State* s, int n, int limit, int equal, const char* site) {
@@ -85,6 +96,9 @@ void vg_range(State* s, int n, int limit, int equal, const char* site) {
 void vg_conflict(State* s, const char* message, const char* site) { s->f.fail(message, site); }
 void vg_bounds(State* s, int i, int n, int origin, int lane) {
   s->f.diag.bounds(i, n, s->f.diag.sites[origin], lane);
+}
+void vg_collision(State* s, int i, int previous, int origin, int lane) {
+  s->f.diag.collision(i, previous, s->f.diag.sites[origin], lane);
 }
 int vg_ticket(State* s) { return s->f.ticket(); }
 void vg_launch(State* s, int id, int lanes, void** args) {
@@ -108,10 +122,11 @@ vg_context* vg_begin(State* s, const char* name) {
   return &s->ctx;
 }
 void* vg_borrow(State* s, ArrayView* v, int fp, int read, int write) {
+  if (write) s->f.detach(*v, !read && !v->length);
   if (fp)
-    s->spans.emplace_back(std::in_place_index<1>, *s->call, Array<float>{*v}, read, write);
+    s->spans.emplace_back(std::in_place_index<1>, *s->call, Array<float>{*v}, read, write, v);
   else
-    s->spans.emplace_back(std::in_place_index<0>, *s->call, Array<int>{*v}, read, write);
+    s->spans.emplace_back(std::in_place_index<0>, *s->call, Array<int>{*v}, read, write, v);
   return std::visit([](auto& a) -> void* { return a.data.data(); }, s->spans.back());
 }
 const char* vg_end(State* s, int status, const char* text, int stringResult) {

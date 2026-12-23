@@ -10,16 +10,16 @@ import unittest
 import demo
 from compiler.frontend import analyze, specialize
 
-STEP = """gpu void step(Array<int> src, Array<int> dst, int delta) {
+STEP = """gpu void step(Array<int> src, Array<int>& dst, int delta) {
     parallel for (int i : range(src.length())) {
         if (i>0) dst[i] = src[i+delta];
     }
 }
 """
 MAIN = """import "step.vg";
-cpu void run(Array<int> a, Array<int> b, int f) {
-    step(a,b,0);
-    step(a,b,f);
+cpu void run(Array<int> a, Array<int>& b, int f) {
+    step(a,&b,0);
+    step(a,&b,f);
 }
 cpu void main() {
     Array<int> a(4);
@@ -28,7 +28,7 @@ cpu void main() {
     int f = 0;
     while (nextFrame()) {
         print(42);
-        run(a,b,f);
+        run(a,&b,f);
         print(b[2]);
         ++f;
     }
@@ -58,26 +58,26 @@ class DiagnosticTest(unittest.TestCase):
 
     def test_specialized_call_site(self):
         source = """Array<int> a(4);
-gpu void shift(auto src, int k) {
+gpu void shift(auto& src, int k) {
     parallel for (int i:range(1)) { src[k]=1; }
 }
 gpu void parent(int x) {
-    shift(a,x);
+    shift(&a,x);
 }
 cpu void main() { parent(5); }"""
         ir = specialize(analyze(source, source_path=Path("expand.vg")))
         self.assertIn("expanded from expand.vg:6:5 in parent()", ir.sites[0])
         self.assertIn("site 0 expand.vg:3:37 in shift()", ir.dump(locations=True))
 
-    def test_conflict_points_to_the_shifted_read(self):
+    def test_conflict_points_to_the_repeated_store(self):
         src = """Array<int> a(4);
 gpu void bad() {
     parallel for (int i : range(4)) {
-        a[i] = i>0 ? a[i-1] : 0;
+        a[0] = i;
     }
 }
 cpu void main() { bad(); }"""
-        with self.assertRaisesRegex(ValueError, r"VG E0203.*bad.vg:4:22.*conflict"):
+        with self.assertRaisesRegex(ValueError, r"VG E0203.*bad.vg:4:9.*conflict"):
             specialize(analyze(src, source_path=Path("bad.vg")))
 
     def fail_program(self, source, expected, trace=(), frames=1):
@@ -133,10 +133,10 @@ cpu void main() { bad(); }"""
                           ["VG E0201", "step.vg:3:27", "frame 2"], ["42", "777", "42"], 3)
 
     def test_range(self):
-        self.fail_program("""gpu void copy(Array<int> src, Array<int> dst) {
+        self.fail_program("""gpu void copy(Array<int> src, Array<int>& dst) {
     parallel for (int i : range(src.length())) { dst[i] = src[i]; }
 }
-cpu void main() { Array<int> a(4); Array<int> b(2); copy(a,b); }
+cpu void main() { Array<int> a(4); Array<int> b(2); copy(a,&b); }
 """, ["VG E0202", "count 4", "length 2", "app.vg:2:", "app.vg:4:"])
 
     def test_stream_shape(self):
@@ -201,10 +201,10 @@ cpu void main() {
 }""", ["VG E0201", "app.vg:3:", "index 2", "length 2", "app.vg:7:"])
 
     def test_conflict(self):
-        self.fail_program("""gpu void move(Array<int> src, Array<int> dst) {
-    parallel for (int i : range(src.length())) { dst[i] = i>0 ? src[i-1] : 0; }
+        self.fail_program("""gpu void move(Array<int> src, Array<int>& dst) {
+    parallel for (int i : range(src.length())) { dst[0] = src[i]; }
 }
-cpu void main() { Array<int> a(4); move(a,a); }
+cpu void main() { Array<int> a(4); move(a,&a); }
 """, ["VG E0203", "parallel access conflict", "app.vg:2:", "app.vg:4:"])
 
     @unittest.skipUnless(os.getenv("VG_TEST_VULKAN"), "requires Vulkan")

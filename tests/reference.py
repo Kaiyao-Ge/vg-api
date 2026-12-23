@@ -4,6 +4,7 @@ Only for finite, well-typed test programs. Deliberately independent of demo,
 compiler, generated C++ and the VG prelude. No fusion, storage plan or GPU.
 """
 from dataclasses import dataclass
+from copy import deepcopy
 import math
 import operator
 import re
@@ -20,6 +21,7 @@ class Parser:
                   "+": 3, "-": 3, "*": 4, "/": 4}
 
     def __init__(self, source):
+        self.records = {}
         pattern = (r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|[-+*/<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
@@ -44,13 +46,23 @@ class Parser:
             self.take("<")
             t = self.kind() + "[]"
             self.take(">")
-        elif t not in ("int", "float", "bool", "void"):
+        elif t not in ("int", "float", "bool", "void") and t not in self.records:
             raise NotImplementedError(t)
         return t
 
     def program(self):
         globals_, functions = [], {}
         while self.tokens:
+            if self.eat("struct"):
+                name = self.take()
+                self.take("{")
+                fields = []
+                while not self.eat("}"):
+                    fields.append((self.kind(), self.take()))
+                    self.take(";")
+                self.take(";")
+                self.records[name] = fields
+                continue
             if self.peek() not in ("gpu", "cpu"):
                 globals_.append(self.statement())
                 continue
@@ -59,15 +71,19 @@ class Parser:
             self.take("(")
             params = []
             while self.peek() != ")":
-                params.append((self.kind(), self.take()))
+                params.append((self.kind(), self.eat("&"), self.take()))
                 if not self.eat(","):
                     break
             self.take(")")
+            self.result = result
             functions[name] = params, result, self.block()
         return globals_, functions
 
-    def expr(self, priority=0):
+    def expr(self, priority=0, expected=None):
         w = self.take()
+        if w == "{" and expected in self.records:
+            self.tokens.append(w)
+            w = expected
         if w == "(":
             node = self.expr()
             self.take(")")
@@ -75,23 +91,33 @@ class Parser:
             node = ("-", ("lit", 0), self.expr(5))
         elif w[0].isdigit() or w.startswith("."):
             node = ("lit", int(w) if w.isdigit() else float(w.rstrip("fF")))
-        elif self.eat("("):
+        elif w == "&":
+            node = ("borrow", self.expr(5))
+        elif w in self.records or self.eat("("):
+            if w in self.records:
+                self.take("{")
+            end = "}" if w in self.records else ")"
             args = []
-            while self.peek() != ")":
+            while self.peek() != end:
                 args.append(self.expr())
                 if not self.eat(","):
                     break
-            self.take(")")
+            self.take(end)
             node = ("call", w, args)
         else:
             node = ("var", w)
-        if self.eat("["):
-            node = ("item", node, self.expr())
-            self.take("]")
-        elif self.eat("."):
-            for part in ("length", "(", ")"):
-                self.take(part)
-            node = ("len", node)
+        while self.peek() in ("[", "."):
+            if self.eat("["):
+                node = ("item", node, self.expr())
+                self.take("]")
+            else:
+                self.take(".")
+                field = self.take()
+                if field == "length" and self.eat("("):
+                    self.take(")")
+                    node = ("len", node)
+                else:
+                    node = ("field", node, field)
         while self.precedence.get(self.peek(), -1) >= priority:
             op = self.take()
             node = (op, node, self.expr(self.precedence[op]+1))
@@ -145,10 +171,10 @@ class Parser:
             step = self.update()
             self.take(")")
             return "for", init, test, step, self.block()
-        if self.peek() in ("int", "float", "Array"):
+        if self.peek() in ("int", "float", "Array") or self.peek() in self.records:
             kind, name = self.kind(), self.take()
             if self.eat("="):
-                value = self.expr()
+                value = self.expr(expected=kind)
             elif kind.endswith("[]"):
                 size = None
                 if self.eat("("):
@@ -159,7 +185,7 @@ class Parser:
                 raise SyntaxError(name)
             node = ("let", kind, name, value)
         elif self.eat("return"):
-            node = ("return", self.expr())
+            node = ("return", self.expr(expected=self.result))
         else:
             node = self.update()
         self.take(";")
@@ -177,7 +203,7 @@ def number(x):
 
 
 def cast(kind, x):
-    if kind.endswith("[]"):
+    if kind.endswith("[]") or isinstance(x, dict):
         return x
     return number({"int": int, "float": float, "bool": bool}[kind](x))
 
@@ -205,8 +231,20 @@ class Returned(Exception):
     pass
 
 
+def parts(value):
+    if isinstance(value, (dict, Array)):
+        yield id(value)
+    if isinstance(value, dict):
+        for field in value.values():
+            yield from parts(field)
+
+
 class Machine:
-    def __init__(self, functions, frames):
+    def __init__(self, functions, frames, records):
+        self.records = records
+        self.readonly = set()
+        self.borrowed = set()
+        self.modified = []
         self.functions = functions
         self.frames = frames
         self.globals = {}
@@ -251,13 +289,13 @@ class Machine:
     def check(self, a, i, write):
         if i < 0 or i >= len(a.items):
             raise Fault("E0201")
-        # Distinct iterations may share reads. Reject read/write and write/write
-        # conflicts even when a particular sequential order would look correct.
-        if self.accesses is not None:
-            readers, writers = self.accesses.setdefault((a, i), (set(), set()))
-            if writers - {self.lane} or write and readers - {self.lane}:
+        if write:
+            if id(a) in self.readonly:
+                raise Fault("E0103")
+            if self.accesses is None:
+                self.modified.append(id(a))
+            if self.accesses is not None and self.accesses.setdefault((a, i), self.lane) != self.lane:
                 raise Fault("E0203")
-            (writers if write else readers).add(self.lane)
 
     def value(self, node, env):
         op, *args = node
@@ -265,36 +303,79 @@ class Machine:
             return self.value(n, env)
         if op == "lit":
             return number(args[0])
+        if op == "borrow":
+            raise Fault("E0103")
         if op == "var":
             name = args[0]
             if name in self.functions:
                 return name
-            return (env if name in env else self.globals)[name][1]
+            if name in env:
+                return env[name][1]
+            x = self.globals[name][1]
+            if self.borrowed.intersection(parts(x)):
+                raise Fault("E0103")
+            return x
+        if op == "field":
+            return get(args[0])[args[1]]
         if op == "item":
             a, i = self.address(node, env)
-            return a.items[i]
+            return self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
         if op == "new":
             t, size = args
             n = get(size) if size else 0
             if size and n < 1:
                 raise Fault("E0202")
-            return Array(t, [cast(t, 0)] * n, bool(size), n if size else None)
+            zero = {k: cast(kind, 0) for kind,k in self.records[t]} if t in self.records else cast(t, 0)
+            return Array(t, [deepcopy(zero) for _ in range(n)], bool(size), n if size else None)
         if op == "select":
             return get(args[1] if get(args[0]) else args[2])
         if op == "len":
             return len(get(args[0]).items)
         if op == "call":
-            return self.call(args[0], [get(a) for a in args[1]])
+            name, actual = args
+            if name in self.records:
+                return {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)}
+            if name not in self.functions:
+                return self.call(name, [get(a) for a in actual])
+            values, saved, active = [], set(), set()
+            for (_, mut, _), arg in zip(self.functions[name][0],actual,strict=True):
+                if mut != (arg[0] == "borrow"):
+                    raise Fault("E0103")
+                start = len(self.modified)
+                if mut:
+                    arg = arg[1]
+                    if arg[0] != "var" and not (arg[0] == "field" and arg[1][0] == "var"):
+                        raise Fault("E0103")
+                x = get(arg)
+                if saved.intersection(self.modified[start:]):
+                    raise Fault("E0103")
+                if mut:
+                    if active.intersection(parts(x)) or self.readonly.intersection(parts(x)):
+                        raise Fault("E0103")
+                    active.update(parts(x))
+                else:
+                    saved.update(parts(x))
+                values.append(x if mut else deepcopy(x))
+            self.modified.extend(active)
+            outer = self.borrowed
+            self.borrowed = outer | active
+            result = self.call(name, values)
+            self.borrowed = outer
+            return result
         return binary(op, get(args[0]), get(args[1]))
 
     def call(self, name, args):
         if name in self.functions:
             params, kind, body = self.functions[name]
-            local = {key: (t, cast(t, x)) for (t,key), x in zip(params, args, strict=True)}
+            local = {key: (t, cast(t, x)) for (t,_,key), x in zip(params, args, strict=True)}
+            outer = self.readonly
+            self.readonly = {i for (_,mut,k) in params if not mut for i in parts(local[k][1])}
             try:
                 self.run(body, local)
             except Returned as ret:
-                return cast(kind, ret.args[0])
+                return deepcopy(cast(kind, ret.args[0]))
+            finally:
+                self.readonly = outer
             return None
         if name == "print":
             self.out.append(args[0])
@@ -333,40 +414,62 @@ class Machine:
         for op, *args in body:
             if op == "let":
                 kind, key, expr = args
-                env[key] = kind, cast(kind, get(expr))
+                env[key] = kind, deepcopy(cast(kind, get(expr)))
             elif op == "return":
                 raise Returned(get(args[0]))
             elif op == "do":
                 get(args[0])
             elif op == "write":
                 dst, update, expr = args
-                if dst[0] == "item":
-                    a, i = self.address(dst, env, True)
-                    old = a.items[i]
+                if dst[0] == "item" or dst[0] == "field" and dst[1][0] == "item":
+                    field = dst[2] if dst[0] == "field" else None
+                    a, i = self.address(dst[1] if field else dst, env, True)
+                    old = self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
                     rhs = get(expr)
                     self.check(a, i, True)
-                    a.items[i] = cast(a.kind, binary(update, old, rhs) if update else rhs)
+                    if field:
+                        kind = next(t for t,k in self.records[a.kind] if k == field)
+                        value = old | {field: cast(kind, binary(update, old[field], rhs) if update else rhs)}
+                    else:
+                        value = deepcopy(cast(a.kind, binary(update, old, rhs) if update else rhs))
+                    if self.accesses is not None:
+                        self.changes[a,i] = value
+                    else:
+                        a.items[i] = value
                 else:
                     key = dst[1]
+                    old = get(dst)
+                    if id(old) in self.readonly:
+                        raise Fault("E0103")
                     scope = env if key in env else self.globals
-                    kind, old = scope[key]
                     rhs = get(expr)
                     if isinstance(old, Array):
-                        if (old.fixed and len(old.items) != len(rhs.items)
-                                or old.capacity is not None and len(rhs.items) > old.capacity):
-                            raise Fault("E0202")
-                        old.items[:] = rhs.items
+                        self.modified.append(id(old))
+                        old.items = deepcopy(rhs.items)
+                        old.fixed, old.capacity = rhs.fixed, rhs.capacity
+                    elif isinstance(old, dict):
+                        old.update(deepcopy(rhs))
+                    elif dst[0] == "field":
+                        base = get(dst[1])
+                        if id(base) in self.readonly:
+                            raise Fault("E0103")
+                        base[dst[2]] = binary(update, old, rhs) if update else rhs
                     else:
+                        kind = scope[key][0]
                         scope[key] = kind, cast(kind, binary(update, old, rhs) if update else rhs)
             elif op == "parallel":
                 key, count, statements = args
                 n = get(count)
                 if n < 0:
                     raise Fault("E0202")
-                self.accesses = {}
+                self.accesses, pending = {}, {}
                 for i in range(n):
                     self.lane = i
+                    self.changes = {}
                     self.run(statements, env | {key: ("int", i)})
+                    pending.update(self.changes)
+                for (a,i), x in pending.items():
+                    a.items[i] = x
                 self.accesses = None
             elif op == "for":
                 init, test, step, statements = args
@@ -386,8 +489,9 @@ class Machine:
 
 def evaluate(source, frames=1):
     """Return the ordered observations up to success or a required error."""
-    declarations, functions = Parser(source).program()
-    machine = Machine(functions, frames)
+    parser = Parser(source)
+    declarations, functions = parser.program()
+    machine = Machine(functions, frames, parser.records)
     try:
         machine.run(declarations, machine.globals)
         machine.initial_lengths()

@@ -54,7 +54,17 @@ struct Binding {
 using Bindings = std::initializer_list<Binding>;
 
 enum class ArrayRole { Data, Control, Diagnostic };
-enum class ArrayUse { Host, Gpu, Shared };
+enum class ArrayUse { Host, Gpu, Shared, Overwrite };
+
+struct IdleBudget {
+  size_t bytes = 4 * 1024 * 1024, slots = 8;
+  bool keep(size_t size) {
+    if (!slots || size > bytes) return false;
+    bytes -= size;
+    --slots;
+    return true;
+  }
+};
 
 struct ArrayView {
   Ref storage;
@@ -62,6 +72,7 @@ struct ArrayView {
   size_t stride;
   ArrayRole role;
   std::shared_ptr<ArrayView> length{};
+  mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
 };
 struct ArrayBinding {
   ArrayView view;
@@ -137,6 +148,44 @@ struct Frames {
   std::function<void(size_t, DispatchSize, Arrays, Bindings, std::string_view)> launch{};
   float elapsed = 0, delta = 0;
 
+  void copyArray(const ArrayView& src, const ArrayView& dst) const {
+    if (copyValue) return copyValue(src, dst, 0);
+    std::vector<std::byte> bytes(size_t(src.count) * src.stride);
+    readBytes(src, 0, bytes);
+    writeBytes(dst, 0, bytes);
+  }
+  ArrayView share(const ArrayView& src) const {
+    if (!src.version) src.version = std::make_shared<char>();
+    auto dst = src;
+    if (src.length) {
+      dst.length = std::make_shared<ArrayView>(
+          allocate(src.length->count, 4, ArrayRole::Control, ArrayUse::Gpu));
+      copyArray(*src.length, *dst.length);
+    }
+    return dst;
+  }
+  template<class T> Array<T> share(const Array<T>& src) const { return {share(src.view)}; }
+  ArrayView successor(const ArrayView& src, bool preserve) const {
+    auto dst = allocate(src.count, src.stride, src.role, ArrayUse::Overwrite);
+    dst.length = src.length;
+    if (preserve) copyArray(src, dst);
+    return dst;
+  }
+  static void commit(ArrayView& src, ArrayView& dst) {
+    // Saved values keep their own references. Otherwise the previous storage
+    // is immediately available to the pool, including its queue history.
+    src = std::move(dst);
+  }
+  void detach(ArrayView& a, bool discard = false) const {
+    if (!a.version) return;
+    if (!a.version.unique()) a = successor(a, !discard);
+    a.version.reset();
+  }
+  template<class T> Array<T>& detach(Array<T>& a) const {
+    detach(a.view);
+    return a;
+  }
+
   void clear(const Ref& dst, float z) const { reset(dst, {z}); }
   template <typename T> void clear(const Ref& dst, const T& rgba) const {
     reset(dst, {rgba[0], rgba[1], rgba[2], rgba[3]});
@@ -197,8 +246,9 @@ struct Frames {
     if (last > n)
       index(n, n, site);  // Preserve observations made before the invalid iteration.
   }
-  template <typename U, typename T>
-  void write(const Array<T>& a, int i, const U& value, size_t field = 0, const char* site = nullptr) const {
+  template <typename U, typename A>
+  void write(A&& a, int i, const U& value, size_t field = 0, const char* site = nullptr) const {
+    detach(a.view);
     writeBytes(a.view, offset<U>(a, i, field, site), std::as_bytes(std::span(&value, 1)));
   }
 

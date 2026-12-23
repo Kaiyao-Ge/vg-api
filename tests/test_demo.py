@@ -39,7 +39,7 @@ class TypedTest(unittest.TestCase):
         self.assertEqual(scale.effects(), {"src": "read", "dst": "write"})
         self.assertEqual(add.effects(), {"values": "read_write"})
         self.assertEqual(program.functions["main"].body[0].effects(), {"a": "write"})
-        # The CPU call takes an f32, including for the integer literal in scale(a,b,2).
+        # The CPU call takes an f32, including for the integer literal in scale(a,&b,2).
         call = program.functions["main"].body[1]
         self.assertEqual(str(call.args[2].type), "f32")
         self.assertEqual(str(scale.body[0].args[-1].type), "f32")
@@ -54,7 +54,7 @@ class TypedTest(unittest.TestCase):
             (explicit.replace("a[i] * 2", "a[i] * missing"), "missing"),
             (explicit.replace("b[i] =", "b[2.5] ="), "index"),
             (self.chain.replace("Array<float> b", "Array<int> b"), "Array"),
-            (self.chain.replace("scale(a, b, 2)", "scale(a, b)"), "argument"),
+            (self.chain.replace("scale(a, &b, 2)", "scale(a, &b)"), "argument"),
             (explicit.replace("range(1024)", "range(1.5)"), "range"),
         ]:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
@@ -62,8 +62,8 @@ class TypedTest(unittest.TestCase):
 
     def test_binding_from_effects(self):
         code = self.chain.replace("float factor", "float factor, Array<float> unused")
-        code = code.replace("scale(a, b, 2)", "scale(a, b, 2, a)")
-        code = code.replace("scale(b, a, 0.5)", "scale(b, a, 0.5, b)")
+        code = code.replace("scale(a, &b, 2)", "scale(a, &b, 2, a)")
+        code = code.replace("scale(b, &a, 0.5)", "scale(b, &a, 0.5, b)")
         plan, shaders, *_ = demo.lower(code)
         self.assertIn("arrays 2", plan)
         self.assertEqual(shaders["0.comp"].count(" buffer "), 2)
@@ -76,7 +76,7 @@ class TypedTest(unittest.TestCase):
         calls = program.functions["main"].body
         self.assertEqual(program.effects(calls[1]), {"a": "read", "b": "write"})
         self.assertEqual(program.effects(calls[-2]), {"b": "read", "a": "write"})
-        alias = demo.parse(self.chain.replace("scale(a, b, 2)", "scale(a, a, 2)"))
+        alias = demo.parse(self.chain.replace("scale(a, &b, 2)", "scale(a, &a, 2)"))
         self.assertEqual(alias.effects(alias.functions["main"].body[1]), {"a": "read_write"})
 
 
@@ -86,12 +86,12 @@ Array<float> a(65);
 Array<float> b(65);
 gpu float times(float x, float k) { return x * k; }
 gpu float plus(float x, float k) { return x + k; }
-gpu void scale(Array<float> src, Array<float> dst, float k) { dst = map(src, times, k); }
-gpu void add(Array<float> dst, float k) { dst = map(dst, plus, k); }
+gpu void scale(Array<float> src, Array<float>& dst, float k) { dst = map(src, times, k); }
+gpu void add(Array<float>& dst, float k) { dst = map(dst, plus, k); }
 cpu void main() {
     a[64] = 64;
-    scale(a,b,2);
-    add(b,1);
+    scale(a,&b,2);
+    add(&b,1);
     print(b[64]);
 }
 """
@@ -111,11 +111,11 @@ cpu void main() {
 
     def test_boundaries(self):
         for change in [
-            self.source.replace("add(b,1);", "print(b[64]); add(b,1);"),
-            self.source.replace("add(b,1);", "b[0] = 3; add(b,1);"),
+            self.source.replace("add(&b,1);", "print(b[64]); add(&b,1);"),
+            self.source.replace("add(&b,1);", "b[0] = 3; add(&b,1);"),
             self.source.replace("return x + k;", "return x + a[0];"),
-            self.source.replace("add(b,1);", "add(a,1);"),
-            self.source.replace("add(b,1);", "add(b,a[0]);"),
+            self.source.replace("add(&b,1);", "add(&a,1);"),
+            self.source.replace("add(&b,1);", "add(&b,a[0]);"),
         ]:
             with self.subTest(change=change):
                 self.assertEqual(len(demo.parse(change).batches()), 2)
@@ -141,12 +141,12 @@ cpu void main() { paint(); }
 
     def test_in_place_source_stays_live(self):
         # a is both the input and the output of the first call, even though passed once.
-        code = self.source.replace("a[64] = 64;", "add(a,1);").replace("add(b,1);", "")
+        code = self.source.replace("a[64] = 64;", "add(&a,1);").replace("add(&b,1);", "")
         self.assertIn("a", demo.parse(code).arrays)
 
     def test_long_chain(self):
         code = self.source.replace("cpu void", "Array<float> t(65); Array<float> u(65); cpu void")
-        code = code.replace("scale(a,b,2);", "scale(a,t,2); scale(t,u,2); scale(u,b,2);")
+        code = code.replace("scale(a,&b,2);", "scale(a,&t,2); scale(t,&u,2); scale(u,&b,2);")
         program = demo.parse(code)
         self.assertEqual(list(program.arrays), ["a", "b"])
         self.assertEqual(len(program.batches()), 1)
@@ -273,15 +273,15 @@ Array<int> a(65);
 Array<int> b(65);
 Array<int> t(65);
 Array<int> result(65);
-gpu void sum(Array<int> x, Array<int> y, Array<int> z) {
+gpu void sum(Array<int> x, Array<int> y, Array<int>& z) {
     parallel for (int i : range(z.length())) { z[i] = x[i] + y[i]; }
 }
 cpu void main() {
     a[64] = 3;
     b[64] = 4;
-    sum(a, b, t);
-    sum(t, a, a);
-    sum(a, t, result);
+    sum(a, b, &t);
+    sum(t, a, &a);
+    sum(a, t, &result);
     print(a[64]);
     print(result[64]);
 }
@@ -346,7 +346,7 @@ cpu void main() { run(); }
         self.assertEqual(program.effects(batch.loops[0]),
                          {"a": "read_write", "b": "read", "result": "write"})
         self.assertNotIn("t", program.arrays)
-        observed = self.calls.replace("sum(t, a, a);", "print(t[64]); sum(t, a, a);")
+        observed = self.calls.replace("sum(t, a, &a);", "print(t[64]); sum(t, a, &a);")
         self.assertIn("t", demo.parse(observed).arrays)
         self.assertEqual(len(demo.parse(observed).batches()), 2)
 
@@ -598,13 +598,13 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
 
     def test_inferred_calls_gpu(self):
         source = TypedTest.chain
-        observed = source.replace("add(b, 1);", "print(b[64]); add(b, 1);")
+        observed = source.replace("add(&b, 1);", "print(b[64]); add(&b, 1);")
         self.assertEqual(self.compute(observed, dispatches=3), ["128", "129", "66"])
-        alias = source.replace("scale(a, b, 2);", "scale(a, a, 2);").replace("add(b, 1);", "add(a, 1);")
-        alias = alias.replace("b[64]", "a[64]").replace("scale(b, a, 0.5)", "scale(a, a, 0.5)")
+        alias = source.replace("scale(a, &b, 2);", "scale(a, &a, 2);").replace("add(&b, 1);", "add(&a, 1);")
+        alias = alias.replace("b[64]", "a[64]").replace("scale(b, &a, 0.5)", "scale(a, &a, 0.5)")
         self.assertEqual(self.compute(alias, dispatches=2), ["129", "66"])
         # A shorter source leaves the suffix of the destination intact.
-        short = source.replace("a(65)", "a(64)").replace("scale(b, a, 0.5);", "")
+        short = source.replace("a(65)", "a(64)").replace("scale(b, &a, 0.5);", "")
         short = short.replace("print(a[64]);", "print(b[64]);")
         self.assertEqual(self.compute(short, dispatches=2), ["1", "4"])
 
@@ -622,7 +622,7 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
         source = StreamGraphTest.calls
         self.assertEqual(self.compute(source, arrays=4, dispatches=3, fuse=False), ["10", "17"])
         self.assertEqual(self.compute(source, arrays=3, dispatches=1), ["10", "17"])
-        observed = source.replace("sum(t, a, a);", "print(t[64]); sum(t, a, a);")
+        observed = source.replace("sum(t, a, &a);", "print(t[64]); sum(t, a, &a);")
         self.assertEqual(self.compute(observed, arrays=4, dispatches=2), ["7", "10", "17"])
 
     def test_multiple_map_lengths_gpu(self):
@@ -631,9 +631,9 @@ Array<int> a(65);
 Array<int> b(65);
 Array<int> c(65);
 gpu int plus(int x, int y, int k) { return x + y + k; }
-gpu void sum(Array<int> x, Array<int> y, Array<int> z) { z = map(x, y, plus, 2); }
-cpu void apply(Array<int> x, Array<int> y, Array<int> z) { sum(x, y, z); }
-cpu void main() { a[64] = 3; b[64] = 4; apply(a, b, c); print(c[64]); }
+gpu void sum(Array<int> x, Array<int> y, Array<int>& z) { z = map(x, y, plus, 2); }
+cpu void apply(Array<int> x, Array<int> y, Array<int>& z) { sum(x, y, &z); }
+cpu void main() { a[64] = 3; b[64] = 4; apply(a, b, &c); print(c[64]); }
 """
         self.assertEqual(self.compute(source, arrays=3, dispatches=1), ["9"])
         with self.assertRaises(subprocess.CalledProcessError) as error:
@@ -687,14 +687,14 @@ cpu void main() {
         self.assertEqual(self.compute(observed, arrays=3, dispatches=1), ["48", "42", "0"])
 
     def test_map_calls_gpu(self):
-        code = MapTest.source.replace("scale(a,b,2);", "float k = 2; scale(a,b,k);")
+        code = MapTest.source.replace("scale(a,&b,2);", "float k = 2; scale(a,&b,k);")
         self.assertEqual(self.compute(code, dispatches=1), ["129"])
-        observed = code.replace("add(b,1);", "print(b[64]); add(b,1);")
+        observed = code.replace("add(&b,1);", "print(b[64]); add(&b,1);")
         self.assertEqual(self.compute(observed, dispatches=2, waits=2), ["128", "129"])
-        alias = code.replace("scale(a,b,k)", "scale(b,b,k)").replace("a[64] =", "b[64] =")
+        alias = code.replace("scale(a,&b,k)", "scale(b,&b,k)").replace("a[64] =", "b[64] =")
         self.assertEqual(self.compute(alias, dispatches=1), ["129"])
-        dynamic = MapTest.source.replace("b(65)", "b(66)").replace("scale(a,b,2)", "apply(a,b)")
-        dynamic += "cpu void apply(Array<float> x, Array<float> y) { scale(x,y,2); }"
+        dynamic = MapTest.source.replace("b(65)", "b(66)").replace("scale(a,&b,2)", "apply(a,&b)")
+        dynamic += "cpu void apply(Array<float> x, Array<float>& y) { scale(x,&y,2); }"
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(dynamic)
         self.assertIn("equal array lengths", error.exception.stdout)
@@ -706,16 +706,16 @@ Array<int> b(1);
 Array<int> other(1);
 cpu void main() {
     a[0] = 3;
-    copy(a, b, 2);
+    copy(a, &b, 2);
     print(other[0]);
     print(a[0]);
-    copy(b, b, 3);
+    copy(b, &b, 3);
     a[0] = 27;
-    copy(a, other, 2);
+    copy(a, &other, 2);
     print(other[0]);
     print(b[0]);
 }
-gpu void copy(Array<int> src, Array<int> dst, int factor) {
+gpu void copy(Array<int> src, Array<int>& dst, int factor) {
     parallel for (int i : range(1)) { dst[i] = src[i] * factor; }
 }
 """
@@ -728,11 +728,11 @@ gpu void copy(Array<int> src, Array<int> dst, int factor) {
     def test_repeated_dispatch_gpu(self):
         code = """
 Array<int> a(1);
-gpu void bump(Array<int> x, int n) {
+gpu void bump(Array<int>& x, int n) {
     parallel for (int i : range(x.length())) { x[i] += n; }
 }
 cpu void main() {
-    for (int i = 1; i <= 40; ++i) bump(a, i);
+    for (int i = 1; i <= 40; ++i) bump(&a, i);
     print(a[0]);
 }
 """
@@ -742,19 +742,19 @@ cpu void main() {
         code = """
 Array<float> data(5);
 float amount = 2;
-gpu void update(Array<float> values) {
+gpu void update(Array<float>& values) {
     parallel for (int i : range(values.length())) {
         float x = values[i] + amount;
         values[i] = x * 2;
     }
 }
-cpu void apply(Array<float> items) {
-    update(items);
+cpu void apply(Array<float>& items) {
+    update(&items);
     amount = 3;
-    update(items);
+    update(&items);
 }
 cpu void main() {
-    apply(data);
+    apply(&data);
     if (data[0] > 0) print(data[4]);
 }
 """
@@ -766,13 +766,13 @@ cpu void main() {
 Array<int> a(1);
 Array<int> b(1);
 Array<int> c(1);
-gpu void run(Array<int> input, Array<int> output) {
+gpu void run(Array<int> input, Array<int>& output) {
     parallel for (int i : range(input.length())) { c[i] = input[i] + 1; }
     parallel for (int i : range(output.length())) { output[i] = c[i] * 3; }
 }
 cpu void main() {
     a[0] = 4;
-    run(a, b);
+    run(a, &b);
     print(b[0]);
 }
 """
@@ -785,10 +785,10 @@ struct Item { vec3 pos; float mass; vec2 uv; };
 Array<Item> particles(67);
 Array<vec3> velocities(67);
 Array<int> result(67);
-cpu void init(Array<Item> items) {
+cpu void init(Array<Item>& items) {
     items[66] = { vec3(2, 3, 4), 5, vec2(6, 7) };
 }
-gpu void step(Array<Item> items, int n, vec3 offset, float dt) {
+gpu void step(Array<Item>& items, int n, vec3 offset, float dt) {
     parallel for (int i : range(n)) {
         items[i].pos += velocities[i] * dt + offset;
     }
@@ -797,9 +797,9 @@ gpu void step(Array<Item> items, int n, vec3 offset, float dt) {
     }
 }
 cpu void main() {
-    init(particles);
+    init(&particles);
     velocities[66] = vec3(1, 2, 3);
-    step(particles, 67, vec3(3, 2, 1), 2);
+    step(&particles, 67, vec3(3, 2, 1), 2);
     print(particles[66].pos.x);
     print(result[66]);
     print(result[0]);
@@ -821,20 +821,20 @@ cpu void main() {
     def test_array_bounds_gpu(self):
         code = """
 Array<int> a(3);
-gpu void fill(Array<int> dst, int n) {
+gpu void fill(Array<int>& dst, int n) {
     parallel for (int i : range(n)) { dst[i] = 42; }
 }
 cpu void main() {
-    fill(a, 1);
-    fill(a, 0);
+    fill(&a, 1);
+    fill(&a, 0);
     print(a[0]);
     print(a[1]);
 }
 """
         self.assertEqual(self.compute(code), ["42", "0"])
-        for bad, message in [("fill(a, 4);", "range exceeds"), ("a[-1] = 0;", "index out of bounds")]:
+        for bad, message in [("fill(&a, 4);", "range exceeds"), ("a[-1] = 0;", "index out of bounds")]:
             with self.subTest(bad=bad), self.assertRaises(subprocess.CalledProcessError) as error:
-                self.compute(code.replace("fill(a, 0);", bad))
+                self.compute(code.replace("fill(&a, 0);", bad))
             self.assertIn(message, error.exception.stdout)
 
     def test_array_render_gpu(self):
@@ -855,14 +855,14 @@ gpu void paint() {
         f.emit(colors[0]);
     }
 }
-gpu void change(Array<vec3> dst, vec3 rgb) {
+gpu void change(Array<vec3>& dst, vec3 rgb) {
     parallel for (int i : range(dst.length())) { dst[i] = rgb; }
 }
 cpu void main() {
     while (nextFrame()) {
-        change(colors, vec3(1, 0, 0));
+        change(&colors, vec3(1, 0, 0));
         paint();
-        change(colors, vec3(0, 1, 0));
+        change(&colors, vec3(0, 1, 0));
         compose(colors, Light{vec3(0, 0, 1), 1});
     }
 }

@@ -37,8 +37,8 @@ def stream_edges(steps):
 def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, allocations=None):
     """Follow CPU calls in evaluation order, binding actual objects before each GPU entry.
 
-    References cannot be reassigned. One symbolic traversal suffices for their
-    provenance. When requested, also explain value definitions and control joins.
+    A CPU array assignment can change the origin of a slot, including across
+    calls and loop iterations. Retain every possible origin for shape analysis.
     """
     defs = Definitions()
     lines = ["definitions (source order, #0 = entry)"]
@@ -47,6 +47,8 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
     variable = set(program.dynamic)
     calls = []
     alternatives = {}
+    rebound = {}
+    slots = set()
 
     def show(label, reads=(), writes=()):
         if not explain:
@@ -123,7 +125,10 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             inner = scope.copy()
             for stmt in expr.body:
                 visit(stmt, inner, owner)
-            return evaluate(expr.args[0], inner, owner)
+            value = evaluate(expr.args[0], inner, owner)
+            if value and value.type.resource and value.name in inner:
+                return replace(value, name=inner[value.name])
+            return value
         if expr.op == "var" and not expr.type.resource and expr.name in scope:
             return Op("global", expr.type, name=scope[expr.name])
         if expr.op == "select" and any(n.op == "call" for a in expr.args[1:] for n in a.walk()):
@@ -160,8 +165,17 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             return expr
         fn = functions[expr.name]
         actual = arguments(fn.params, expr.args, scope)
+        writable = {actual[p] for p in fn.writable if p in actual} if explain else ()
         for p, arg in zip(fn.params, expr.args):
-            if not p.type.resource:
+            if p.type.array and p.name not in fn.writable and actual[p.name] in writable:
+                src, actual[p.name] = actual[p.name], fresh(p.name)
+                show("value", (src,), (actual[p.name],))
+                if src in variable:
+                    variable.add(actual[p.name])
+                    show("value", (src + ".length",), (actual[p.name] + ".length",))
+            elif not p.type.resource and p.name in fn.writable:
+                actual[p.name] = arg.name
+            elif not p.type.resource:
                 actual[p.name] = fresh(p.name)
                 observe(arg, scope, "argument", (actual[p.name],))
         result = enter(expr.name, actual)
@@ -193,15 +207,28 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
                 calls.append(None)
             join(before, declared)
             return
+        if stmt.op == "assign" and args[0].type.array:
+            dst = scope.get(args[0].name, args[0].name)
+            src = evaluate(args[1], scope, owner)
+            key = scope.get(src.name, src.name)
+            rebound.setdefault(dst,set()).update(alternatives.get(key,(key,)))
+            show("assign", (key,), (dst,))
+            calls.append(None)
+            return
         if stmt.op == "let":
             var, init = args
             name = resource_name(var)
             init = evaluate(init, scope, owner)
-            if var.type.resource and init.op not in ("allocate", "shadow"):
+            if var.type.resource and init.op not in ("allocate", "shadow", "slot"):
                 key = resource_name(init)
                 scope[name] = scope.get(key, key)
+                if explain and var.type.array:
+                    src, scope[name] = scope[name], fresh(name)
+                    show("value", (src,), (scope[name],))
             else:
                 key = fresh(name)
+                if init.op == "slot" and var.type.array:
+                    slots.add(key)
                 if local_sizes is not None and var.type.array and init.op == "allocate":
                     allocations[key] = owner, var
                     size = init.args[0]
@@ -215,6 +242,8 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             record(owner, var, scope)
             return
         if stmt.op == "return":
+            if not args:
+                return
             value = evaluate(args[0], scope, owner)
             if value.type.resource:
                 key = resource_name(value)
@@ -262,6 +291,18 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             enter(name, {p.name: f"{name}.{p.name}" for p in functions[name].params})
     else:
         enter("main" if "main" in functions else "", {})
+    if actuals is not None and rebound:
+        if local_sizes is not None:
+            program.rebound.update(rebound.keys() & program.arrays.keys())
+        for options in actuals.values():
+            pending = list(options)
+            while pending:
+                for src in rebound.get(pending.pop(), ()):
+                    if src not in options:
+                        options.add(src)
+                        pending.append(src)
+            # A return slot has no allocation or length of its own.
+            options.difference_update(slots)
     return lines, calls
 
 

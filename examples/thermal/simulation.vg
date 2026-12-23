@@ -8,7 +8,7 @@ struct ThermalFrame {
     int width; int x; int y; int radius;
 };
 
-gpu void initialize(Array<int> field, Array<int> rgba) {
+gpu void initialize(Array<int>& field, Array<int> rgba) {
     parallel for (int i : range(field.length())) {
         int j = 4*i;
         int grey = (54*rgba[j] + 183*rgba[j+1] + 19*rgba[j+2] + 128)/256;
@@ -16,10 +16,10 @@ gpu void initialize(Array<int> field, Array<int> rgba) {
     }
 }
 
-cpu void loadField(string path, int w, int h, Array<int> field) {
+cpu void loadField(string path, int w, int h, Array<int>& field) {
     Array<int> rgba(4*w*h);
     readPng(path,w,h,rgba);
-    initialize(field,rgba);
+    initialize(&field,rgba);
 }
 
 cpu int clampInt(int x, int low, int high) {
@@ -40,7 +40,7 @@ cpu int simulate(string path, string out, int input, int frames) {
     int h = shape[1];
     if ((w > h ? w : h) > 16384) fail("Image dimensions exceed 16384");
     Array<int> field(w*h);
-    loadField(path,w,h,field);
+    loadField(path,w,h,&field);
     Array<int> temp(w*h);
     int radius = clampInt((w < h ? w : h)/18,1,128);
     int power = 55000;
@@ -63,7 +63,7 @@ cpu int simulate(string path, string out, int input, int frames) {
         mean = measure(field,w,y);
         int demand = clampInt(49000 + 2*(18000-mean) + bias,24000,65535);
         power = (3*power+demand)/4;
-        advance(field,temp,w,x,y,radius,power);
+        advance(&field,&temp,w,x,y,radius,power);
         ++frame;
         afterFrame(out,field,ThermalFrame{input,frame,mean,power,w,x,y,radius});
     }

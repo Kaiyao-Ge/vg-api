@@ -17,14 +17,14 @@ cpu void main() { paint(); BODY }
 SUM = "int s=0; for (int i=0; i<a.length(); ++i) s+=a[i]; print(s);"
 
 POOL = """
-gpu void fill(Array<int> a) {
+gpu void fill(Array<int>& a) {
     parallel for (int i:range(a.length())) { a[i]=a.length(); }
 }
 cpu void main() {
     int s=0;
     for (int k=1; k<=256; ++k) {
         Array<int> x(k);
-        fill(x);
+        fill(&x);
         s+=x[0];
     }
     print(s);
@@ -76,7 +76,7 @@ cpu void main() {
         self.assertEqual((stats["downloads"], stats["uploads"]), (2, 1))
         self.assertEqual((stats["download_bytes"], stats["upload_bytes"]), (4100, 4096))
 
-    def test_float_windows_and_alias(self):
+    def test_float_windows_and_saved_value(self):
         source = """
 Array<float> a(16388);
 gpu void init() {
@@ -89,12 +89,13 @@ cpu void main() {
     float s=0;
     for (int i=0; i<a.length(); ++i) s+=a[i];
     print(int(2*s));
+    print(int(2*x[1])); print(int(2*x[16385]));
 }
 """
         values, stats = self.run_program(source)
-        self.assertEqual(values, [4*16385 + 3*3])
-        self.assertEqual((stats["downloads"], stats["uploads"]), (4, 2))
-        self.assertEqual((stats["download_bytes"], stats["upload_bytes"]), (4*(16385+16388), 4*16385))
+        self.assertEqual(values, [3*16388, 4, 4])
+        self.assertEqual((stats["downloads"], stats["uploads"]), (6, 2))
+        self.assertEqual((stats["download_bytes"], stats["upload_bytes"]), (4*(16385+16388+2), 4*16385))
 
     def test_filter_length_and_values(self):
         src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8")
@@ -174,7 +175,7 @@ cpu void main() {
     def test_automatic_placement(self):
         source = """
 Array<int> field(65536);
-gpu void compute(Array<int> row) {
+gpu void compute(Array<int>& row) {
     parallel for (int i:range(field.length())) {field[i]=i;}
     parallel for (int i:range(row.length())) {row[i]=field[i];}
 }
@@ -185,7 +186,7 @@ cpu int readRow(Array<int> r) {
 }
 cpu void main(){
     Array<int> row(16384);
-    compute(row);
+    compute(&row);
     Array<int> alias=row;
     print(readRow(alias));
 }

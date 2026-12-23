@@ -15,7 +15,7 @@ from compiler.frontend import analyze, parse
 from compiler.targets import TARGETS
 
 HERE = Path(__file__).resolve().parent
-BUILD = HERE / "build" / "vg"
+BUILD = Path(os.environ.get("VG_BUILD_DIR", HERE / "build")).resolve() / "vg"
 EXAMPLES = HERE / "examples"
 EXAMPLE = EXAMPLES / "courtyard.vg"
 EXE = BUILD / ("vg.exe" if os.name == "nt" else "vg")

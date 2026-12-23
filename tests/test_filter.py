@@ -148,8 +148,13 @@ cpu void main() {
         transformed[i] += i;
     }""").replace("    run();", "    run(); print(transformed[86]);")
         self.assertEqual(self.compute(source, dispatches=5, indirect=1, reads=2, waits=2), ["345"])
-        with self.assertRaisesRegex(ValueError, "length"):
-            demo.parse(source.replace("range(transformed.length())", "range(objects.length())"))
+        full = source.replace("range(transformed.length())", "range(objects.length())")
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.compute(full)
+        self.assertRegex(error.exception.stdout, r"VG E0201.*length 87")
+        self.assertRegex(error.exception.stdout, r"\.vg:\d+:\d+ in run\(\)\s+transformed\[i\] \+= i;")
+        kept = full.replace("limit = 2", "limit = 3").replace("transformed[86]", "transformed[129]")
+        self.assertEqual(self.compute(kept, dispatches=5, indirect=0, reads=2), ["388"])
 
     def test_cpu_cannot_read_stale_tail(self):
         source = SOURCE.replace("    run();", "    run(); limit = 0; run(); print(transformed[0]);")

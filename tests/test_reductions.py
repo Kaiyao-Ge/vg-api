@@ -163,14 +163,14 @@ cpu void main() {
 Array<float> a(67);
 Array<float> temp(67);
 float result = 0;
-gpu void scale(Array<float> src, Array<float> dst, float k) {
+gpu void scale(Array<float> src, Array<float>& dst, float k) {
     parallel for (int i : range(src.length())) { dst[i] = src[i] * k; }
 }
 gpu void finish(Array<float> x) { result = sum(x); }
 cpu void main() {
     float k = 2;
     a[66] = 21;
-    scale(a, temp, k);
+    scale(a, &temp, k);
     finish(temp);
     print(result);
 }

@@ -2,65 +2,67 @@
 import "../../lib/system.vg";
 
 // Each edge records the local derivative at graph construction time.
-// Real node IDs start at 1. Slot zero holds the cursor in its left field.
+// Real node IDs start at 1. ID zero denotes a missing parent.
 struct Node { float data; float grad; int left; int right; float dl; float dr; };
 
-cpu Array<Node> tape(int capacity) {
+struct Tape { Array<Node> nodes; int count; };
+
+cpu Tape tape(int capacity) {
     if (capacity<1 || capacity>1000000) fail("Invalid tape capacity");
-    Array<Node> t(capacity+1);
-    return t;
+    Array<Node> nodes(capacity+1);
+    return Tape{nodes,0};
 }
 
-cpu int push(Array<Node> t, Node node) {
-    int i = t[0].left+1;
-    if (i>=t.length()) fail("Tape full at node "+intString(i));
-    t[i] = node;
-    t[0].left = i;
+cpu int push(Tape& t, Node node) {
+    int i = t.count+1;
+    if (i>=t.nodes.length()) fail("Tape full at node "+intString(i));
+    t.nodes[i] = node;
+    t.count = i;
     return i;
 }
 
-cpu int leaf(Array<Node> t, float x) {
-    return push(t,Node{x,0,0,0,0,0});
+cpu int leaf(Tape& t, float x) {
+    return push(&t,Node{x,0,0,0,0,0});
 }
 
-cpu float value(Array<Node> t, int id) {
-    if (id<1 || id>t[0].left) fail("Unknown node "+intString(id));
-    return t[id].data;
+cpu float value(Tape t, int id) {
+    if (id<1 || id>t.count) fail("Unknown node "+intString(id));
+    return t.nodes[id].data;
 }
 
-cpu int add(Array<Node> t, int x, int y) {
-    return push(t,Node{value(t,x)+value(t,y),0,x,y,1,1});
+cpu int add(Tape& t, int x, int y) {
+    return push(&t,Node{value(t,x)+value(t,y),0,x,y,1,1});
 }
 
-cpu int mul(Array<Node> t, int x, int y) {
+cpu int mul(Tape& t, int x, int y) {
     float a = value(t,x);
     float b = value(t,y);
-    return push(t,Node{a*b,0,x,y,b,a});
+    return push(&t,Node{a*b,0,x,y,b,a});
 }
 
-cpu int relu(Array<Node> t, int x) {
+cpu int relu(Tape& t, int x) {
     float a = value(t,x);
-    return push(t,Node{a>0.0 ? a : 0.0,0,x,0,a>0.0 ? 1.0 : 0.0,0});
+    return push(&t,Node{a>0.0 ? a : 0.0,0,x,0,a>0.0 ? 1.0 : 0.0,0});
 }
 
-cpu int inverse(Array<Node> t, int x) {
+cpu int inverse(Tape& t, int x) {
     float a = value(t,x);
     if (a==0.0) fail("Division by zero");
-    return push(t,Node{1.0/a,0,x,0,-1.0/(a*a),0});
+    return push(&t,Node{1.0/a,0,x,0,-1.0/(a*a),0});
 }
 
 // By construction both parents precede their child. Repeated parents receive
 // both contributions. Seed a fresh derivative for each call.
-cpu void backward(Array<Node> t, int output) {
-    int count = t[0].left;
+cpu void backward(Tape& t, int output) {
+    int count = t.count;
     if (output<1 || output>count) fail("Invalid backward target");
-    for (int i=1; i<=count; ++i) t[i].grad = 0.0;
-    t[output].grad = 1.0;
+    for (int i=1; i<=count; ++i) t.nodes[i].grad = 0.0;
+    t.nodes[output].grad = 1.0;
     for (int i=output; i>0; --i) {
-        Node node = t[i];
+        Node node = t.nodes[i];
         if (node.grad!=0.0) {
-            if (node.left!=0) t[node.left].grad += node.dl*node.grad;
-            if (node.right!=0) t[node.right].grad += node.dr*node.grad;
+            if (node.left!=0) t.nodes[node.left].grad += node.dl*node.grad;
+            if (node.right!=0) t.nodes[node.right].grad += node.dr*node.grad;
         }
     }
 }

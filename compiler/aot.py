@@ -24,7 +24,7 @@ def machine(nvidia):
 def emit(module, target, ptx=False):
     compiled = llvm.parse_assembly(str(module))
     compiled.verify()
-    with llvm.create_pass_builder(target, llvm.create_pipeline_tuning_options(speed_level=2)) as pb:
+    with llvm.create_pass_builder(target, llvm.create_pipeline_tuning_options(speed_level=3 if ptx else 2)) as pb:
         pb.getModulePassManager().run(compiled, pb)
     return target.emit_assembly(compiled) if ptx else target.emit_object(compiled)
 
@@ -50,6 +50,7 @@ class Code:
         self.module.triple = tm.triple
         self.module.data_layout = str(tm.target_data)
         self.nv = tm.triple.startswith("nvptx")
+        self.contract = ("contract",) if self.nv else ()  # FMA without reassociation.
         self.strings = {}
         self.globals = {}
         self.layout = layouts(program.records)
@@ -111,8 +112,8 @@ class Code:
             return self.b.gep(self.address(obj), [zero, i32(idx)])
         return self.slots[node.name]
 
-    def choose(self, condition, yes, no):
-        b = self.b
+    @staticmethod
+    def choose(b, condition, yes, no):
         with b.if_else(condition) as (then, otherwise):
             with then:
                 first = yes()
@@ -128,9 +129,15 @@ class Code:
     def length(self, array):
         if not self.kernel:
             return self.rt("length", i32, self.expr(array))
+        if array.name in self.lengths:
+            return self.lengths[array.name]
         _, live, capacity = self.slices[array.name]
-        return self.choose(self.b.icmp_unsigned("==", live, null), lambda: capacity,
-                           lambda: self.b.load(self.b.bitcast(live, i32.as_pointer())))
+        b = self.entry if self.stable_lengths else self.b
+        size = self.choose(b, b.icmp_unsigned("==", live, null), lambda: capacity,
+                           lambda: b.load(b.bitcast(live, i32.as_pointer())))
+        if self.stable_lengths:
+            self.lengths[array.name] = size
+        return size
 
     def access(self, node):
         a, index, *rhs = node.args
@@ -156,17 +163,31 @@ class Code:
 
     def valid(self, node):
         b = self.b
-        index, size = map(self.expr, node.args[-2:])
-        ok = b.icmp_unsigned("<", index, size)
+        if node.op == "valid":
+            index, size = map(self.expr, node.args[-2:])
+            ok = b.icmp_unsigned("<", index, size)
+        elif node.op == "claim":
+            old, index = map(self.expr, node.args[-2:])
+            me = b.add(self.lane, one)
+            ok = b.or_(b.icmp_signed("==",old,zero), b.icmp_signed("==",old,me))
+            size = b.sub(old,one)
+        else:
+            owner, sub = node.args[-2:]
+            index = self.expr(sub)
+            address = b.gep(b.bitcast(self.slices[owner.name][0], i32.as_pointer()), [index])
+            me = b.add(self.lane, one)
+            if node.op == "owned":
+                return b.icmp_signed("==", b.atomic_rmw("add",address,zero,"monotonic"), me)
+            return b.extract_value(b.cmpxchg(address, zero, me, "monotonic"), 0)
         with b.if_then(b.not_(ok), likely=False):
             if self.nv:
                 buf = b.bitcast(self.slices[node.args[0].name][0], i32.as_pointer())
-                old = b.extract_value(b.cmpxchg(buf, zero, one, "monotonic"), 0)
+                old = b.extract_value(b.cmpxchg(buf, zero, one if node.op=="valid" else i32(3), "monotonic"), 0)
                 with b.if_then(b.icmp_signed("==", old, zero)):
                     for k, v in enumerate((i32(int(node.name)), index, size, self.lane, self.ticket, i32(-1)), 2):
                         b.store(v, b.gep(buf, [i32(k)]))
             else:
-                self.rt("bounds", void, index, size, i32(int(node.name)), self.lane)
+                self.rt("bounds" if node.op=="valid" else "collision", void, index, size, i32(int(node.name)), self.lane)
         return ok
 
     def cast(self, value, ty):
@@ -179,6 +200,8 @@ class Code:
     def expr(self, node):
         b, op, name, a = self.b, node.op, node.name, node.args
         ty = self.type(node.type)
+        if op == "slot":
+            return self.rt("slot", ptr) if node.type.array else ir.Constant(ty, None)
         if op == "literal":
             if ty == ptr:
                 return self.string(name)
@@ -199,14 +222,18 @@ class Code:
             return self.call("vg_capacity", i32, self.expr(a[0]))
         if op in ("load", "store"):
             return self.access(node)
-        if op == "valid":
+        if op == "share":
+            return self.rt("share", ptr, self.expr(a[0]))
+        if op in ("valid", "claim", "reserve", "owned"):
             return self.valid(node)
+        if op == "%":
+            return b.srem(*map(self.expr, a))
         if op == "sequence":
             for stmt in node.body:
                 self.stmt(stmt)
             return self.expr(a[0])
         if op == "select":
-            return self.choose(self.expr(a[0]), lambda: self.expr(a[1]), lambda: self.expr(a[2]))
+            return self.choose(b, self.expr(a[0]), lambda: self.expr(a[1]), lambda: self.expr(a[2]))
         if op == "call":
             return self.invoke(node)
         args = [self.expr(x) for x in a]
@@ -239,7 +266,8 @@ class Code:
             return compare(op, *args)
         if op in ("+", "-", "*", "/"):
             ops = (b.fadd,b.fsub,b.fmul,b.fdiv) if ty == fp else (b.add,b.sub,b.mul,b.sdiv)
-            return ops["+-*/".index(op)](*args)
+            flags = self.contract if ty == fp and op != "/" else ()
+            return ops["+-*/".index(op)](*args, flags=flags)
         raise ValueError(diagnostic("E0102", f"Unsupported native operation {op}", node.site))
 
     def allocate(self, kind, n, bounded, site=null):
@@ -266,13 +294,14 @@ class Code:
 
     def invoke(self, node):
         name = node.name
-        args = [self.expr(x) for x in node.args]
+        fn = self.p.functions.get(name)
+        args = [self.address(x) if fn and not x.type.array and fn.params[i].name in fn.writable
+                else self.expr(x) for i,x in enumerate(node.args)]
         if name == "print":
             kind = node.args[0].type
             if kind == BOOL:
                 kind, args = I32, [self.cast(args[0], i32)]
             return self.rt("print_"+kind.name, void, *args)
-        fn = self.p.functions[name]
         if self.kernel:
             # GPU helpers are inlined so their captured globals share the kernel ABI.
             outer = self.slots
@@ -297,7 +326,7 @@ class Code:
     def scope(self, body):
         # Locals declared inside an iteration die before the next iteration.
         saved = self.slots.copy()
-        scoped = not self.kernel and any(n.op == "allocate" or n.type == STRING or
+        scoped = not self.kernel and any(n.op in ("allocate","share","slot") or n.type == STRING or
                                          (n.op == "call" and n.type.array) for s in body for n in s.walk())
         if scoped:
             mark = self.rt("mark", i32)
@@ -327,8 +356,12 @@ class Code:
             self.local(args[0].name, self.expr(args[1]), args[0].type)
         elif op == "assign" and args[0].type == STRING:
             self.call("vg_assign", void, self.var(args[0].name), self.expr(args[1]))
+        elif op == "assign" and args[0].type.array:
+            self.call("vg_rebind", void, self.expr(args[0]), self.expr(args[1]))
         elif op == "assign":
             b.store(self.expr(args[1]), self.address(args[0]))
+        elif op == "block":
+            self.scope(s.body)
         elif op == "if":
             with b.if_then(self.expr(args[0])):
                 self.scope(s.body)
@@ -349,6 +382,10 @@ class Code:
                 return result
             self.loop(condition, iteration)
         elif op == "return":
+            if not args:
+                self.rt("release", void, self.mark, null)
+                b.ret_void()
+                return
             value = self.expr(args[0])
             if self.kernel:
                 raise ValueError(diagnostic("E0102", "Unsupported early return in GPU helper", s.site))
@@ -369,7 +406,9 @@ class Code:
         functions = {name: fn for name, fn in self.p.functions.items()
                      if (fn.entry or fn.stage=="cpu") and fn.external is None}
         for name, fn in functions.items():
-            ty = ir.FunctionType(self.type(fn.result), [ptr, *(self.type(p.type) for p in fn.params)])
+            params = [self.type(p.type).as_pointer() if p.name in fn.writable and not p.type.array
+                      else self.type(p.type) for p in fn.params]
+            ty = ir.FunctionType(self.type(fn.result), [ptr, *params])
             ir.Function(self.module, ty, "fn."+name).linkage = "internal"
         for name, fn in functions.items():
             func = self.module.globals["fn."+name]
@@ -377,7 +416,10 @@ class Code:
             if not fn.entry:
                 self.mark = self.rt("mark", i32)
             for p, arg in zip(fn.params, func.args[1:]):
-                self.local(p.name, arg, p.type)
+                if p.name in fn.writable and not p.type.array:
+                    self.slots[p.name] = arg
+                else:
+                    self.local(p.name, arg, p.type)
             if fn.entry:
                 for idx, batch in enumerate(self.p.plan):
                     if batch.function == name:
@@ -419,12 +461,38 @@ class Code:
         warp = loop.name == "warp_sum"
         count, direct, checks, out = dispatch_shape(self.p, batch)
         n = self.expr(count) if count else zero
-        for size in checks:
-            self.rt("range", void, n, self.expr(size), one, site)
+        lengths = {}
         if direct is not None:
             self.rt("range", void, n, i32(2147483647), zero, site)
             for key in direct:
-                self.rt("range", void, n, self.rt("length", i32, self.var(key)), zero, site)
+                src = batch.versions[key][0] if key in batch.versions else key
+                lengths[key] = self.rt("length", i32, self.var(src))
+                self.rt("range", void, n, lengths[key], zero, site)
+        if batch.versions or batch.owners:
+            mark = self.rt("mark", i32)
+        for key, kind, mode in batch.arrays:
+            if key in batch.versions:
+                prev, preserve = batch.versions[key]
+                if preserve is None:
+                    size = lengths.get(key) or self.call("vg_capacity", i32, self.var(prev))
+                    copy = b.zext(b.icmp_signed("!=", n, size), i32)
+                else:
+                    copy = i32(int(preserve))
+                self.local(key, self.rt("successor", ptr, self.var(prev), copy))
+            elif key in batch.owners:
+                capacity = self.call("vg_capacity", i32, self.var(batch.owners[key]))
+                if key in batch.sparse_keys:
+                    keys = self.call("vg_capacity", i32, self.var(batch.sparse_keys[key]))
+                    capacity = b.select(b.icmp_unsigned("<=", keys, b.lshr(capacity, one)),
+                                        b.add(keys, keys), capacity)
+                self.local(key, self.allocate(kind, capacity, False))
+        for key, kind, mode in batch.arrays:
+            if "write" in mode and key not in batch.versions and key not in batch.owners:
+                whole = (mode == "write" and key in access.writes_each and
+                         not any(t == kind and "read" in other for _,t,other in batch.arrays))
+                self.rt("edit", void, self.var(key), n if whole else i32(-1))
+        for size in checks:
+            self.rt("range", void, n, self.expr(size), one, site)
         if out is not None:
             self.rt("range", void, n, self.call("vg_capacity", i32, self.var(out.name)), zero, site)
 
@@ -463,6 +531,10 @@ class Code:
             b.call(func, actuals)
         if out is not None:
             self.rt("publish", void, self.var(out.name), n)
+        for key, (prev, _) in batch.versions.items():
+            self.call("vg_commit", void, self.var(prev), self.var(key))
+        if batch.versions or batch.owners:
+            self.rt("release", void, mark, null)
 
     def body(self, number, loop, arrays, scalars, checked, actuals):
         func = ir.Function(self.module, ir.FunctionType(void, [v.type for v in actuals]), "kernel"+str(number))
@@ -471,6 +543,9 @@ class Code:
         else:
             func.linkage = "internal"
         self.start(func, True)
+        # Only publish can change a live extent within a dispatch.
+        self.stable_lengths = not any(n.op == "publish" for n in loop.walk())
+        self.lengths = {}
         args = iter(func.args if self.nv else func.args[1:])
         n = next(args)
         for name, _, _ in arrays:
@@ -516,7 +591,7 @@ class Code:
                         cmp = b.fcmp_ordered if ty==fp else b.icmp_signed
                         value = b.select(b.or_(b.icmp_signed("==", self.lane, zero), cmp(">",v,prev)), v, prev)
                     else:
-                        value = b.fadd(v,prev) if ty==fp else b.add(v,prev)
+                        value = b.fadd(v, prev, flags=self.contract) if ty == fp else b.add(v, prev)
                     b.store(value, acc)
                     if loop.op=="scan":
                         b.store(value, b.gep(output,[self.lane]))
