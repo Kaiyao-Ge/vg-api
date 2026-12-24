@@ -1165,7 +1165,7 @@ class Parser:
             self.renamed(name, self.pos - 2)
         params = sig[1] if sig else ()
         args = []
-        if name in SAMPLES:
+        if not sig and name in SAMPLES:
             if self.stage != "gpu":
                 self.fail(f"{name} requires GPU code")
             image = self.image_argument(SAMPLED)
@@ -1294,9 +1294,12 @@ class Parser:
         if name in CPU:
             self.fail(f"{name} requires CPU")
         if name in SAMPLES:
-            if image.type.rank > 2 or not 1 <= len(args) <= 2 or name == "tile" and image.type == DEPTH:
+            if name == "cube":
+                if image.op == "layer" or image.type.rank < 3 or not 1 <= len(args) <= 2:
+                    self.fail("cube expects Images, a direction and an optional level")
+            elif image.type.rank > 2 or not 1 <= len(args) <= 2 or name == "tile" and image.type == DEPTH:
                 self.fail(f"{name} expects an image, a position and an optional level")
-            args = tuple(map(self.convert, args, (VEC2, F32)))
+            args = tuple(map(self.convert, args, (VEC3 if name == "cube" else VEC2, F32)))
             return Op("sample", image.type.element, (image, *args), name)
         if name == "mipmaps" and self.stage == "cpu":
             if len(args) != 1 or not args[0].type.image or args[0].type == DEPTH:

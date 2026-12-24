@@ -429,8 +429,9 @@ def fetched(batch):
 
 
 def named(batch, access):
-    """Undeclared targets, and a depth that the same draw tests, are found by name."""
-    return [n for n in access.samples if n in batch.resources]
+    """Undeclared targets, and a depth that the same draw tests, are found by name. Cubes are found by slot."""
+    return ([n for n in access.samples if n in batch.resources]
+            + [f"#{i}" for i, (n, *_) in enumerate(batch.arrays) if n in access.cubes])
 
 
 def loaded(loop):
@@ -662,6 +663,8 @@ def lower(program, overrides=None):
                                  if (m := n.removesuffix(".vertices")) != n])
             methods.extend(f"vg.own(v_{t.name}.view, {str(borrowed).lower()});"
                            for t, borrowed in drawn_targets(program, batch))
+            methods.extend(f"vg.cube(v_{n}.view, {json.dumps(place.show())});"
+                           for access in batch.accesses for n, place in access.cubes.items())
             methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
                            f'{{{drawn}}}, "{name}");')
             methods.extend(commit_versions(batch))

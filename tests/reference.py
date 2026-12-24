@@ -341,6 +341,19 @@ def sample(image, uv, level, edge):
     return lerp(bilinear(levels[low]), bilinear(levels[min(low+1, len(levels)-1)]), at-low)
 
 
+def cube(images, direction, level):
+    """The largest component selects the face. The filter stays inside it."""
+    n, h, w = images.shape
+    if n != 6 or h != w:
+        raise Fault("E0202")
+    x, y, z = direction
+    axis = max((2, 1, 0), key=lambda k: abs(direction[k]))
+    major = direction[axis]
+    s, t = ((-z, -y), (x, z), (x, -y))[axis] if major > 0 else ((z, -y), (x, -z), (-x, -y))[axis]
+    uv = tuple(number((v/abs(major) + 1)/2) for v in (s, t))
+    return sample(layer(images, 2*axis + (major < 0)), uv, level, lambda i, n: min(max(i, 0), n-1))
+
+
 def halve(a):
     """Average blocks of 2 x 2 pixels. Sides must be even or 1."""
     if len(a.shape) == 3:
@@ -588,6 +601,9 @@ class Machine:
             self.modified.append(id(a))
             a.items = [cast(a.kind, value)] * len(a.items)
             return None
+        if name == "cube":
+            images, direction, *level = args
+            return cube(images, direction, float(level[0]) if level else 0.0)
         if name in ("sample", "tile"):
             image, uv, *level = args
             edge = (lambda i, n: i % n) if name == "tile" else (lambda i, n: min(max(i, 0), n-1))

@@ -310,6 +310,17 @@ cpu void main() {
 - CPU 代码写 `m[i] = a;` 复制一层，像素转为 `m` 的格式。这是把循环算出的图像存为 `srgb8` 的方法。尺寸不同为 `E0202`，下标越界为 `E0201`。
 - `m[i]` 不能赋给变量或作为实参，循环也不能写它的像素。`mipmaps(m)` 逐层计算。
 
+**立方体图像。** `cube(m,dir)` 把 `Images` 的六层当作立方体的六个面，沿 `vec3` 方向 `dir` 采样。方向不必归一化，但不能为零。它在像素之间线性插值，越过棱时与相邻的面混合。级别的规则与 `sample` 相同，`cube(m,dir,level)` 指定级别。
+
+设像素在面上的位置为 `s=2*(x+0.5)/n-1`、`t=2*(y+0.5)/n-1`，`x` 是列，`y` 是行，`n` 是边长。各层对应的面和像素的方向如下。
+
+| 层 | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| 面 | +X | −X | +Y | −Y | +Z | −Z |
+| 方向 | `(1,-t,-s)` | `(-1,-t,s)` | `(s,1,t)` | `(s,-1,-t)` | `(s,-t,1)` | `(-s,-t,-1)` |
+
+`m` 必须是六张正方形图像，否则为 `E0202`。启动循环或绘制前就会检查，与是否执行到 `cube` 无关。`cube(m,dir)`、`sample(m[i],uv)` 和 `m[i][y,x]` 可以写在同一个循环里。
+
 <a id="s6"></a>
 ## 6　并行访问与依赖
 
@@ -420,7 +431,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | CPU 时间与输出 | `nextFrame()`、`seconds()`、`deltaTime()`、`print(x)`、`clear(image,value)`、`present(image)` |
 | 数值与向量 | `sin`、`cos`、`tan`、`atan`、`log`、`pow`、`fract`、`floor`、`exp`、`abs`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`。遵循目标提供的浮点或分量形式，例如 `mix(a,b,t)` 按 `(1-t)a+tb` 插值 |
 | 几何 | `dot`、`length`、`normalize`、`cross`、`reflect`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
-| 采样 | `sample`、`tile`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
+| 采样 | `sample`、`tile`、`cube`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
 以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。内建调用按参数类型匹配，要求 `float` 的位置可写整数文字，整数变量须显式转换。
 
@@ -439,6 +450,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
 | `linear(vec3)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
+| `cube(images,vec3)`、`cube(images,vec3,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 
 `vulkan`、`cpu-ref` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。向量和矩阵的数学函数在 `vulkan` 的 CPU 代码中也可调用。`cpu-ref` 和 `native` 没有向量，遇到时报 `E0102`。接口的参数类型和构造规则见 [vgtypes.py](compiler/vgtypes.py)。
 

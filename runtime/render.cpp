@@ -61,6 +61,7 @@ struct Image {
   vk::UniqueDeviceMemory memory;
   vk::UniqueImage image;
   vk::UniqueImageView view, first;  // All levels, and level 0 alone.
+  std::array<vk::UniqueImageView, 2> cubes{};  // The same, as the faces of a cube. Made at the first use.
   vk::ImageSubresourceRange range;
   vk::Extent2D extent;
   vk::Format format;
@@ -94,6 +95,7 @@ struct Target {
 struct Loop {
   std::string kind, source, depth;
   std::vector<std::string> colors, reads;
+  std::vector<size_t> cubes;
   bool tested = false;  // The depth is only compared, not written.
   bool smooth = false;
   std::optional<size_t> instances;
@@ -166,6 +168,10 @@ std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& ar
       }
       if (name.starts_with('!')) {
         op.cull = name == "!front" ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eFront;
+        continue;
+      }
+      if (name.starts_with('#')) {
+        op.cubes.push_back(std::stoul(name.substr(1)));
         continue;
       }
       op.reads.push_back(name);
@@ -351,7 +357,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   };
   auto image = [&](uint32_t w, uint32_t h, vk::Format fmt, vk::ImageUsageFlags usage,
                    Samples samples = Samples::e1, uint32_t layers = 0, uint32_t levels = 1) {
-    auto img = dev.createImageUnique({.imageType = vk::ImageType::e2D,
+    const bool cube = layers == 6 && w == h;
+    auto img = dev.createImageUnique({.flags = cube ? vk::ImageCreateFlagBits::eCubeCompatible : vk::ImageCreateFlags{},
+                                      .imageType = vk::ImageType::e2D,
                                       .format = fmt,
                                       .extent = {w, h, 1},
                                       .mipLevels = levels,
@@ -373,7 +381,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     auto first = view();
     range.levelCount = levels;
     auto all = view();
-    return Image{std::move(mem), std::move(img), std::move(all), std::move(first), range, {w, h}, fmt,
+    return Image{std::move(mem), std::move(img), std::move(all), std::move(first), {}, range, {w, h}, fmt,
                  size_t(req.size), layers};
   };
 
@@ -628,9 +636,18 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     }
     // The compiler numbers the bindings of each kind in this order.
     uint32_t index = arrayBase, fetched = storageSlots, stored = storageSlots + maxReads;
-    auto bindImage = [&](const Ref& ref, bool read) {
-      const auto& img = targets.at(ref->slot).resolved;
-      vk::DescriptorImageInfo info{{}, img.filtered ? *img.view : *img.first,
+    auto bindImage = [&](const Ref& ref, bool read, bool cube = false) {
+      auto& img = targets.at(ref->slot).resolved;
+      auto& faces = img.cubes[img.filtered];
+      if (cube && !faces) {
+        auto range = img.range;
+        if (!img.filtered) range.levelCount = 1;
+        faces = dev.createImageViewUnique({.image = *img.image,
+                                           .viewType = vk::ImageViewType::eCube,
+                                           .format = img.format,
+                                           .subresourceRange = range});
+      }
+      vk::DescriptorImageInfo info{{}, cube ? *faces : img.filtered ? *img.view : *img.first,
                                    read ? sampledLayout(img) : Layout::eGeneral};
       vk::WriteDescriptorSet write{.dstSet = set,
                                    .dstBinding = read ? fetched++ : stored++,
@@ -647,6 +664,8 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     }
     for (const auto& name : loop.reads)
       bindImage(resolved(name), true);
+    for (auto i : loop.cubes)
+      bindImage(args.begin()[i].view.storage, true, true);
     if (loop.smooth) {
       for (const auto& name : loop.colors)
         bindImage(resolved(name), true);

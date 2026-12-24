@@ -165,6 +165,7 @@ int vg_extent(State* s, int rank, int n0, int n1, int n2, const char* site) {
   return s->f.range(s->f.diag.current.range, site);
 }
 void vg_same_shape(State* s, ArrayView* a, ArrayView* b, const char* site) { s->f.sameShape(*a, *b, site); }
+void vg_cube(State* s, ArrayView* v, const char* site) { s->f.cube(*v, site); }
 void vg_range(State* s, int n, int limit, int equal, const char* site) {
   if (equal) s->f.mapSize(n,limit,site);
   else s->f.range(n,{limit},site);

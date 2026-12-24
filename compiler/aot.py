@@ -927,6 +927,8 @@ class Code:
             site = self.origin(loop)
             if loop.op in ("parallel", "reduce", "scan"):
                 n, command = self.count(batch, loop, site)
+            for key, place in access.cubes.items():
+                self.rt("cube", void, self.var(key), self.string(place.show()))
             self.conflicts(access, n, null)
         loop = batch.loops[0]
         count = loop.args[1]

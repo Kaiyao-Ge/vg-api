@@ -249,6 +249,62 @@ cpu void main() {
 }
 """, [0.0, 0.0, 0.0, 5.5, 0.0, 0.0, 0.0, 0.0]),
 }
+FACES = SHOW + """
+gpu void set(Image<vec4>& a, vec4 left, vec4 right, vec4 down) {
+    parallel for (int y, int x : range(a.length(0), a.length(1))) a[y,x] = (x < a.length(1)/2 ? left : right) + y*down;
+}
+gpu void see(Images<vec4> sky, vec3 d, float level) {
+    parallel for (int i : range(1)) {
+        vec4 c = cube(sky,d,level);
+        out[0] = c.x; out[1] = c.y; out[2] = c.z; out[3] = c.w;
+    }
+}
+cpu void look(Images<vec4> sky, vec3 d, float level) { see(sky,d,level); show(4); }
+"""
+
+
+def looks(images, *directions, level="0.0"):
+    """Sample one cube in several directions."""
+    calls = " ".join(f"look(sky,vec3({d}),{level});" for d in directions)
+    return FACES + f"cpu void main() {{ {images} {calls} }}"
+
+
+# Face i holds i+1 in its left half and i+10 in its right half, and 100 more for each row.
+SKY = """Images<vec4> sky(6,2,2); Image<vec4> a(2,2);
+    for (int i=0; i<6; ++i) { set(&a, vec4(i+1,i,1,2), vec4(i+10,i,1,2), vec4(100,0,0,0)); sky[i] = a; }"""
+FLAT = """Images<vec4> sky(6,4,4); Image<vec4> a(4,4);
+    for (int i=0; i<6; ++i) { set(&a, vec4(i+1), vec4(i+1), vec4(0)); sky[i] = a; }"""
+PROGRAMS |= {
+    "cube axes": (looks(FLAT, "3,0,0", "0-3,0,0", "0,0.5,0", "0,0-1,0", "0,0,1", "0,0,0-9"),
+                  [float(i) for i in range(1, 7) for _ in range(4)]),
+    # The center of the upper right pixel of each face, by the table in the specification.
+    "cube orientation": (looks(SKY, "2,1,0-1", "0-2,1,1", "1,2,0-1", "1,0-2,1", "1,1,2", "0-1,1,0-2"),
+                         [x for i in range(6) for x in (i+10.0, float(i), 1.0, 2.0)]),
+    "cube between pixels": (looks(SKY, "0,0,1", "4,0-1,0", "0-1,0-1,0-2"),
+                            [59.5, 4.0, 1.0, 2.0, 80.5, 0.0, 1.0, 2.0, 115.0, 5.0, 1.0, 2.0]),
+    "cube in helpers": (SHOW + """
+Images<float> b(6,1,1);
+gpu float look(Images<float> sky, vec3 d) { return cube(sky,d) + sky[2][0,0]; }
+gpu float both(Images<float> a, vec3 d) { return look(a,d)*10.0 + look(b,d); }
+gpu void see(Images<float> a) { parallel for (int i : range(2)) out[i] = both(a,vec3(0,1,0)); }
+cpu void main() { Images<float> a(6,1,1); clear(a,3); clear(b,2); see(a); show(2); }
+""", [64.0, 64.0]),
+    "cube levels": (looks(SKY.replace("2,2)", "4,4)") + "sky = mipmaps(sky);", "0-1,1,4", level="1.0"),
+                    [107.25, 4.0, 1.0, 2.0]),  # Level 0 holds 105 there.
+    "cube without a level": (SHOW + """
+Images<float> b(6,2,2);
+gpu float up(vec3 d) { return cube(b,d) + b[2][0,0]; }
+gpu void set(Image<float>& a, float v) { parallel for (int y, int x : range(2,2)) a[y,x] = v; }
+gpu void see(Images<float> a) {
+    parallel for (int i : range(2)) out[i] = up(vec3(0,1,0))*100.0 + cube(a,vec3(0,1,0))*10.0 + sample(a[i],vec2(0.5));
+}
+cpu void main() {
+    Images<float> a(6,2,2); Image<float> one(2,2);
+    for (int i=0; i<6; ++i) { set(&one,i); a[i] = one; set(&one,i+3); b[i] = one; }
+    see(a); show(2);
+}
+""", [1020.0, 1021.0]),
+}
 LAYERS = """
 gpu void see(Images<float> m, int k) {{ parallel for (int i : range(2)) out[i] = {}; }}
 cpu void main() {{ Images<float> m(3,2,2); Image<float> a({}); m[0] = a; see(m,3); show(2); }}
@@ -266,6 +322,8 @@ FAULTS = {
     "layer pixel": (SHOW + LAYERS.format("m[1][2,0]", "2,2"), "E0201"),
     "layer size": (SHOW + LAYERS.format("m[1][0,0]", "2,3"), "E0202"),
     "store layer index": ("cpu void main() { Images<float> m(2,1,1); Image<float> a(1,1); int k = 2; m[k] = a; }", "E0201"),
+    "cube of five": (looks("Images<vec4> sky(5,2,2);", "1,0,0"), "E0202"),
+    "cube of rectangles": (looks("Images<vec4> sky(6,2,3);", "1,0,0"), "E0202"),
     "read-only layers": ("cpu void f(Images<float> m, Image<float> a) { m[0] = a; } "
                          "cpu void main() { Images<float> m(1,1,1); Image<float> a(1,1); f(m,a); }", "E0103"),
     "write srgb8": (SHOW + "cpu void main() { Image<vec4,srgb8> a(1,1); fill(&a); read(a); show(4); }", "E0102"),
@@ -288,6 +346,10 @@ REJECTED = {
                        RUN.format("parallel for (int i : range(2)) x[i] = f(m[i]);"), "E0101.*got a layer"),
     "sample layers": ("Images<float> m(2,2,2); Array<float> x(2);" +
                       RUN.format("parallel for (int i : range(2)) x[i] = sample(m,vec2(0));"), "E0101.*expects an image"),
+    "cube of a layer": ("Images<float> m(6,2,2); Array<float> x(2);" + RUN.format(
+        "parallel for (int i : range(2)) x[i] = cube(m[0],vec3(1));"), "E0101.*cube expects"),
+    "cube of an image": ("Image<float> m(2,2); Array<float> x(2);" +
+                         RUN.format("parallel for (int i : range(2)) x[i] = cube(m,vec3(1));"), "E0101.*cube expects"),
     "tile a depth": ("Depth z(shadowSize,1); Array<float> x(2);" +
                      RUN.format("parallel for (int i : range(2)) x[i] = tile(z,vec2(0));"), "E0101.*expects an image"),
     "sample on the CPU": ("Image<float> a(2,2); cpu void main() { print(sample(a,vec2(0))); }", "E0101.*GPU code"),
@@ -330,6 +392,26 @@ class ImagesTest(GpuTest):
                 demo.parse(source)
         with self.assertRaisesRegex(ValueError, "E0102.*requires graphics"):
             demo.parse(PROGRAMS["in place"][0], target="cpu-ref")  # The native target shares this check.
+
+    def test_cube_sizes(self):
+        with redirect_stderr(io.StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):
+            self.compute(FAULTS["cube of rectangles"][0])
+        self.assertRegex(log.getvalue(), r"VG E0202  cube expects six square images, got \[6, 2, 3\]\n.* in see\(\)")
+
+    def test_cube_seams(self):
+        """Halfway between two faces both weigh the same."""
+        self.close(observe(looks(FLAT, "1,0,1", "1,0,0-1", "0,1,1"), "vulkan", {}),
+                   ([3.0]*4 + [3.5]*4 + [4.0]*4, None))
+
+    def test_cube_name(self):
+        """A program may still have its own function cube."""
+        source = SHOW + """
+gpu float cube(float x) { return x*x*x; }
+gpu void see() { parallel for (int i : range(2)) out[i] = cube(float(i+2)); }
+cpu void main() { see(); show(2); }
+"""
+        self.assertEqual(evaluate(source), ([8.0, 27.0], None))
+        self.assertEqual(observe(source, "vulkan", {}), ([8.0, 27.0], None))
 
     def test_limits(self):
         # Both counts fit an int. No device has an image axis this long.
@@ -469,6 +551,38 @@ cpu void main() {
         for (y, x), color in (((0, 2), [0, 0, 0]), ((0, 3), [255, 255, 0]), ((1, 3), [255]*3), ((1, 4), [0]*3),
                               ((2, 9), [0, 255, 0]), ((400, 4), [0, 0, 255]), ((400, 5), [255, 255, 0]),
                               ((800, 4), [188]*3)):  # Two texels per pixel select level 1.
+            self.assertEqual(list(image[4*(1440*y+x):][:3]), color, (y, x))
+
+    def test_cube_fragments(self):
+        """Neighbouring fragments choose the level. Both ways to read an image work in one draw."""
+        source = """
+struct Corner { vec2 p; };
+Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
+gpu void face(Image<vec4>& a, int i) {
+    parallel for (int y, int x : range(8,8)) a[y,x] = i == 4 ? vec4((x+y)%2,0,0,1) : vec4(0,0,1,1);
+}
+gpu void draw(Image<vec4> color, Depth z, Images<vec4> sky) {
+    parallel for (auto f : rasterize(screen, project, target(color,z))) {
+        vec2 at = f.pixel;
+        vec3 rgb = cube(sky,vec3(1,at/1440.0)).rgb;
+        if (at.x < 720.0) rgb = cube(sky,vec3((at.xy - 360.0)*0.0005,1)).rgb;
+        if (at.y < 1.0) rgb = sky[4][0,int(at.x)%8].rgb + sample(sky[0],vec2(0.5)).rgb;
+        else if (at.y > 1000.0) rgb = cube(sky,vec3(fract(at*0.5)*2.0-1.0,1)*vec3(0.5,0.5,1)).rgb;
+        f.emit(rgb);
+    }
+}
+cpu void main() {
+    Image<vec4> a(8,8); Images<vec4> sky(6,8,8);
+    for (int i=0; i<6; ++i) { face(&a,i); sky[i] = a; }
+    sky = mipmaps(sky);
+    Image<vec4> color(vec4(0)); Depth z(1);
+    draw(color,z,sky); present(color);
+}
+"""
+        image, *_ = self.execute(source, headless=True)
+        for (y, x), color in (((0, 2), [0, 0, 255]), ((0, 3), [255, 0, 255]), ((500, 1000), [0, 0, 255]),
+                              ((1040, 1000), [188, 0, 0])):  # Two pixels cross half of the face: an average.
             self.assertEqual(list(image[4*(1440*y+x):][:3]), color, (y, x))
 
     def run_app(self, source, folder):

@@ -19,7 +19,7 @@ def surface(kind, form):
     return "Surface::" + ("Depth32" if kind == DEPTH else FORMATS[form])
 
 
-SAMPLES = {"sample", "tile"}
+SAMPLES = {"sample", "tile", "cube"}
 REPLACED = {"texture": "sample(img,uv) or img[y,x]", "textureLod": "sample(img,uv,level)",
             "textureSize": "img.length(0) and img.length(1)", "texelFetch": "img[y,x]", "gl_FragCoord": "f.pixel"}
 # Functions that integers have too, with the number of arguments.

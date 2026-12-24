@@ -434,6 +434,11 @@ struct Frames {
     if (a.shape.at != b.shape.at)
       fail("VG E0202  map requires equal array shapes (" + a.shape.show() + " vs " + b.shape.show() + ")", site);
   }
+  void cube(const ArrayView& a, const char* site) const {
+    const auto& n = a.shape.at;
+    if (n[0] != 6 || n[1] != n[2])
+      fail("VG E0202  cube expects six square images, got " + a.shape.show(), site);
+  }
   int range(Index n, const char* site) const {
     if (n.least() < 0)
       fail("VG E0202  Negative range length (" + std::string(n.rank > 1 ? "shape " : "count ")

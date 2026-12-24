@@ -1,6 +1,6 @@
 // Everything generated code may call. The launcher and the compiler both read this list.
 // Raise the version whenever a signature or its meaning changes.
-#define VG_ABI 7
+#define VG_ABI 8
 VG(vg_mark)
 VG(vg_release)
 VG(vg_enter)
@@ -25,6 +25,7 @@ VG(vg_each)
 VG(vg_window)
 VG(vg_extent)
 VG(vg_same_shape)
+VG(vg_cube)
 VG(vg_range)
 VG(vg_conflict)
 VG(vg_bounds)

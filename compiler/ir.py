@@ -201,6 +201,7 @@ def merge(uses, name, mode):
 class Access:
     uses: dict = field(default_factory=dict)
     samples: dict[str, Site | None] = field(default_factory=dict)
+    cubes: dict[str, Site | None] = field(default_factory=dict)
     lengths: dict = field(default_factory=dict)
     ordered: bool = False
     writes_each: set = field(default_factory=set)
@@ -290,6 +291,8 @@ def inspect(root, functions):
         elif node.op == "sample":
             image = resource_name(args[0])
             sampled.setdefault(bindings.get(image, image), node.site)
+            if node.name == "cube":
+                access.cubes.setdefault(bindings.get(image, image), node.site)
             mark(bindings.get(image, image), "read")
         elif node.op == "call" and node.name in functions:
             for arg in args:

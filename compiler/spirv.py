@@ -7,7 +7,7 @@ import struct
 from .access import counted_range
 from .collectives import GROUP_SIZE
 from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VOID, Op, Type, attachments, branches, colors, helpers,
-                 resource_name, step_first)
+                 inspect, resource_name, step_first)
 from .shapes import axes
 from .streams import substitute
 from .vgtypes import IVEC2, LIMITS, WIDTH, member
@@ -60,6 +60,7 @@ COLUMNS, COLUMN_STRIDE = 5, 7
 VERTEX, FRAGMENT, COMPUTE = 0, 4, 5  # Execution models
 UINT = Type("unsigned int")  # Not a name a record can have.
 IVEC3 = Type("ivec3")
+CUBE = Type("Cube")
 LANES = WIDTH | {IVEC2: 2, IVEC3: 3}
 SCALARS = {I32: ("TypeInt", 32, 1), UINT: ("TypeInt", 32, 0), F32: ("TypeFloat", 32), BOOL: ("TypeBool",),
            VOID: ("TypeVoid",)}
@@ -82,6 +83,11 @@ def place_name(node):
     if node.op == "input":
         return "vgVertex"
     return node.name if node.op == "builtin_var" else "v_" + node.name
+
+
+def faces(image):
+    """The second binding of the same layers, as one cube."""
+    return Op("var", CUBE, name=image.name + ".cube")
 
 
 def builtin(name, kind=I32):
@@ -137,6 +143,7 @@ class Module:
         self.bound = 1
         self.known, self.strings, self.names, self.marks, self.globals = {}, [], [], {}, []
         self.functions, self.calls, self.interface = [], {}, []
+        self.cubes = {}  # The parameters that each helper also needs as a cube.
         self.shared, self.places, self.exits = {}, {}, {}
         self.stored, self.samplers, self.capabilities = set(), {}, {1}
         self.matrices = set()  # Types whose columns need a stride in memory.
@@ -190,6 +197,8 @@ class Module:
             matrix = self.declare("TypeMatrix", self.type(VEC4), 4)
             self.matrices.add(matrix)
             return matrix
+        if kind == CUBE:
+            return self.declare("TypeImage", self.type(F32), 3, 0, 0, 0, 1, 0)
         if kind.image:
             return self.image(kind.rank)
         fields = [self.type(t, stored) for t in self.records[kind.name].values()]
@@ -285,16 +294,17 @@ class Module:
         """Build one function while its caller is suspended."""
         outer = self.places, self.code, self.locals, self.block, self.site, self.line
         self.places, self.code, self.locals, self.site = self.shared.copy(), [], [], None
-        kinds = [self.declare("TypePointer", UNIFORM, self.type(p.type)) if p.type.image else self.type(p.type)
-                 for p in params]
+        bound = [p.type.image or p.type == CUBE for p in params]
+        kinds = [self.declare("TypePointer", UNIFORM, self.type(p.type)) if image else self.type(p.type)
+                 for p, image in zip(params, bound)]
         kind, name = self.type(result), self.new()
         head = [("Function", kind, name, 0, self.declare("TypeFunction", kind, *kinds))]
         self.names.append(("Name", name, *text(label)))
         values = [self.new() for _ in params]
         head.extend(("FunctionParameter", kind, value) for kind, value in zip(kinds, values))
         self.label(self.new())
-        for param, value in zip(params, values):
-            if param.type.image:
+        for param, value, image in zip(params, values, bound):
+            if image:
                 self.places[place_name(param)] = value, UNIFORM, ()
             else:
                 self.let(param, value)
@@ -455,6 +465,7 @@ class Module:
         if op in ("cast", "construct"):
             return self.construct(kind, values, [a.type for a in args])
         if op == "call":
+            values += [self.places[place_name(faces(args[i]))][0] for i in self.cubes[node.name]]
             return self.op("FunctionCall", kind, self.calls[node.name], *values)
         if op == "builtin" and node.name in BUILTINS:
             return self.op(BUILTINS[node.name], kind, *values)
@@ -470,7 +481,9 @@ class Module:
         if image.op == "layer":
             image, layer = image.args
             at = self.op("CompositeConstruct", VEC3, at, self.op("ConvertSToF", F32, self.value(layer)))
-        name = "nearest" if image.type == DEPTH else node.name
+        if node.name == "cube":
+            image = faces(image)
+        name = "nearest" if image.type == DEPTH else "tile" if node.name == "tile" else "sample"
         level = [self.value(x) for x in level] or ([] if self.model == FRAGMENT else [self.constant(F32, 0)])
         if name not in self.samplers:
             self.samplers[name] = self.variable(self.declare("TypeSampler"), UNIFORM, name, (SET, 1),
@@ -482,7 +495,7 @@ class Module:
             value = self.op("ImageSampleExplicitLod", VEC4, source, at, LOD, *level)
         else:
             value = self.op("ImageSampleImplicitLod", VEC4, source, at)
-        return self.shorten(value, image.type.element)
+        return self.shorten(value, node.type)
 
     def outputs(self, value):
         """A struct has one field for each image. A single color without alpha is opaque."""
@@ -668,7 +681,10 @@ class Module:
     def finish(self, program, roots, body):
         """Add the entry point, after the helpers that its statements call."""
         for name, fn in helpers(program, *roots).items():
-            self.calls[name] = self.function(name, fn.result, fn.params, lambda: self.region(fn.body))
+            cubes = inspect(Op("region", body=fn.body), program.functions).cubes
+            self.cubes[name] = [i for i, p in enumerate(fn.params) if p.name in cubes]
+            params = (*fn.params, *(faces(fn.params[i]) for i in self.cubes[name]))
+            self.calls[name] = self.function(name, fn.result, params, lambda: self.region(fn.body))
         main = self.function("main", VOID, (), body)
         modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, GROUP_SIZE, 1, 1),)}  # Upper left origin, local size.
         if "gl_FragDepth" in self.shared:
@@ -779,7 +795,10 @@ def shader(program, model, rows, push, images, abi, row=number(-1)):
         else:
             module.buffer("v_" + name, kind.element, binding, mode)
     for name, binding in images.items():
-        module.picture("v_" + name, binding)
+        if name.startswith("#"):
+            module.picture(place_name(faces(Op("var", name=rows[int(name[1:])][0]))), binding, CUBE)
+        else:
+            module.picture("v_" + name, binding)
     if push:
         module.push(push)
     module.share("vgIteration", module.type(I32), PRIVATE)

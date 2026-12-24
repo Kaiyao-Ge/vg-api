@@ -283,7 +283,7 @@ gpu void draw(float t) {
 cpu void main() { while (nextFrame()) { draw(seconds()); present(color); } }
 ```
 
-`sample(a,uv)` 在像素之间插值，`tile(a,uv)` 让图像重复，都可用于绘制和并行循环。`a = mipmaps(a);` 生成较小的级别，供远处的表面使用。`Images<vec4> m(n,h,w);` 保存 `n` 张同样大小的图像，用 `sample(m[i],uv)` 按编号选取。[floor.vg](examples/floor.vg) 读取 PNG，把它铺在地面上，再用循环柔化远处：
+`sample(a,uv)` 在像素之间插值，`tile(a,uv)` 让图像重复，都可用于绘制和并行循环。`a = mipmaps(a);` 生成较小的级别，供远处的表面使用。`Images<vec4> m(n,h,w);` 保存 `n` 张同样大小的图像，用 `sample(m[i],uv)` 按编号选取。六张正方形图像也可作环境贴图，写 `cube(m,dir)` 按方向采样。[floor.vg](examples/floor.vg) 读取 PNG，把它铺在地面上，再用循环柔化远处：
 
 ```cpp
 Image<vec4> photo = mipmaps(readImage("assets/coffee.png"));
