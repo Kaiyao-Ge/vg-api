@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from .access import fault_buffer
 from .collectives import serial, split_collectives
-from .domains import bind_scalars, bind_storage
+from .domains import bind_lengths, bind_scalars
 from .values import forward_values
 from .ir import diagnostic
 
@@ -56,7 +56,9 @@ def specialize(ir, target="vulkan", reference=False):
     # Operations and functions are immutable. Only the rewritten tables need copying.
     program = replace(ir, target=target, functions=ir.functions.copy(), values=ir.values.copy(),
                       arrays=ir.arrays.copy(), files=ir.files.copy(), reserved=ir.reserved.copy(),
-                      domains={}, counts={}, levels={}, axes={})
+                      entering=ir.entering.copy(), levels={}, axes={})
+    # The host keeps a capacity and a length for these, without elements.
+    counted = {n: ir.eliminated[n] for n in sorted(ir.count_only)}
     if target == "cpu-ref":
         check_compute(program)
 
@@ -83,14 +85,12 @@ def specialize(ir, target="vulkan", reference=False):
         for name, fn in program.functions.items():
             if fn.stage == "gpu" and any(n.op == "valid" for s in fn.body for n in s.walk()):
                 program.functions[name] = replace(fn, body=tuple(map(check, fn.body)))
+    program.arrays.update(counted)
     bind_scalars(program)
+    bind_lengths(program, program.temporary)
     if target == "vulkan":
-        bind_storage(program, program.temporary)
         forward_values(program, program.temporary)
         split_collectives(program, (lambda loop: serial(program, loop)) if reference else None)
-    else:
-        for name in sorted(program.count_only):
-            program.arrays[name] = program.eliminated[name]
     # Number checks after rewriting, including generated gather and range kernels.
     sites = {}
 

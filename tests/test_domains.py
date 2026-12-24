@@ -73,7 +73,7 @@ cpu void main() { run(); print(result[0]); }
         for suffix in ("", "print(selected.length());"):
             ir = demo.parse(src.replace("print(result[0]);", "print(result[0]);" + suffix))
             demo.codegen.lower(ir)
-            self.assertIn("selected", ir.counts)
+            self.assertIn((None, "selected"), ir.lengths)
 
     def test_projection_can_feed_a_collective_without_an_array(self):
         src = BASE + """
@@ -193,7 +193,7 @@ cpu void main() {
         count = BASE + """
 cpu void main() { FILL choose(65); print(selected.length()); choose(0); print(selected.length()); }
 """.replace("FILL", FILL)
-        self.assertNotIn("selected", demo.parse(count).arrays)
+        self.assertIn("selected", demo.parse(count).count_only)
         self.assertEqual(self.compute(count, reads=2), ["65", "0"])
         self.assertEqual(self.compute(count, fuse=False, reads=2), ["65", "0"])
 
@@ -205,7 +205,7 @@ gpu void run(Array<int>& out) {
 }
 cpu void main() { choose(0); run(&small); }
 """
-        self.assertNotIn("selected", demo.parse(src).arrays)
+        self.assertIn("selected", demo.parse(src).count_only)
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(src)
         self.assertIn("GPU range exceeds array length", error.exception.stdout)

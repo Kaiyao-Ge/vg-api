@@ -67,18 +67,17 @@ def split_collectives(program, reference=None):
             partials[key] = program.temporary(f"vgPartial{len(partials)}", size, kind)
         return partials[key]
 
-    def passes(loop, params):
+    def passes(loop, fixed):
         if loop.op not in ("reduce", "scan"):
             return (loop,)
         if reference and loop.name == "sum" and loop.body[-1].args[-1].type == I32:
             return (reference(loop),)
         index, count, *_ = loop.args
         src = count.args[0].name
-        dynamic = count.op != "length" or src in params or src in program.rebound
         dst, _, value = loop.body[-1].args
         if loop.op == "scan":
-            if not dynamic:
-                return scan_passes(loop, program.arrays[src][1], partial)
+            if src in fixed:
+                return scan_passes(loop, fixed[src][1], partial)
             # The host repeats both passes over as many levels as the length needs.
             lower, upper = (program.temporary(name, None, dst.type) for name in ("vgLower", "vgUpper"))
             program.levels.update({lower.name: dst, upper.name: dst})
@@ -86,11 +85,11 @@ def split_collectives(program, reference=None):
         # Only the Vulkan reduction writes one partial per workgroup.
         store = Op("store", args=(dst, GROUP, value))
         loop = replace(loop, body=(*loop.body[:-1], store))
-        if dynamic:
+        if src not in fixed:
             # This binding can target the scalar directly for a single group.
             tmp = replace(partial(dst.type, GROUP_SIZE), op="partials", args=(dst,))
         else:
-            size = program.arrays[src][1]
+            size = fixed[src][1]
             if size <= GROUP_SIZE:
                 return (loop,)
             groups = min(GROUP_SIZE, (size + GROUP_SIZE - 1) // GROUP_SIZE)
@@ -103,6 +102,6 @@ def split_collectives(program, reference=None):
 
     for name, fn in program.functions.items():
         if fn.entry:
-            params = {p.name for p in fn.params}
-            body = tuple(stage for loop in fn.body for stage in passes(loop, params))
+            fixed = program.fixed(name)
+            body = tuple(stage for loop in fn.body for stage in passes(loop, fixed))
             program.functions[name] = replace(fn, body=body)

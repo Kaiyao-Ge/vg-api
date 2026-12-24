@@ -152,10 +152,12 @@ def emit(node, language):
         return f"{args[0]}.length({node.name})"
     if op == "capacity":
         return args[0] + ".length()"
-    if op == "bounded":
-        return f"vg.bounded({args[0]})"
     if op == "packet":
         return f"vg.domain({args[0]})"
+    if op == "grow":
+        return f"Array<int>{{vg.grow({args[0]}.view)}}"
+    if op == "fits":
+        return f"vg.range({args[0]}.length(), {{{args[1]}.length()}}, {origin(node)})"
     if op == "insert" or op == "snapshot" and len(args) == 2:
         args.append(origin(node))
     if op in ("pack", "snapshot", "share", "insert", "mipmaps"):
@@ -285,24 +287,18 @@ def launch_size(program, batch, loop):
     if count.op == "indirect":
         if not count.name:
             return count, (), None  # The original range has per-access checks.
-        source = program.domains.get(batch.function, {}).get(count.args[0].name)
         if loop.name in ("map", "serial", "compact") or loop.op == "scan":
-            # The shape pass checked every declared capacity. A rebound source may exceed its own.
-            if source not in program.rebound:
-                return count, (), None
-            indexed = {n.args[0].name for s in loop.body for n in s.walk() if n.op == "store"}
-            indexed = sorted(batch.versions[n][0] if n in batch.versions else n for n in indexed)
-            formals = ()  # A result only needs the capacity.
-        # A captured variable-length source may only address a parameter
-        # if its full capacity fits. The actual count stays on the device.
-        return count, [(n, n in formals) for n in indexed if (n != source if source else n in formals)], None
+            return count, (), None  # The function has checked the capacity of its results.
+        # A variable-length source may only address another array if its
+        # full capacity fits. The actual count stays on the device.
+        return count, [(n, n in formals) for n in indexed if n != count.name], None
     if complete(loop):
         if loop.name == "serial":
             return count, (), 1
         if loop.op != "reduce":
             return count, (), None
         name = loop.body[-1].args[0].name
-        groups = program.arrays[name][1] if name in program.arrays and name not in program.rebound else 1
+        _, groups = program.fixed(batch.function).get(name, (None, 1))
         return count, (), groups * GROUP_SIZE
     return count, [(n, n in formals) for n in indexed], None
 
@@ -316,8 +312,7 @@ def extent(program, batch, loop):
         command = emit(count, HOST)
         if not limits:
             return command
-        source = program.domains.get(batch.function, {}).get(count.args[0].name, count.name)
-        return f"(vg.range(v_{source}.length(), {{{', '.join(sizes.values())}}}, {origin(loop)}), {command})"
+        return f"(vg.range(v_{count.name}.length(), {{{', '.join(sizes.values())}}}, {origin(loop)}), {command})"
     elif complete(loop):
         def fixed_length(node):
             if node.op == "length":
@@ -328,8 +323,7 @@ def extent(program, batch, loop):
         for length in loop.args[2:]:
             size = same_size(loop, size, length, fixed_length(length))
     else:
-        arrays = {k: v for k, v in program.arrays.items() if k not in program.rebound}
-        return range_size(count, sizes, program.functions[batch.function].params, arrays, sizes.get, loop)
+        return range_size(count, sizes, program.fixed(batch.function), sizes.get, loop)
     return size if most is None else f"std::min({size}, {most})"
 
 
@@ -340,12 +334,10 @@ def same_size(loop, size, length, value):
     return f"(vg.sameShape({emit(a, HOST)}.view, {emit(b, HOST)}.view, {origin(loop)}), {size})"
 
 
-def range_size(count, indexed, params, arrays, checked_size, loop):
+def range_size(count, indexed, arrays, checked_size, loop):
     if count.op == "range":
         return emit(count, HOST)
     fixed = {name: length for name, (_, length) in arrays.items()}
-    for param in params:
-        fixed.pop(param.name, None)
     n = int(count.name) if count.op == "literal" else None
     if count.op == "length":
         n = fixed.get(count.args[0].name)
@@ -518,10 +510,9 @@ def used_meshes(program):
 
 
 def control_arrays(program):
-    """Arrays that hold live lengths and dispatch packets."""
-    return set(program.counts.values()) | {
-        a.name for fn in program.functions.values() for step in fn.body
-        for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
+    """Arrays that hold dispatch packets."""
+    return {a.name for fn in program.functions.values() for step in fn.body
+            for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
 
 
 def value_places(program, name, abi, offsets, end):
@@ -572,6 +563,9 @@ def lower(program, overrides=None):
             init.append(f'v_{name} = vg.image<{typename(kind.element)}>("{name}", '
                         f"{surface(kind, program.formats[name])}, {extents(program, name)});")
             continue
+        if name in program.count_only:
+            init.append(f"v_{name}.view.count = {length};")
+            continue
         role = "Control" if name in controls else "Data"
         if program.fault and name == program.fault.name:
             role = "Diagnostic"
@@ -596,13 +590,6 @@ def lower(program, overrides=None):
     for n, value in program.initializers.items():
         fields.append(f"{typename(value.type)} v_{n}{{}};")
         init.append(f"v_{n} = {emit(value, HOST)};")
-    for n, counter in program.counts.items():
-        if n in program.eliminated:
-            # Range checks against formal parameters still use the upper bound.
-            kind, capacity = program.eliminated[n]
-            fields.append(f"{typename(kind)} v_{n}{{}};")
-            init.append(f"v_{n}.view.count = {capacity};")
-        init.append(f"v_{n}.view.length = std::make_shared<ArrayView>(v_{counter}.view);")
     one_frame = program.graphics and not program.interactive
     if slots:
         plan.append(f"arrays {slots}")
@@ -627,8 +614,7 @@ def lower(program, overrides=None):
             methods.append(f"const int v_{n} = {emit(length, HOST)};")
         for n, (off, length, _) in params.items():
             methods.append(f"vg.store<{off}, {length}>(v_{n});")
-        for symbol, source in program.domains.get(name, {}).items():
-            methods.append(f"auto v_{symbol} = vg.domain(v_{source});")
+        methods.append(block(program.entering.get(name, ()), HOST))
         for batch_id, batch in enumerate(batches):
             if batch.function != name or batch.tests:
                 continue

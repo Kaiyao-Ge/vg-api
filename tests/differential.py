@@ -177,12 +177,14 @@ Array<int> m({n});
 Array<int> w({n});
 Array<int> b({n});
 Array<int> s({n});
+Array<int> u;
 gpu int twice(int x) {{ return x*2 - 3; }}
 gpu int shift(int x) {{ return x + {read}; }}
 gpu bool good(int x) {{ return x > {limit}; }}
 gpu bool above(int x) {{ return x > s.length(); }}
 gpu void select() {{ b = filter(a,good); }}
 gpu void follow() {{ s = {follow}; }}
+gpu void infer() {{ u = {infer}; }}
 gpu void pick(Array<int> x, Array<int>& y) {{ y = filter(x,good); }}
 gpu void choose(Array<int> x, Array<int>& y) {{ y = filter(x,above); }}
 gpu void apply(Array<int> x, Array<int>& y) {{ y = map(x,twice); }}
@@ -211,7 +213,7 @@ cpu void main() {{
 def generate_values(seed):
     """Vary how arrays are copied, replaced, borrowed and filtered. One program in four ends with a fault."""
     r = random.Random(seed)
-    n = r.randint(2, 5)
+    n, base = r.randint(2, 5), r.choice("am")
     names = iter(range(1000))
 
     def made(size):
@@ -222,7 +224,7 @@ def generate_values(seed):
         0 for map, 1 to copy and to filter from, 2 for filtered results. A value may only move from 1 to 2."""
         x, y = r.choice(list(state)), r.choice(list(state))
         (cap, live, source), (room, _, target) = state[x], state[y]
-        kind = r.choice(["assign", "map"]*3 + ["make", "store", "copy", "box", "select", "follow", "pick", "sum"] +
+        kind = r.choice(["assign", "map"]*3 + ["make", "fresh", "store", "copy", "box", "select", "follow", "infer", "pick", "sum"] +
                         ["if", "for"]*depth)
         if kind == "assign" and (source == target or (source, target) == (1, 2)):
             text = f"{y} = {x};"
@@ -231,6 +233,10 @@ def generate_values(seed):
             size = r.randint(n-1, n+1)
             text = f"{y} = {made(size)};"
             state[y] = size, size, target
+        elif kind == "fresh":
+            size, y = r.randint(n-1, n+3), f"c{next(names)}"
+            text = f"Array<int> {y}({size});"
+            state[y] = size, size, 1
         elif kind == "store":
             i = r.randrange(room)
             text = f"if ({y}.length() > {i}) {y}[{i}] {r.choice(['=', '+='])} {r.randint(0, 9)};"
@@ -245,6 +251,9 @@ def generate_values(seed):
         elif kind == "follow" and state["b"][0] <= state["s"][0]:
             y, text = "s", "follow();"
             state[y] = state[y][0], state["b"][1], 2
+        elif kind == "infer" and state[base][0] <= state["u"][0]:
+            y, text = "u", "infer();"
+            state[y] = state[y][0], None, 2
         elif kind == "pick" and n <= room and y in ("b", "s", "v"):
             text = f"{r.choice(['pick'] + ['choose']*(y != 's'))}(p,&{y});"
             state[y] = room, None, 2
@@ -287,13 +296,16 @@ def generate_values(seed):
         lines += [f"Array<int> v({n});"] * (name == "v")
         lines.append(r.choice([fill, f"{name} = {made(n)};"]))
         state[name] = n, None, 2
+    lines.append("show(u);")
+    state["u"] = n, None, 2
     lines += [step(state, 2) for _ in range(r.randint(4, 9))]
     lines += [f"show({k});" for k in state]
     if r.random() < 0.25:
         lines.append(r.choice([f"a = {made(n)}; b = {made(n-1)}; {r.choice(['select()', 'pick(p,&b)'])};",
                                "w = m; add(m,&w);", "choose(p,&s);"]))
     return VALUES.format(n=n, body="\n    ".join(lines), limit=r.randint(0, 5),
-                         read=r.choice(["w[0]", "w.length()"]), follow=r.choice(["scan(b)", "map(b,twice)"]))
+                         read=r.choice(["w[0]", "w.length()"]), follow=r.choice(["scan(b)", "map(b,twice)"]),
+                         infer=r.choice([f"scan({base})", f"map({base},twice)"]))
 
 
 def variants(target, extended):

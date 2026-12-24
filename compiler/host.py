@@ -62,11 +62,11 @@ def continuous(loop, fills=False):
 
 def array_uses(program):
     """Summarize actual objects, including aliases and arguments across calls."""
-    actuals = {}
-    walk_calls(program, actuals=actuals)
+    origins = {}
+    walk_calls(program, origins=origins)
 
     def keys(fn, name):
-        return actuals.get((fn, name), {name})
+        return origins.get((fn, name), {name})
 
     gpu, host, traversed, written, merged = (set() for _ in range(5))
     for batch in program.plan:
@@ -84,11 +84,9 @@ def array_uses(program):
         if function.external is not None:
             for param, mode in zip(function.params, function.external):
                 if mode:
-                    objects = keys(fn, param.name)
-                    host.update(objects)
-                    host.update(program.counts[k] for k in objects if k in program.counts)
+                    host.update(keys(fn, param.name))
                     if "write" in mode:
-                        written.update(objects)
+                        written.update(keys(fn, param.name))
         for step in function.body:
             for node in step.walk():
                 if node.op in ("load", "store", "word"):
@@ -102,10 +100,6 @@ def array_uses(program):
                     written.update(keys(fn, node.args[0].name))
                 if node.op == "for" and (span := continuous(node)):
                     traversed.update(keys(fn, span[0].name))
-                if node.op in ("length", "load", "store"):
-                    for obj in keys(fn, node.args[0].name):
-                        if obj in program.counts:
-                            host.add(program.counts[obj])
 
     def use(fn, name):
         objects = keys(fn, name)
@@ -122,12 +116,9 @@ def local_uses(node, function, use):
     """Attach the allocation site's hint only to the temporary host expression."""
     if node.op == "let" and node.args[0].type.name == "Array":
         var, value = node.args
-        alloc = value.args[0] if value.op == "bounded" else value
-        if alloc.op == "allocate":
+        if value.op == "allocate":
             hint = Op("builtin_var", name="ArrayUse::" + use(function, var.name))
-            alloc = replace(alloc, args=(*alloc.args, hint))
-            value = replace(value, args=(alloc,)) if value.op == "bounded" else alloc
-            return replace(node, args=(var, value))
+            return replace(node, args=(var, replace(value, args=(*value.args, hint))))
     if node.body:
         return replace(node, body=tuple(local_uses(s, function, use) for s in node.body))
     return node

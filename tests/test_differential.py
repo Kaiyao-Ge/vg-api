@@ -42,3 +42,6 @@ class DifferentialTest(unittest.TestCase):
             for options in variants(target, False):
                 with self.subTest(target=target, options=options):
                     check("seed12", generate(12), target, options)
+                for seed in (3, 7, 26):
+                    with self.subTest(target=target, options=options, values=seed):
+                        check(f"values{seed}", generate_values(seed), target, options)

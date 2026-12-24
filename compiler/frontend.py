@@ -121,7 +121,6 @@ class Parser:
         self.arrays = {}
         self.shapes, self.formats = {}, {}
         self.array_sites = {}
-        self.listed = set()
         self.pending = {}
         self.values = {}
         self.vars = {}
@@ -319,7 +318,6 @@ class Parser:
                     continue
                 self.array_sites[name] = self.site(self.pos - 1)
                 if self.accept("="):
-                    self.listed.add(name)
                     values = self.elements(kind)
                     if any(n.op == "call" for v in values for n in v.walk()):
                         self.fail(f"The elements of {name} cannot call functions")
@@ -510,9 +508,6 @@ class Parser:
                           exports=public, files=self.files, shapes=self.shapes, formats=self.formats,
                           startup=tuple(s for s in setup if s.args[0].name in used))
         infer_lengths(program, self.pending, self.array_sites)
-        for name in sorted(self.listed & {key.split("@")[0] for key in program.dynamic}):
-            self.fail("An array that takes the length of a filter result cannot start as a list",
-                      site=self.array_sites[name])
         inline_scalars(program)
         check_access(program, reference)
         counts = lower_streams(program, fuse, self.compact)
@@ -711,7 +706,7 @@ class Parser:
             step = substitute(step, {origin: tmp})
         yield step
 
-    def compact(self, steps, dynamic, count_only):
+    def compact(self, steps, live, count_only):
         selected, src, predicate = steps[0].args
         dst, expr = selected, element(src)
         if len(steps) > 1:
@@ -725,7 +720,7 @@ class Parser:
         body = self.invoke("vgCompact", (flags, values, dst))
         # An increasing inclusive rank assigns one distinct slot per survivor.
         body = tuple(replace(s, name="compact") if s.op == "parallel" else s for s in body)
-        if src.name in dynamic:
+        if src.name in live:
             body += self.invoke("vgEmpty", (src, dst))
         if count_only:
             # Both names must retain the count even if one gets reassigned.
@@ -1049,11 +1044,8 @@ class Parser:
 
     def initializer(self, kind):
         if kind.array and self.stage == "cpu" and self.token == "{":
-            site = self.site()
             values = self.elements(kind)
             var = self.temporary("vgList", None, kind)
-            self.listed.add(var.name)
-            self.array_sites[var.name] = site
             size = Op("literal", I32, name=str(len(values)))
             alloc = Op("let", args=(var, Op("allocate", kind, (size,), var.name)))
             return Op("sequence", kind, (var,), body=(alloc, *self.fill(var, values)))

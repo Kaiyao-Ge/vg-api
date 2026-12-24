@@ -20,7 +20,7 @@ class FilterTest(unittest.TestCase):
             with self.subTest(inline=source == INLINE):
                 program = demo.parse(source)
                 self.assertEqual(len(program.batches()), 4)
-                self.assertEqual(len(program.arrays), 5)
+                self.assertEqual(len(program.arrays), 4)
                 self.assertNotIn("visible", program.arrays)
                 self.assertEqual(program.arrays["transformed"][1], 130)
                 scatter = program.functions["run"].body[-1]
@@ -58,10 +58,9 @@ class FilterTest(unittest.TestCase):
     def test_length_observer_needs_only_the_count(self):
         source = SOURCE.replace("    run();", "    run(); print(visible.length());")
         ir = demo.parse(source)
-        self.assertNotIn("visible", ir.arrays)
-        self.assertIn("visible", ir.counts)
-        self.assertNotEqual(ir.counts["visible"], ir.counts["transformed"])
-        self.assertIn("visible", demo.parse(source, fuse=False).arrays)
+        self.assertIn("visible", ir.count_only)
+        self.assertEqual(len(set(ir.packets("run").values())), 2)
+        self.assertNotIn("visible", demo.parse(source, fuse=False).count_only)
 
     def test_observers_and_non_pointwise_helpers_keep_separate_map(self):
         for source in (
@@ -84,8 +83,6 @@ class FilterTest(unittest.TestCase):
             ("visible = filter", "objects = filter", "in.place"),
             ("transformed = map(visible, transform);", "", "transformed"),
             ("transformed = map(visible, transform);", "visible = filter(visible, isVisible);", "in.place"),
-            ("transformed = map(visible, transform);", "transformed = map(visible, transform); "
-             "transformed = map(objects, transform);", "mix fixed"),
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
                 demo.parse(SOURCE.replace(before, after))

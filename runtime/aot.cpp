@@ -76,13 +76,13 @@ void vg_sites(State* s, const char** table, int n) {
   s->f.diag.sites = {table, size_t(n)};
 }
 ArrayView* vg_slot(State* s) { return &s->save(ArrayView{}); }
-ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, int bounded, const char* site,
+ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, const char* site,
                     int role, int use) {
   auto& f = s->f;
   const auto shape = subscript(rank, n0, n1, n2);
   Array<int> a{f.allocate(f.capacity(shape,site), stride, ArrayRole(role), ArrayUse(use))};
   a.view.shape = shape;
-  return &s->save(bounded ? f.bounded(a).view : a.view);
+  return &s->save(a.view);
 }
 int vg_length(State* s, ArrayView* v) { return s->f.length(*v); }
 int vg_capacity(ArrayView* v) { return v->count; }
@@ -221,13 +221,13 @@ void vg_fault(State* s, ArrayView* v) {
 }
 int vg_ticket(State* s, int rank, int n0, int n1, int n2) { return s->f.ticket(subscript(rank, n0, n1, n2)); }
 
-void vg_counter(ArrayView* v, ArrayView* counter) { v->length = std::make_shared<ArrayView>(*counter); }
 ArrayView* vg_prefix(State* s, ArrayView* v, int count) {
   auto a = *v;
   a.count = count;
   return &s->save(a);
 }
 int vg_fixed(ArrayView* v) { return Frames::fixedLength(Array<int>{*v}); }
+ArrayView* vg_grow(State* s, ArrayView* v) { return &s->f.grow(*v); }
 ArrayView* vg_domain(State* s, ArrayView* v) { return &s->save(s->f.domain(Array<int>{*v}).view); }
 int vg_word(State* s, ArrayView* v) { return s->f.word(Array<int>{*v}); }
 ArrayView* vg_pack(State* s, int bits) { return &s->save(s->f.pack(bits).view); }

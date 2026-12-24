@@ -295,7 +295,7 @@ def share_values(program):
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
             allocated = {n.args[0].name for s in fn.body for n in s.walk()
-                         if n.op == "let" and n.args[1].op in ("allocate", "bounded", "build")}
+                         if n.op == "let" and n.args[1].op in ("allocate", "build")}
             program.functions[name] = replace(fn, body=tuple(unshare(tuple(map(rewrite, fn.body)))))
 
 
@@ -413,8 +413,7 @@ def version_loop(program, batch, loop, access, scope):
             continue
         output = outputs[a] = program.temporary("vgNext_" + a.name, None, a.type)
         scope[output.name] = a.type
-        fixed = (a.name in program.arrays and a not in program.functions[batch.function].params
-                 and a.name not in program.dynamic and a.name not in program.rebound)
+        fixed = a.name in program.fixed(batch.function)
         full_range = (count == shape(a) or
                       count.op == "indirect" and count.name == a.name or
                       fixed and count.op == "literal" and int(count.name) == program.arrays[a.name][1])
@@ -436,11 +435,8 @@ def version_loop(program, batch, loop, access, scope):
                 seed = Op("store", args=(output,lane,Op("load",a.type.element,(a,lane))))
                 if not full_range:
                     # Vulkan length binding ran before version lowering.
-                    packets = {src: key for key, src in program.domains.get(batch.function, {}).items()}
-                    packet = packets.get(a.name) if a in program.functions[batch.function].params else (
-                        packets.get(a.name) or program.counts.get(a.name))
-                    length = (Op("device_length", I32, (Op("var", scope[packet], name=packet),))
-                              if packet else Op("length", I32, (a,)))
+                    packet = program.packets(batch.function).get(a)
+                    length = Op("device_length", I32, (packet,)) if packet else Op("length", I32, (a,))
                     valid = Op("<", BOOL, (lane, length))
                     seed = Op("if", args=(valid,), body=(seed,))
                 prefix.append(seed)

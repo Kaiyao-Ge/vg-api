@@ -759,10 +759,11 @@ class ShapesTest(unittest.TestCase):
                     self.assertEqual(observe(source, target, {}), result)
 
     def test_rebound_results(self):
-        # Both destinations are too short for the current source. The interpreter does not model an inferred capacity.
+        # Each destination is too short for the current source. Its size is inferred before "more" has one.
         cases = {
             "both": rebound("Array<int> b(1);", "b = map(a,inc);", then="Array<int> three(3); b = three;"),
-            "capacity": rebound("Array<int> b;", "b = map(kept,inc);", then="Array<int> more(8); kept = more;"),
+            "capacity": rebound("Array<int> b;", "b = map(kept,inc);",
+                                then="int n = 8; Array<int> more(n); kept = more;"),
             "filter": rebound("Array<int> b(4);", "b = filter(a,positive);", then="Array<int> more(8); a = more;"),
             "count": rebound("Array<int> b(4);", "b = filter(a,positive);", "print(b.length());",
                              "Array<int> more(8); a = more;"),

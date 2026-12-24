@@ -381,10 +381,6 @@ struct Frames {
       throw std::runtime_error("VG E0202  This operation requires fixed-length arrays");
     return a.length();
   }
-  template <typename T> Array<T> bounded(Array<T> a) const {
-    a.view.length = std::make_shared<ArrayView>(array<int, 4, 4>(lengthWords, ArrayRole::Control).view);
-    return a;
-  }
   // Both scalar results and dispatch packets keep the value in the last word.
   template <typename T> T word(Array<T> value) const { return read(value, value.length() - 1); }
   template <typename T> Array<T> pack(T value) const {
@@ -404,14 +400,19 @@ struct Frames {
     copyValue(src.view, dst.view, size_t(at) * src.view.stride);
     return dst;
   }
-  int workgroupSize{}, maxItems{};
+  int workgroupSize = 1, maxItems{};
   template <typename T> Array<int> domain(const Array<T>& a) const {
     if (a.view.length)
       return {*a.view.length};
-    auto packet = array<int, 4, 4>(4, ArrayRole::Control);
+    auto packet = array<int, 4, 4>(lengthWords, ArrayRole::Control);
     int command[] = {1 + (a.length() - 1) / workgroupSize, 1, 1, a.length()};
-    writeBytes(packet.view, 0, std::as_bytes(std::span(command)));
+    writeBytes(packet.view, 0, std::as_bytes(std::span(command).last(lengthWords)));
     return packet;
+  }
+  // The next launch writes the length of this array.
+  ArrayView& grow(ArrayView& a) const {
+    if (!a.length) a.length = std::make_shared<ArrayView>(domain(Array<int>{a}).view);
+    return *a.length;
   }
   int product(const Index& n, const char* site) const {
     int64_t count = 1;

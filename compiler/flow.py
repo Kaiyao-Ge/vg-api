@@ -35,21 +35,21 @@ def stream_edges(steps):
         yield inputs, output
 
 
-def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, allocations=None):
+def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=None):
     """Follow CPU calls in evaluation order, binding actual objects before each GPU entry.
 
     A CPU array assignment can change the origin of a slot, including across
-    calls and loop iterations. Retain every possible origin for shape analysis.
+    calls and loop iterations. Retain every possible origin for shape analysis:
+    slots are the variables a parameter may stand for, origins the values it may hold.
     """
     defs = Definitions()
     lines = ["definitions (source order, #0 = entry)"]
     functions = program.source
     active, locals_seen = {}, Counter()
-    variable = set(program.dynamic)
-    calls = []
-    alternatives = {}
-    rebound = {}
-    slots = set()
+    variable = {a for owner, a in program.lengths if owner is None}
+    calls, assigned = [], {}
+    alternatives, rebound = {}, {}
+    results = set()
 
     def show(label, reads=(), writes=()):
         if not explain:
@@ -65,16 +65,32 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
         return name if locals_seen[name] == 1 else f"{name}@{locals_seen[name]}"
 
     def record(owner, var, scope):
-        if actuals is not None and var.type.array:
+        if origins is not None and var.type.array:
             key = scope[var.name]
-            actuals.setdefault((owner, var.name), set()).update(alternatives.get(key, (key,)))
+            origins.setdefault((owner, var.name), set()).update(alternatives.get(key, (key,)))
+
+    def bind(dst, src):
+        rebound.setdefault(dst, set()).update(alternatives.get(src, (src,)))
+        calls.append((dst, src))
+
+    def copy(name, src):
+        """A saved value keeps its length when its source gets another one."""
+        dst = fresh(name)
+        show("value", (src,), (dst,))
+        if src in variable:
+            variable.add(dst)
+            show("value", (src + ".length",), (dst + ".length",))
+        bind(dst, src)
+        if local_sizes is not None:
+            local_sizes[dst] = src
+        return dst
 
     def choice(name, keys):
         keys = tuple(dict.fromkeys(keys))
         if len(keys) == 1:
             return keys[0]
         key = fresh(name)
-        if actuals is not None:
+        if origins is not None:
             alternatives[key] = {a for k in keys for a in alternatives.get(k, (k,))}
         show("join", keys, (key,))
         if variable.intersection(keys):
@@ -157,7 +173,7 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             return Op("var" if expr.type.resource else "global", expr.type, name=result)
         if expr.args:
             expr = replace(expr, args=tuple(evaluate(a, scope, owner) for a in expr.args))
-        if expr.op == "select" and not explain:
+        if expr.op == "select":
             calls.append(None)
         if expr.op == "select" and expr.type.array:
             keys = (scope.get(a.name, a.name) for a in expr.args[1:])
@@ -168,12 +184,9 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
         actual = arguments(fn.params, expr.args, scope)
         writable = {actual[p] for p in fn.writable if p in actual} if explain else ()
         for p, arg in zip(fn.params, expr.args):
-            if p.type.array and p.name not in fn.writable and actual[p.name] in writable:
-                src, actual[p.name] = actual[p.name], fresh(p.name)
-                show("value", (src,), (actual[p.name],))
-                if src in variable:
-                    variable.add(actual[p.name])
-                    show("value", (src + ".length",), (actual[p.name] + ".length",))
+            if p.type.array and p.name not in fn.writable and (
+                    actual[p.name] in writable or fn.stage == "cpu" and not explain):
+                actual[p.name] = copy(p.name, actual[p.name])
             elif not p.type.resource and p.name in fn.writable:
                 actual[p.name] = arg.name
             elif not p.type.resource:
@@ -188,8 +201,7 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
         args = stmt.args
         if stmt.op in ("for", "while", "if"):
             # Do not infer equal lengths from a path that may not execute.
-            if not explain:
-                calls.append(None)
+            calls.append(None)
             inner = scope.copy()
             if stmt.op == "for":
                 visit(args[0], inner, owner)
@@ -202,10 +214,9 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             for sub in yes:
                 visit(sub, inner, owner)
             if no:
+                calls.append(None)
                 if explain:
                     lines.append("  } else {")
-                else:
-                    calls.append(None)
                 # Both arms start with the same definitions.
                 before, defs.current = defs.current, before
                 inner = scope.copy()
@@ -215,17 +226,16 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
                 visit(args[2], inner, owner)
             if explain:
                 lines.append("  }")
-            if not explain:
-                calls.append(None)
+            calls.append(None)
             join(before, declared)
             return
         if stmt.op == "assign" and args[0].type.array:
             dst = scope.get(args[0].name, args[0].name)
             src = evaluate(args[1], scope, owner)
             key = scope.get(src.name, src.name)
-            rebound.setdefault(dst,set()).update(alternatives.get(key,(key,)))
+            assigned[None, dst] = {dst}
+            bind(dst, key)
             show("assign", (key,), (dst,))
-            calls.append(None)
             return
         if stmt.op == "let":
             var, init = args
@@ -234,15 +244,13 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             if var.type.resource and init.op not in ("allocate", "shadow", "slot", "reshape", "build"):
                 key = resource_name(init)
                 scope[name] = scope.get(key, key)
-                if explain and var.type.array:
-                    src, scope[name] = scope[name], fresh(name)
-                    show("value", (src,), (scope[name],))
+                if var.type.array:
+                    scope[name] = copy(name, scope[name])
             else:
                 key = fresh(name)
                 if init.op == "slot" and var.type.array:
-                    slots.add(key)
+                    results.add(key)
                 if local_sizes is not None and var.type.array and init.op == "allocate":
-                    allocations[key] = owner, var
                     size = init.args[0]
                     if all(n.op == "literal" for n in init.args):
                         local_sizes[key] = math.prod(int(n.name) for n in init.args)
@@ -278,12 +286,11 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             # An external borrow cannot resize its arguments. Keep length proofs intact.
             return result
         if fn.entry:
-            if not explain:
-                calls.append((name, scope))
+            calls.append((name, scope))
             if explain:
                 from .streams import infer_map
                 arrays = {n: info for n, info in (program.arrays | program.eliminated).items()
-                          if n not in scope and n not in program.dynamic}
+                          if n not in scope and (None, n) not in program.lengths}
                 for stmt in fn.body:
                     step = infer_map(stmt, arrays, program, {}) or stmt
                     observe(step, scope, step.op)
@@ -303,12 +310,11 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             enter(name, {p.name: f"{name}.{p.name}" for p in functions[name].params})
     else:
         enter("main" if "main" in functions else "", {})
-    if actuals is not None and rebound:
-        if local_sizes is not None:
-            program.rebound.update(rebound.keys() & program.arrays.keys())
-            # A global belongs to no function. Its origins tell whether a device length can reach it.
-            actuals.update({(None, a): {a} for a in program.rebound})
-        for options in actuals.values():
+    if slots is not None:
+        slots.update((key, options - results) for key, options in origins.items())
+    if origins is not None:
+        origins.update(assigned)  # A variable belongs to no function.
+        for options in origins.values():
             pending = list(options)
             while pending:
                 for src in rebound.get(pending.pop(), ()):
@@ -316,7 +322,7 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
                         options.add(src)
                         pending.append(src)
             # A return slot has no allocation or length of its own.
-            options.difference_update(slots)
+            options.difference_update(results)
     return lines, calls
 
 

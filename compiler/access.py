@@ -44,16 +44,11 @@ def direct_accesses(loop):
             yield node
 
 
-def live_arrays(program, name):
-    params = {p.name for p in program.functions[name].params}
-    return (program.dynamic | program.rebound) - params | program.dynamic_params.get(name, set())
-
-
 def dispatch_arrays(program, batch, loop):
     """Live extents are checked per access or supply the dispatch count."""
     if loop.args[1].op == "range":
         return []  # Every axis has its own check.
-    live = live_arrays(program, batch.function)
+    live = program.changing(batch.function)
     names = {node.args[0].name for node in direct_accesses(loop)}
     return sorted(n for n in names if (batch.versions[n][0] if n in batch.versions else n) not in live)
 
@@ -113,7 +108,7 @@ def unchecked(loop):
     return visit(loop), tuple(tests)
 
 
-def check_parallel(loop, access, name, params, arrays, dynamic):
+def check_parallel(loop, access, name, arrays):
     """Prove a conflicting pair of lanes, then defer only identity/size to binding."""
     index, count = loop.args[:2]
     if count.op == "indirect":
@@ -122,7 +117,7 @@ def check_parallel(loop, access, name, params, arrays, dynamic):
     def fixed(expr):
         if expr.op == "literal" and expr.type == I32:
             return int(expr.name)
-        if expr.op == "length" and expr.args[0] not in params and expr.args[0].name not in dynamic:
+        if expr.op == "length" and expr.args[0].name in arrays:
             return arrays[expr.args[0].name][1]
 
     size = fixed(count)
@@ -259,9 +254,7 @@ def comparison(form):
 
 def check_access(program, reference=False):
     def fixed(a):
-        if (a not in fn.params and a.name not in program.dynamic and a.name not in program.rebound
-                and a.name in program.arrays):
-            return program.arrays[a.name][1]
+        return arrays[a.name][1] if a.name in arrays else None
 
     def extent(length):
         if n := fixed(length.args[0]):
@@ -403,7 +396,7 @@ def check_access(program, reference=False):
     for name, fn in program.functions.items():
         if fn.stage != "gpu":
             continue
-        live = live_arrays(program, name)
+        live, arrays = program.changing(name), program.fixed(name)
         steps, leaves = [], False
         for step in fn.body:
             index = direct = size = None

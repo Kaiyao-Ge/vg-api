@@ -274,6 +274,15 @@ cpu void main() { Array<int> a = {1,2,3}; BODY }"""
 PROGRAMS["filtered local array"] = SELECT.replace("cpu Array<int> make() { return {0,0,0}; }\n", "").replace("BODY", """
     Array<int> b(3); select(a,&b); print(b.length()); print(b[0]);
     Array<int> c = {0,0,0}; c = b; print(c.length()); print(c[1]);"""), [2, 2, 2, 3]
+PROGRAMS["filtered lists"] = """Array<int> a = {1,2}; Array<int> k; gpu bool odd(int x) { return x%2 == 1; }
+gpu int same(int x) { return x; } gpu void run() { k = filter(a,odd); a = map(k,same); }
+cpu void main() { print(a.length()); run(); print(a.length()); print(a[0]); }""", [2, 1, 1]
+for name, body in {
+        "argument": "Array<int> b = {0,0,0}; select(a,&b);", "copy": "Array<int> c = {0,0,0}; Array<int> b = c; select(a,&b);",
+        "result": "Array<int> b = make(); select(a,&b);", "field": "Kept s = {{0,0,0},1}; select(a,&s.b); Array<int> b = s.b;",
+        "callee": "Array<int> b = {0,0,0}; through(a,&b);", "assignment": "Array<int> b(3); b = {7,8,9}; select(a,&b);",
+        "assigned array": "Array<int> b(3); Array<int> c = {0,0,0}; b = c; select(a,&b);"}.items():
+    PROGRAMS["filtered local list " + name] = SELECT.replace("BODY", body + " print(b.length()); print(b[1]);"), [2, 3]
 PROGRAMS["parameters hide globals"] = """int g = 5; int n = 100; Array<int> a = {10,20}; Array<int> b(2);
 gpu int more(int x) { return x + g; }
 gpu int first(int x) { return x + a[0]; }
@@ -331,14 +340,6 @@ REJECTED = {
     "break": (loop("break;"), "break requires a sequential loop"),
     "fragment": (DRAWN.replace("f.emit(", "{ if (f.p.x > 0) continue; f.emit(").replace("xyz);", "xyz); }"), "Use discard"),
     "grid list": ("cpu void main() { Array<int,2> a = {1,2}; }", "one-dimensional"),
-    "filtered list": ("""Array<int> a = {1,2}; Array<int> k; gpu bool odd(int x) { return x%2 == 1; }
-gpu int same(int x) { return x; } gpu void run() { k = filter(a,odd); a = map(k,same); } cpu void main() { run(); }""",
-                      "cannot start as a list"),
-    **{"filtered local list " + name: (SELECT.replace("BODY", body), "cannot start as a list") for name, body in {
-        "argument": "Array<int> b = {0,0,0}; select(a,&b);", "copy": "Array<int> c = {0,0,0}; Array<int> b = c; select(a,&b);",
-        "result": "Array<int> b = make(); select(a,&b);", "field": "Kept s = {{0,0,0},1}; select(a,&s.b);",
-        "callee": "Array<int> b = {0,0,0}; through(a,&b);", "assignment": "Array<int> b(3); b = {7,8,9}; select(a,&b);",
-        "assigned array": "Array<int> b(3); Array<int> c = {0,0,0}; b = c; select(a,&b);"}.items()},
     "empty list": ("cpu void main() { Array<int> a = {}; }", "at least one"),
     "text target": ('cpu void main() { string s = "a"; s[0] = 1; }', "Invalid assignment"),
     "helper continue": ("gpu int f(int x) { continue; return x; } cpu void main() { }", "continue requires a sequential loop"),

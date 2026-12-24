@@ -54,15 +54,11 @@ def dispatch_shape(program, batch):
     loop, = batch.loops
     _, count, *checks = loop.args
     if loop.op == "parallel" and loop.name != "map":
-        out = None
-        if loop.name == "compact" and count.args[0].name in program.rebound:
-            # The current source may exceed the declared capacity that the output covers.
-            out = next(n.args[0] for s in loop.body for n in s.walk() if n.op == "store")
         # Equal lengths already cover every array that the index addresses.
-        return count, () if checks else dispatch_arrays(program, batch, loop), checks, out
+        return count, () if checks else dispatch_arrays(program, batch, loop), checks, None
     dst = loop.body[-1].args[0] if loop.op != "reduce" else None
-    # A bounded output acquires a new length, independent of its previous value.
-    if dst and (dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
+    # A live output acquires a new length, independent of its previous value.
+    if dst and dst.name in program.live(batch.function):
         checks = [size for size in checks if size.args[0] != dst]
     return count, None, checks, dst
 
@@ -77,7 +73,6 @@ def kernel(program, batch, number):
     call = [f"const int v_{n} = {emit(length, HOST)};" for n, length in hidden_axes(program, [loop]).items()]
     lengths = {}
     if direct is not None:
-        fixed = {k: v for k, v in program.arrays.items() if k not in program.dynamic | program.rebound}
         for key in direct:
             if key in batch.versions:
                 src, preserve = batch.versions[key]
@@ -85,7 +80,7 @@ def kernel(program, batch, number):
                 if preserve is None:
                     call.append(f"const int vgLength_{key} = {lengths[key]};")
                     lengths[key] = f"vgLength_{key}"
-        extent = range_size(count, direct, fn.params, fixed, lambda n: lengths.get(n, f"vg.length(v_{n})"), loop)
+        extent = range_size(count, direct, program.fixed(batch.function), lambda n: lengths.get(n, f"vg.length(v_{n})"), loop)
     else:
         extent = emit(count, HOST)
     for size in checks:
@@ -155,17 +150,12 @@ def lower_compute(program, overrides):
         t = typename(kind.element)
         host.append(f"Array<{t}> v_{n}{{}};")
         allocation = f"vg.array<{t}, sizeof({t}), sizeof({t})>({extents(program, n)})"
-        if n in program.count_only:
-            init.append(f"v_{n}.view.count = {size};")
-            allocation = f"v_{n}"
-        if n in program.dynamic:
-            allocation = f"vg.bounded({allocation})"
-        init.append(f"v_{n} = {allocation};")
+        init.append(f"v_{n}.view.count = {size};" if n in program.count_only else f"v_{n} = {allocation};")
     init.append(block(program.startup, HOST))
     host.append("void vgInit() {\n" + "\n".join(init) + "\n}")
     for name, fn in program.functions.items():
         if fn.entry:
-            lines = []
+            lines = [block(program.entering.get(name, ()), HOST)]
             for number, batch in enumerate(program.plan):
                 if batch.function == name:
                     source, call = kernel(program, batch, number)

@@ -72,7 +72,7 @@ def infer_map(loop, arrays, program, bindings):
     count = substitute(count, bindings)
     if count.op == "length":
         # Equal capacities prove nothing about a device-produced extent.
-        if count.args[0].name in arrays and count.args[0].name in program.dynamic:
+        if (None, count.args[0].name) in program.lengths:
             return None
         size = extent_of(count.args[0], arrays)
     elif count.op == "literal":
@@ -159,7 +159,7 @@ def stream_at(stmt, arrays, program, fuse):
     if any(n.op not in ("var", "global", "literal", "cast", "neg")
            for arg in stmt.args for n in arg.walk()):
         return None
-    if any(a.type.array and (a.name not in arrays or a.name in program.dynamic) for a in stmt.args):
+    if any(a.type.array and (a.name not in arrays or (None, a.name) in program.lengths) for a in stmt.args):
         return None  # Locals and returned handles can alias any live storage.
     bindings = dict(zip(fn.params, stmt.args))
     if fn.body[0].op in STREAM_OPS:
@@ -229,7 +229,7 @@ def groups(body, operations, arrays, dynamic):
 
 def known_arrays(program, fn):
     params = {p.name for p in fn.params}
-    return {n: v for n, v in program.arrays.items() if n not in params and n not in program.rebound}
+    return {n: v for n, v in program.arrays.items() if n not in params and (None, n) not in program.capacities}
 
 
 def internal_arrays(functions, regions):
@@ -290,12 +290,12 @@ def lower_streams(program, fuse, compact):
         if not fn.entry and name != "main":
             continue
         arrays = known_arrays(program, fn)
-        dynamic = (program.dynamic & arrays.keys()) | program.dynamic_params.get(name, set())
+        live = program.live(name)
         operations = []
         for stmt in fn.body:
             node = stream_at(stmt, arrays, program, fuse)
             if node:
-                variable = any(a.name in dynamic for a in domain(node))
+                variable = any(a.name in live for a in domain(node))
                 if not variable and node.op != "filter":
                     check_lengths(node, arrays, program.shapes)
                 if (not fuse or not pointwise(node.args[-1], program)
@@ -304,7 +304,7 @@ def lower_streams(program, fuse, compact):
             operations.append(node)
 
         body = []
-        for statements, steps in groups(fn.body, operations, arrays, dynamic):
+        for statements, steps in groups(fn.body, operations, arrays, live):
             if len(statements) == 1:
                 body.append(standalone(statements[0], steps[0]))
             elif fn.entry:
@@ -324,30 +324,30 @@ def lower_streams(program, fuse, compact):
     for name in replaced - called:
         del functions[name]
 
+    program.functions = functions
     removed, counts = internal_arrays(functions, regions) if fuse else (set(), set())
 
     def lower(group, arrays):
         steps = (group,) if isinstance(group, Op) else group
         first = steps[0]
-        if (len(steps) > 1 and first.args[0].name in program.dynamic
-                and first.args[0] not in removed):
+        if len(steps) > 1 and first.args[0].name in live and first.args[0] not in removed:
             # Observed intermediate results also own a length snapshot.
             for step in steps:
                 yield from lower(step, arrays)
             return
         if first.op == "filter":
             # The library returns ordinary scan and parallel statements.
-            for statement in compact(steps, dynamic, first.args[0] in counts):
-                if statement.op == "scan" and first.args[1].name in dynamic:
-                    ranks = statement.args[0]
-                    program.dynamic.add(ranks.name)
-                    src = first.args[1].name
-                    owner = name if first.args[1] in functions[name].params else None
-                    capacity = arrays[src][1] if src in arrays else program.capacities[owner, src]
-                    if first.args[0] in counts:
-                        capacity = min(capacity, program.arrays[first.args[0].name][1])
-                    program.arrays[ranks.name] = ranks.type, capacity
-                yield from lower(statement, arrays)
+            for statement in compact(steps, live, first.args[0] in counts):
+                if statement.op != "scan":
+                    yield from lower(statement, arrays)
+                    continue
+                ranks, src = statement.args[0], first.args[1]
+                owner = name if src in functions[name].params else None
+                capacity = arrays[src.name][1] if src.name in arrays else program.capacities[owner, src.name]
+                program.arrays[ranks.name] = ranks.type, capacity
+                program.entering[name] += Op("fits", args=(src, ranks), site=first.site),
+                for scan in lower(statement, arrays):  # Only the source has a length.
+                    yield replace(scan, args=tuple(n for n in scan.args if n != Op("length", I32, (ranks,))))
         elif first.op in STREAM_OPS:
             yield materialize(steps, arrays, removed)
         else:
@@ -356,11 +356,9 @@ def lower_streams(program, fuse, compact):
     for name, fn in functions.items():
         if fn.entry:
             arrays = known_arrays(program, fn)
-            dynamic = ((program.dynamic | program.rebound) - {p.name for p in fn.params}
-                       | program.dynamic_params.get(name, set()))
+            live, program.entering[name] = program.live(name), ()
             body = tuple(op for group in regions[name] for op in lower(group, arrays))
             functions[name] = replace(fn, body=body)
     for array in removed:
         program.eliminated[array.name] = program.arrays.pop(array.name)
-    program.functions = functions
     return counts

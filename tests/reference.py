@@ -23,7 +23,7 @@ class Parser:
                   "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 
     def __init__(self, source):
-        self.records = {}
+        self.records, self.kinds = {}, {}
         pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
@@ -93,6 +93,7 @@ class Parser:
             params = []
             while self.peek() != ")":
                 params.append((self.kind(), self.eat("&"), self.take()))
+                self.kinds[params[-1][2]] = params[-1][0]
                 if not self.eat(","):
                     break
             self.take(")")
@@ -134,7 +135,7 @@ class Parser:
             end = "}" if w in self.records else ")"
             args = []
             while self.peek() != end:
-                args.append(self.expr())
+                args.append(self.expr(expected=self.records[w][len(args)][0] if w in self.records else None))
                 if not self.eat(","):
                     break
             self.take(end)
@@ -181,7 +182,7 @@ class Parser:
         op = self.take()
         if op not in ("=", "+=", "-=", "*=", "/="):
             raise SyntaxError(op)
-        return "write", target, op[:-1], self.expr()
+        return "write", target, op[:-1], self.expr(expected=self.kinds.get(target[1]) if target[0] == "var" else None)
 
     def statement(self):
         if self.peek() in ("while", "if"):
@@ -216,6 +217,7 @@ class Parser:
         if self.peek() in ("int", "float", "bool", "string", "Array", "Image", "Images", "Depth", "Mesh", "vec2", "vec3",
                            "vec4", "mat4") or self.peek() in self.records:
             kind, name = self.kind(), self.take()
+            self.kinds[name] = kind
             if self.eat("="):
                 value = self.expr(expected=kind)
             elif kind.endswith("]"):
@@ -435,29 +437,64 @@ class Machine:
         self.accesses = None
 
     def initial_lengths(self):
-        # For direct global definitions, the empty input state of a filter
-        # propagates through maps and scans, even with explicit capacity.
+        """An array without a declared length has room for every result, whatever its input holds at that time."""
         arrays = {k: a for k, (_, a) in self.globals.items() if isinstance(a, Array)}
-        sizes = {k: a.shape if a.items else None for k, a in arrays.items()}
+        sizes, flows, results = {(None, k): a.shape for k, a in arrays.items()}, [], ("filter", "map", "scan")
 
-        def length(expr):
-            op, name, *_ = expr
+        def key(function, name):
+            return (function, name) if (function, name) in sizes else (None, name)
+
+        def visit(function, node):
+            op, *args = node
+            if op == "let":
+                sizes[function, args[1]] = (0,)
+                flows.append(((function, args[1]), function, args[2]))
+            elif op == "write" and args[0][0] == "var":
+                flows.append((key(function, args[0][1]), function, args[2]))
+            elif op == "return":
+                flows.append(((function, ""), function, args[0]))
+            elif op == "call" and args[0] in self.functions:
+                for (_, _, name), arg in zip(self.functions[args[0]][0], args[1]):
+                    if arg[0] == "borrow":
+                        arg = arg[1]
+                        if arg[0] == "var":
+                            flows.append((key(function, arg[1]), args[0], ("var", name)))
+                    flows.append(((args[0], name), function, arg))
+            for x in node:
+                if x and isinstance(x, (tuple, list)):
+                    visit(function, x)
+
+        def length(function, expr):
+            op, *args = expr
             if op == "var":
-                return sizes.get(name)
-            if op == "call" and name == "filter":
-                return (0,)
-            if op == "call" and name in ("map", "scan"):
-                return length(expr[2][0])
+                return sizes.get(key(function, args[0]), (0,))
+            if op == "call" and args[0] in results:
+                return length(function, args[1][0])
+            if op == "call":
+                return sizes.get((args[0], ""), (0,))
+            if op == "new" and args[1] and all(n[0] == "lit" for n in args[1]):
+                return tuple(n[1] for n in args[1])
+            return (0,)
 
-        definitions = [(s[1][1], s[3]) for _, _, body in self.functions.values() for s in body
-                       if s[0] == "write" and s[1][0] == "var" and s[1][1] in arrays]
-        for _ in range(len(definitions)):
-            for key, expr in definitions:
-                if (n := length(expr)) is not None:
-                    sizes[key] = n
-        for key, a in arrays.items():
-            if sizes[key] and (sizes[key] == (0,) or not a.items):
-                a.shape = sizes[key]
+        for name, (params, _, body) in self.functions.items():
+            sizes |= {(name, p): (0,) for _, _, p in params}
+            if body:
+                visit(name, body)
+        previous = None
+        while previous != sizes:
+            previous = sizes.copy()
+            for target, function, expr in flows:
+                sizes[target] = max(sizes.get(target, (0,)), length(function, expr))
+
+        def room(target):
+            """Results reach a variable directly or through a writable parameter."""
+            return max((length(f, x) if x[0] == "call" and x[1] in results else
+                        room((f, x[1])) if x[0] == "var" and f != target[0] and target[0] is None else (0,)
+                        for t, f, x in flows if t == target), default=(0,))
+
+        for name, a in arrays.items():
+            if not a.items:
+                a.shape = room((None, name))
                 a.items = [cast(a.kind, 0)] * math.prod(a.shape)
 
     def address(self, node, env, write=False):

@@ -36,7 +36,7 @@ def flatten(program, node, params=(), sources={}, queried=()):
         a = sources.get(a.name, a)
         if a.type == DEPTH or a in queried:
             return Op("axis", I32, (a,), str(k))  # The shader asks the image itself.
-        if a not in params and a.name in program.shapes and a.name not in program.rebound:
+        if a not in params and a.name in program.shapes and (None, a.name) not in program.capacities:
             return Op("literal", I32, name=str(program.shapes[a.name][k]))
         return hidden(Op("axis", I32, (a,), str(k)))
 

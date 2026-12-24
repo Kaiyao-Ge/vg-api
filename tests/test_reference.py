@@ -36,8 +36,8 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(evaluate(SUM), ([n*(n+1)//2 for n in [130,0,1,63,64,65,129,130,129]], None))
         self.assertEqual(evaluate(ORDER.replace("CALL", "show(total, change());")), ([307], None))
 
-    def test_initial_length_follows_the_defining_stream(self):
-        self.assertEqual(evaluate(EXPLICIT), ([0, 0, 65, 2147, 3, 8, 0], None))
+    def test_initial_length_is_the_declared_or_inferred_one(self):
+        self.assertEqual(evaluate(EXPLICIT), ([130, 130, 65, 2147, 3, 8, 0], None))
         self.assertEqual(evaluate(INFERRED), ([4, 0], None))
         self.assertEqual(evaluate(CAPACITY), ([42], "E0202"))
 

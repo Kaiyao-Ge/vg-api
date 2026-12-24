@@ -411,15 +411,13 @@ class Program:
     initializers: dict[str, Op] = field(default_factory=dict)
     merge: bool = True
     eliminated: dict = field(default_factory=dict)
-    dynamic: set[str] = field(default_factory=set)
-    rebound: set[str] = field(default_factory=set)
-    dynamic_params: dict[str, set[str]] = field(default_factory=dict)
-    capacities: dict[tuple[str, str], int] = field(default_factory=dict)
+    # Both name an array by its function, or None if it is global.
+    lengths: set[tuple] = field(default_factory=set)  # A launch may have written the length.
+    capacities: dict[tuple, int] = field(default_factory=dict)  # Parameters and globals that are assigned another array.
     plan: list[Batch] = field(default_factory=list, init=False, repr=False)
     source: dict[str, Function] = field(default_factory=dict)
-    counts: dict[str, str] = field(default_factory=dict)
     fault: Op | None = None
-    domains: dict[str, dict[str, str]] = field(default_factory=dict)
+    entering: dict[str, tuple[Op, ...]] = field(default_factory=dict)  # What a function does before its launches.
     exports: dict[str, str] = field(default_factory=dict)
     files: set = field(default_factory=set)
     startup: tuple[Op, ...] = ()
@@ -435,6 +433,25 @@ class Program:
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
+
+    def live(self, name):
+        """Arrays of this function whose length may exist only on the device."""
+        params = {p.name for p in self.functions[name].params}
+        return {a for owner, a in self.lengths if owner == name or owner is None and a not in params}
+
+    def changing(self, name):
+        """Arrays of this function whose length can differ between two launches."""
+        params = {p.name for p in self.functions[name].params}
+        return self.live(name) | {a for owner, a in self.capacities if owner is None} - params
+
+    def fixed(self, name):
+        """Global arrays that always have their declared length in this function."""
+        other = self.changing(name) | {p.name for p in self.functions[name].params}
+        return {a: info for a, info in self.arrays.items() if a not in other}
+
+    def packets(self, name):
+        """The length on the device of each array of a function that uses it."""
+        return {s.args[1].args[0]: s.args[0] for s in self.entering.get(name, ()) if s.op == "let"}
 
     @property
     def graphics(self):
@@ -487,14 +504,13 @@ class Program:
             scope = {n: t for n, (t, _) in self.arrays.items()}
             scope.update((n, v.type) for n, v in self.initializers.items() if v.type.array)
             scope.update((p.name, p.type) for p in params if p.type.array)
-            scope.update((n, Type("Array", I32)) for n in self.domains.get(batch.function, {}))
+            scope.update((n.name, n.type) for n in self.packets(batch.function).values())
             scope.update((n, dst.type) for n, dst in self.levels.items())
             uses = {}
             for j, loop in enumerate(batch.loops):
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
-                    check_parallel(loop, access, batch.function, params, self.arrays,
-                                   self.dynamic | self.rebound | self.levels.keys())
+                    check_parallel(loop, access, batch.function, self.fixed(batch.function))
                     if not loop.name:
                         loop, access = version_loop(self, batch, loop, access, scope)
                 sources = {n: a for n, (a, _) in batch.versions.items()} | batch.owners

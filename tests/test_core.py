@@ -93,7 +93,7 @@ cpu void main() { run(); }
 
     def test_length_stays_logical_until_backend(self):
         ir = demo.parse(OTHER + "cpu void main() { choose(); }")
-        self.assertIn("selected", ir.dynamic)
+        self.assertIn((None, "selected"), ir.lengths)
         self.assertFalse(any(n.op == "indirect" for f in ir.source.values()
                              for s in f.body for n in s.walk()))
         self.assertIn("publish", [n.op for s in ir.functions["choose"].body for n in s.walk()])

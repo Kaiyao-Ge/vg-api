@@ -44,10 +44,10 @@ def forward_values(program, temporary):
     """Follow plain scalar bindings from producers to actual GPU consumers."""
     functions = program.functions.copy()
     results = program.scalar_outputs()
+    live = {name: program.live(name) for name in functions}
 
     def dynamic(src):
-        return (src.op != "var" or src.name in program.dynamic_params.get(name, ())
-                or (src not in functions[name].params and src.name in program.counts))
+        return src.op != "var" or src.name in live[name]
 
     # Keys are (function, local or parameter), with None for a return.
     # Arithmetic and predicates stop forwarding, even when their inputs
@@ -114,9 +114,7 @@ def forward_values(program, temporary):
 
     writes = {key: {k for s in f.body for k, mode in program.effects(s).items() if "write" in mode}
               for key, f in functions.items() if f.entry}
-    resizes = {key for key, updated in writes.items()
-               if not updated.isdisjoint(program.counts.values())
-               or not updated.isdisjoint(program.domains.get(key, ()))}
+    resizes = {key for key, updated in writes.items() if any(p.name in updated for p in program.packets(key).values())}
 
     def array(var):
         return replace(var, type=Type("Array", var.type))
@@ -136,7 +134,7 @@ def forward_values(program, temporary):
             at = temporary("vgAt", None, Type("Array", I32) if on_gpu else I32)
             dst = temporary("vgOutput", None, kind)
             packet = temporary("vgExtent", None)
-            program.domains[fn_name] = {packet.name: data.name}
+            program.entering[fn_name] = Op("let", args=(packet, Op("packet", packet.type, (data,)))),
             i = Op("word", I32, (at,)) if on_gpu else at
             length = Op("device_length", I32, (packet,))
             valid = Op("valid", BOOL, (fault_buffer(program, temporary), i, length), site=site)

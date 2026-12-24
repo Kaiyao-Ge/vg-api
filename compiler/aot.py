@@ -27,7 +27,7 @@ zero, one = i32(0), i32(1)
 INTEGER = {"%": "srem", "&": "and_", "|": "or_", "^": "xor", "<<": "shl", ">>": "ashr"}
 
 VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.ArrayType(fp, 4), 4)}
-HANDLES = {"allocate", "bounded", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
+HANDLES = {"allocate", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
            "mipmaps"}
 
 # Values of the enumerations in frames.hpp.
@@ -268,10 +268,9 @@ class Code:
             return self.join(ty, [b.extract_value(value, self.field(a[0].type, c)) for c in name])
         if op in ("allocate", "shadow") and node.type.image:
             return self.image(node)
-        if op in ("allocate", "bounded"):
-            alloc = a[0] if op == "bounded" else node
-            shape, hint = alloc.args[:node.type.rank], alloc.args[node.type.rank:]
-            return self.allocate(node.type, [self.expr(x) for x in shape], op=="bounded", self.origin(alloc),
+        if op == "allocate":
+            shape, hint = a[:node.type.rank], a[node.type.rank:]
+            return self.allocate(node.type, [self.expr(x) for x in shape], self.origin(node),
                                  use=hint[0].name.split("::")[1] if hint else "Host")
         if op == "clear":
             return self.rt("clear", void, self.expr(a[0]), self.color(a[1]), i32(int(not node.name)))
@@ -286,6 +285,11 @@ class Code:
             return self.snapshot(node)
         if op == "packet":
             return self.rt("domain", ptr, self.expr(a[0]))
+        if op == "grow":
+            return self.rt("grow", ptr, self.expr(a[0]))
+        if op == "fits":
+            sizes = (self.capacity(x.name) for x in a)
+            return self.rt("range", void, *sizes, zero, self.origin(node))
         if op == "pack":
             return self.rt("pack", ptr, b.bitcast(self.expr(a[0]), i32))
         if op == "word":
@@ -380,10 +384,9 @@ class Code:
             x = self.call("llvm.smax.i32", i32, x, bounds[0])
         return x if name == "max" else self.call("llvm.smin.i32", i32, x, bounds[-1])
 
-    def allocate(self, kind, shape, bounded, site=null, role="Data", use="Host"):
+    def allocate(self, kind, shape, site=null, role="Data", use="Host"):
         layout = self.layout[kind.element]
-        return self.rt("alloc", ptr, *pack(shape), i32(layout.align(layout.size)), i32(int(bounded)), site,
-                       i32(ROLE[role]), i32(USE[use]))
+        return self.rt("alloc", ptr, *pack(shape), i32(layout.align(layout.size)), site, i32(ROLE[role]), i32(USE[use]))
 
     # Images. A program holds handles, as for arrays.
     def image(self, node):
@@ -717,9 +720,6 @@ class Code:
             self.global_var(name, value.type)
         for name in used_meshes(p):
             self.global_var(name, Type("Mesh"))
-        for name in p.counts:
-            if name in p.eliminated:
-                self.global_var(name, p.eliminated[name][0])
         functions = {name: fn for name, fn in p.functions.items()
                      if (fn.entry or fn.stage=="cpu") and fn.external is None}
         for name, fn in functions.items():
@@ -741,6 +741,8 @@ class Code:
                     self.slots[q.name] = arg
                 else:
                     self.local(q.name, arg, q.type)
+            for stmt in p.entering.get(name, ()):
+                self.stmt(stmt)
             if fn.entry and vulkan:
                 self.launches(name, fn)
             elif fn.entry:
@@ -775,9 +777,11 @@ class Code:
                 shape = [i32(x) for x in p.shapes[name]]
                 b.store(self.sized(kind, name, shape, surface(kind, p.formats[name])), self.globals[name])
                 continue
+            if name in p.count_only:
+                b.store(self.rt("prefix", ptr, self.rt("slot", ptr), i32(n)), self.globals[name])
+                continue
             role = "Diagnostic" if p.fault and name == p.fault.name else "Control" if name in controls else "Data"
-            handle = self.allocate(kind, [i32(x) for x in p.shapes.get(name, (n,))], not vulkan and name in p.dynamic,
-                                   role=role, use=use(None, name))
+            handle = self.allocate(kind, [i32(x) for x in p.shapes.get(name, (n,))], role=role, use=use(None, name))
             b.store(handle, self.globals[name])
         if p.sites:
             rows = [self.string(s) for s in p.sites]
@@ -787,11 +791,6 @@ class Code:
             self.rt("fault", void, self.var(p.fault.name))
         for name, value in p.initializers.items():
             b.store(self.expr(value), self.globals[name])
-        for name, counter in p.counts.items() if vulkan else ():
-            if name in p.eliminated:
-                # Range checks against formal parameters still use the upper bound.
-                b.store(self.rt("prefix", ptr, self.rt("slot", ptr), i32(p.eliminated[name][1])), self.globals[name])
-            self.call("vg_counter", void, self.var(name), self.var(counter))
         for stmt in p.startup:
             self.stmt(stmt)
         if "main" not in functions:
@@ -832,7 +831,7 @@ class Code:
                 if key in batch.sparse_keys:
                     keys = self.capacity(batch.sparse_keys[key])
                     size = b.select(b.icmp_unsigned("<=", keys, b.lshr(size, one)), b.add(keys, keys), size)
-                self.local(key, self.allocate(kind, [size], False, use="Gpu"))
+                self.local(key, self.allocate(kind, [size], use="Gpu"))
             elif "write" in mode:
                 extent = i32(-1)
                 if mode == "write" and key in access.writes_each and covers:
@@ -858,8 +857,6 @@ class Code:
             self.local(key, self.expr(length))
         for key, (at, size, _) in places.items():
             self.rt("store", void, i32(at), i32(size), self.spill(self.var(key)))
-        for symbol, source in p.domains.get(name, {}).items():
-            self.local(symbol, self.rt("domain", ptr, self.var(source)))
         for i, batch in enumerate(p.plan):
             if batch.function != name or batch.tests:
                 continue
@@ -904,8 +901,7 @@ class Code:
             n = self.capacity(count.name)
         elif count.op == "indirect":
             command = [self.expr(x) for x in count.args]
-            source = self.p.domains.get(batch.function, {}).get(count.args[0].name, count.name)
-            n = self.capacity(source) if limits else zero
+            n = self.capacity(count.name) if limits else zero
         elif complete(loop):
             n = fixed(count.args[0].name) if count.op == "length" else self.expr(count)
             for length in loop.args[2:]:

@@ -1,75 +1,71 @@
 """Logical lengths are inferred before fusion. Only the last pass assigns storage."""
 from dataclasses import replace
 
-from .access import any_layer, direct_accesses
+from .access import any_layer
 from .flow import walk_calls
 from .ir import F32, I32, Op, Type, diagnostic
 
 
 def infer_lengths(program, pending, declarations):
     """Solve capacity bounds without equating a bound with a live element count."""
-    arrays, dynamic = program.arrays, program.dynamic
+    arrays, live = program.arrays, program.lengths
     entries = [(name, fn) for name, fn in program.functions.items() if fn.entry]
-    actuals, local_sizes, allocations = {}, {}, {}
-    _, calls = walk_calls(program, actuals=actuals, local_sizes=local_sizes, allocations=allocations)
-    # A formal sizing temporary storage may receive different fixed capacities.
-    for name, fn in entries:
-        for step in fn.body:
-            if step.op in ("map", "filter", "scan"):
-                dst, src = step.args[:2]
-                if src in fn.params and (step.op == "filter" or arrays.get(dst.name, (None, 1))[1] is None):
-                    program.dynamic_params.setdefault(name, set()).add(src.name)
+    origins, slots, local_sizes = {}, {}, {}
+    _, calls = walk_calls(program, origins=origins, slots=slots, local_sizes=local_sizes)
+    assigned = {a for owner, a in origins if owner is None}
     inferred = {a for a, (_, size) in arrays.items() if size is None}
 
-    def origins(a):
-        if a in fn.params:
-            return actuals.get((name, a.name), ())
-        return (a.name,)
+    def owner(a):
+        return name if a in fn.params else None
+
+    def written(a):
+        """The variables that a result with this name goes to."""
+        return slots.get((name, a.name), ()) if a in fn.params else (a.name,)
 
     def variable(a):
-        return ((a in fn.params and a.name in program.dynamic_params.get(name, ()))
-                or any(key in dynamic for key in origins(a)))
+        return any((None, k) in live for k in origins.get((owner(a), a.name), (a.name,)))
 
-    def capacity(key):
-        while isinstance(local_sizes.get(key), str):
-            key = local_sizes[key]
+    def declared(key):
         return arrays[key][1] if key in arrays else local_sizes.get(key)
 
-    def bound(a):
-        sizes = [capacity(key) for key in origins(a)]
-        return max(sizes) if sizes and all(sizes) else None
+    def capacity(key):
+        while isinstance(size := declared(key), str):
+            key = size
+        return size
 
-    def assign(dst, src):
-        size = bound(src)
-        if size and size > (capacity(dst) or 0):
-            if dst not in inferred:
-                raise ValueError(diagnostic("E0202", f"{dst} capacity must be at least {size}", step.site))
-            arrays[dst] = arrays[dst][0], size
+    def bound(a):
+        """The most elements an argument can have, if every caller tells. An assigned global checks at run time."""
+        sizes = [capacity(k) for k in origins.get((owner(a), a.name), (a.name,))]
+        return max(filter(None, sizes), default=None) if a not in fn.params or all(sizes) else None
 
     # Definitions may appear after consumers. Each bound grows only to an
     # existing source capacity. A selection creates a fresh extent.
     previous = None
-    while previous != (len(dynamic), arrays):
-        previous = len(dynamic), arrays.copy()
+    while previous != (len(live), arrays):
+        previous = len(live), arrays.copy()
         for name, fn in entries:
             for step in fn.body:
                 if step.op not in ("map", "filter", "scan"):
                     continue
                 dst, src = step.args[:2]
-                if step.op == "filter":
-                    if src == dst:
-                        raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
-                    if not origins(dst):
-                        raise ValueError(diagnostic("E0202", "filter requires a distinct bounded output", step.site))
+                if step.op == "filter" and dst == src:
+                    raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
+                if step.op == "filter" and not written(dst):
+                    raise ValueError(diagnostic("E0202", "filter requires a distinct bounded output", step.site))
                 if dst == src:
                     continue
-                if step.op == "filter" or variable(src):
-                    dynamic.update(origins(dst))
-                for obj in origins(dst):
-                    if obj in inferred or (obj in dynamic and dst not in fn.params):
-                        assign(obj, src)
-                if dst.name in pending:
-                    assign(dst.name, pending[dst.name])
+                sizes = {capacity(k) for k in origins.get((owner(src), src.name), (src.name,))}
+                for a in (src, pending[dst.name]) if dst.name in pending else (src,):
+                    size = bound(a) or 0
+                    for k in written(dst):
+                        most = declared(k)
+                        if k in inferred:
+                            arrays[k] = arrays[k][0], max(size, most or 0) or None
+                        elif (None, k) in live and k not in assigned and isinstance(most, int) and size > most:
+                            raise ValueError(diagnostic("E0202", f"{k} capacity must be at least {size}", step.site))
+                # An array without a declared length also takes the length of each result.
+                live.update((None, k) for k in written(dst) if step.op == "filter" or variable(src)
+                            or k in inferred and (k in assigned or sizes - {None, arrays[k][1]}))
 
     for key, (_, size) in arrays.items():
         if not size:
@@ -77,34 +73,13 @@ def infer_lengths(program, pending, declarations):
             if key.startswith("vgInput_"):
                 message = f"Unknown capacity: save the input of {key[8:]} in CPU scope first"
             raise ValueError(diagnostic("E0202", message, declarations.get(key)))
-    # The unnamed result in sum(filter(a,p)) may hold any array bound to a. Only the sum reads it.
-    for _, fn in entries:
-        for step, use in zip(fn.body, fn.body[1:]):
-            dst = step.args[0].name if step.op == "filter" and use.op == "reduce" else None
-            if dst and dst not in declarations and step.args[0] in use.args:
-                sizes = map(capacity, actuals.get((None, step.args[1].name), ()))
-                arrays[dst] = arrays[dst][0], max([arrays[dst][1], *filter(None, sizes)])
-    for (entry, param), args in actuals.items():
-        if dynamic.intersection(args):
-            program.dynamic_params.setdefault(entry, set()).add(param)
-        if entry is not None and not program.functions[entry].entry:
-            continue
-        sizes = [capacity(k) for k in args]
-        if entry is None or sizes and all(sizes):
-            program.capacities[entry, param] = max(filter(None, sizes))
-
-    # Attach the result length to each allocation, so aliases and returns
-    # share it, while two calls to the same function get distinct storage.
-    bounded = {allocations[k] for k in dynamic if k in allocations}
-    def attach(s):
-        if s.op == "let" and (name, s.args[0]) in bounded and s.args[1].op == "allocate":
-            var, init = s.args
-            return replace(s, args=(var, Op("bounded", var.type, (init,))))
-        return replace(s, body=tuple(map(attach, s.body))) if s.body else s
-
-    for name in {owner for owner, _ in bounded}:
-        fn = program.functions[name]
-        program.functions[name] = replace(fn, body=tuple(map(attach, fn.body)))
+    for (function, a), keys in origins.items():
+        if any((None, k) in live for k in keys):
+            live.add((function, a))
+        sizes = [capacity(k) for k in keys]
+        if a in arrays if function is None else program.functions[function].entry and all(sizes):
+            program.capacities[function, a] = max(filter(None, sizes))
+    program.lengths = {(function, a) for function, a in live if function is not None or a in arrays}
 
     # Track the identity of the length value, including across entry calls.
     # Joins break the proof. Two independent selections get distinct tokens.
@@ -113,31 +88,33 @@ def infer_lengths(program, pending, declarations):
     for name, _ in entries:
         if name not in seen:
             calls.extend((None, (name, {})))
+
+    def token(key):
+        size = key
+        while isinstance(size, str) and size not in assigned and (None, size) not in live:
+            size = declared(size)
+        return lengths.get(key, ("fixed", size) if isinstance(size, int) else key)
+
     for call in calls:
         if call is None:
             lengths.clear()
             continue
         name, scope = call
+        if isinstance(scope, str):
+            lengths[name] = token(scope)
+            continue
         fn = program.functions[name]
-        limits = {}
 
         def key(a):
             return scope.get(a.name, a.name)
 
         def objects(a):
-            # A join may stand for several objects. Use only this call's
+            # A join may stand for several variables. Use only this call's
             # argument when its identity is known.
-            obj = key(a)
-            return {obj} if obj in origins(a) else set(origins(a))
-
-        def token(a):
-            obj = key(a)
-            if obj not in dynamic and capacity(obj):
-                return ("fixed", capacity(obj))
-            return lengths.get(obj, obj)
+            return {key(a)} if key(a) in written(a) else set(written(a))
 
         def equal(sources):
-            if any(map(variable, sources)) and any(token(a) != token(sources[0]) for a in sources[1:]):
+            if any(map(variable, sources)) and len({token(key(a)) for a in sources}) > 1:
                 raise ValueError(diagnostic("E0202", "Cannot prove equal lengths for " + ", ".join(a.name for a in sources), step.site))
 
         for step in fn.body:
@@ -146,29 +123,18 @@ def infer_lengths(program, pending, declarations):
             if step.op not in ("map", "filter", "scan", "reduce"):
                 continue
             dst, *sources, _ = step.args
-            if step.op == "filter" and objects(dst) & objects(sources[0]):
-                raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
-            if step.op != "reduce" and (step.op == "filter" or variable(sources[0])):
-                # Scratch storage may serve several calls. The result of this
-                # call is bounded by its own input, not the largest allocation.
-                src, out = key(sources[0]), key(dst)
-                limit = limits.get(src, capacity(src)) or bound(sources[0])
-                if dst in fn.params and limit and limit > (capacity(out) or 0):
-                    raise ValueError(diagnostic("E0202", f"{dst.name} capacity must be at least {limit}", step.site))
-                limits[out] = limit
-            if (step.op != "reduce" and dst != sources[0] and variable(sources[0])
-                    and not bound(sources[0])):
-                raise ValueError(diagnostic("E0202", f"Cannot prove input capacity for {dst.name}", step.site))
             if step.op == "filter":
+                if objects(dst) & objects(sources[0]):
+                    raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
+                if not bound(sources[0]):
+                    raise ValueError(diagnostic("E0202", f"Cannot prove input capacity for {dst.name}", step.site))
                 lengths[key(dst)] = object()
-            elif any(map(variable, sources)):
-                equal(sources)
-                if step.op == "reduce" and step.name != "sum":
-                    raise ValueError(diagnostic("E0202", f"{step.name} requires fixed-length arrays", step.site))
-                if step.op != "reduce":
-                    lengths[key(dst)] = token(sources[0])
-            elif step.op != "reduce" and variable(dst):
-                raise ValueError(diagnostic("E0202", "Cannot mix fixed and variable-length assignments", step.site))
+                continue
+            equal(sources)
+            if step.op != "reduce":
+                lengths[key(dst)] = token(key(sources[0]))
+            elif step.name != "sum" and variable(sources[0]):
+                raise ValueError(diagnostic("E0202", f"{step.name} requires fixed-length arrays", step.site))
 
 
 def inline_scalars(program):
@@ -178,7 +144,7 @@ def inline_scalars(program):
     for name, fn in program.functions.items():
         if not fn.entry:
             continue
-        live = program.dynamic | program.dynamic_params.get(name, set())
+        live = program.live(name)
 
         def stable(x):
             if x.op in ("length", "axis"):
@@ -237,76 +203,69 @@ def bind_scalars(program):
         program.functions[name] = replace(fn, body=prefix + tuple(map(bind, fn.body)))
 
 
-def bind_storage(program, temporary):
-    """Vulkan consumes logical lengths as indirect dispatch commands."""
-    if not program.dynamic and not program.rebound:
-        return
-    packets = {}
-    arrays = program.arrays | {k: program.eliminated[k] for k in sorted(program.count_only)}
-    for name, (kind, _) in arrays.items():
-        if name in program.dynamic:
-            packet = temporary("vgCount_" + name, 4)
-            packets[Op("var", kind, name=name)] = packet
-            program.counts[name] = packet.name
+def bind_lengths(program, temporary):
+    """Before its launches, a function checks the capacity of each result and gives it a length to write."""
+    vulkan, packets = program.target == "vulkan", {}
+
+    def packet(a):
+        key = name if a in fn.params else None, a
+        if key not in packets:
+            packets[key] = temporary("vgLength_" + a.name, None)
+        return packets[key]
 
     def bind(node):
         if node.op == "publish":
             *outputs, n = node.args
-            return replace(node, args=(*(commands[dst] for dst in outputs), bind(n)))
-        if node.op == "length" and node.args[0] in commands:
-            return Op("device_length", I32, (commands[node.args[0]],))
+            return replace(node, args=(*map(packet, outputs), bind(n)))
+        if node.op == "length" and node.args[0].name in live:
+            return Op("device_length", I32, (packet(node.args[0]),))
+        if node.op == "store" and node.args[0].name in live:
+            packet(node.args[0])  # A new version may need it.
         if not node.args and not node.body:
             return node
         return replace(node, args=tuple(map(bind, node.args)), body=tuple(map(bind, node.body)))
 
     def lower(loop):
-        if not commands or loop.op not in ("parallel", "scan", "reduce"):
+        """The device takes a live count from its packet. The host knows the others."""
+        if loop.op not in ("parallel", "scan", "reduce") or loop.args[1].op != "length":
             return bind(loop)
-        index, count, *checks = loop.args
-        src = count.args[0] if count.op == "length" else None
-        dst = src
-        if checks or loop.name == "map" or loop.op in ("scan", "reduce"):
-            if loop.name == "map" or loop.op == "scan":
-                dst = loop.body[-1].args[0]
-            # Equal lengths are proven only for filter results. Otherwise the host requires fixed shapes.
-            operands = {src, dst, *(n.args[0] for n in checks)} - ({dst} if dst.name in proven else set())
-            if not {src, dst} <= commands.keys() or src.name not in proven and operands - {src}:
-                return replace(loop, body=tuple(map(bind, loop.body)))
-        elif src in commands and src not in fn.params and src.name not in program.rebound:
-            for node in direct_accesses(loop):
-                a = node.args[0]
-                if a not in fn.params and a.name not in live and arrays[a.name][1] < arrays[src.name][1]:
-                    raise ValueError(diagnostic("E0202", f"Cannot prove range fits {a.name} capacity", loop.site))
-        if src in commands:
-            packets = (commands[src], commands[dst])
-            if loop.op == "reduce":
-                # The host chooses groups from the capacity. The shader stops at the exact count.
-                size = Op("device_length", I32, packets[:1], src.name)
-            else:
-                size = Op("indirect", I32, packets, src.name)
-            return replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))
-        if count.op == "range" and not any(n.op == "var" and n.name in proven | reached for n in count.walk()):
+        index, *sizes = loop.args
+        dst = loop.body[-1].args[0] if loop.name == "map" or loop.op == "scan" else None
+        sources = [n.args[0] for n in sizes if n.args[0] != dst] or [dst]
+        # The lengths are proven equal if one of them is live.
+        src = next((a for a in sources if a.name in live), None)
+        if not src and (dst is None or dst.name not in live):
             return replace(loop, body=tuple(map(bind, loop.body)))
-        return bind(loop)
+        if not src:
+            src = sources[0]
+            for a in sources[1:]:
+                before.extend(Op("fits", args=pair, site=loop.site) for pair in ((src, a), (a, src)))
+        if loop.op == "reduce":
+            # The host chooses groups from the capacity. The shader stops at the exact count.
+            size = Op("device_length", I32, (packet(src),), src.name)
+        else:
+            size = Op("indirect", I32, (packet(src), packet(dst if dst and dst.name in live else src)), src.name)
+        return replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))
 
-    for name, fn in program.functions.items():
-        if fn.stage == "cpu":
+    # Helpers come first, so that a launch sees which lengths they read.
+    for name, fn in sorted(program.functions.items(), key=lambda item: item[1].entry):
+        if fn.stage != "gpu":
             continue
-        commands = {a: packet for a, packet in packets.items() if a not in fn.params}
-        proven = program.dynamic - {p.name for p in fn.params} | program.dynamic_params.get(name, set())
-        live = proven | program.rebound
-        reached = program.dynamic_params.get(None, set())
-        # The ranks of a filter take their length from its source.
-        ranked = {s.args[1].args[0].name for s in fn.body if s.op == "scan" and s.body[-1].args[0].name in proven}
-        rebound = [Op("var", arrays[k][0], name=k) for k in sorted(reached | ranked & program.rebound)
-                   if k in arrays and not any(p.name == k for p in fn.params)]
-        for p in (*fn.params, *rebound):
-            if p not in rebound and p.name not in program.dynamic_params.get(name, ()):
-                continue
-            if not any(n.op in ("length", "publish", "store") and n.args[0] == p
-                       for s in fn.body for n in s.walk()):
-                continue
-            command = temporary("vgDomain_" + p.name, None)
-            program.domains.setdefault(name, {})[command.name] = p.name
-            commands[p] = command
-        program.functions[name] = replace(fn, body=tuple(map(lower, fn.body)))
+        live, before, bounds, results = program.live(name), [], {}, []
+        for step in program.source[name].body if fn.entry and name in program.source else ():
+            if step.op in ("map", "filter", "scan"):
+                dst, src = step.args[:2]
+                bounds[dst] = bounds.get(src, src)  # Scratch storage may exceed what this call needs.
+                if dst.name in live and dst != src and (dst in fn.params or dst.name in program.arrays):
+                    before.append(Op("fits", args=(bounds[dst], dst), site=step.site))
+                    results.append(dst)
+        if vulkan:
+            fn = program.functions[name] = replace(fn, body=tuple(map(lower, fn.body)))
+        if not fn.entry:
+            continue
+        uses = {(k, "write" in mode) for s in fn.body for k, mode in program.effects(s).items()}
+        before += (Op("let", args=(packet(a), Op("grow", packet(a).type, (a,)))) for a in dict.fromkeys(results))
+        before += (Op("let", args=(p, Op("packet", p.type, (a,)))) for (owner, a), p in packets.items()
+                   if owner in (None, name) and a not in results
+                   and not uses.isdisjoint(((p.name, False), (p.name, True), (a.name, True))))
+        program.entering[name] = (*program.entering.get(name, ()), *before)
