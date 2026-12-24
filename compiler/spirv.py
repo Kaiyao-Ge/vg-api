@@ -6,8 +6,8 @@ import struct
 
 from .access import counted_range
 from .collectives import GROUP_SIZE
-from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type, branches, helpers, resource_name,
-                 step_first)
+from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VOID, Op, Type, attachments, branches, colors, helpers,
+                 resource_name, step_first)
 from .shapes import axes
 from .streams import substitute
 from .vgtypes import IVEC2, WIDTH, member
@@ -90,6 +90,10 @@ def binary(op, a, b):
 
 def element(array, index):
     return Op("load", array.type.element, (array, index))
+
+
+def real(value):
+    return Op("literal", F32, name=f"{value}.0")
 
 
 def let(target, value):
@@ -451,6 +455,20 @@ class Module:
             return self.op("ImageQuerySizeLod", node.type, image, at)
         return self.op("ImageFetch", node.type, image, at, LOD, *level)
 
+    def outputs(self, value):
+        """A struct has one field for each image. A single color without alpha is opaque."""
+        fields = self.records.get(value.type.name)
+        if not fields:
+            if value.type == VEC3:
+                value = Op("construct", VEC4, (value, Op("literal", F32, name="1.0")))
+            return self.write(output(0, value.type), value)
+        whole = self.value(value)
+        for i, kind in enumerate(fields.values()):
+            part = self.op("CompositeExtract", kind, whole, i)
+            if kind == VEC3:
+                part = self.op("CompositeConstruct", VEC4, part, self.constant(F32, 1))
+            self.do("Store", self.places[output(i, kind).name][0], part)
+
     def splat(self, value, kind, target):
         if kind in LANES or target not in LANES:
             return value
@@ -585,7 +603,7 @@ class Module:
         elif op == "return":
             self.do(*(("ReturnValue", self.value(args[0])) if args else ("Return",)))
         elif op == "emit":
-            self.write(builtin("vgOutput", VEC4), Op("construct", VEC4, (*args, Op("literal", F32, name="1.0"))))
+            self.outputs(*args)
         elif op == "discard":
             self.do("Kill")
         elif op == "barrier":
@@ -624,6 +642,8 @@ class Module:
             self.calls[name] = self.function(name, fn.result, fn.params, lambda: self.region(fn.body))
         main = self.function("main", VOID, (), body)
         modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, GROUP_SIZE, 1, 1),)}  # Upper left origin, local size.
+        if "gl_FragDepth" in self.shared:
+            modes[FRAGMENT] += (12,),  # The shader replaces the depth.
         head = [*(("Capability", n) for n in sorted(self.capabilities)),
                 ("ExtInstImport", self.extended, *text("GLSL.std.450")), ("MemoryModel", 0, 1),
                 ("EntryPoint", model, main, *text("main"), *self.interface),
@@ -791,6 +811,10 @@ def vertex_shader(program, rows, loop, push, abi):
     return module.finish(program, VERTEX, (export,), main)
 
 
+def output(i, kind):
+    return builtin(f"vgOutput{i or ''}", kind)
+
+
 def fragment_shader(program, rows, loop, push, images, abi):
     """A fault names the pixel. `images` gives the binding of each sampled image."""
     x, y = (Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "xy")
@@ -799,7 +823,9 @@ def fragment_shader(program, rows, loop, push, images, abi):
     for name, binding in images.items():
         module.picture("v_" + name, binding)
     module.share("gl_FragCoord", module.type(VEC4), INPUT, (BUILTIN, 15))
-    module.share("vgOutput", module.type(VEC4), OUTPUT, (LOCATION, 0))
+    for i, target in enumerate(colors(loop)):
+        kind = target.type.element or VEC4  # An implicit target has no element type.
+        module.share(output(i, kind).name, module.type(kind), OUTPUT, (LOCATION, i))
     body = (assign(ITERATION, x), *loop.body)
     fields = module.records.get(var.type.name, {})
     if I32 not in (var.type, *fields.values()):
@@ -818,3 +844,30 @@ def fragment_shader(program, rows, loop, push, images, abi):
         module.region(body)
 
     return module.finish(program, FRAGMENT, loop.body, main)
+
+
+def load_shaders(program, loop, first, abi):
+    """Fill every sample of the targets from their pixels, bound from `first` on."""
+    vertex, index = shader(program, (), (), abi), builtin("gl_VertexIndex")
+    vertex.share("gl_VertexIndex", vertex.type(I32), INPUT, (BUILTIN, 42))
+    vertex.share("gl_Position", vertex.type(VEC4), OUTPUT, (BUILTIN, 0))
+    # One triangle covers the image: (-1,-1), (3,-1), (-1,3).
+    x, y = (Op("select", F32, (binary("==", index, number(i)), real(3), real(-1))) for i in (1, 2))
+    corner = assign(builtin("gl_Position", VEC4), Op("construct", VEC4, (x, y, real(0), real(1))))
+
+    fragment = shader(program, (), (), abi)
+    fragment.share("gl_FragCoord", fragment.type(VEC4), INPUT, (BUILTIN, 15))
+    at = Op("index", args=tuple(Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "yx"))
+    body = []
+    for i, image in enumerate(attachments(loop)):
+        fragment.picture("v_" + image.name, first + i)
+        kind = image.type.element
+        if image.type == DEPTH:
+            place = builtin("gl_FragDepth", kind)
+            fragment.share(place.name, fragment.type(kind), OUTPUT, (BUILTIN, 22))
+        else:
+            place = output(i, kind)
+            fragment.share(place.name, fragment.type(kind), OUTPUT, (LOCATION, i))
+        body.append(assign(place, Op("load", kind, (image, at))))
+    return (vertex.finish(program, VERTEX, (), lambda: vertex.region((corner,))),
+            fragment.finish(program, FRAGMENT, (), lambda: fragment.region(body)))

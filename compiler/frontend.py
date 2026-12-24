@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
-                 Op, Program, Type, branches, diagnostic, inspect, legacy_targets, temporary, updates)
+                 Op, Program, Type, attachments, branches, diagnostic, inspect, legacy_targets, temporary, updates)
 from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
@@ -14,7 +14,7 @@ from .access import check_access
 from .shapes import axes, shape
 from .versions import bind_values, borrow_error, location, share_values
 from .values import ZERO, order_values, single
-from .vgtypes import CPU, FORMATS, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
+from .vgtypes import CPU, FORMATS, IVEC2, SAMPLES, WIDTH, builtin, constructor, member, surface
 
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
@@ -121,6 +121,7 @@ class Parser:
         self.region_call = None
         self.stage = "cpu"
         self.fragment = None
+        self.outputs = ()
         self.looping = False
 
     @property
@@ -264,10 +265,10 @@ class Parser:
             if shadow or self.accept("size"):
                 self.take(",")
             initial = self.expr()
-            if kind == DEPTH or initial.type != I32:
+            if initial.type != I32 or kind == DEPTH and self.token != ",":
                 if form or kind not in (DEPTH, COLOR):
                     self.fail(f"{name} requires two lengths")
-                initial = self.convert(initial, F32 if kind == DEPTH else VEC4)
+                initial = self.convert(initial, kind.element)
                 self.take(")")
                 return Op("shadow" if shadow else "allocate", kind, (initial,), name)
             self.pos = start
@@ -282,7 +283,7 @@ class Parser:
             sizes.append(size)
         self.take(")")
         if kind.image:
-            sizes.append(Op("builtin_var", name="Surface::" + FORMATS[form]))
+            sizes.append(Op("builtin_var", name=surface(kind, form)))
         return Op("allocate", kind, tuple(sizes), name, site=first)
 
     def program(self, fuse, exports, reference):
@@ -297,7 +298,8 @@ class Parser:
             if self.token in ("Array", "Image", "Depth"):
                 kind = self.kind(formats=True)
                 name = self.declaration()
-                if kind.image and not self.tokens[self.pos + 1][0].isdecimal() or kind == DEPTH:
+                first, after = (self.tokens[self.pos + i][0] for i in (1, 2))
+                if kind.image and not (first.isdecimal() and (kind != DEPTH or after == ",")):
                     self.initializers[name] = self.allocation(kind, name)
                     self.take(";")
                     continue
@@ -526,7 +528,10 @@ class Parser:
                     for n in loop.walk():
                         if n.op == "instance":
                             self.fail("instance requires a vertex expression", site=n.site or loop.site)
-                targets = {arg.name for arg in loop.args[3:]} if loop.op == "coverage" else set()
+                targets = {arg.name for arg, use in zip(attachments(loop), loop.args[3:]) if use.op != "in"}
+                for n in loop.walk():
+                    if n.op == "load" and n.args[0].name in targets:
+                        self.fail(f"{n.args[0].name} feedback in the same draw", site=n.site or loop.site)
                 for resource, site in access.samples.items():
                     site = site or loop.site
                     if loop.op != "coverage" or access.vertex_sample:
@@ -537,16 +542,41 @@ class Parser:
                         self.fail(f"{resource} read before first write", site=site)
                 written.update(targets)
         if (self.images or "" in program.functions) and "color" not in self.images.values() and not any(
-                s.op == "coverage" and len(s.args) == 5 for fn in entries for s in fn.body):
+                t.type != DEPTH for fn in entries for s in fn.body for t in attachments(s)):
             self.fail("Expected a target(color, depth) for output")
 
     def image(self, role):
         name = self.identifier()
-        if name in self.vars:
-            return self.convert(self.vars[name], COLOR if role == "color" else DEPTH)
         if name in self.meshes or self.images.setdefault(name, role) != role:
             self.fail(f"conflicting uses of image {name}")
         return Op("image", DEPTH if role == "depth" else Type(role), name=name)
+
+    def target(self):
+        """The images of target(a, b, z): colors first, then at most one depth."""
+        if self.token not in self.vars and self.token != "in" and self.tokens[self.pos + 1][0] == ",":
+            color = self.image("color")
+            self.take(",")
+            if self.token in self.vars:
+                self.fail("Declare both color and depth or use two implicit targets")
+            return color, self.image("camera-depth")
+        targets = []
+        while not targets or self.accept(","):
+            use = next((w for w in ("in", "smooth") if self.accept(w)), "")
+            if use == "smooth":
+                self.take("(")
+            image = self.image_argument(None)
+            if use == "smooth":
+                self.take(")")
+            if any(t.type == DEPTH for t in targets) or use and (use == "in") != (image.type == DEPTH):
+                self.fail("Expected target(color, ..., depth) with at most one depth, which can be marked in")
+            targets.append(Op(use, image.type, (image,)) if use else image)
+        if targets[0].op == "in":
+            self.fail("A draw needs an image to write")
+        if len({t.op for t in targets if t.type != DEPTH}) > 1:
+            self.fail("Mark all colors smooth or none")
+        if len(set(targets)) < len(targets):
+            self.fail("The same image is named twice")
+        return tuple(targets)
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
@@ -764,6 +794,8 @@ class Parser:
             source = self.expr()
             if source.op == "coverage":
                 targets = source.args[2:]
+                self.outputs = tuple(t.type.element or VEC4 for t in targets
+                                     if t.type.name not in ("Depth", "camera-depth"))
                 op, kind, args = "coverage", source.type.element, source.args
             elif source.op == "stream" and source.args[0].op == "mesh" and source.args[1].op == "input":
                 op, kind, args = "vertices", source.type.element, source.args[:1]
@@ -786,10 +818,10 @@ class Parser:
             self.check_writable(mesh)
         if targets:
             emits = [node for stmt in body for node in stmt.walk() if node.op == "emit"]
-            if len(emits) != 1 or len(emits[0].args) != len(targets) - 1:
+            if len(emits) != 1:
                 self.fail("Expected one matching emit() or emit(vec3)")
-            if len(targets) == 1 and body != tuple(emits):
-                self.fail("depthOnly only supports emit()")
+            if not self.outputs and body != tuple(emits):
+                self.fail("A draw into depth only supports emit()")
         return Op(op, args=(var, *args), body=body)
 
     def region(self, bindings={}):
@@ -989,9 +1021,9 @@ class Parser:
 
     def image_argument(self, kind):
         name = self.identifier()
-        if name in self.vars:
-            value = self.vars[name]
-            if not value.type.image:
+        if name in self.vars or not kind:
+            value = self.variable(name)
+            if not value.type.image or value.op == "load":
                 self.fail(f"Expected an image, got {value.type}")
             return value
         return Op("image", kind, name=name)
@@ -1019,14 +1051,12 @@ class Parser:
     def call_body(self, name, output, site):
         self.take("(")
         if name in ("depthOnly", "target"):
-            if name == "depthOnly":
-                targets = (self.image("depth"),)
+            if name == "target":
+                targets = self.target()
+            elif self.token in self.vars:
+                targets = self.convert(self.image_argument(None), DEPTH),
             else:
-                color = self.image("color")
-                self.take(",")
-                targets = (color, self.image("camera-depth"))
-                if targets[0].op != targets[1].op:
-                    self.fail("Declare both color and depth or use two implicit targets")
+                targets = self.image("depth"),
             self.take(")")
             return Op("target", Type("Target"), targets)
         sig = self.signature(name)
@@ -1072,8 +1102,9 @@ class Parser:
             else:
                 if not args[0].type.image:
                     self.fail("clear expects an image")
-                args = args[0], self.convert(args[1], F32 if args[0].type == DEPTH else VEC4)
-            return Op(name, args=args)
+                args = args[0], self.convert(args[1], args[0].type.element)
+            fixed = args[0] in self.signatures[self.function][1] and args[0].name not in self.writable[self.function]
+            return Op(name, args=args, name="fixed" if fixed else "")
         if (name in ("vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne")
                 and self.pos >= self.library_end):
             self.fail(f"{name} is private to the stream library")
@@ -1297,7 +1328,7 @@ class Parser:
         if clip.type != VEC4:
             self.fail("Clip positions must be vec4")
         targets = destination.args
-        outputs = (clip, payload) if len(targets) == 2 else (clip,)
+        outputs = (clip, payload) if targets[0].type != DEPTH else (clip,)
         if len({n.args[0] for out in outputs for n in out.walk() if n.op == "instance"}) > 1:
             self.fail("A draw requires a single instance domain")
         vertex = Op("export", args=outputs, name=side)
@@ -1327,18 +1358,32 @@ class Parser:
 
         return Op("construct", old.type, tuple(map(lane, names)))
 
+    def emission(self):
+        """One value, or a struct with one field for each image."""
+        self.take(".")
+        blend = self.take()
+        self.take("(")
+        kinds = self.outputs
+        if blend != "emit":
+            if set(kinds) != {VEC4}:
+                self.fail(f"{blend} requires images of vec4")
+            kinds = (VEC4 if blend == "over" else VEC3,) * len(kinds)
+        args = () if self.token == ")" else (self.expr(),)
+        given = tuple(t for a in args for t in self.records.get(a.type.name, {"": a.type}).values())
+        allowed = [(VEC3,), kinds] if blend == "emit" and kinds == (VEC4,) else [kinds]
+        if given not in allowed:
+            expected, got = (" or ".join(f"({', '.join(map(str, k))})" for k in x) for x in (allowed, [given]))
+            self.fail(f"{blend} expects {expected}, got {got}")
+        self.take(")")
+        return Op("emit", args=args, name=blend if blend != "emit" else "")
+
     def assignment(self):
         prefix = self.take() if self.token in ("++", "--") else None
         name = self.identifier()
         if self.token == "(":
             return self.call(name)
-        if self.fragment and name == self.fragment.name and self.tokens[self.pos + 1][0] == "emit":
-            self.take(".")
-            self.take("emit")
-            self.take("(")
-            args = () if self.token == ")" else (self.convert(self.expr(), VEC3),)
-            self.take(")")
-            return Op("emit", args=args)
+        if self.fragment and name == self.fragment.name and self.tokens[self.pos + 1][0] in ("emit", "over", "add"):
+            return self.emission()
         self.check_writable(name)
         base = self.variable(name)
         target = self.fields(base)
@@ -1354,6 +1399,8 @@ class Parser:
         if self.stage == "gpu" and (name in self.readonly or
                                     (base.op == "load" and (self.fragment or self.result != VOID))):
             self.fail(f"Cannot assign to {name}")
+        if base.op == "load" and base.args[0].type == DEPTH:
+            self.fail(f"Only a draw writes {name}")
         op = prefix or self.take()
         # Bind the location once, but check the live extent again on writeback.
         binding = None

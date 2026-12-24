@@ -10,12 +10,12 @@ class Type:
 
     def __str__(self):
         rank = f",{self.rank}" if self.rank > 1 and not self.image else ""
-        return f"{self.name}<{self.element}{rank}>" if self.element else self.name
+        return f"{self.name}<{self.element}{rank}>" if self.element and self.name != "Depth" else self.name
 
     @property
     def array(self):
         """A value with a shape. An image is one with two axes and its own storage."""
-        return self.name in ("Array", "Image")
+        return self.name in ("Array", "Image", "Depth")
 
     @property
     def image(self):
@@ -28,13 +28,13 @@ class Type:
 
     @property
     def resource(self):
-        return self.value or self.image
+        return self.value
 
 
 I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
 I64 = Type("i64")  # Host comparisons only.
 STRING = Type("string")
-DEPTH = Type("Depth")
+DEPTH = Type("Depth", F32, 2)
 VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
 COLOR = Type("Image", VEC4, 2)
 VECTORS = {2: VEC2, 3: VEC3, 4: VEC4}
@@ -281,9 +281,9 @@ def inspect(root, functions):
         elif node.op in ("vertices", "coverage"):
             mesh = resource_name(args[1])
             mark(bindings.get(mesh, mesh), "read_write" if node.op == "vertices" and updates(node) else "read")
-            for target in args[3:]:
+            for target, tested in zip(attachments(node), args[3:]):
                 mark(bindings.get(target.name, target.name),
-                     "write" if node.name == "clear" else "read_write")
+                     "read" if tested.op == "in" else "write" if node.name == "clear" else "read_write")
         elif node.op == "sample":
             image = args[0].name
             sampled.setdefault(bindings.get(image, image), node.site)
@@ -322,6 +322,16 @@ def inspect(root, functions):
 
     visit(root, {})
     return access
+
+
+def attachments(loop):
+    """The images a draw uses as its target, without how it uses them."""
+    targets = loop.args[3:] if loop.op == "coverage" else ()
+    return tuple(t.args[0] if t.op in ("in", "smooth") else t for t in targets)
+
+
+def colors(loop):
+    return tuple(t for t in attachments(loop) if t.type.name not in ("Depth", "camera-depth"))
 
 
 def legacy_targets(body):
@@ -456,16 +466,16 @@ class Program:
         for name, fn in self.functions.items():
             if not fn.entry:
                 continue
-            attachments = ()
+            previous = ()
             for loop in fn.body:
                 targets = loop.args[3:] if loop.op == "coverage" else ()
-                if not self.merge or not targets or targets != attachments:
+                if not self.merge or not targets or targets != previous:
                     batches.append(Batch(name))
-                attachments = targets
+                previous = targets
                 batch = batches[-1]
                 batch.loops.append(loop)
-                if loop.op == "coverage" and len(loop.args) == 5:
-                    batch.output = loop.args[3].name
+                if colors(loop):
+                    batch.output = colors(loop)[0].name
         for batch in batches:
             # Capture values by copy, but resolve array identities at the call site.
             params = self.functions[batch.function].params
@@ -490,7 +500,7 @@ class Program:
             # Loops name the pixels of an image. Draws and samplers name the whole image.
             pixels = {n for a in batch.accesses for n in a.lengths}
             whole = {n for a in batch.accesses for n in a.samples}
-            whole.update(n.name for loop in batch.loops if loop.op == "coverage" for n in loop.args[3:])
+            whole.update(n.name for loop in batch.loops for n in attachments(loop))
             for resource, mode in uses.items():
                 kind = scope.get(resource)
                 if kind and (not kind.image or resource in pixels and mode != "size"):
@@ -498,12 +508,12 @@ class Program:
                 if kind and not (kind.image and resource in whole):
                     continue
                 if (resource.endswith(".vertices") or resource in self.images
-                      or resource in self.initializers
+                      or resource in self.initializers or resource in self.arrays
                       or any(p.type.image and p.name == resource for p in params)):
                     batch.resources[resource] = mode
             first = batch.loops[0]
             if first.name == "clear":
-                for target in first.args[3:]:
+                for target in attachments(first):
                     batch.resources[target.name] = "write"
         for name, fn in self.functions.items():
             if fn.stage == "gpu" and not fn.entry:

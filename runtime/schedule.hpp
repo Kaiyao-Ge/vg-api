@@ -36,16 +36,18 @@ struct Schedule {
     batches.push_back(std::move(batch));
   }
 
+  const Ref& resolve(Bindings bindings, const std::string& name) const {
+    for (const auto& entry : bindings)
+      if (entry.name == name)
+        return entry.storage;
+    auto it = globals.find(name);
+    if (it == globals.end())
+      throw std::runtime_error(name + " read before first write");
+    return it->second;
+  }
+
   void submit(const Batch& batch, Arrays arrays, Bindings bindings, auto&& enqueue) {
-    auto resolved = [&](const std::string& name) -> const Ref& {
-      for (const auto& entry : bindings)
-        if (entry.name == name)
-          return entry.storage;
-      auto it = globals.find(name);
-      if (it == globals.end())
-        throw std::runtime_error(name + " read before first write");
-      return it->second;
-    };
+    auto resolved = [&](const std::string& name) -> const Ref& { return resolve(bindings, name); };
     checkOutputs(arrays);
     auto visit = [&](auto&& apply) {
       for (const auto& [name, mode] : batch.effects)

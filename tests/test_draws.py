@@ -1,0 +1,210 @@
+"""Drawing into sized images: several outputs, depth, blending, samples and saved values."""
+from contextlib import redirect_stdout
+import io
+from pathlib import Path
+import re
+import struct
+import tempfile
+
+import demo
+from .differential import observe
+from .gpu import GpuTest
+
+LIBRARY = f'import "{(demo.LIB / "graphics.vg").as_posix()}";\n'
+# LEFT covers the pixels with x < 0 in clip space. A 1 x 4 target then has two covered pixels.
+SHAPES = LIBRARY + """
+struct Corner { vec2 p; };
+Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+Mesh<Corner> left = { {vec2(-1,-1)}, {vec2(0,-1)}, {vec2(-1,1)}, {vec2(0,-1)}, {vec2(0,1)}, {vec2(-1,1)} };
+Mesh<Corner> part = { {vec2(-1,-1)}, {vec2(0.125,-1)}, {vec2(-1,1)}, {vec2(0.125,-1)}, {vec2(0.125,1)}, {vec2(-1,1)} };
+Array<float> out(64);
+Image<vec4> a(1,4);
+Depth z(1,4);
+gpu vec4 front(Corner v) { return vec4(v.p,0.25,1); }
+gpu vec4 middle(Corner v) { return vec4(v.p,0.5,1); }
+gpu vec4 back(Corner v) { return vec4(v.p,0.75,1); }
+gpu void reds(Image<vec4> c) { parallel for (int x : range(c.length(1))) out[x] = c[0,x].x; }
+gpu void alphas(Image<vec4> c) { parallel for (int x : range(c.length(1))) out[x] = c[0,x].w; }
+gpu void depths(Depth d) { parallel for (int x : range(d.length(1))) out[x] = d[0,x]; }
+cpu void show(int n) { for (int i=0; i<n; ++i) print(out[i]); }
+"""
+
+# The statistics come with whole numbers only.
+QUARTERS = "cpu void quarters(int n) { for (int i=0; i<n; ++i) print(int(4*out[i])); }"
+
+
+def draws(body, main, extra=""):
+    return SHAPES + extra + f"gpu void draw() {{ {body} }}\ncpu void main() {{ {main} present(a); }}\n"
+
+
+def draw(mesh, project, target, emit):
+    return f"parallel for (auto f : rasterize({mesh}, {project}, target({target}))) f.{emit};\n"
+
+
+PROGRAMS = {
+    "keeps pixels": (draws(draw("left", "middle", "a,z", "emit(vec4(2,0,0,0.5))"),
+                           "clear(a, vec4(3)); draw(); reds(a); show(4); alphas(a); show(4); depths(z); show(4);"),
+                     [2, 2, 3, 3, 0.5, 0.5, 3, 3, 0.5, 0.5, 1, 1]),
+    "color without alpha": (draws(draw("left", "middle", "a", "emit(vec3(2))"), "draw(); alphas(a); show(4);"),
+                            [1, 1, 0, 0]),
+    "several outputs": (draws(
+        draw("left", "middle", "a,n,s,b,z", "emit(Out{vec4(1,2,3,4),vec2(5,6),7.0,vec4(1,0,0,1)})") +
+        "parallel for (int i : range(2)) { out[4*i] = a[0,3*i].y; out[4*i+1] = n[0,3*i].y; out[4*i+2] = s[0,3*i];"
+        "out[4*i+3] = b[0,3*i].x; }", "draw(); show(8);",
+        "struct Out { vec4 color; vec2 n; float s; vec4 b; };"
+        "Image<vec2> n(1,4); Image<float,f32> s(1,4); Image<vec4,srgb8> b(1,4);"), [2, 6, 7, 1, 0, 0, 0, 0]),
+    "depth only": (draws(draw("left", "middle", "z", "emit()") + draw("screen", "back", "z", "emit()"),
+                         "draw(); depths(z); show(4);"), [0.5, 0.5, 0.75, 0.75]),
+    "only test depth": (draws(
+        draw("left", "middle", "z", "emit()") + draw("screen", "back", "a,in z", "emit(vec3(1))") +
+        draw("left", "front", "a,in z", "add(vec3(z[0,0]))"), "draw(); reds(a); show(4); depths(z); show(4);"),
+        [0.5, 0.5, 1, 1, 0.5, 0.5, 1, 1]),
+    "no depth": (draws(draw("screen", "front", "a", "emit(vec3(1))") + draw("left", "back", "a", "emit(vec3(2))"),
+                       "draw(); reds(a); show(4);"), [2, 2, 1, 1]),
+    # In the other order the first two pixels would be 0.75.
+    "over in order": (draws(
+        draw("left", "middle", "a", "over(vec4(0.5,0,0,0.5))") +
+        draw("screen", "middle", "a", "over(vec4(0.25,0,0,0.75))"),
+        "clear(a, vec4(1,0,0,0)); draw(); reds(a); show(4); alphas(a); show(4);"),
+        [0.5, 0.5, 0.5, 0.5, 0.875, 0.875, 0.75, 0.75]),
+    "add keeps alpha": (draws(
+        draw("left", "middle", "a", "add(vec3(0.5))")*2, "clear(a, vec4(1,0,0,0.25)); draw();"
+        "reds(a); show(4); alphas(a); show(4);"), [2, 2, 1, 1, 0.25, 0.25, 0.25, 0.25]),
+    "blend several": (draws(
+        draw("left", "middle", "a,b", "over(Two{vec4(1,0,0,0.5),vec4(3,0,0,0)})"),
+        "clear(a, vec4(4)); draw(); reds(a); show(4); reds(b); show(4);",
+        "struct Two { vec4 a; vec4 b; }; Image<vec4> b(1,4);"), [3, 3, 4, 4, 3, 3, 0, 0]),
+    "loop between draws": (draws(
+        draw("screen", "middle", "a", "emit(vec3(1))") +
+        "parallel for (int y, int x : range(1,4)) a[y,x] = vec4(float(x));" +
+        draw("left", "middle", "a", "add(vec3(0.5))"), "draw(); reds(a); show(4);"), [0.5, 1.5, 2, 3]),
+    "saved value": (draws(draw("left", "middle", "a,z", "add(vec3(1))"), """
+        Image<vec4> first = a; Depth far = z;
+        draw(); draw();
+        reds(first); show(4); reds(a); show(4); depths(far); show(4); depths(z); show(4);"""),
+        [0]*4 + [1, 1, 0, 0] + [1]*4 + [0.5, 0.5, 1, 1]),
+    # Reading the argument means the value at the call, as for arrays.
+    "one image as source and target": (draws("", """
+        clear(a, vec4(2)); twice(a, &a); reds(a); show(4);""", """
+gpu void twice(Image<vec4> src, Image<vec4>& dst) {
+    parallel for (auto f : rasterize(left, middle, target(dst))) f.emit(vec4(3.0*src[0,0].x));
+}""").replace("gpu void draw() {  }\n", ""), [6, 6, 2, 2]),
+    "run-time size": (draws("", """
+        int n = 2;
+        for (int i=0; i<2; ++i) {
+            Image<vec4> c(1,2*n); Depth d(1,2*n);
+            paint(&c, &d); reds(c); show(2*n);
+            n = 1;
+        }""", """
+gpu void paint(Image<vec4>& c, Depth& d) {
+    parallel for (auto f : rasterize(left, middle, target(c,d))) f.emit(vec3(1));
+}""").replace("gpu void draw() {  }\n", ""), [1, 1, 0, 0, 1, 0]),
+    # The edge at 2.25 pixels covers one of the four samples of pixel 2.
+    "smooth": (draws(draw("part", "middle", "smooth(a),z", "emit(vec3(1))"),
+                     "draw(); reds(a); show(4); depths(z); show(4);"), [1, 1, 0.25, 0, 0.5, 0.5, 1, 1]),
+    "smooth without depth": (draws(draw("part", "middle", "smooth(a)", "add(vec3(1))"),
+                                   "clear(a, vec4(1)); draw(); reds(a); show(4);"), [2, 2, 1.25, 1]),
+    "smooth starts from the new pixels": (draws(
+        draw("part", "middle", "smooth(a),z", "emit(vec3(1))") +
+        "parallel for (int y, int x : range(1,4)) a[y,x] = vec4(0.5);" +
+        draw("part", "front", "smooth(a),in z", "add(vec3(1))") +
+        draw("screen", "middle", "smooth(a),z", "add(vec3(8))"),
+        "draw(); reds(a); show(4);"), [1.5, 1.5, 8.75, 8.5]),
+    "smooth outputs": (draws(
+        draw("part", "middle", "smooth(a),smooth(b)", "add(Two{vec3(1),vec3(2)})"),
+        "clear(b, vec4(1)); draw(); reds(a); show(4); reds(b); show(4);",
+        "struct Two { vec3 a; vec3 b; }; Image<vec4,f32> b(1,4);"), [1, 1, 0.25, 0, 3, 3, 1.5, 1]),
+}
+
+ANY = "Image<vec4> b(1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"
+FAULTS = {
+    "sizes": (draws(draw("left", "middle", "a,b", "emit(Two{vec4(1),vec4(1)})"), "draw();",
+                    "struct Two { vec4 a; vec4 b; }; Image<vec4> b(4,1);"), "E0202"),
+    "depth size": (draws(draw("left", "middle", "a,d", "emit(vec3(1))"), "draw();", "Depth d(1,5);"), "E0202"),
+    "parameter without &": (draws("", "paint(a);", """
+gpu void paint(Image<vec4> c) { parallel for (auto f : rasterize(left, middle, target(c))) f.emit(vec3(1)); }
+""").replace("gpu void draw() {  }\n", ""), "E0102"),
+    "smooth image of fixed size": (draws(draw("left", "middle", "smooth(c)", "emit(vec3(1))"), "draw();",
+                                         "Image<vec4> c(vec4(0));"), "E0102"),
+}
+REJECTED = {
+    "wrong field": (draw("left", "middle", "a,b", "emit(Two{vec4(1),vec3(1)})"),
+                    "emit expects .vec4, vec4., got .vec4, vec3."),
+    "one value for two": (draw("left", "middle", "a,b", "emit(vec4(1))"), "emit expects"),
+    "color into float": (draw("left", "middle", "s", "emit(vec3(1))"), "emit expects .f32., got .vec3."),
+    "over without alpha": (draw("left", "middle", "a", "over(vec3(1))"), "over expects .vec4., got .vec3."),
+    "over float": (draw("left", "middle", "s", "over(1.0)"), "over requires images of vec4"),
+    "value for depth": (draw("left", "middle", "z", "emit(vec3(1))"), "emit expects"),
+    "two depths": (draw("left", "middle", "a,z,w", "emit(vec3(1))"), "at most one depth"),
+    "depth first": (draw("left", "middle", "z,a", "emit(vec3(1))"), "at most one depth"),
+    "nothing to write": (draw("left", "middle", "in z", "emit()"), "needs an image to write"),
+    "in color": (draw("left", "middle", "in a,z", "emit(vec3(1))"), "which can be marked in"),
+    "twice": (draw("left", "middle", "a,a", "emit(vec3(1))"), "named twice"),
+    "half smooth": (draw("left", "middle", "smooth(a),b", "emit(vec3(1))"), "all colors smooth or none"),
+    "reads its target": (draw("left", "middle", "a", "emit(a[0,0].rgb)"), "a feedback in the same draw"),
+    "samples its target": (draw("left", "middle", "a", "emit(texture(a,f.p).rgb)"), "a feedback in the same draw"),
+    "reads its depth": (draw("left", "middle", "a,z", "emit(vec3(z[0,0]))"), "z feedback in the same draw"),
+}
+
+
+class DrawsTest(GpuTest):
+    def test_values(self):
+        for name, (source, expected) in PROGRAMS.items():
+            for options in ({}, {"reference": True}):
+                with self.subTest(name, options=options):
+                    values, code = observe(source, "vulkan", options)
+                    self.assertEqual((values, code), (expected, None))
+
+    def test_faults(self):
+        for name, (source, code) in FAULTS.items():
+            with self.subTest(name):
+                self.assertEqual(observe(source, "vulkan", {}), ([], code))
+
+    def test_rejected(self):
+        for name, (body, message) in REJECTED.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "E0101.*" + message):
+                demo.parse(draws(body, "draw();", ANY))
+
+    def test_copies(self):
+        source = draws(draw("left", "middle", "a", "emit(vec3(1))"), "clear(a, vec4(2)); BODY reds(a); print(1);")
+        for body, copies in (("draw(); draw();", 0),
+                             ("draw(); Image<vec4> b = a; draw(); draw(); reds(b);", 1),
+                             ("draw(); Image<vec4> b = a; clear(a, vec4(0)); draw(); reds(b);", 0),
+                             # The copy of a cleared image is its color.
+                             ("Image<vec4> b = a; draw(); reds(b);", 0)):
+            with self.subTest(body):
+                _, stats = self.run_program(source.replace("BODY", body))
+                self.assertEqual((stats["copies"], stats["copy_bytes"]), (copies, copies*4*8))
+
+    def test_one_pass(self):
+        three = "".join(draw("part", at, "smooth(a),z", f"add(vec3({i}))")
+                        for i, at in ((1, "back"), (2, "front"), (4, "middle")))
+        values, stats = self.run_program(draws(three, "draw(); reds(a); quarters(4);", QUARTERS))
+        self.assertEqual(values, [12, 12, 3, 0])
+        self.assertEqual((stats["draws"], stats["passes"]), (3, 1))
+
+    def test_depth_is_shared(self):
+        source = draws(draw("left", "middle", "a,z", "emit(vec3(1))"),
+                       "for (int i=0; i<3; ++i) { draw(); test(&a, z); depths(z); quarters(1); }", QUARTERS + """
+gpu void test(Image<vec4>& c, Depth d) {
+    parallel for (auto f : rasterize(screen, front, target(c,in d))) f.add(vec3(d[0,0]));
+}""")
+        values, stats = self.run_program(source)
+        self.assertEqual(values, [2, 2, 2])
+        self.assertEqual((stats["copies"], stats["passes"]), (0, 6))
+
+    def test_present_and_sample(self):
+        source = SHAPES + """
+Image<vec4,srgb8> shown(2,3);
+gpu void draw() {
+    parallel for (auto f : rasterize(left, middle, target(z))) f.emit();
+    parallel for (auto f : rasterize(screen, middle, target(smooth(shown))))
+        f.emit(vec3(texture(z, vec2(0.2,0.5)).r, texture(z, vec2(0.9,0.5)).r, 0));
+}
+cpu void main() { while (nextFrame()) { draw(); present(shown); } }
+"""
+        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
+            image = demo.render(source, Path(tmp), self.device, frames=3, headless=True)
+            width, height = struct.unpack_from("<II", (Path(tmp) / "frame.rgba").read_bytes())
+        self.assertIsNone(re.search("VUID-|SYNC-HAZARD", log.getvalue()))
+        self.assertEqual((height, width, list(image)), (2, 3, [188, 255, 0, 255]*6))

@@ -48,7 +48,7 @@ struct Storage {
 using Ref = std::shared_ptr<Storage>;
 using Color = std::array<float, 4>;
 // The first three have fixed sizes and keep their identity. The others are values.
-enum class Surface { Color, Depth, Shadow, Half, Float, Unorm8, Srgb8 };
+enum class Surface { Color, Depth, Shadow, Half, Float, Unorm8, Srgb8, Depth32, Samples };
 // C++ callers pass a braced list, the C interface a vector.
 template<class T> struct List : std::span<const T> {
   List() = default;
@@ -213,17 +213,26 @@ struct Frames {
     return a;
   }
 
-  void clear(const Ref& dst, float z) const { reset(dst, {z}); }
-  template <typename T> void clear(const Ref& dst, const T& rgba) const {
-    reset(dst, {rgba[0], rgba[1], rgba[2], rgba[3]});
+  // A draw or a clear changes a value, so an earlier copy must keep its own pixels.
+  template <typename View> void own(View& a, bool borrowed, bool discard = false) const {
+    if (a.role != ArrayRole::Image) return;
+    if (!borrowed)
+      fail("VG E0102  Cannot draw into " + a.storage->name + " or clear it, mark the parameter with &", nullptr);
+    if constexpr (!std::is_const_v<View>) detach(a, discard);
   }
-  template <typename T> auto makeImage(const std::string& name, Surface kind, const T& value) const {
-    auto view = surface(name, kind, {}, 4);
-    clear(view.storage, value);
+  template <typename View, typename T> void clear(View& a, const T& value, bool borrowed) const {
+    own(a, borrowed, true);
+    Color color{};
     if constexpr (std::is_same_v<T, float>)
-      return view.storage;
+      color[0] = value;
     else
-      return Array<T>{view};
+      for (size_t i = 0; i < sizeof(T) / sizeof(float); ++i) color[i] = value[int(i)];
+    reset(a.storage, color);
+  }
+  template <typename T> Array<T> makeImage(const std::string& name, Surface kind, const T& value) const {
+    auto view = surface(name, kind, {}, 4);
+    clear(view, value, true);
+    return {view};
   }
   template <typename T> Array<T> image(const std::string& name, Surface format, Index shape, const char* site) const {
     capacity(shape, site);

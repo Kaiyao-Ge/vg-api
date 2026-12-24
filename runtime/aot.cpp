@@ -191,19 +191,21 @@ void vg_print_string(State* s, const char* v) { s->f.check(); std::cout << v << 
 
 // Images and Vulkan launches.
 ArrayView* vg_lookup(State* s, const char* name) { return &s->save(s->f.lookup(name)); }
-// Color images are values with a shape. Depth images are only storage.
-void* vg_target(State* s, const char* name, int kind, const Color* value) {
-  auto view = s->f.surface(name, Surface(kind), {}, 4);
+ArrayView* vg_target(State* s, const char* name, int kind, const Color* value) {
+  auto& view = s->save(s->f.surface(name, Surface(kind), {}, 4));
   s->f.reset(view.storage, *value);
-  if (Surface(kind) == Surface::Color) return &s->save(view);
-  return &s->save(view.storage);
+  return &view;
 }
 ArrayView* vg_image(State* s, const char* name, int kind, int h, int w, int channels, const char* site) {
   s->f.capacity({h, w}, site);
   return &s->save(s->f.surface(name, Surface(kind), {h, w}, channels));
 }
 Ref* vg_storage(ArrayView* v) { return &v->storage; }
-void vg_clear(State* s, Ref* ref, const Color* value) { s->f.reset(*ref, *value); }
+void vg_own(State* s, ArrayView* v, int borrowed) { s->f.own(*v, borrowed); }
+void vg_clear(State* s, ArrayView* v, const Color* value, int borrowed) {
+  s->f.own(*v, borrowed, true);
+  s->f.reset(v->storage, *value);
+}
 void vg_present(State* s, Ref* ref) { s->f.present(*ref); }
 
 void vg_check_size(State* s, int bytes) { s->f.checkSize(bytes); }

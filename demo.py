@@ -191,7 +191,7 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode and "VG E0" in run.stdout:
         prefix, message = run.stdout.split("VG E0", 1)
-        prefix = re.sub(r"(?m)^(?:Vulkan: |\d+ (?:kernel|compute|depth|color) ).*\n", "", prefix)
+        prefix = re.sub(r"(?m)^(?:Vulkan: |\d+ (?:kernel|compute|depth|color|over|add) ).*\n", "", prefix)
         print(prefix, end="", flush=True)
         print("VG E0" + message, end="", file=sys.stderr)
     else:

@@ -1,5 +1,5 @@
 """Type rules shared by CPU expressions, vertex functions and fragment bodies."""
-from .ir import BOOL, F32, I32, MAT4, VEC2, VEC3, VEC4, VECTORS, Op, Type
+from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VECTORS, Op, Type
 
 IVEC2 = Type("ivec2")
 WIDTH = {kind: size for size, kind in VECTORS.items()}
@@ -15,6 +15,12 @@ SIGNATURES = CPU | {
     "texture": (VEC4, VEC2), "textureSize": (IVEC2, I32), "texelFetch": (VEC4, IVEC2, I32),
 }
 FORMATS = {"": "Half", "f32": "Float", "unorm8": "Unorm8", "srgb8": "Srgb8"}  # Names in runtime/frames.hpp.
+
+
+def surface(kind, form):
+    return "Surface::" + ("Depth32" if kind == DEPTH else FORMATS[form])
+
+
 SAMPLES = {"textureLod", "texture", "textureSize", "texelFetch"}
 
 

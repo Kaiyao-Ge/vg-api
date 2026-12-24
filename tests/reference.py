@@ -59,6 +59,8 @@ class Parser:
             self.take("<")
             t = self.kind() + ":" + (self.take() if self.eat(",") else "half") + "[,]"
             self.take(">")
+        elif t == "Depth":
+            t = "float:depth[,]"
         elif t == "Mesh":
             self.take("<")
             t = "Mesh " + self.kind()
@@ -197,7 +199,8 @@ class Parser:
             step = self.update()
             self.take(")")
             return "for", init, test, step, self.block()
-        if self.peek() in ("int", "float", "Array", "Image", "Mesh", "vec2", "vec4") or self.peek() in self.records:
+        if (self.peek() in ("int", "float", "Array", "Image", "Depth", "Mesh", "vec2", "vec4")
+                or self.peek() in self.records):
             kind, name = self.kind(), self.take()
             if self.eat("="):
                 value = self.expr(expected=kind)
@@ -420,8 +423,11 @@ class Machine:
             t = kind.split("[")[0]
             shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
             n = extent(shape) if sizes else 0
-            zero = {k: cast(field, 0) for field,k in self.records[t]} if t in self.records else cast(t, 0)
-            return Array(t, [deepcopy(zero) for _ in range(n)], shape)
+            if t in self.records:
+                first = {k: cast(field, 0) for field,k in self.records[t]}
+            else:
+                first = cast(t, 1 if t == "float:depth" else 0)
+            return Array(t, [deepcopy(first) for _ in range(n)], shape)
         if op == "!":
             return not get(args[0])
         if op == "~":
@@ -495,6 +501,13 @@ class Machine:
                 self.readonly = outer
             return None
         if name == "present":
+            return None
+        if name == "clear":
+            a, value = args
+            if id(a) in self.readonly:
+                raise Fault("E0102")
+            self.modified.append(id(a))
+            a.items = [cast(a.kind, value)] * len(a.items)
             return None
         if name == "print":
             self.out.append(args[0])

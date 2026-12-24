@@ -5,12 +5,13 @@ import json
 
 from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, F32, I32, I64, NUMERIC, STRING, VEC3, Op, branches, diagnostic, helpers, resource_name, step_first
+from .ir import (BOOL, DEPTH, F32, I32, I64, NUMERIC, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
+                 helpers, resource_name, step_first)
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
 from .native import wrapper
-from .spirv import compute_shader, fragment_shader, vertex_shader
-from .vgtypes import FORMATS, WIDTH
+from .spirv import compute_shader, fragment_shader, load_shaders, vertex_shader
+from .vgtypes import WIDTH, surface
 
 HOST, KERNEL = "host", "kernel"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
@@ -99,8 +100,8 @@ def emit(node, language):
         return "{}"
     if op in ("allocate", "shadow"):
         if node.type.image and len(args) == 3:
-            h, w, surface = args
-            return f'vg.image<{typename(node.type.element)}>("{node.name}", {surface}, {{{h}, {w}}}, {origin(node)})'
+            h, w, form = args
+            return f'vg.image<{typename(node.type.element)}>("{node.name}", {form}, {{{h}, {w}}}, {origin(node)})'
         if node.type.name == "Array":
             t = typename(node.type.element)
             stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
@@ -111,10 +112,12 @@ def emit(node, language):
             elif node.site and node.args[0].op != "literal":
                 size = f"vg.capacity({size}, {origin(node)})"
             return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
-        surface = "Shadow" if op == "shadow" else "Color" if node.type.array else "Depth"
-        return f'vg.makeImage("{node.name}", Surface::{surface}, {args[0]})'
+        kind = "Shadow" if op == "shadow" else "Depth" if node.type == DEPTH else "Color"
+        return f'vg.makeImage("{node.name}", Surface::{kind}, {args[0]})'
     if op in ("clear", "present"):
-        return f"vg.{op}({', '.join([handle(node.args[0]), *args[1:]])})"
+        if op == "clear":
+            return f"vg.clear({args[0]}.view, {args[1]}, {'false' if node.name else 'true'})"
+        return f"vg.present({handle(node.args[0])})"
     if op in ("var", "global", "image", "mesh", "partials"):
         return "v_" + node.name
     if op in ("builtin_var", "break", "continue"):
@@ -416,10 +419,16 @@ def fetched(batch):
     return [n for n, kind, mode in batch.arrays if kind.image and mode == "read"]
 
 
+def loaded(loop):
+    """A smooth draw first loads its samples from the pixels of its targets."""
+    return attachments(loop) if loop.op == "coverage" and loop.args[3].op == "smooth" else ()
+
+
 def places(program, base):
     """Number the bindings of each batch: storage buffers, then sampled images, then storage images."""
     slots = max((sum(not kind.image for _, kind, _ in b.arrays) for b in program.plan), default=0)
-    samplers = max((len(fetched(b)) + max(len(a.samples) for a in b.accesses) for b in program.plan), default=0)
+    samplers = max((len(fetched(b)) + max(len(a.samples) for a in b.accesses) + len(loaded(b.loops[0]))
+                    for b in program.plan), default=0)
     images = max(base + slots, 1)  # The runtime always has one storage buffer.
     result = []
     for batch in program.plan:
@@ -428,6 +437,23 @@ def places(program, base):
                        for name, kind, mode in batch.arrays])
     stores = max((sum(kind.image and mode != "read" for _, kind, mode in b.arrays) for b in program.plan), default=0)
     return result, slots, images, samplers, stores
+
+
+def drawn_targets(program, batch):
+    """The declared images a batch writes. A parameter without & may only stand for a fixed one."""
+    fn, loop = program.functions[batch.function], batch.loops[0]
+    readonly = {p.name for p in fn.params} - fn.writable
+    return [(t, t.name not in readonly) for t, use in zip(attachments(loop), loop.args[3:])
+            if t.op == "var" and use.op != "in"]
+
+
+def draw_row(loop, reads):
+    """One row of plan.txt: how colors blend, then the mesh, the targets and the images sampled."""
+    names = [t.name if use is t else f"{use.op}:{t.name}" for t, use in zip(attachments(loop), loop.args[3:])]
+    count = len(colors(loop))
+    blend = next(n.name for s in loop.body for n in s.walk() if n.op == "emit") or "color"
+    targets = [",".join(names[:count]), *(names[count:] or "-")] if count else names
+    return [blend if count else "depth", loop.args[1].name, *targets, *reads]
 
 
 def shader_code(program, batch, loop, push, index, shaders, images, rows, access, abi):
@@ -440,15 +466,17 @@ def shader_code(program, batch, loop, push, index, shaders, images, rows, access
     if instances:
         slot = next(i for i, (n, _, _) in enumerate(batch.arrays) if n == instances.name)
         domain = f" @{slot}"
-    shaders[f"{index}.vert"] = vertex_shader(program, rows, loop, push, abi)
     _, *payload = loop.args[2].args
     if loop.args[2].name:
         domain += " !" + loop.args[2].name
-    if not payload:
-        return f"depth {source.name} {loop.args[3].name}{domain}"
     sampled = {name: i for i, name in enumerate(access.samples, images + len(fetched(batch)))}
-    shaders[f"{index}.frag"] = fragment_shader(program, rows, loop, push, sampled, abi)
-    return " ".join(["color", source.name, loop.args[3].name, loop.args[4].name, *sampled]) + domain
+    shaders[f"{index}.vert"] = vertex_shader(program, rows, loop, push, abi)
+    if payload:
+        shaders[f"{index}.frag"] = fragment_shader(program, rows, loop, push, sampled, abi)
+    if loaded(loop) and loop is batch.loops[0]:
+        first = images + len(fetched(batch)) + len(sampled)
+        shaders[f"{index}.load.vert"], shaders[f"{index}.load.frag"] = load_shaders(program, loop, first, abi)
+    return " ".join(draw_row(loop, sampled)) + domain
 
 
 def hidden_axes(program, loops):
@@ -502,7 +530,7 @@ def lower(program, overrides=None):
         fields.append(f"{typename(kind)} v_{name}{{}};")
         if kind.image:
             init.append(f'v_{name} = vg.image<{typename(kind.element)}>("{name}", '
-                        f"Surface::{FORMATS[program.formats[name]]}, {extents(program, name)});")
+                        f"{surface(kind, program.formats[name])}, {extents(program, name)});")
             continue
         role = "Control" if name in controls else "Data"
         if program.fault and name == program.fault.name:
@@ -538,7 +566,7 @@ def lower(program, overrides=None):
     one_frame = program.graphics and not program.interactive
     if slots:
         plan.append(f"arrays {slots}")
-    if any(kind.image for rows in bindings for _, kind, *_ in rows):
+    if any(kind.image for rows in bindings for _, kind, *_ in rows) or any(loaded(b.loops[0]) for b in batches):
         plan.append(f"images {samplers} {stores}")
     size, index = len(data), 0
     variants = []
@@ -612,10 +640,13 @@ def lower(program, overrides=None):
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
                 variants.append((quick, push, bindings[batch_id]))
             refs = {n: handle(Op("var", v.type, name=n)) for n, v in program.initializers.items()}
+            refs.update((n, handle(Op("var", kind, name=n))) for n, (kind, _) in program.arrays.items() if kind.image)
             refs.update((p.name, handle(p)) for p in fn.params if p.type.image)
             drawn = ", ".join([f'{{"{n}", {refs[n]}}}' for n in batch.resources if n in refs]
                               + [f'{{"{n}", v_{m}.storage, v_{m}}}' for n in batch.resources
                                  if (m := n.removesuffix(".vertices")) != n])
+            methods.extend(f"vg.own(v_{t.name}.view, {str(borrowed).lower()});"
+                           for t, borrowed in drawn_targets(program, batch))
             methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
                            f'{{{drawn}}}, "{name}");')
             methods.extend(commit_versions(batch))

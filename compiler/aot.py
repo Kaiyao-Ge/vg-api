@@ -8,14 +8,14 @@ import struct
 
 from llvmlite import binding as llvm, ir
 
-from .codegen import complete, control_arrays, hidden_axes, launch_size, used_meshes, value_places
+from .codegen import complete, control_arrays, drawn_targets, hidden_axes, launch_size, used_meshes, value_places
 from .collectives import GROUP_SIZE
 from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
+from .ir import (BOOL, DEPTH, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
                  step_first)
 from .layout import globals_data, layouts
-from .vgtypes import FORMATS, WIDTH
+from .vgtypes import WIDTH, surface
 
 i1, i8, i32, i64 = map(ir.IntType, (1, 8, 32, 64))
 fp, void = ir.FloatType(), ir.VoidType()
@@ -28,7 +28,8 @@ VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.Array
 HANDLES = {"allocate", "bounded", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet", "build"}
 
 # Values of the enumerations in frames.hpp.
-SURFACE = {name: k for k, name in enumerate(("Color", "Depth", "Shadow", "Half", "Float", "Unorm8", "Srgb8"))}
+SURFACE = {name: k for k, name in enumerate(
+    ("Color", "Depth", "Shadow", "Half", "Float", "Unorm8", "Srgb8", "Depth32"))}
 ACCESS = {"size": 0, "read": 1, "write": 2, "read_write": 3}
 ROLE = {"Data": 0, "Control": 1, "Diagnostic": 2}
 USE = {"Host": 0, "Gpu": 1, "Shared": 2, "Overwrite": 3}
@@ -265,7 +266,7 @@ class Code:
             return self.allocate(node.type, [self.expr(x) for x in shape], op=="bounded", self.origin(alloc),
                                  use=hint[0].name.split("::")[1] if hint else "Host")
         if op == "clear":
-            return self.rt("clear", void, self.storage(a[0]), self.color(a[1]))
+            return self.rt("clear", void, self.expr(a[0]), self.color(a[1]), i32(int(not node.name)))
         if op == "present":
             return self.rt("present", void, self.storage(a[0]))
         if op == "snapshot":
@@ -361,25 +362,23 @@ class Code:
     # Images. A program holds handles, as for arrays.
     def image(self, node):
         if len(node.args) == 3:
-            h, w, surface = node.args
-            return self.sized(node.type, node.name, [self.expr(h), self.expr(w)], surface.name[9:], self.origin(node))
-        kind = SURFACE["Shadow" if node.op == "shadow" else "Color" if node.type.array else "Depth"]
+            h, w, form = node.args
+            return self.sized(node.type, node.name, [self.expr(h), self.expr(w)], form.name, self.origin(node))
+        kind = SURFACE["Shadow" if node.op == "shadow" else "Depth" if node.type == DEPTH else "Color"]
         return self.rt("target", ptr, self.string(node.name), i32(kind), self.color(node.args[0]))
 
-    def sized(self, kind, name, shape, surface, site=null):
-        return self.rt("image", ptr, self.string(name), i32(SURFACE[surface]), *shape,
+    def sized(self, kind, name, shape, form, site=null):
+        return self.rt("image", ptr, self.string(name), i32(SURFACE[form[9:]]), *shape,
                        i32(WIDTH.get(kind.element, 1)), site)
 
     def storage(self, node):
-        """What a draw or a presentation names. Depth handles are that already."""
-        value = self.expr(node)
-        return self.call("vg_storage", ptr, value) if node.type.array else value
+        """What a draw or a presentation names."""
+        return self.call("vg_storage", ptr, self.expr(node))
 
     def color(self, node):
         value = self.expr(node)
-        if value.type == fp:
-            value = self.join(self.types[VEC4], [value, *[fp(0)]*3])
-        return self.spill(value)
+        lanes = [value] if value.type == fp else [self.b.extract_value(value, i) for i in range(value.type.count)]
+        return self.spill(self.join(self.types[VEC4], (lanes + [fp(0)]*3)[:4]))
 
     def spill(self, value):
         cell = self.entry.alloca(value.type)
@@ -725,7 +724,7 @@ class Code:
         for name, (kind, n) in p.arrays.items():
             if kind.image:
                 shape = [i32(x) for x in p.shapes[name]]
-                b.store(self.sized(kind, name, shape, FORMATS[p.formats[name]]), self.globals[name])
+                b.store(self.sized(kind, name, shape, surface(kind, p.formats[name])), self.globals[name])
                 continue
             role = "Diagnostic" if p.fault and name == p.fault.name else "Control" if name in controls else "Data"
             handle = self.allocate(kind, [i32(x) for x in p.shapes.get(name, (n,))], not vulkan and name in p.dynamic,
@@ -902,7 +901,10 @@ class Code:
                                                  n, i32(GROUP_SIZE)))
             for key, _, mode in batch.arrays:
                 self.rt("bind", void, self.var(key), i32(ACCESS[mode]), i32(int(key in batch.accesses[0].writes_each)))
+            for target, borrowed in drawn_targets(p, batch):
+                self.rt("own", void, self.expr(target), i32(int(borrowed)))
             drawn = {name: Op("var", value.type, name=name) for name, value in p.initializers.items()}
+            drawn.update((name, Op("var", kind, name=name)) for name, (kind, _) in p.arrays.items() if kind.image)
             drawn.update((resource_name(q), q) for q in fn.params if q.type.resource)
             for key in batch.resources:
                 if key.endswith(".vertices"):

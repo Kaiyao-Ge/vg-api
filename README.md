@@ -285,6 +285,27 @@ cpu void main() { while (nextFrame()) { draw(seconds()); present(color); } }
 
 像素默认存为 16 位浮点。`Image<vec4,unorm8>`、`Image<vec4,f32>` 可改用 8 位或 32 位。窗口会缩放图像，离屏按原尺寸写出 PNG。图像目前只能在 Vulkan 上使用，规则见[规格第 5.4 节](spec.md)。
 
+也可以向这些图像绘制。`Depth z(h,w);` 是同样大小的深度，`&` 表示函数会改变图像：
+
+```cpp
+struct Surface { vec4 color; vec4 normal; };
+gpu void scene(Image<vec4>& color, Image<vec4>& normal, Depth& z) {
+    parallel for (auto f : rasterize(mesh, project, target(color,normal,z)))
+        f.emit(Surface{vec4(f.color,1), vec4(f.normal,0)});
+}
+gpu void glow(Image<vec4>& color, Depth z) {
+    parallel for (auto f : rasterize(sparks, project, target(color, in z))) f.add(f.light);
+}
+```
+
+| 写法 | 作用 |
+|---|---|
+| `target(a,b,z)` | 写多张图像，比较并写入深度 |
+| `target(a,in z)`、`target(a)`、`target(z)` | 只比较深度、不用深度、只写深度 |
+| `target(smooth(a),z)` | 每像素四个样本，绘制结束时取平均 |
+| `f.emit`、`f.over`、`f.add` | 替换、按预乘 alpha 覆盖、叠加颜色 |
+| `clear(a, vec4(0));` | 设置全部像素 |
+
 ## 二维热扩散
 
 [heat.vg](examples/heat.vg) 在 161 × 121 的网格上模拟两个移动热源。每一步都从一张温度表读取中心和上下左右四个点，网格外按零处理，再将结果写入另一张表。交换两个参数就能推进下一步。
@@ -350,7 +371,7 @@ cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
 }
 ```
 
-`Array<T>` 按值传递。CPU 上 `Array<int> b = a;` 之后修改 `b` 不影响 `a`，长度也随值保存。数组形参默认只读，可写形参和对应实参都标 `&`。网格的规则与数组相同。图像和深度仍按对象身份传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
+`Array<T>` 按值传递。CPU 上 `Array<int> b = a;` 之后修改 `b` 不影响 `a`，长度也随值保存。数组形参默认只读，可写形参和对应实参都标 `&`。写出高和宽的图像和深度也按值传递。网格的规则与数组相同。用颜色或数值创建的图像和深度仍按对象身份传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
 
 二维和三维数组写作 `Array<float,2>`、`Array<float,3>`，形状跟着数组走，不用再传宽度，也不用手算 `y*w+x`。[heat.vg](examples/heat.vg) 的扩散步骤这样写：
 

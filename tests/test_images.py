@@ -59,6 +59,23 @@ cpu void main() {{ Image<{kind}> a(1,{len(values)}); store(&a); lane(a); show({l
 
 
 PROGRAMS = {
+    "clear": (SHOW + """
+Depth z(1,2);
+gpu void deep(Depth d) { parallel for (int x : range(2)) out[2+x] = d[0,x]; }
+cpu void wipe(Image<float>& a, float v) { clear(a, v); }
+cpu void main() {
+    Image<float> a(1,2);
+    clear(a, 3);
+    Image<float> b = a;
+    wipe(&a, 4.0);
+    lane(b); show(2);
+    lane(a); show(2);
+    Depth old = z;
+    clear(z, 0.25);
+    deep(z); show(4);
+    deep(old); show(4);
+}
+""", [3.0, 3.0, 4.0, 4.0, 4.0, 4.0, 0.25, 0.25, 4.0, 4.0, 1.0, 1.0]),
     "zero at first": (SHOW + "cpu void main() { Image<vec4> a(1,2); read(a); show(8); }", [0.0]*8),
     "global": (SHOW + """
 Image<vec4> a(1,2);
@@ -152,6 +169,8 @@ FAULTS = {
     "write column": (step("a[y,x+1] = 1.0;"), "E0201"),
     "same pixel": (step("a[y,x/2] = 1.0;"), "E0203"),
     "no length": (SHOW + "cpu void main() { int n = 0; Image<float> a(2,n); lane(a); }", "E0202"),
+    "clear a parameter": (SHOW + "cpu void wipe(Image<float> a) { clear(a, 1); }"
+                          "cpu void main() { Image<float> a(1,1); wipe(a); lane(a); }", "E0102"),
     "write srgb8": (SHOW + "cpu void main() { Image<vec4,srgb8> a(1,1); fill(&a); read(a); show(4); }", "E0102"),
 }
 RUN = "gpu void run() {{ {} }} cpu void main() {{ run(); }}"
@@ -170,6 +189,8 @@ REJECTED = {
     "repeated component": ("Image<vec4> a(2,2);" +
                            RUN.format("parallel for (int i : range(2)) a[i,i].xx = vec2(1,2);"), "E0101.*Repeated"),
     "GPU assignment": ("Image<float> a(2,2); Image<float> b(2,2);" + RUN.format("a = b;"), "E0101.*Copy an image"),
+    "write depth": ("Depth z(2,2);" + RUN.format("parallel for (int i : range(2)) z[i,i] = 1.0;"),
+                    "E0101.*Only a draw writes z"),
     "extern": ("extern cpu int f(in Image<float> a); cpu void main() {}", "E0101"),
 }
 
@@ -235,14 +256,15 @@ gpu void some(KIND& a, int h, int w) {
 gpu void corners(KIND a) { parallel for (int i : range(2)) out[i] = a[i,2*i]; }
 cpu void main() {
     KIND a(2,3);
+    all(&a,2,3);
     CALL
     corners(a);
     show(2);
 }
 """
         for kind in ("Array<float,2>", "Image<float>"):
-            for call, expected, copies in (("all(&a,2,3);", [5, 1], 0), ("all(&a,2,2);", [5, 0], 1),
-                                           ("some(&a,2,3);", [0, 1], 1)):
+            for call, expected, copies in (("all(&a,2,3);", [5, 2], 0), ("all(&a,2,2);", [5, 1], 1),
+                                           ("some(&a,2,3);", [5, 2], 1)):
                 with self.subTest(kind=kind, call=call):
                     values, stats = self.run_program(source.replace("KIND", kind).replace("CALL", call))
                     self.assertEqual((values, stats["copies"]), (expected, copies))
