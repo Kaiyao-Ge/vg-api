@@ -38,9 +38,12 @@ UPDATES = ("axpy", "stencil", "stencil2")  # The result depends on the iteration
 def run(folder, app, *args):
     directory = "fluid" if app == "main" else app
     exe = Path(folder) / directory / (app + (".exe" if os.name == "nt" else ""))
-    device = ["--device", os.getenv("VG_TEST_VULKAN", "RTX")] if Path(folder).name == "vulkan" else []
+    vulkan = Path(folder).name == "vulkan"
+    device = ["--device", os.getenv("VG_TEST_VULKAN", "RTX")] if vulkan else []
+    env = {k: v for k, v in os.environ.items() if k != "VG_PROFILE"}
+    # Vulkan always prints its statistics. Asking for GPU times would add about 5 us to every submission.
     r = subprocess.run([exe, *device, *map(str, args)], capture_output=True, text=True,
-                       env=dict(os.environ, VG_PROFILE="1"))
+                       env=env if vulkan else env | {"VG_PROFILE": "1"})
     if r.returncode:
         raise RuntimeError(f"{r.args}: {r.stderr} {r.stdout}")
     stats = dict(re.findall(r"(\w+)=(\d+)", r.stdout+r.stderr))

@@ -1,6 +1,6 @@
 # 计算标尺
 
-[实测记录](results.md) 开头是 18.4 两种生成着色器方式的对照，接着是 18.3 与手写 CUDA、`ca931ca` 的对照，其后是 18.1 五个 VG 目标的历史数据。复测全部旧目标请使用标签 `vg-18.1-last-cuda`（`e0d60b6`）中的脚本和说明。
+[实测记录](results.md) 开头是第 19 至 21 阶段与手写 CUDA、18.4 的对照，接着是 18.4 两种生成着色器方式的对照和 18.3 与手写 CUDA、`ca931ca` 的对照，其后是 18.1 五个 VG 目标的历史数据。复测全部旧目标请使用标签 `vg-18.1-last-cuda`（`e0d60b6`）中的脚本和说明。
 
 [手写 CUDA](hand.cu) 用 NVRTC 默认选项编译，由 [Python 标准库](hand.py) 调用 NVIDIA 驱动。指定 `VG_NVRTC` 为 NVRTC 动态库的绝对路径，确保同版本的 builtins 在旁边。可以在仓库根目录单独测量，无需 VG、LLVM 或 `nvcc`。Windows 下若尚未安装 NVRTC，可单独安装该组件。已有 NVRTC 时直接指定本机路径即可。
 
@@ -46,7 +46,7 @@ python -B tests/bench/measure.py build/bench/vulkan --cases isum idot imax fsum 
 
 前六项是整数（`i`）和浮点（`f`）参数的 `sum`、`dot`、`max`，后四项依次为参数、全局、筛选后全部选中、约选中 43% 的 `scan`。输入都是 `i%7`，结果按公式精确核对。
 
-脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写标尺中的 Python 调用开销对短任务影响较大。`--delta` 改用 `VG_PROFILE=1` 的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
+脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写标尺中的 Python 调用开销对短任务影响较大。`--delta` 改用程序输出的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
 
 `stencil2` 和 `matmul2` 是四邻域和矩阵乘的二维写法，与同一个手写 CUDA 内核比较。逐项更新与四邻域连续更新，其他内核重复读取同一输入。矩阵 A、B 分别用 `(i%13)/4`、`(i%11)/4`。n-body 从同一组 8192 个七浮点数的粒子出发，每轮算一步。整数求和与包含当前位置的扫描用 `i%7`，直方图用 `i%256`。手写求和每块处理 1024 项，递归归约到一个标量。扫描递归计算块偏移。手写直方图每轮清零后用原子加，VG 的 `hist` 每桶扫描所有键，`hist2` 清零后调用 `scatterAdd`。
 

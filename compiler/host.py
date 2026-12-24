@@ -6,8 +6,8 @@ from .ir import F32, I32, Op
 from .streams import substitute
 
 
-def continuous(loop):
-    """Recognize one array traversed by a CPU loop, with no intervening observers."""
+def continuous(loop, fills=False):
+    """Recognize one array traversed by a CPU loop, with no intervening observers. A fill only writes it."""
     init, test, step = loop.args
     if init.op != "let" or test.op != "<" or step.op != "assign" or len(loop.body) != 1:
         return
@@ -30,6 +30,7 @@ def continuous(loop):
     if stmt.op in ("assign", "let") and (stmt.args[0] in (i, end) or stmt.args[0].type.resource):
         return
     loads = {}
+    item = Op("builtin_var", name="vgItem")
     for node in stmt.walk():
         if (node.op == "call" and node.name != "print") or node.name == "nextFrame":
             return
@@ -39,7 +40,11 @@ def continuous(loop):
             a, index = node.args
             if index != i or a.op != "var" or a.type.element not in (I32, F32):
                 return
-            loads[node] = Op("builtin_var", node.type, name="vgItem")
+            loads[node] = replace(item, type=node.type)
+    if fills and not loads and stmt.op == "store" and stmt.args[1] == i:
+        array = stmt.args[0]
+        if array.op == "var" and array.type.element in (I32, F32):
+            loads[Op("load", array.type.element, stmt.args[:2])] = replace(item, type=array.type.element)
     # Unconditional writes already coalesce in ArrayStore.
     if len(loads) != 1:
         return

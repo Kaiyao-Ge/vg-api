@@ -594,7 +594,7 @@ class Code:
         self.exits, self.marks = outer
 
     def stmt(self, s):
-        if s.op == "for" and not self.kernel and (span := continuous(s)):
+        if s.op == "for" and not self.kernel and (span := continuous(s, True)):
             return self.window(s, *span)
         if s.op not in ("let", "assign", "store", "call", "sequence", "present", "clear") or not self.holds((s,)):
             return self.step(s)
@@ -606,11 +606,12 @@ class Code:
             self.rt("release", void, mark, self.var(s.args[0].name) if declared else null)
 
     def window(self, s, array, index, start, end, write, body):
-        """Read a run of elements at once. The runtime checks and writes back whole windows."""
+        """Visit a run of elements at once. The runtime checks and writes back whole windows. A fill reads nothing."""
         b = self.b
         limit = (zero, zero) if end.op == "length" else (one, self.expr(end))
-        self.rt("each", void, self.expr(array), self.expr(start), *limit, i32(int(write)),
-                self.origin(next(n for n in s.body[0].walk() if n.op == "load")))
+        access = next((n for n in s.body[0].walk() if n.op == "load"), s.body[0])
+        self.rt("each", void, self.expr(array), self.expr(start), *limit,
+                i32(2 if access.op == "store" else int(write)), self.origin(access))
         first, count, k = (self.entry.alloca(i32) for _ in range(3))
         item = self.entry.alloca(ptr)
         outer = self.slots

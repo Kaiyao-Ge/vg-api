@@ -14,7 +14,7 @@ using Span = std::variant<vg::Borrow<int>, vg::Borrow<float>>;
 struct Window {
   ArrayView* view = nullptr;
   int next = 0, live = 0, end = 0;
-  bool write = false;
+  bool read = false, write = false;
   const char* site = nullptr;
   size_t at = 0;
   std::vector<std::byte> data{};
@@ -84,7 +84,7 @@ ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, int 
   a.view.shape = shape;
   return &s->save(bounded ? f.bounded(a).view : a.view);
 }
-int vg_length(State* s, ArrayView* v) { return s->f.length(Array<int>{*v}); }
+int vg_length(State* s, ArrayView* v) { return s->f.length(*v); }
 int vg_capacity(ArrayView* v) { return v->count; }
 int vg_axis(ArrayView* v, int k) { return v->shape.at[k]; }
 ArrayView* vg_share(State* s, ArrayView* v) { return &s->save(s->f.share(*v)); }
@@ -116,9 +116,7 @@ void vg_access(State* s, ArrayView* v, int rank, int i0, int i1, int i2, int off
                int write, const char* site) {
   auto& f = s->f;
   if (!write) f.check();
-  // The copy of the handle must be gone before detach counts the owners.
-  const int i = rank > 1 ? f.element(Array<int>{*v}, subscript(rank, i0, i1, i2), site)
-                         : f.element(Array<int>{*v}, i0, site);
+  const int i = rank > 1 ? f.element(*v, subscript(rank, i0, i1, i2), site) : f.element(*v, i0, site);
   auto bytes = std::span(static_cast<std::byte*>(data), size_t(size));
   size_t at = size_t(i)*v->stride + offset;
   if (write) {
@@ -127,17 +125,17 @@ void vg_access(State* s, ArrayView* v, int rank, int i0, int i1, int i2, int off
   }
   else f.readBytes(*v, at, bytes);
 }
-// Visit runs of elements: vg_each once, then vg_window until it returns null.
+// Visit runs of elements: vg_each once, then vg_window until it returns null. With write 2 nothing is read.
 void vg_each(State* s, ArrayView* v, int first, int limited, int limit, int write, const char* site) {
   auto& f = s->f;
   auto& w = s->window;
-  w = {v, first, 0, first, write != 0, site};
+  w = {v, first, 0, first, write != 2, write != 0, site};
   if (limited && first >= limit) return;
   if (write) f.detach(*v);
-  w.live = f.length(Array<int>{*v});
+  w.live = f.length(*v);
   w.end = limited ? limit : w.live;
   if (first >= w.end) return;
-  f.check();
+  if (w.read) f.check();
   f.index(first, w.live, site);
 }
 void* vg_window(State* s, int* first, int* count) {
@@ -156,7 +154,7 @@ void* vg_window(State* s, int* first, int* count) {
   w.at = size_t(w.next) * stride;
   w.next += *count;
   w.data.resize(*count * stride);
-  s->f.readBytes(*w.view, w.at, w.data);
+  if (w.read) s->f.readBytes(*w.view, w.at, w.data);
   return w.data.data();
 }
 int vg_extent(State* s, int rank, int n0, int n1, int n2, const char* site) {

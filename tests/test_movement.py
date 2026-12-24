@@ -3,6 +3,7 @@ import subprocess
 import unittest
 
 import demo
+from .differential import observe
 from .gpu import GpuTest
 
 
@@ -39,6 +40,15 @@ class HostLoopTest(unittest.TestCase):
             source = PAINT.replace("BODY", SUM.replace("s+=a[i];", "{" + body + "}"))
             self.assertNotIn("vg.each(", demo.lower(source)[-1])
         self.assertIn("vg.each(", demo.lower(PAINT.replace("BODY", SUM))[-1])
+
+
+    def test_fill_in_runs(self):
+        source = "cpu void main() { Array<int> a(9); Array<int,2> g(9,9); for (int i=0; i<9; ++i) STEP; print(a[8]); }"
+        for step, runs in (("a[i] = 2*i", True), ("a[i] = a[8-i]", False), ("a[8-i] = i", False), ("a[0] = i", False),
+                           ("g[0,i] = i", False)):
+            with self.subTest(step):
+                code = demo.compile_object(demo.parse(source.replace("STEP", step), target="cpu-ref"))
+                self.assertEqual(b"vg_each" in code, runs)
 
 
 class MovementTest(GpuTest):
@@ -107,6 +117,28 @@ cpu void main() {
         self.assertEqual(values, [3*16388, 4, 4])
         self.assertEqual((stats["downloads"], stats["uploads"]), (6, 2))
         self.assertEqual((stats["download_bytes"], stats["upload_bytes"]), (4*(16385+16388+2), 4*16385))
+
+    def test_fill(self):
+        """A loop that only writes reads nothing back, also when the values of the GPU stay around it."""
+        source = """
+Array<int> a(40000);
+gpu void init() { parallel for (int i:range(a.length())) a[i]=1; }
+cpu void main() {
+    init();
+    Array<int> old=a;
+    int k=3;
+    for (int i=1; i<39999; ++i) a[i]=k*i;
+    for (int i=5; i<5; ++i) a[i]=9;
+    print(a[0]); print(a[1]); print(a[20000]); print(a[39998]); print(a[39999]); print(old[1]);
+    for (int i=39990; i<LAST; ++i) a[i]=7;
+    print(a[39999]);
+}
+"""
+        values, stats = self.run_program(source.replace("LAST", "a.length()"))
+        self.assertEqual(values, [1, 3, 60000, 119994, 1, 1, 7])
+        self.assertEqual(stats["download_bytes"], 4*6)  # The last one is still in the write buffer.
+        self.assertEqual(stats["upload_bytes"], 4*39998)  # Nothing reads the last ten.
+        self.assertEqual(observe(source.replace("LAST", "40001"), "vulkan", {}), ([1, 3, 60000, 119994, 1, 1], "E0201"))
 
     def test_filter_length_and_values(self):
         src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8")

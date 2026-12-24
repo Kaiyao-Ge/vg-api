@@ -263,16 +263,15 @@ struct Frames {
 
   // The backend controls how much metadata precedes the live count.
   int lengthWords = 1;
-  template <typename T> int length(const Array<T>& a) const {
-    return a.view.length ? word(Array<int>{*a.view.length}) : a.length();
-  }
+  int length(const ArrayView& a) const { return a.length ? word(Array<int>{*a.length}) : a.count; }
+  template <typename T> int length(const Array<T>& a) const { return length(a.view); }
   // The checked address of one element. One axis stays as cheap as an integer.
-  template <typename T> int element(const Array<T>& a, int i, const char* site) const {
+  int element(const ArrayView& a, int i, const char* site) const {
     index(i, length(a), site);
     return i;
   }
-  template <typename T> int element(const Array<T>& a, const Index& i, const char* site) const {
-    const auto& n = a.view.shape;
+  int element(const ArrayView& a, const Index& i, const char* site) const {
+    const auto& n = a.shape;
     if (i.outside(n) < n.rank) {
       check();
       diag.bounds(i, n, site);
@@ -281,7 +280,7 @@ struct Frames {
   }
   template <typename U, typename T, typename I>
   size_t offset(const Array<T>& a, const I& i, size_t field, const char* site) const {
-    const int at = element(a, i, site);
+    const int at = element(a.view, i, site);
     static_assert(std::is_trivially_copyable_v<U> && sizeof(U) <= sizeof(T));
     if (field > sizeof(T) - sizeof(U))
       throw std::out_of_range("Invalid field offset");
@@ -359,10 +358,10 @@ struct Frames {
     return dst;
   }
   ArrayView mesh(const ArrayView& vertices, const ArrayView& indices, const char* site) const {
-    const int n = length(Array<int>{vertices});
+    const int n = length(vertices);
     auto dst = fixed(vertices, n);
     if (!n) fail("VG E0202  A mesh needs at least one vertex", site);
-    const int corners = indices.storage ? length(Array<int>{indices}) : n;
+    const int corners = indices.storage ? length(indices) : n;
     if (corners % 3)
       fail("VG E0202  A mesh needs three " + std::string(indices.storage ? "indices" : "vertices")
            + " per triangle (count " + std::to_string(corners) + ")", site);
@@ -400,7 +399,7 @@ struct Frames {
   }
   template <typename T, typename I> Array<T> snapshot(Array<T> src, const I& i, const char* site = nullptr) const {
     fixedLength(src);
-    const int at = element(src, i, site);
+    const int at = element(src.view, i, site);
     auto dst = array<T, 4, 4>(1);
     copyValue(src.view, dst.view, size_t(at) * src.view.stride);
     return dst;
