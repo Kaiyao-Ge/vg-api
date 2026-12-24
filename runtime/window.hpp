@@ -96,14 +96,14 @@ struct AppWindow {
 #define X(name) decltype(&::name) name = library ? reinterpret_cast<decltype(&::name)>(dlsym(library, #name)) : nullptr;
     X(XOpenDisplay) X(XCloseDisplay) X(XCreateSimpleWindow) X(XDestroyWindow) X(XStoreName) X(XSelectInput)
     X(XMapWindow) X(XInternAtom) X(XSetWMProtocols) X(XPending) X(XNextEvent) X(XLookupKeysym)
-    X(XGetInputFocus) X(XQueryKeymap) X(XKeysymToKeycode) X(XQueryPointer)
+    X(XGetInputFocus) X(XQueryKeymap) X(XKeysymToKeycode) X(XQueryPointer) X(XGetWindowProperty) X(XFree)
 #undef X
   };
   std::optional<Xlib> x;
   Display* display{};
   ::Window handle{};
-  Atom closing{};
-  bool mapped = false;
+  Atom closing{}, state{};
+  bool mapped = false, iconic = false;
   // Key codes and buttons since the last frame, so that a press shorter than a frame still counts.
   std::array<char, 32> pressed{};
   unsigned clicked = 0;
@@ -116,8 +116,9 @@ struct AppWindow {
     handle = x->XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, unsigned(width), unsigned(height),
                                     0, 0, 0);
     x->XStoreName(display, handle, "VG");
-    x->XSelectInput(display, handle, KeyPressMask | ButtonPressMask | StructureNotifyMask);
+    x->XSelectInput(display, handle, KeyPressMask | ButtonPressMask | StructureNotifyMask | PropertyChangeMask);
     closing = x->XInternAtom(display, "WM_DELETE_WINDOW", False);
+    state = x->XInternAtom(display, "WM_STATE", False);
     x->XSetWMProtocols(display, handle, &closing, 1);
     const VkXlibSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR, nullptr, 0, display, handle};
     VkSurfaceKHR surface{};
@@ -127,15 +128,29 @@ struct AppWindow {
     return vk::UniqueSurfaceKHR(surface, instance);
   }
 
+  // Some window managers keep a minimised window mapped and only change its state.
+  bool minimised() const {
+    Atom type;
+    int format;
+    unsigned long count, rest;
+    unsigned char* data = nullptr;
+    x->XGetWindowProperty(display, handle, state, 0, 1, False, state, &type, &format, &count, &rest, &data);
+    const bool result = data && count && *reinterpret_cast<long*>(data) == IconicState;
+    if (data) x->XFree(data);
+    return result;
+  }
+
   // Return false once the user closes the window. Wait while nothing of it shows.
   bool poll() {
     pressed = {};
     clicked = 0;
-    while (!mapped || x->XPending(display)) {
+    while (!mapped || iconic || x->XPending(display)) {
       XEvent event;
       x->XNextEvent(display, &event);
       if (event.type == MapNotify || event.type == UnmapNotify)
         mapped = event.type == MapNotify;
+      else if (event.type == PropertyNotify && event.xproperty.atom == state)
+        iconic = minimised();
       else if ((event.type == ClientMessage && Atom(event.xclient.data.l[0]) == closing) ||
                (event.type == KeyPress && x->XLookupKeysym(&event.xkey, 0) == XK_Escape))
         return false;
