@@ -1,20 +1,37 @@
 // Runtime ABI for ahead-of-time objects. Generated code only sees handles,
 // fixed-width scalars and borrowed C strings. C++ owns all lifetime and cleanup.
+#ifdef VG_COMPUTE
 #include "compute.hpp"
+#endif
 #include "native.hpp"
 #include <iostream>
 
 namespace {
-using Object = std::variant<ArrayView, std::string>;
+using Object = std::variant<ArrayView, std::string, Ref>;
 using Span = std::variant<vg::Borrow<int>, vg::Borrow<float>>;
+
+// The part of an array that a CPU loop is walking through.
+struct Window {
+  ArrayView* view = nullptr;
+  int next = 0, live = 0, end = 0;
+  bool write = false;
+  const char* site = nullptr;
+  size_t at = 0;
+  std::vector<std::byte> data{};
+};
 
 struct State {
   Frames& f;
   vg_context& ctx;
-  std::vector<std::unique_ptr<Object>> objects;
-  std::vector<Diagnostics::Trace> stack;
-  std::optional<vg::NativeCall> call;
-  std::vector<Span> spans;
+  std::vector<std::unique_ptr<Object>> objects{};
+  std::vector<Diagnostics::Trace> stack{};
+  std::optional<vg::NativeCall> call{};
+  std::vector<Span> spans{};
+  Window window{};
+  // The next launch.
+  std::vector<ArrayBinding> arrays{};
+  std::vector<Binding> images{};
+  std::vector<ArrayView> levels{};
 
   template<typename T> T& save(T value) {
     objects.push_back(std::make_unique<Object>(std::move(value)));
@@ -28,8 +45,8 @@ Index subscript(int rank, int a, int b, int c) {
 }
 }  // namespace
 
+// Every function here also belongs in symbols.def.
 extern "C" {
-void vg_entry(State*);
 
 int vg_mark(State* s) { return int(s->objects.size()); }
 // Handles never move. An array or string returned from this scope escapes it.
@@ -38,7 +55,7 @@ void vg_release(State* s, int mark, const void* keep) {
   std::unique_ptr<Object> result;
   while (objects.size() > size_t(mark)) {
     auto& obj = objects.back();
-    if (keep && (std::get_if<ArrayView>(obj.get()) == keep ||
+    if (keep && (std::get_if<ArrayView>(obj.get()) == keep || std::get_if<Ref>(obj.get()) == keep ||
                  (std::holds_alternative<std::string>(*obj) && std::get<std::string>(*obj).c_str() == keep)))
       result = std::move(obj);
     objects.pop_back();
@@ -59,10 +76,11 @@ void vg_sites(State* s, const char** table, int n) {
   s->f.diag.sites = {table, size_t(n)};
 }
 ArrayView* vg_slot(State* s) { return &s->save(ArrayView{}); }
-ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, int bounded, const char* site) {
+ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, int bounded, const char* site,
+                    int role, int use) {
   auto& f = s->f;
   const auto shape = subscript(rank, n0, n1, n2);
-  Array<int> a{f.allocate(f.capacity(shape,site), stride, ArrayRole::Data, ArrayUse::Host)};
+  Array<int> a{f.allocate(f.capacity(shape,site), stride, ArrayRole(role), ArrayUse(use))};
   a.view.shape = shape;
   return &s->save(bounded ? f.bounded(a).view : a.view);
 }
@@ -81,10 +99,12 @@ ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
   return &s->save(s->f.successor(*v, preserve));
 }
 void vg_commit(ArrayView* a, ArrayView* result) { Frames::commit(*a, *result); }
+#ifdef VG_COMPUTE
 void* vg_address(ArrayView* v, int length) {
   if (length && !v->length) return nullptr;
   return vg::address(length ? *v->length : *v);
 }
+#endif
 void vg_publish(State* s, ArrayView* v, int n) {
   if (v->length) s->f.write(Array<int>{*v->length}, 0, n);
 }
@@ -92,8 +112,9 @@ void vg_access(State* s, ArrayView* v, int rank, int i0, int i1, int i2, int off
                int write, const char* site) {
   auto& f = s->f;
   if (!write) f.check();
-  const Array<int> a{*v};
-  const int i = rank > 1 ? f.element(a, subscript(rank, i0, i1, i2), site) : f.element(a, i0, site);
+  // The copy of the handle must be gone before detach counts the owners.
+  const int i = rank > 1 ? f.element(Array<int>{*v}, subscript(rank, i0, i1, i2), site)
+                         : f.element(Array<int>{*v}, i0, site);
   auto bytes = std::span(static_cast<std::byte*>(data), size_t(size));
   size_t at = size_t(i)*v->stride + offset;
   if (write) {
@@ -101,6 +122,38 @@ void vg_access(State* s, ArrayView* v, int rank, int i0, int i1, int i2, int off
     f.writeBytes(*v, at, bytes);
   }
   else f.readBytes(*v, at, bytes);
+}
+// Visit runs of elements: vg_each once, then vg_window until it returns null.
+void vg_each(State* s, ArrayView* v, int first, int limited, int limit, int write, const char* site) {
+  auto& f = s->f;
+  auto& w = s->window;
+  w = {v, first, 0, first, write != 0, site};
+  if (limited && first >= limit) return;
+  if (write) f.detach(*v);
+  w.live = f.length(Array<int>{*v});
+  w.end = limited ? limit : w.live;
+  if (first >= w.end) return;
+  f.check();
+  f.index(first, w.live, site);
+}
+void* vg_window(State* s, int* first, int* count) {
+  auto& w = s->window;
+  const auto stride = w.view->stride;
+  if (w.write && !w.data.empty()) s->f.writeBytes(*w.view, w.at, w.data);
+  const int stop = std::min(w.end, w.live);
+  if (w.next >= stop) {
+    // Report the first invalid index after the observations made before it.
+    if (w.end > w.next) s->f.index(w.live, w.live, w.site);
+    w.data.clear();
+    return nullptr;
+  }
+  *first = w.next;
+  *count = std::min(stop - w.next, int(65536 / stride));
+  w.at = size_t(w.next) * stride;
+  w.next += *count;
+  w.data.resize(*count * stride);
+  s->f.readBytes(*w.view, w.at, w.data);
+  return w.data.data();
 }
 // Runs before every dispatch, so later faults know how to print an iteration.
 int vg_extent(State* s, int rank, int n0, int n1, int n2, const char* site) {
@@ -132,6 +185,70 @@ void vg_print_i32(State* s, int v) { s->f.check(); std::cout << v << '\n'; }
 void vg_print_f32(State* s, float v) { s->f.check(); std::cout << v << '\n'; }
 void vg_print_string(State* s, const char* v) { s->f.check(); std::cout << v << '\n'; }
 
+// Images and Vulkan launches.
+Ref* vg_lookup(State* s, const char* name) { return &s->save(s->f.lookup(name)); }
+Ref* vg_image(State* s, const char* name, int kind, const Color* value) {
+  auto& ref = s->save(s->f.image(name, Surface(kind)));
+  s->f.reset(ref, *value);
+  return &ref;
+}
+void vg_clear(State* s, Ref* ref, const Color* value) { s->f.reset(*ref, *value); }
+void vg_present(State* s, Ref* ref) { s->f.present(*ref); }
+
+void vg_check_size(State* s, int bytes) { s->f.checkSize(bytes); }
+void vg_load(State* s, int offset, int size, void* value) { std::memcpy(value, &s->f.values[offset], size); }
+void vg_store(State* s, int offset, int size, const void* value) { std::memcpy(&s->f.values[offset], value, size); }
+void vg_fault(State* s, ArrayView* v) {
+  s->f.fault = {*v};
+  s->f.write(s->f.fault, 1, s->f.maxItems);
+}
+int vg_ticket(State* s, int rank, int n0, int n1, int n2) { return s->f.ticket(subscript(rank, n0, n1, n2)); }
+
+void vg_counter(ArrayView* v, ArrayView* counter) { v->length = std::make_shared<ArrayView>(*counter); }
+ArrayView* vg_prefix(State* s, ArrayView* v, int count) {
+  auto a = *v;
+  a.count = count;
+  return &s->save(a);
+}
+int vg_fixed(ArrayView* v) { return Frames::fixedLength(Array<int>{*v}); }
+ArrayView* vg_domain(State* s, ArrayView* v) { return &s->save(s->f.domain(Array<int>{*v}).view); }
+int vg_word(State* s, ArrayView* v) { return s->f.word(Array<int>{*v}); }
+ArrayView* vg_pack(State* s, int bits) { return &s->save(s->f.pack(bits).view); }
+ArrayView* vg_snapshot(State* s, ArrayView* v, int element, int i, const char* site) {
+  const Array<int> a{*v};
+  return &s->save((element ? s->f.snapshot(a, i, site) : s->f.snapshot(a)).view);
+}
+// A sum that fits one group goes straight to its result.
+ArrayView* vg_partials(State* s, ArrayView* result, ArrayView* scratch, int n, int block) {
+  if (n <= block) s->f.detach(*result);
+  return vg_prefix(s, n <= block ? result : scratch, 1 + (n - 1) / block);
+}
+
+// Levels cover the capacity. Only the first pass stops at the live length.
+void vg_levels(State* s, ArrayView* v) {
+  s->levels = {*v};
+  s->levels[0].length.reset();
+}
+int vg_climb(State* s, int block) {
+  const int n = s->levels.back().count;
+  if (n <= block) return 0;
+  s->levels.push_back(s->f.allocate((n - 1) / block, 4, ArrayRole::Data, ArrayUse::Overwrite));
+  return 1;
+}
+int vg_descend(State* s) { return s->levels.size() > 1; }
+ArrayView* vg_level(State* s, int below) { return &s->save(s->levels.end()[-1 - below]); }
+void vg_drop_level(State* s) { s->levels.pop_back(); }
+
+void vg_bind(State* s, ArrayView* v, int mode, int whole) { s->arrays.push_back({*v, AccessMode(mode), whole != 0}); }
+void vg_bind_image(State* s, const char* name, Ref* ref) { s->images.push_back({name, *ref}); }
+void vg_launch(State* s, int kernel, int n, ArrayView* src, ArrayView* dst, const char* function) {
+  DispatchSize size = n;
+  if (src) size = DeviceRange{src->storage->slot, dst->storage->slot};
+  s->f.launch(kernel, size, s->arrays, s->images, function);
+  s->arrays.clear();
+  s->images.clear();
+}
+
 vg_context* vg_begin(State* s, const char* name) {
   s->call.emplace(s->f, s->ctx, name);
   return &s->ctx;
@@ -154,8 +271,8 @@ const char* vg_end(State* s, int status, const char* text, int stringResult) {
 }
 }
 
-void runNative(Frames& frames, vg_context& context) {
-  State state{frames, context, {}, {}, {}, {}};
-  vg_entry(&state);
+void runNative(Frames& frames, vg_context& context, void (*entry)(void*)) {
+  State state{frames, context};
+  entry(&state);
   frames.check();
 }

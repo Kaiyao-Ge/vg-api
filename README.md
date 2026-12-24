@@ -37,13 +37,13 @@ cpu void main() {
 python demo.py arrays.vg --dump-ir
 ```
 
-**执行程序**还需要 CMake 3.25+、Ninja 和 C++20 编译器。运行器会构建本机程序，请只运行可信的 VG 源码。独立应用构建器 `vg.py build` 和 `vg.py run` 可用 `--target` 选择下表中的目标。`demo.py` 和 `run.cmd` 支持 `vulkan` 和 `cpu-ref`，外部 CMake 工程用 `-DVG_TARGET=...` 在这两者之间选择。
+**执行程序**还需要 llvmlite 和预编译的启动器，见[启动器和发布包](#启动器和发布包)。VG 程序以本机代码运行，请只运行可信的 VG 源码。独立应用构建器 `vg.py build` 和 `vg.py run` 可用 `--target` 选择下表中的目标。`demo.py` 和 `run.cmd` 支持 `vulkan` 和 `cpu-ref`，外部 CMake 工程用 `-DVG_TARGET=...` 在这两者之间选择。
 
 | 目标 | 执行方式 | 额外依赖 |
 |---|---|---|
-| `vulkan`（默认） | GPU 计算、光栅化、呈现 | GLM、Vulkan 1.3 开发环境、PATH 中的 `glslc` 和 `spirv-val` |
-| `cpu-ref` | 将 GPU 计算编译为同步 C++ 循环，供数值对照 | 无需图形 SDK 或 GPU |
-| `native` | 用 LLVM 编译为 CPU 机器码，仅供独立计算程序使用 | llvmlite 和 GNU 兼容的 C++20 工具链，Windows 使用 64 位 MinGW |
+| `vulkan`（默认） | GPU 计算、光栅化、呈现 | 显卡驱动。生成图形着色器还需 PATH 中的 `glslc` |
+| `cpu-ref` | 将 GPU 计算编译为同步 C++ 循环，供数值对照 | CMake 3.25+、Ninja 和 C++20 编译器 |
+| `native` | 用 LLVM 编译为 CPU 机器码，仅供独立计算程序使用 | 无 |
 
 Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指定 Python 解释器。
 
@@ -70,17 +70,21 @@ python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 
 三个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。Vulkan 是唯一的 GPU 目标，支持计算与图形。两个 CPU 目标都支持标量、标量字段结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。遇到图形、向量或不支持的内建函数时会报告入口和原因。存储策略 `--storage` 只影响 Vulkan。
 
-### 可选的 LLVM 原生构建
+### 启动器和发布包
 
-[`native`](compiler/aot.py) 复用 `cpu-ref` 的计算计划，把宿主逻辑和 GPU 循环一并编译为 CPU 机器码。
+编译器用 LLVM 把 CPU 代码写成一个目标文件 `app.o`，由预编译的启动器加载。启动器包含运行时和 `lib/` 的原生实现，每个目标一个。用户运行和构建 VG 程序时不启动 CMake 和 C++ 编译器。
 
 ```powershell
 python -m pip install --target build/llvm llvmlite==0.48.0
-python vg.py run examples/micrograd/main.vg --target native -- cubic
-python vg.py run examples/chain.vg --target native --dump-plan
+python package.py dist/vg
+dist\vg\vg.cmd run examples/chain.vg --target native
 ```
 
-`--native file.cpp` 用于链接外部函数，三个目标都可使用。
+`package.py` 把 Python、llvmlite、编译器、标准库和启动器放进一个目录，可以整体搬走。它不下载任何内容。Linux 的发布包使用系统的 Python。
+
+直接使用源码目录时，首次运行会编译缺少的启动器，保存在 `build/launchers/`。这一步需要 CMake 3.25+、Ninja、C++20 编译器和 libpng，`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境。修改运行时后，用 `python package.py` 或测试重新编译启动器。
+
+`cpu-ref` 仍生成 C++ 代码并在本机编译，供对照使用。设置环境变量 `VG_VALIDATE=1` 会用 `spirv-val` 检查每个着色器，测试默认打开。
 
 ## 对照开源项目
 
@@ -110,7 +114,7 @@ python vg.py run examples/chain.vg --target native --dump-plan
 
 ## 用 VG 编写独立应用
 
-[热扩散模拟器](examples/thermal/simulation.vg) 在 VG 里读取命令行参数，按输入图片尺寸创建数组，计算初始温度，逐帧测量、控制热源、推进模拟，最后保存 16 位温度场。静态链接的[原生库](lib/)负责文件、PNG 编解码和窗口输入。应用不需要自己写 C++ 入口。
+[热扩散模拟器](examples/thermal/simulation.vg) 在 VG 里读取命令行参数，按输入图片尺寸创建数组，计算初始温度，逐帧测量、控制热源、推进模拟，最后保存 16 位温度场。启动器自带的[原生库](lib/)负责文件、PNG 编解码和窗口输入。应用不需要自己写 C++ 入口。
 
 - [main.vg](examples/thermal/main.vg) 可用 `vulkan`、`cpu-ref` 或 `native` 运行计算，每帧在 `feedback.csv` 中记录图号、帧号、行均温和功率。
 - [viewer.vg](examples/thermal/viewer.vg) 在 Vulkan 上调用同一主循环并显示每一帧。按住鼠标左键定位热源，按住上下方向键调高或调低目标功率，按 Esc 退出。离屏运行保存 `preview.png`。
@@ -126,7 +130,7 @@ python vg.py run examples/chain.vg --target native --dump-plan
 
 `run` 的 `--` 分隔构建选项和应用参数。分隔符前的 `--out` 选择应用目录，分隔符后的 `--out` 交给热扩散程序处理。`build` 默认写入 `dist/<目标>/<源文件主名>/`。每个应用使用独立目录。再次更换图片、帧数或输出路径时，直接启动可执行文件即可。
 
-**分发时复制整个应用目录。** CPU 计算已编译到程序中。`vulkan` 从可执行文件旁的 `resources/` 加载执行计划、网格和 SPIR-V。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器或着色器工具。输入路径相对启动时的工作目录。
+**分发时复制整个应用目录。** 可执行文件是启动器的副本，从旁边的 `resources/` 加载 CPU 代码。`vulkan` 还从那里加载执行计划、网格和 SPIR-V。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器或着色器工具。输入路径相对启动时的工作目录。
 
 ### 从 VG 调用原生函数
 
@@ -157,9 +161,9 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 .\vg.cmd run scale.vg --native scale.c --target cpu-ref
 ```
 
-结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
+结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件，三个目标都可使用。`vulkan` 和 `native` 用本机编译器把它们编译成 `resources/` 里的一个动态库，编译器需接受 GCC 选项，可用环境变量 `CC` 和 `CXX` 指定。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
 
-可选的 [system.vg](lib/system.vg)、[image.vg](lib/image.vg) 和 [input.vg](lib/input.vg) 通过相对路径导入。独立应用构建器会链接对应实现。使用 `vg_add_module` 时由 CMake 宿主把需要的原生源文件和依赖加入目标。
+可选的 [system.vg](lib/system.vg)、[image.vg](lib/image.vg) 和 [input.vg](lib/input.vg) 通过相对路径导入。启动器已包含对应实现，`cpu-ref` 的构建器会链接它们。使用 `vg_add_module` 时由 CMake 宿主把需要的原生源文件和依赖加入目标。
 
 ## 从 C++ 驱动热扩散
 
@@ -420,7 +424,7 @@ Vulkan 的计算着色器每组运行 128 个线程。[编译器](compiler/colle
 
 `--direct-spirv`（实验）让计算、顶点和片元着色器都跳过 GLSL 和 `glslc`，由[编译器](compiler/spirv.py)直接写出 SPIR-V，并附上 VG 文件名和行号。`vg.py run` 和 `vg.py build` 也接受它，结果、画面和报错与默认路径一致。测试可以用 `render(..., direct="compute")` 或 `"graphics"` 只切换其中一类。
 
-- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 参考目标](compiler/compute.py) 生成 C++ 循环，[原生目标](compiler/aot.py) 生成 CPU 机器码，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。
+- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 参考目标](compiler/compute.py) 生成 C++ 循环，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。[LLVM 后端](compiler/aot.py) 为 `vulkan` 和 `native` 生成 CPU 机器码。
 - [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、相机投影、光栅化接口和实例绘制。
 - [运行时](runtime/) 管理宿主会话和实参绑定。各目标负责存储、执行和同步。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
@@ -470,7 +474,7 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khrono
 # 也可以继续使用 .\run.cmd --test
 ```
 
-测试会逐项显示用例名。首次遇到一段新的 CPU 代码时，VG 会编译并链接对应的宿主程序，保存在 `build/vg/hosts/`。再次运行时，Ninja 会检查源码、头文件和编译选项，复用仍有效的构建结果。GPU 测试仍会编译、验证着色器并在设备上执行。要清理宿主程序缓存，可以在程序退出后删除 `build/vg/hosts/`。
+测试会逐项显示用例名。测试开始时会更新启动器。`cpu-ref` 首次遇到一段新的 CPU 代码时，会编译对应的宿主程序，保存在 `build/vg-cpu-ref/hosts/`。再次运行时，Ninja 会检查源码、头文件和编译选项，复用仍有效的构建结果。GPU 测试仍会编译、验证着色器并在设备上执行。要清理宿主程序缓存，可以在程序退出后删除 `build/vg-cpu-ref/hosts/`。
 
 变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算要求编译器能证明等长，例如两路结果都保留了同一次筛选的长度。独立筛选即使容量相同也不能直接配对。
 

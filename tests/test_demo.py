@@ -1084,7 +1084,7 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertTrue((out / "sail.png").is_file())
             # An old plan without the shader's group size cannot be dispatched safely.
             (out / "plan.txt").write_text("\n".join(rows), encoding="utf-8")
-            old = subprocess.run([demo.EXE, self.device, "png", "1"], cwd=out, text=True,
+            old = subprocess.run([demo.launcher("vulkan"), "--raw", ".", "--device", self.device], cwd=out, text=True,
                                  capture_output=True)
             self.assertNotEqual(old.returncode, 0)
             self.assertIn("workgroup size", old.stderr)

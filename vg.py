@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 import demo
+from demo import update
 from compiler.codegen import HOST, emit
 from compiler.frontend import LIB, parse
 from compiler.ir import I32, Op
@@ -17,51 +18,54 @@ from compiler.streams import substitute
 from compiler.targets import TARGETS
 
 
-def update(path, text):
-    data = text.encode("utf8")
-    if not path.exists() or path.read_bytes() != data:
-        path.write_bytes(data)
+def compiler(variable, *names):
+    """The user's own compiler, for the user's own C and C++ files."""
+    found = os.environ.get(variable) or next(filter(None, map(shutil.which, names)), None)
+    if not found:
+        raise ValueError(f"extern cpu functions need a compiler. Set {variable} to one that takes GCC options")
+    return found
 
 
-def link_native(ir, cache, exe, sources, uses_args):
-    # llvmlite is optional. The other build paths never import LLVM.
-    if (demo.HERE / "build/llvm/llvmlite").is_dir():
-        sys.path.insert(0, str(demo.HERE / "build/llvm"))
-    try:
-        from compiler.aot import compile_object
-    except ModuleNotFoundError as exc:
-        if exc.name != "llvmlite":
-            raise
-        raise ValueError("Install llvmlite with python -m pip install --target build/llvm llvmlite==0.48.0")
-    runtime = demo.HERE / "build/aot/cpu-ref"
-    obj = cache / "app.obj"
-    obj.write_bytes(compile_object(ir, uses_args))
-    demo.cmake("-S", demo.HERE / "runtime/app", "-B", runtime, "-G", "Ninja",
-               "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=cpu-ref", "-DVG_AOT=ON")
-    demo.cmake("--build", runtime, "--target", "vg_aot")
-    # CMake may record the compiler as either STRING or FILEPATH.
-    config = {}
-    for line in (runtime/"CMakeCache.txt").read_text(encoding="utf8").splitlines():
-        key, sep, value = line.partition("=")
-        if sep and ":" in key and not key.startswith(("#", "//")):
-            config[key.split(":", 1)[0]] = value
-    compiler = config["CMAKE_CXX_COMPILER"]
-    libs = [runtime/"libvg_aot.a"]
-    for module in ("input", "image"):
-        if LIB / (module + ".vg") in ir.files:
-            sources.append(LIB / (module + ".cpp"))
-    if LIB / "image.cpp" in sources:
-        libs.extend(["-lpng", "-lz"])
-    flags = ["-municode", "-static"] if os.name == "nt" else []
-    update(cache/"vg_native.h", header(ir))
-    subprocess.run([compiler, *flags, "-std=c++20", "-O3", "-I", cache, "-I", demo.HERE/"runtime",
-                    obj, *sources, *libs, "-o", exe], check=True)
-    if os.name == "nt" and LIB / "image.cpp" in sources:
-        # MinGW can expose import libraries even under -static.
-        tools = Path(compiler).parent
-        for pattern in ("libpng*.dll", "zlib*.dll", "libz-*.dll"):
-            for dll in tools.glob(pattern):
-                shutil.copy2(dll, exe.parent)
+def link_library(ir, sources, folder):
+    """Compile the user's extern cpu functions into one library that the launcher loads."""
+    (folder / "vg_native.h").write_text(header(ir), encoding="utf8")
+    objects = []
+    for i, path in enumerate((demo.HERE / "runtime/extern.c", *sources)):
+        c = path.suffix.lower() == ".c"
+        tool = compiler("CC", "gcc", "cc", "clang") if c else compiler("CXX", "g++", "c++", "clang++")
+        objects.append(folder / f"{i}.o")
+        subprocess.run([tool, "-std=" + ("c11" if c else "c++20"), "-O3", "-fPIC", "-I", folder,
+                        "-I", demo.HERE / "runtime", "-c", path, "-o", objects[-1]], check=True)
+    static = ["-static", "-Wl,--export-all-symbols"] if os.name == "nt" else []
+    # A missing definition should stop the build, not the finished program.
+    provided = (demo.HERE / "runtime/symbols.def").read_text()
+    required = [f"-Wl,--require-defined=vg_ext_{name}" for name, fn in ir.functions.items()
+                if fn.external is not None and f"VG(vg_ext_{name})" not in provided]
+    subprocess.run([compiler("CXX", "g++", "c++", "clang++"), "-shared", *static, *required, *objects, "-o",
+                    folder / ("native.dll" if os.name == "nt" else "native.so")], check=True)
+
+
+def package(ir, source, out, target, sources):
+    """A program is a copy of the launcher beside its code, shaders and meshes."""
+    resources = out / "resources"
+    exe = out / (source.stem + demo.EXE.suffix)
+    launcher = demo.launcher(target)
+    code = demo.compile_object(ir, bool(sources))
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        demo.compile_program(ir, folder, source)
+        (folder / "app.o").write_bytes(code)
+        if sources:
+            link_library(ir, sources, folder)
+        shutil.rmtree(resources, ignore_errors=True)
+        resources.mkdir(parents=True)
+        for path in folder.iterdir():
+            if path.suffix in (".spv", ".bin", ".txt", ".dll", ".so") or path.name == "app.o":
+                shutil.copyfile(path, resources / path.name)
+    for dll in launcher.parent.glob("*.dll"):
+        shutil.copy2(dll, out)
+    shutil.copy2(launcher, exe)
+    return exe
 
 
 def build(source, target, out, native, dump_plan=False, direct=False):
@@ -87,36 +91,24 @@ def build(source, target, out, native, dump_plan=False, direct=False):
         if not ir.plan:
             print("host only")
         sys.stdout.flush()
+    sources = [p.resolve() for p in native]
+    out = out.resolve()
+    if target != "cpu-ref":
+        return package(ir, source, out, target, sources)
     key = hashlib.sha256(str(source).encode()).hexdigest()[:16]
     cache = demo.HERE / "build/apps" / target / key
     cache.mkdir(parents=True, exist_ok=True)
-    mode = ("Window" if ir.interactive else "Offscreen") if ir.graphics else "Compute"
     uses_args = any(name in ir.functions and ir.functions[name].external is not None
                     for name in ("argumentCount", "argument"))
-    sources = [p.resolve() for p in native]
-    if target == "native":
-        out = out.resolve()
-        out.mkdir(exist_ok=True, parents=True)
-        exe = out / (source.stem + demo.EXE.suffix)
-        link_native(ir, cache, exe, sources, uses_args)
-        return exe
     for module in ("system", "input", "image"):
         path = LIB / (module + ".vg")
-        if path in ir.files or (module == "image" and ir.graphics):
+        if path in ir.files:
             sources.append(path.with_suffix(".cpp"))
     png = LIB / "image.cpp" in sources
-    if any(mesh.path and not (source.parent / mesh.path).exists() for mesh in ir.meshes.values()):
-        demo.build()
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         assets = Path(tmp)
         host = demo.compile_program(ir, assets, source)
-        if host is None:
-            host = """void vgInit() {}
-void main() {
-  if (nextFrame())
-    for (size_t i=0; i<vg.batchCount; ++i) vg.launch(i, 0, {}, {}, "<static>");
-}"""
-        update(cache / "app.hpp", f"""constexpr auto defaultMode = vg::Mode::{mode};
+        update(cache / "app.hpp", f"""constexpr auto defaultMode = vg::Mode::Compute;
 constexpr bool usesArguments = {str(uses_args).lower()};
 struct Program : Host {{
   vg_context& native;
@@ -129,13 +121,8 @@ struct Program : Host {{
                    "-DVG_PNG=" + ("ON" if png else "OFF"),
                    "-DVG_NATIVE_SOURCES=" + ";".join(p.as_posix() for p in sources))
         demo.cmake("--build", cache, "--target", "application")
-        out = out.resolve()
         out.mkdir(exist_ok=True, parents=True)
         exe = out / (source.stem + demo.EXE.suffix)
-        for path in assets.iterdir():
-            if path.suffix in (".spv", ".bin", ".txt"):
-                (out / "resources").mkdir(exist_ok=True)
-                shutil.copyfile(path, out / "resources" / path.name)
         product = cache
         if os.name == "nt" and png:
             product = assets / "bin"
@@ -156,7 +143,7 @@ def main(argv):
         cmd.add_argument("--dump-plan", action="store_true", help="Show dispatches, origins and array access")
         cmd.add_argument("--direct-spirv", action="store_true",
                          help="Write shaders without glslc (experimental)")
-        cmd.add_argument("--native", type=Path, action="append", default=[], help="Link a C or C++ source file")
+        cmd.add_argument("--native", type=Path, action="append", default=[], help="Add a C or C++ source file")
         cmd.add_argument("--out", type=Path, help="Application directory")
     commands.add_parser("test")
     cut = argv.index("--") if "--" in argv else len(argv)

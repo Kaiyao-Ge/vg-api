@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
           python3 -m pip install --target build/llvm llvmlite==0.48.0
-          python3 -m unittest tests.test_aot tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential tests.test_shapes
+          python3 -m unittest tests.test_aot tests.test_build tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential tests.test_shapes
 
       - name: Install Vulkan and build tools
         run: |
@@ -48,6 +48,7 @@ jobs:
         env:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_LAYER_VALIDATE_SYNC: "1"
+          VG_VALIDATE: "1"
         run: |
           python3 demo.py arrays.vg --device llvmpipe > arrays.log
           grep -x '84' arrays.log
@@ -67,6 +68,8 @@ jobs:
           test -s build/vg/output/feedback.png
           python3 demo.py feedback.vg --storage mapped --device llvmpipe --headless --frames 3 --out build/mapped
           cmp build/vg/output/feedback.png build/mapped/feedback.png
+          python3 package.py build/package
+          env -i PATH= "$(command -v python3)" -B build/package/vg.py run examples/chain.vg --target native | grep -x 129
           cmake -S examples/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/thermal --target thermal
           build/thermal/thermal assets/heat.png --device llvmpipe --headless --frames 2 --out build/result

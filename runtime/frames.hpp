@@ -52,7 +52,13 @@ struct Binding {
   std::string_view name;
   Ref storage;
 };
-using Bindings = std::initializer_list<Binding>;
+// C++ callers pass a braced list, the C interface a vector.
+template<class T> struct List : std::span<const T> {
+  List() = default;
+  List(std::initializer_list<T> x) : std::span<const T>(x.begin(), x.size()) {}
+  List(const std::vector<T>& x) : std::span<const T>(x) {}
+};
+using Bindings = List<Binding>;
 
 enum class ArrayRole { Data, Control, Diagnostic };
 enum class ArrayUse { Host, Gpu, Shared, Overwrite };
@@ -81,7 +87,7 @@ struct ArrayBinding {
   AccessMode access;
   bool writesEach = false;
 };
-using Arrays = std::initializer_list<ArrayBinding>;
+using Arrays = List<ArrayBinding>;
 
 inline void checkOutputs(Arrays arrays) {
   auto writes = [](AccessMode mode) {

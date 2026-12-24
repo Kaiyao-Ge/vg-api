@@ -19,6 +19,8 @@ CLI = [sys.executable, "-B", demo.HERE / "vg.py"]
 
 
 def build(root, source, target, *flags):
+    if target != "cpu-ref":
+        demo.build(target)  # A launcher from before a runtime edit would hide it.
     out = root / ("package-" + target)
     subprocess.run([*CLI, "build", source, "--target", target, "--out", out, *flags], check=True)
     moved = root / ("detached " + target)

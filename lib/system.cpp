@@ -1,7 +1,5 @@
 #include "native.hpp"
-#ifndef VG_AOT
 #include "vg_native.h"
-#endif
 #include <bit>
 #include <charconv>
 #include <cmath>

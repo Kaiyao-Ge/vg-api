@@ -147,8 +147,7 @@ def variants(target, extended):
 
 
 def observe(source, target, options):
-    if target != "native":
-        demo.build(target)
+    demo.build(target)
     device = os.environ.get("VG_TEST_VULKAN", "RTX") if target == "vulkan" else ""
     with tempfile.TemporaryDirectory() as tmp:
         out, log = Path(tmp), io.StringIO()

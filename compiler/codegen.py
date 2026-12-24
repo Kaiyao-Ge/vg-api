@@ -302,61 +302,65 @@ def helper_code(program, *roots):
                      for n, fn in result.items())
 
 
-def extent(program, batch, loop):
-    _, count, *checks = loop.args
-    params = program.functions[batch.function].params
-    domains = program.domains.get(batch.function, {})
-    arrays = {k:v for k,v in program.arrays.items() if k not in program.rebound}
+def launch_size(program, batch, loop):
+    """The count of a launch, the arrays that must hold it (True asks for a fixed length) and its upper limit."""
+    count = loop.args[1]
+    formals = {p.name for p in program.functions[batch.function].params if p.type.array}
     indexed = [batch.versions[n][0] if n in batch.versions else n
                for n in dispatch_arrays(program, batch, loop)]
-    formals = {p.name for p in params if p.type.array}
-
-    def checked_size(name):
-        return f"vg.fixedLength(v_{name})" if name in formals else f"v_{name}.length()"
-
     if count.op == "device_length":
         # The host knows the capacity. The shader reads the actual length,
         # so groups with no live elements still store the identity.
-        return f"std::min(v_{count.name}.length(), {GROUP_SIZE * GROUP_SIZE})"
+        return count, (), GROUP_SIZE * GROUP_SIZE
     if count.op == "indirect":
-        command = emit(count, HOST)
         if not count.name:
-            return command  # The original range has per-access checks.
-        source = domains.get(count.args[0].name)
+            return count, (), None  # The original range has per-access checks.
+        source = program.domains.get(batch.function, {}).get(count.args[0].name)
         if loop.name in ("map", "serial", "compact") or loop.op == "scan":
             # The shape pass checked every declared capacity. A rebound source may exceed its own.
             if source not in program.rebound:
-                return command
+                return count, (), None
             indexed = {n.args[0].name for s in loop.body for n in s.walk() if n.op == "store"}
             indexed = sorted(batch.versions[n][0] if n in batch.versions else n for n in indexed)
             formals = ()  # A result only needs the capacity.
-        if source:
-            sizes = ", ".join(checked_size(n) for n in indexed if n != source)
-            if not sizes:
-                return command
-            return f"(vg.range(v_{source}.length(), {{{sizes}}}, {origin(loop)}), {command})"
         # A captured variable-length source may only address a parameter
         # if its full capacity fits. The actual count stays on the device.
-        others = [checked_size(n) for n in indexed if n in formals]
-        if others:
-            return f"(vg.range(v_{count.name}.length(), {{{', '.join(others)}}}, {origin(loop)}), {command})"
-        return command
+        return count, [(n, n in formals) for n in indexed if (n != source if source else n in formals)], None
     if loop.name in ("map", "serial") or loop.op in ("reduce", "scan"):
+        if loop.name == "serial":
+            return count, (), 1
+        if loop.op != "reduce":
+            return count, (), None
+        name = loop.body[-1].args[0].name
+        groups = program.arrays[name][1] if name in program.arrays and name not in program.rebound else 1
+        return count, (), groups * GROUP_SIZE
+    return count, [(n, n in formals) for n in indexed], None
+
+
+def extent(program, batch, loop):
+    count, limits, most = launch_size(program, batch, loop)
+    sizes = {n: f"vg.fixedLength(v_{n})" if fixed else f"v_{n}.length()" for n, fixed in limits}
+    if count.op == "device_length":
+        size = f"v_{count.name}.length()"
+    elif count.op == "indirect":
+        command = emit(count, HOST)
+        if not limits:
+            return command
+        source = program.domains.get(batch.function, {}).get(count.args[0].name, count.name)
+        return f"(vg.range(v_{source}.length(), {{{', '.join(sizes.values())}}}, {origin(loop)}), {command})"
+    elif loop.name in ("map", "serial") or loop.op in ("reduce", "scan"):
         def fixed_length(node):
             if node.op == "length":
                 return f"vg.fixedLength({emit(node.args[0], HOST)})"
             return emit(node, HOST)
 
         size = fixed_length(count)
-        for length in checks:
+        for length in loop.args[2:]:
             size = same_size(loop, size, length, fixed_length(length))
-        if loop.name == "serial":
-            return f"std::min({size}, 1)"
-        if loop.op == "reduce":
-            groups = arrays.get(loop.body[-1].args[0].name, (None, 1))[1]
-            return f"std::min({size}, {groups * GROUP_SIZE})"
-        return size
-    return range_size(count, indexed, params, arrays, checked_size, loop)
+    else:
+        arrays = {k: v for k, v in program.arrays.items() if k not in program.rebound}
+        return range_size(count, sizes, program.functions[batch.function].params, arrays, sizes.get, loop)
+    return size if most is None else f"std::min({size}, {most})"
 
 
 def same_size(loop, size, length, value):
@@ -655,6 +659,33 @@ def hidden_axes(program, loops):
     return {name: length for name, length in program.axes.items() if name in used}
 
 
+def used_meshes(program):
+    used = {n.name for fn in program.functions.values() for stmt in fn.body for n in stmt.walk()
+            if n.op == "mesh" and n not in fn.params}
+    return [n for n in program.meshes if n in used]
+
+
+def control_arrays(program):
+    """Arrays that hold live lengths and dispatch packets."""
+    return set(program.counts.values()) | {
+        a.name for fn in program.functions.values() for step in fn.body
+        for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
+
+
+def value_places(program, name, abi, offsets, end):
+    """Push constants of one entry: globals, scalar parameters, then hidden axes."""
+    hidden = hidden_axes(program, [loop for b in program.plan if b.function == name for loop in b.loops])
+    places = offsets.copy()
+    for param in (*program.functions[name].params, *(Op("var", I32, name=n) for n in hidden)):
+        if param.type.resource:
+            continue
+        layout = abi[param.type]
+        end = layout.align(end)
+        places[param.name] = (end, layout.size, param.type)
+        end += layout.size
+    return hidden, places, end
+
+
 def lower(program, overrides=None):
     if program.target == "cpu-ref":
         from .compute import lower_compute
@@ -666,9 +697,7 @@ def lower(program, overrides=None):
     fields, init, methods = [records(program, abi, True)], [], []
     site_table(program, fields, init)
     use, written = array_uses(program)
-    controls = set(program.counts.values()) | {
-        a.name for fn in program.functions.values() for step in fn.body
-        for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
+    controls = control_arrays(program)
     for name, (kind, length) in program.arrays.items():
         layout = abi[kind.element]
         role = "Control" if name in controls else "Data"
@@ -688,9 +717,7 @@ def lower(program, overrides=None):
     batches = program.plan
     slots = max((len(b.arrays) for b in batches), default=0)
     plan, shaders = [], {}
-    used = {n.name for fn in program.functions.values() for stmt in fn.body for n in stmt.walk()
-            if n.op == "mesh" and n not in fn.params}
-    meshes = {n: mesh_data(mesh, abi) for n, mesh in program.meshes.items() if n in used}
+    meshes = {n: mesh_data(program.meshes[n], abi) for n in used_meshes(program)}
     for n in meshes:
         fields.append(f"Ref v_{n}{{}};")
         init.append(f'v_{n} = vg.lookup("{n}.vertices");')
@@ -721,23 +748,13 @@ def lower(program, overrides=None):
                 methods.append(f"{signature(name, fn)} {{\n{start}{block(body, HOST)}\n}}")
             continue
         methods.append(signature(name, fn) + " {")
-        members = {n: v.type for n, v in program.values.items()}
-        params = offsets.copy()
-        end = len(data)
-        hidden = hidden_axes(program, [loop for b in batches if b.function == name for loop in b.loops])
+        captured = {n: (*offsets[n], v.type) for n, v in program.values.items()}
+        hidden, params, end = value_places(program, name, abi, captured, len(data))
         for n, length in hidden.items():
             methods.append(f"const int v_{n} = {emit(length, HOST)};")
-        for param in (*fn.params, *(Op("var", I32, name=n) for n in hidden)):
-            if param.type.resource:
-                continue
-            layout = abi[param.type]
-            end = layout.align(end)
-            members[param.name] = param.type
-            params[param.name] = (end, layout.size)
-            end += layout.size
         size = max(size, end)
-        fields_decl = " ".join(f"{typename(t)} v_{n};" for n, t in members.items())
-        for n, (off, length) in params.items():
+        fields_decl = " ".join(f"{typename(t)} v_{n};" for n, (_, _, t) in params.items())
+        for n, (off, length, _) in params.items():
             methods.append(f"vg.store<{off}, {length}>(v_{n});")
         for symbol, source in program.domains.get(name, {}).items():
             methods.append(f"auto v_{symbol} = vg.domain(v_{source});")
@@ -750,7 +767,7 @@ def lower(program, overrides=None):
                 args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
                 buffers.append(f"layout(std430, binding={slot}) {QUALIFIER[access]}buffer "
                                f"VgArray{slot} {{ {typename(kind.element)} v_{n}[]; }};\n")
-            decl, push = fields_decl, [("v_" + n, t, params[n][0]) for n, t in members.items()]
+            decl, push = fields_decl, [("v_" + n, t, off) for n, (off, _, t) in params.items()]
             if program.fault and any(n == program.fault.name for n, _, _ in batch.arrays):
                 # One extra word identifies this invocation even if the same
                 # inlined access runs repeatedly before the next observation.

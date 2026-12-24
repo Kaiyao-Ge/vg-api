@@ -1,24 +1,28 @@
 """Compile and run a trusted VG program."""
 import argparse
+import filecmp
 from functools import cache
 import hashlib
 import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import zlib
 
 from compiler import codegen
-from compiler.frontend import analyze, parse
+from compiler.frontend import LIB, analyze, parse
+from compiler.native import header
 from compiler.targets import TARGETS
 
 HERE = Path(__file__).resolve().parent
 BUILD = Path(os.environ.get("VG_BUILD_DIR", HERE / "build")).resolve() / "vg"
+LAUNCHERS = BUILD.parent / "launchers"
 EXAMPLES = HERE / "examples"
 EXAMPLE = EXAMPLES / "courtyard.vg"
-EXE = BUILD / ("vg.exe" if os.name == "nt" else "vg")
+EXE = Path("vg.exe" if os.name == "nt" else "vg")
 
 
 def lower(source, overrides=None, *, fuse=True, reference=False, target="vulkan"):
@@ -27,6 +31,12 @@ def lower(source, overrides=None, *, fuse=True, reference=False, target="vulkan"
 
 def build_dir(target):
     return BUILD if target == "vulkan" else BUILD.parent / ("vg-" + target)
+
+
+def update(path, text):
+    data = text.encode("utf8")
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
 
 
 def cmake(*args):
@@ -39,21 +49,65 @@ def cmake(*args):
 
 @cache
 def build(target="vulkan"):
+    """Bring the runtime up to date. Only VG developers and the cpu-ref target need this."""
     folder = build_dir(target)
-    cmake("-S", HERE, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target)
-    cmake("--build", folder, "--target", "vg")
+    folder.mkdir(parents=True, exist_ok=True)
+    if target == "cpu-ref":
+        cmake("-S", HERE, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target)
+        return cmake("--build", folder, "--target", "vg_runtime", "vg_cli")
+    # CMake cannot reuse a folder that was configured from another source folder.
+    folder = BUILD.parent / ("launcher-" + target)
+    folder.mkdir(exist_ok=True)
+    services = "".join(f'import "{(LIB / name).as_posix()}.vg";\n' for name in ("system", "input", "image"))
+    update(folder / "vg_native.h", header(parse(services + "cpu void main() {}")))
+    cmake("-S", HERE / "runtime/app", "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVG_AOT=ON",
+          "-DVG_TARGET=" + ("vulkan" if target == "vulkan" else "cpu-ref"))
+    goals = ("application", "sample_assets") if target == "vulkan" else ("application",)
+    cmake("--build", folder, "--target", *goals)
+    files = [folder / ("application" + EXE.suffix)]
+    if target == "vulkan":
+        files.append(folder / "vg/courtyard.bin")
+    if os.name == "nt":
+        cmake("--install", folder, "--prefix", folder / "bin")
+        files += (folder / "bin").glob("*.dll")
+    LAUNCHERS.mkdir(exist_ok=True)
+    for path in files:
+        new = LAUNCHERS / path.name.replace("application", target)
+        # Windows cannot replace a launcher while another process runs it.
+        if not new.is_file() or not filecmp.cmp(path, new, shallow=False):
+            shutil.copy2(path, new)
 
 
-@cache
-def sample_assets():
-    subprocess.run(["cmake", "--build", BUILD, "--target", "sample_assets"], check=True)
-    return BUILD
+def launcher(target):
+    """The prebuilt program that loads and runs compiled VG code."""
+    path = LAUNCHERS / (target + EXE.suffix)
+    # A source checkout may have changed since. The release folder holds no C++ files.
+    sources = [*(HERE / "runtime").rglob("*.[ch]pp"), *LIB.glob("*.cpp")]
+    if not path.is_file() or any(p.stat().st_mtime > path.stat().st_mtime for p in sources):
+        try:
+            build(target)
+            path.touch()
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise ValueError(f"{path} is missing or old. Building it needs CMake, Ninja, a C++20 compiler, libpng and, "
+                             "for Vulkan, the SDK") from error
+    return path
 
 
-def host_executable(host, target="vulkan"):
+def compile_object(ir, linked=False):
+    # llvmlite is optional for cpu-ref.
+    if (HERE / "build/llvm/llvmlite").is_dir():
+        sys.path.insert(0, str(HERE / "build/llvm"))
+    try:
+        from compiler import aot
+    except ModuleNotFoundError as error:
+        if error.name != "llvmlite":
+            raise
+        raise ValueError("Install llvmlite with python -m pip install --target build/llvm llvmlite==0.48.0")
+    return aot.compile_object(ir, linked)
+
+
+def host_executable(host, target="cpu-ref"):
     """Key by generated C++ only. Ninja tracks the runtime, headers and build flags."""
-    if host is None:
-        return EXE
     source = ('#include "host.hpp"\nstruct Program : Host {\n' + host +
               '};\nvoid runProgram(Frames& frames) { runHost<Program>(frames); }\n').encode("utf-8")
     name = "vg_" + hashlib.sha256(source).hexdigest()[:24]
@@ -87,7 +141,7 @@ def compile_program(ir, out, source_path, overrides=None):
             if isinstance(data, Path):
                 path = source_path.parent / data
                 if not path.is_file() and not ir.exports:
-                    path = sample_assets() / data
+                    path = launcher("vulkan").with_name(data.name)
                 data = path.read_bytes()
                 ir.files.add(path.resolve())
                 if not data or len(data) % (3 * mesh.stride):
@@ -103,21 +157,21 @@ def compile_program(ir, out, source_path, overrides=None):
             # SPIR-V 1.5 keeps GLSL discard as OpKill without requiring shaderDemoteToHelperInvocation.
             subprocess.run(["glslc", "--target-env=vulkan1.3", "--target-spv=spv1.5", name,
                             "-o", spv], cwd=out, check=True)
-        subprocess.run(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out, check=True)
+        if "VG_VALIDATE" in os.environ:
+            subprocess.run(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out, check=True)
     (out / "plan.txt").write_text("\n".join(headers + plan + [b.row() for b in ir.plan]) + "\n", encoding="utf-8")
     return host
 
 
 def emit_module(ir, out, source_path):
     host = compile_program(ir, out, source_path)
-    from compiler.native import header as native_header
-    (out / "vg_native.h").write_text(native_header(ir), encoding="utf8")
-    header = out / "vg_module.hpp"
-    header.write_text(host, encoding="utf8")
+    (out / "vg_native.h").write_text(header(ir), encoding="utf8")
+    module = out / "vg_module.hpp"
+    module.write_text(host, encoding="utf8")
     def escape(p):
         return p.as_posix().replace("$", "$$").replace(" ", "\\ ").replace("#", "\\#")
     deps = " ".join(escape(p) for p in sorted(ir.files))
-    (out / "module.d").write_text(f"{escape(header)}: {deps}\n", encoding="utf8")
+    (out / "module.d").write_text(f"{escape(module)}: {deps}\n", encoding="utf8")
 
 
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
@@ -133,10 +187,14 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         raise ValueError("Multiple frames require cpu void main()")
     compute = not ir.graphics
     window = interactive and not headless and not compute
-    exe = host_executable(compile_program(ir, out, source_path, overrides), target)
-    count = frames or (0 if window else 1)
-    mode = "compute" if compute else "window" if window else "png"
-    run = subprocess.run([exe, device, mode, str(count), storage], cwd=out, text=True,
+    host = compile_program(ir, out, source_path, overrides)
+    if target == "vulkan":
+        (out / "app.o").write_bytes(compile_object(ir))
+        command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage]
+        command += (["--frames", str(frames)] if frames else []) + ["--headless"] * (not window)
+    else:
+        command = [host_executable(host, target), device, str(frames or 1), storage]
+    run = subprocess.run(command, cwd=out, text=True,
                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode and "VG E0" in run.stdout:
         prefix, message = run.stdout.split("VG E0", 1)
@@ -200,7 +258,8 @@ def main():
             emit_module(ir, opts.out, opts.source)
         return
     overrides = {"sunAngle": opts.sun} if opts.sun is not None else {}
-    build(opts.target)
+    if opts.target == "cpu-ref":
+        build(opts.target)
     opts.out.mkdir(parents=True, exist_ok=True)
     pixels = render(source, opts.out, opts.device, overrides, opts.source,
                     frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
