@@ -9,12 +9,13 @@ class Type:
     rank: int = 1
 
     def __str__(self):
-        rank = f",{self.rank}" if self.rank > 1 else ""
+        rank = f",{self.rank}" if self.rank > 1 and not self.image else ""
         return f"{self.name}<{self.element}{rank}>" if self.element else self.name
 
     @property
     def array(self):
-        return self.name == "Array"
+        """A value with a shape. An image is one with two axes and its own storage."""
+        return self.name in ("Array", "Image")
 
     @property
     def image(self):
@@ -30,7 +31,7 @@ I64 = Type("i64")  # Host comparisons only.
 STRING = Type("string")
 DEPTH = Type("Depth")
 VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
-COLOR = Type("Image", VEC4)
+COLOR = Type("Image", VEC4, 2)
 VECTORS = {2: VEC2, 3: VEC3, 4: VEC4}
 SCALARS = {"int": I32, "float": F32}
 NUMERIC = SCALARS | {v.name: v for v in VECTORS.values()}
@@ -371,6 +372,7 @@ class Program:
     glsl: bool | str = False  # Shaders go through glslc: all of them, or only "compute" or "graphics".
     sites: tuple[str, ...] = ()
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
+    formats: dict[str, str] = field(default_factory=dict)  # What the pixels of a global image are stored as.
     axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> axis at entry.
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
@@ -442,10 +444,17 @@ class Program:
                 batch.accesses.append(access)
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)
+            # Loops name the pixels of an image. Draws and samplers name the whole image.
+            pixels = {n for a in batch.accesses for n in a.lengths}
+            whole = {n for a in batch.accesses for n in a.samples}
+            whole.update(n.name for loop in batch.loops if loop.op == "coverage" for n in loop.args[3:])
             for resource, mode in uses.items():
-                if resource in scope:
-                    batch.arrays.append((resource, scope[resource], mode))
-                elif (resource.endswith(".vertices") or resource in self.images
+                kind = scope.get(resource)
+                if kind and (not kind.image or resource in pixels and mode != "size"):
+                    batch.arrays.append((resource, kind, mode))
+                if kind and not (kind.image and resource in whole):
+                    continue
+                if (resource.endswith(".vertices") or resource in self.images
                       or resource in self.initializers
                       or any(p.type.image and p.name == resource for p in params)):
                     batch.resources[resource] = mode

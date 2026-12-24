@@ -112,7 +112,7 @@ def array_uses(program):
 
 def local_uses(node, function, use):
     """Attach the allocation site's hint only to the temporary host expression."""
-    if node.op == "let" and node.args[0].type.array:
+    if node.op == "let" and node.args[0].type.name == "Array":
         var, value = node.args
         alloc = value.args[0] if value.op == "bounded" else value
         if alloc.op == "allocate":

@@ -20,8 +20,8 @@ CODES = {
     "Function": 54, "FunctionParameter": 55, "FunctionEnd": 56, "FunctionCall": 57, "Variable": 59, "Load": 61,
     "Store": 62, "AccessChain": 65, "ArrayLength": 68, "Decorate": 71, "MemberDecorate": 72, "VectorShuffle": 79,
     "CompositeConstruct": 80, "CompositeExtract": 81, "Transpose": 84, "ImageSampleImplicitLod": 87,
-    "ImageSampleExplicitLod": 88, "ImageFetch": 95, "Image": 100, "ImageQuerySizeLod": 103, "ConvertFToS": 110,
-    "ConvertSToF": 111,
+    "ImageSampleExplicitLod": 88, "ImageFetch": 95, "ImageRead": 98,
+    "ImageWrite": 99, "Image": 100, "ImageQuerySizeLod": 103, "ConvertFToS": 110, "ConvertSToF": 111,
     "Bitcast": 124, "SNegate": 126, "FNegate": 127, "IAdd": 128, "FAdd": 129, "ISub": 130, "FSub": 131,
     "IMul": 132, "FMul": 133, "SDiv": 135, "FDiv": 136, "SMod": 139, "FMod": 141, "MatrixTimesVector": 145,
     "Dot": 148, "LogicalOr": 166, "LogicalAnd": 167, "LogicalNot": 168, "Select": 169, "IEqual": 170, "INotEqual": 171,
@@ -122,6 +122,7 @@ class Module:
         self.known, self.strings, self.names, self.marks, self.globals = {}, [], [], {}, []
         self.functions, self.calls, self.interface = [], {}, []
         self.shared, self.places, self.exits = {}, {}, {}
+        self.stored, self.capabilities = set(), {1}
         self.code, self.locals = [], []
         self.block = self.site = self.line = self.reporter = None
         self.extended = self.new()
@@ -183,9 +184,9 @@ class Module:
             self.mark("MemberDecorate", name, i, OFFSET, offset)
         return name
 
-    def image(self):
-        """Two dimensions, without depth comparison, layers or multisampling. Only for sampling."""
-        return self.declare("TypeImage", self.type(F32), 1, 0, 0, 0, 1, 0)
+    def image(self, use=1):
+        """Two dimensions, without depth comparison, layers or multisampling. For sampling (1) or storage (2)."""
+        return self.declare("TypeImage", self.type(F32), 1, 0, 0, 0, use, 0)
 
     def constant(self, kind, value):
         word = c_float(value) if kind == F32 else c_int32(value)
@@ -212,6 +213,15 @@ class Module:
         access = {"read_write": (), "write": ((WRITEONLY,),)}.get(mode, ((READONLY,),))
         name = self.variable(self.struct((array,), (0,), True), BUFFER, label, (SET, 0), (BINDING, binding), *access)
         self.shared[label] = name, BUFFER, (self.constant(I32, 0),)
+
+    def picture(self, label, binding, mode="read"):
+        """An image that is only read comes with a sampler. The shader does not know the format of a stored one."""
+        kind, access = self.type(DEPTH), ()
+        if mode != "read":
+            kind, access = self.image(2), ((WRITEONLY,),) if mode == "write" else ()
+            self.stored.add(label)
+            self.capabilities.update((56,) if access else (55, 56))
+        self.share(label, kind, UNIFORM, (SET, 0), (BINDING, binding), *access)
 
     def push(self, fields):
         kinds, offsets = [self.type(kind, True) for _, kind, _ in fields], tuple(offset for *_, offset in fields)
@@ -270,7 +280,7 @@ class Module:
         """The variable, storage class and subscripts of an expression that names storage."""
         if node.op == "instance":
             node = element(*node.args, builtin("gl_InstanceIndex"))
-        if node.op == "load":
+        if node.op == "load" and not node.args[0].type.image:
             variable, storage, path = self.places[emit(node.args[0], GLSL)]
             return variable, storage, (*path, self.value(node.args[1]))
         if node.op == "member" and (node.args[0].type not in WIDTH or len(node.name) == 1):
@@ -317,6 +327,27 @@ class Module:
             value = self.op("CopyLogical", self.type(kind, True), value)
         self.do("Store", self.pointer(self.type(kind, stored), place), value)
 
+    def pixel(self, array, index, texel=None):
+        """Read a pixel, or write one. Every format holds four components in the shader."""
+        name = emit(array, GLSL)
+        stored = name in self.stored
+        kind = self.image(2) if stored else self.type(DEPTH)
+        source = self.op("Load", kind, self.places[name][0])
+        width = WIDTH.get(array.type.element, 1)
+        at = self.op("CompositeConstruct", IVEC2, *map(self.value, axes(index)[::-1]))
+        if texel:
+            value = self.value(texel)
+            if width < 4:
+                value = self.op("CompositeConstruct", VEC4, value, *[self.constant(F32, 0)] * (4 - width))
+            return self.do("ImageWrite", source, at, value)
+        if stored:
+            value = self.op("ImageRead", VEC4, source, at)
+        else:
+            value = self.op("ImageFetch", VEC4, self.op("Image", self.image(), source), at, LOD, self.constant(I32, 0))
+        if width == 1:
+            return self.op("CompositeExtract", F32, value, 0)
+        return value if width == 4 else self.op("VectorShuffle", VEC2, value, value, 0, 1)
+
     # Expressions
 
     def value(self, node):
@@ -327,6 +358,8 @@ class Module:
             return self.value(element(args[0], number(3)))
         if op == "builtin_var" and node.name in INPUTS:
             return self.input(node.name)
+        if op == "load" and args[0].type.image:
+            return self.pixel(*args)
         if place := self.locate(node):
             return self.read(kind, place)
         if kind == F32 and (known := folded(node)) is not None:
@@ -398,6 +431,7 @@ class Module:
             return self.op("ImageSampleExplicitLod", node.type, source, at, LOD, *level)
         image = self.op("Image", self.image(), source)
         if node.name == "textureSize":
+            self.capabilities.add(50)
             return self.op("ImageQuerySizeLod", node.type, image, at)
         return self.op("ImageFetch", node.type, image, at, LOD, *level)
 
@@ -506,6 +540,8 @@ class Module:
             self.let(args[0], self.value(args[1]))
         elif op == "assign":
             self.write(*args)
+        elif op == "store" and args[0].type.image:
+            self.pixel(*args)
         elif op == "store":
             target = element(*args[:2])
             for field in filter(None, node.name.split(".")):
@@ -572,8 +608,7 @@ class Module:
             self.calls[name] = self.function(name, fn.result, fn.params, lambda: self.region(fn.body))
         main = self.function("main", VOID, (), body)
         modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, GROUP_SIZE, 1, 1),)}  # Upper left origin, local size.
-        queries = any(op == "ImageQuerySizeLod" for op, *_ in self.functions)
-        head = [("Capability", 1), *[("Capability", 50)] * queries,
+        head = [*(("Capability", n) for n in sorted(self.capabilities)),
                 ("ExtInstImport", self.extended, *text("GLSL.std.450")), ("MemoryModel", 0, 1),
                 ("EntryPoint", model, main, *text("main"), *self.interface),
                 *(("ExecutionMode", main, *mode) for mode in modes[model])]
@@ -651,19 +686,22 @@ def prefetch(module, loop, bounds):
            body=loop.body)))
 
 
-def shader(program, batch, push, base, abi, row=number(-1)):
+def shader(program, rows, push, abi, row=number(-1)):
     """Bindings and push constant offsets come from the plan that the host code uses."""
     module = Module(program, abi, row)
-    for slot, (name, kind, mode) in enumerate(batch.arrays, base):
-        module.buffer("v_" + name, kind.element, slot, mode)
+    for name, kind, mode, binding in rows:
+        if kind.image:
+            module.picture("v_" + name, binding, mode)
+        else:
+            module.buffer("v_" + name, kind.element, binding, mode)
     if push:
         module.push(push)
     module.share("vgIteration", module.type(I32), PRIVATE)
     return module
 
 
-def compute_shader(program, batch, loop, push, base, access, abi):
-    module = shader(program, batch, push, base, abi)
+def compute_shader(program, rows, loop, push, access, abi):
+    module = shader(program, rows, push, abi)
     var, source = loop.args[:2]
     lane = builtin("gl_GlobalInvocationID")
     if loop.op in ("reduce", "scan"):
@@ -691,9 +729,9 @@ def compute_shader(program, batch, loop, push, base, access, abi):
     return module.finish(program, COMPUTE, loop.body, main)
 
 
-def vertex_shader(program, batch, loop, push, base, abi):
+def vertex_shader(program, rows, loop, push, abi):
     """A fault names the vertex, and row -2 says so. Without a payload only depth is drawn."""
-    module = shader(program, batch, push, base, abi, number(-2))
+    module = shader(program, rows, push, abi, number(-2))
     export = loop.args[2]
     clip, *payload = export.args
     kind = loop.args[1].type.element
@@ -716,13 +754,13 @@ def vertex_shader(program, batch, loop, push, base, abi):
     return module.finish(program, VERTEX, (export,), main)
 
 
-def fragment_shader(program, batch, loop, push, base, images, abi):
+def fragment_shader(program, rows, loop, push, images, abi):
     """A fault names the pixel. `images` gives the binding of each sampled image."""
     x, y = (Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "xy")
-    module = shader(program, batch, push, base, abi, y)
+    module = shader(program, rows, push, abi, y)
     var = loop.args[0]
     for name, binding in images.items():
-        module.share("v_" + name, module.type(DEPTH), UNIFORM, (SET, 0), (BINDING, binding))
+        module.picture("v_" + name, binding)
     module.share("gl_FragCoord", module.type(VEC4), INPUT, (BUILTIN, 15))
     module.share(emit(var, GLSL), module.type(var.type), INPUT, (LOCATION, 0))
     module.share("vgOutput", module.type(VEC4), OUTPUT, (LOCATION, 0))

@@ -75,7 +75,7 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app app.vg scale bump nextValue scatter total)
+vg_add_module(app app.vg scale bump nextValue scatter total corner)
 """)
             (root / "app.vg").write_text("""
 import "ops.vg";
@@ -84,6 +84,20 @@ cpu int nextValue(int delta) { n+=delta; return n; }
 cpu void bump(Array<int>& a) { a[0]+=7; }
 gpu int sumOf(Array<int> a) { return sum(a); }
 cpu int total(Array<int> a) { return sumOf(a); }
+Array<float> seen(1);
+gpu void ramp(Image<float>& p) {
+    parallel for (int y, int x : range(p.length(0),p.length(1))) p[y,x] = 10*y+x;
+}
+gpu void look(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[1,2]; }
+cpu float corner(int n) {
+    Image<float> p(n,n+1);
+    Image<float> q = p;
+    ramp(&q);
+    look(p);
+    float before = seen[0];
+    look(q);
+    return 100*before+seen[0];
+}
 gpu void scatter(Array<int>& x, int k) {
     parallel for(int i:range(1)) { x[0]=99; x[k]=77; }
 }
@@ -123,7 +137,7 @@ int main(int argc, char** argv) try {
         catch(const std::exception&) { std::cout << "overlap\n"; }
         try { app.scale(x, std::span(x).first(0),1.f); }
         catch(const std::exception&) { std::cout << "empty\n"; }
-        std::cout << "sum=" << app.total(state) << "\n";
+        std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\n";
     });
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
@@ -138,8 +152,8 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\n", log)
-                self.assertIn("dispatches=7 ", log)
+                self.assertIn("sum=32\ncorner=12\n", log)
+                self.assertIn("dispatches=10 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("escaped", p.stdout)

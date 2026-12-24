@@ -85,13 +85,16 @@ rank       = "," ("1" | "2" | "3") ;
 numeric    = "int" | "float" | "vec2" | "vec3" | "vec4" ;
 valueType  = numeric | recordName | "mat4" ;
 resource   = array | "Mesh" "<" recordName ">"
-           | "Image" "<" "vec4" ">" | "Depth" ;
+           | "Image" "<" pixel ">" | "Depth" ;
 element    = numeric | recordName ;
 type       = valueType | resource ;
 global     = valueType id "=" initializer ";"
            | array id [ "(" positiveInteger { "," positiveInteger } ")" ] ";"
-           | imageType id "(" [ sizeName "," ] expr ")" ";" ;
+           | imageType id "(" [ sizeName "," ] expr ")" ";"
+           | sized id "(" positiveInteger "," positiveInteger ")" ";" ;
 imageType  = "Image" "<" "vec4" ">" | "Depth" ;
+sized      = "Image" "<" pixel [ "," ( "f32" | "unorm8" | "srgb8" ) ] ">" ;
+pixel      = "float" | "vec2" | "vec4" ;
 sizeName   = "size" | "shadowSize" ;
 mesh       = "Mesh" "<" recordName ">" id "="
              ( "load" "(" path ")" | "{" initializer { "," initializer } [","] "}" ) ";" ;
@@ -105,7 +108,8 @@ statement  = local ";" | update ";" | call ";" | "return" initializer ";"
            | "while" "(" expr ")" body | ("break" | "continue") ";"
            | "for" "(" local ";" expr ";" update ")" body
            | parallel | "discard" ";" | id "." "emit" "(" [expr] ")" ";" ;
-local      = type id ( "=" initializer | "(" [ sizeName "," ] exprs ")" ) | "string" id "=" expr ;
+local      = type id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
+           | sized id "(" expr "," expr ")" | "string" id "=" expr ;
 update     = lvalue ("=" | "+=" | "-=" | "*=" | "/=") initializer
            | ("++" | "--") lvalue ;
 parallel   = "parallel" "for" "(" ( "int" id { "," "int" id } ":" "range" "(" exprs ")"
@@ -141,7 +145,8 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 | `mat4` | 图形表达式与局部变量使用的 4×4 浮点矩阵。当前不能作数组元素、全局数据或 GPU 入口的参数，否则为 `E0101` |
 | `struct S { … };` | 具名值类型。至少一个字段，字段名唯一。普通记录为数值字段。含数组字段的记录可作 CPU 局部值、形参和返回值，不能作全局变量、数组元素、网格顶点或 GPU 参数与返回值 |
 | `Array<T>`、`Array<T,2>`、`Array<T,3>` | 由长度和元素构成的值，见第 5 节。维数属于类型，`Array<T,1>` 就是 `Array<T>` |
-| `Mesh<V>`、`Image<vec4>`、`Depth` | 有身份的图形资源，见第 8 节 |
+| `Image<T>` | 由高、宽和像素构成的值，`T` 为 `float`、`vec2` 或 `vec4`，见第 5.4 节 |
+| `Mesh<V>`、`Depth`、用颜色创建的 `Image<vec4>` | 有身份的图形资源，见第 8 节 |
 | `void`、`auto` | 分别表示无返回值和受限的 GPU 特化或迭代占位符，没有通用动态类型 |
 
 ### 3.1　计算与转换
@@ -260,6 +265,31 @@ cpu void main() {
 
 CPU 函数可以转换形状。`reshape(a,h,w)`、`reshape(a,d,h,w)` 和 `flatten(p)` 返回新值，元素次序不变。`reshape` 的总数必须等于有效长度，否则为 `E0202`，因此对筛选结果使用时会等待 GPU。结果是临时值，不能直接用 `&` 借出。
 
+### 5.4　图像
+
+```cpp
+gpu void blur(Image<vec4>& a) {
+    parallel for (int y, int x : range(a.length(0), a.length(1)))
+        if (x > 0) a[y,x] = (a[y,x-1] + a[y,x])*0.5;
+}
+cpu void main() {
+    Image<vec4> a(480,640);  // 480 行，每行 640 个像素，初始为零
+    blur(&a);
+    Image<vec4> b = a;       // 共用存储，直到其中一方写入
+    present(b);
+}
+```
+
+写出高和宽的图像是二维值，赋值、返回、借用、并行版本、越界和写冲突的规则与二维数组相同。它不能作为记录字段或数组元素，也不能传给原生函数或整组运算。
+
+- 像素默认存为 16 位浮点。声明时可另选 `f32`、`unorm8` 或 `srgb8`，如 `Image<vec4,unorm8> a(h,w);`。`srgb8` 只用于 `vec4`。
+- 计算始终使用 32 位浮点，写入时舍入到存储格式。`unorm8` 先截到 0 至 1，再取 255 级中的一级。
+- 格式属于图像的值，不属于类型。它不写在形参上，赋值时随内容一起更新。
+- 并行循环不能写 `srgb8` 图像，否则为 `E0102`。
+- CPU 代码只能查询长度，不能访问像素。需要时在 GPU 循环中写入数组，再读取数组。
+- GPU 元素函数接收像素，不接收整张图像。GPU 入口内不能创建图像或给整张图像赋值。
+- 任一维超过设备上限时为 `E0202`。
+
 <a id="s6"></a>
 ## 6　并行访问与依赖
 
@@ -348,6 +378,8 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 - `target(color,z)` 绑定颜色与相机深度，`depthOnly(shadow)` 绑定阴影深度。颜色和深度不能一个显式声明、另一个隐式创建。同次绘制不能将其附件同时用作采样输入，不允许读未初始化的隐式目标。旧式隐式目标首次使用或切换目标后清除，连续同目标绘制可以累积。
 - [graphics.vg](lib/graphics.vg) 的 `rasterize` 用顶点映射和 `coverage` 组合出片元域。`instances` 用同一个实例序号取位置和属性的输入，实例数取数组有效长度，空时不绘制实例。`instance` 只能用于顶点表达式。
 - 投影返回 `vec4`。有颜色输出的插值属性只允许浮点或浮点向量字段。片元体中须有一次匹配的 `f.emit(rgb)`，产生不透明颜色，`discard` 可舍弃片元。纯深度体只写 `f.emit()`。深度比较为严格小于，通过后更新深度。片元执行顺序不可作为通用的并行同步手段。
+
+`present` 接受任意尺寸的图像。窗口按原比例缩放并居中，其余部分为黑色，离屏按图像自身的尺寸输出。第 5.4 节的图像保存线性颜色，显示时转为 sRGB，超出 0 至 1 的部分截断，不做色调映射。目前不能向这类图像绘制，也不能对它们 `clear`。
 
 当前颜色附件为 1440 × 1080 的 RGBA8 sRGB，深度为 D32 浮点，阴影深度为 2048 × 2048。视口 Y 轴朝下，深度和深度清除值的范围均为 0 到 1。颜色与相机深度都支持时使用四倍多重采样，否则使用单采样。阴影深度单采样。采样前将多采样颜色解析为单采样图像。可采样对象为颜色图和阴影深度图，相机深度只作为附件。纹理采样用于片元，边缘使用夹取。采样覆盖、浮点插值与颜色量化受适配器影响。图像验证应指定设备、输入、帧号与比较方法，不要求不同设备的所有像素逐字节相等。
 

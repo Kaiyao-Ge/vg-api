@@ -38,12 +38,14 @@ def flatten(program, node, params=(), sources={}):
     def visit(n):
         if n.op == "axis":
             return extent(*n.args, int(n.name))
+        if n.op == "length" and n.args[0].type.image:
+            return Op("*", I32, (extent(*n.args, 0), extent(*n.args, 1)))
         if not (n.args or n.body):
             return n
         if n.op == "valid" and program.target != "vulkan":
             n = replace(n, args=n.args[:2])  # Only a GPU dispatch selects a shader.
         args = tuple(map(visit, n.args))
-        if n.op in ("load", "store", "reserve", "owned") and n.args[1].op == "index":
+        if n.op in ("load", "store", "reserve", "owned") and n.args[1].op == "index" and not n.args[0].type.image:
             sizes = [extent(n.args[0], k) for k in range(len(axes(n.args[1])))]
             address, *rest = axes(args[1])
             if n.args[1] == index and sizes == counts:

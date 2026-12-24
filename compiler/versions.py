@@ -219,7 +219,9 @@ def captured_reads(program, call):
 def share_values(program):
     """Preserve earlier values only where a second observable binding is formed."""
     def pointwise(fn):
-        if not fn.entry or len(fn.body) != 1 or fn.body[0].op != "parallel":
+        # One image cannot be fetched and written in the same layout, so it always needs a second version.
+        if (not fn.entry or len(fn.body) != 1 or fn.body[0].op != "parallel"
+                or any(p.type.image for p in fn.params)):
             return False
         loop, = fn.body
         # The only store terminates the lane. Every source is read before it.

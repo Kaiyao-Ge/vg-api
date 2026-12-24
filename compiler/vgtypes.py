@@ -14,6 +14,7 @@ SIGNATURES = CPU | {
     "textureLod": (VEC4, VEC2, F32),
     "texture": (VEC4, VEC2), "textureSize": (IVEC2, I32), "texelFetch": (VEC4, IVEC2, I32),
 }
+FORMATS = {"": "Half", "f32": "Float", "unorm8": "Unorm8", "srgb8": "Srgb8"}  # Names in runtime/frames.hpp.
 SAMPLES = {"textureLod", "texture", "textureSize", "texelFetch"}
 
 

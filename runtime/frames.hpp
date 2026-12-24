@@ -47,7 +47,8 @@ struct Storage {
 };
 using Ref = std::shared_ptr<Storage>;
 using Color = std::array<float, 4>;
-enum class Surface { Color, Depth, Shadow };
+// The first three have fixed sizes and keep their identity. The others are values.
+enum class Surface { Color, Depth, Shadow, Half, Float, Unorm8, Srgb8 };
 struct Binding {
   std::string_view name;
   Ref storage;
@@ -60,7 +61,7 @@ template<class T> struct List : std::span<const T> {
 };
 using Bindings = List<Binding>;
 
-enum class ArrayRole { Data, Control, Diagnostic };
+enum class ArrayRole { Data, Control, Diagnostic, Image, Target };
 enum class ArrayUse { Host, Gpu, Shared, Overwrite };
 
 struct IdleBudget {
@@ -81,6 +82,7 @@ struct ArrayView {
   std::shared_ptr<ArrayView> length{};
   mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
   Index shape{};  // Used when the rank is above one.
+  bool image() const { return role == ArrayRole::Image || role == ArrayRole::Target; }
 };
 struct ArrayBinding {
   ArrayView view;
@@ -151,7 +153,8 @@ struct Frames {
   std::function<void(const ArrayView&, size_t, std::span<std::byte>)> readBytes{};
   std::function<void(const ArrayView&, size_t, std::span<const std::byte>)> writeBytes{};
   std::function<Ref(const std::string&)> lookup{};
-  std::function<Ref(const std::string&, Surface)> image{};
+  std::function<ArrayView(const std::string&, Surface, Index, int)> surface{};
+  std::function<ArrayView(const ArrayView&, bool)> nextImage{};
   std::function<void(const Ref&, Color)> reset{};
   std::function<void(const Ref&)> present{};
   std::function<void(size_t, DispatchSize, Arrays, Bindings, std::string_view)> launch{};
@@ -164,6 +167,7 @@ struct Frames {
     writeBytes(dst, 0, bytes);
   }
   ArrayView share(const ArrayView& src) const {
+    if (src.role == ArrayRole::Target) return src;
     if (!src.version) src.version = std::make_shared<char>();
     auto dst = src;
     if (src.length) {
@@ -175,6 +179,7 @@ struct Frames {
   }
   template<class T> Array<T> share(const Array<T>& src) const { return {share(src.view)}; }
   ArrayView successor(const ArrayView& src, bool preserve) const {
+    if (src.role == ArrayRole::Image) return nextImage(src, preserve);
     auto dst = allocate(src.count, src.stride, src.role, ArrayUse::Overwrite);
     dst.length = src.length;
     dst.shape = src.shape;
@@ -200,10 +205,17 @@ struct Frames {
   template <typename T> void clear(const Ref& dst, const T& rgba) const {
     reset(dst, {rgba[0], rgba[1], rgba[2], rgba[3]});
   }
-  template <typename T> Ref makeImage(const std::string& name, Surface kind, const T& value) const {
-    auto ref = image(name, kind);
-    clear(ref, value);
-    return ref;
+  template <typename T> auto makeImage(const std::string& name, Surface kind, const T& value) const {
+    auto view = surface(name, kind, {}, 4);
+    clear(view.storage, value);
+    if constexpr (std::is_same_v<T, float>)
+      return view.storage;
+    else
+      return Array<T>{view};
+  }
+  template <typename T> Array<T> image(const std::string& name, Surface format, Index shape, const char* site) const {
+    capacity(shape, site);
+    return {surface(name, format, shape, int(sizeof(T) / sizeof(float)))};
   }
 
   // The backend controls how much metadata precedes the live count.

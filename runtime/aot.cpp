@@ -187,11 +187,18 @@ void vg_print_string(State* s, const char* v) { s->f.check(); std::cout << v << 
 
 // Images and Vulkan launches.
 Ref* vg_lookup(State* s, const char* name) { return &s->save(s->f.lookup(name)); }
-Ref* vg_image(State* s, const char* name, int kind, const Color* value) {
-  auto& ref = s->save(s->f.image(name, Surface(kind)));
-  s->f.reset(ref, *value);
-  return &ref;
+// Color images are values with a shape. Depth images are only storage.
+void* vg_target(State* s, const char* name, int kind, const Color* value) {
+  auto view = s->f.surface(name, Surface(kind), {}, 4);
+  s->f.reset(view.storage, *value);
+  if (Surface(kind) == Surface::Color) return &s->save(view);
+  return &s->save(view.storage);
 }
+ArrayView* vg_image(State* s, const char* name, int kind, int h, int w, int channels, const char* site) {
+  s->f.capacity({h, w}, site);
+  return &s->save(s->f.surface(name, Surface(kind), {h, w}, channels));
+}
+Ref* vg_storage(ArrayView* v) { return &v->storage; }
 void vg_clear(State* s, Ref* ref, const Color* value) { s->f.reset(*ref, *value); }
 void vg_present(State* s, Ref* ref) { s->f.present(*ref); }
 

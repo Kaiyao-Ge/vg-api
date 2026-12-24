@@ -40,12 +40,27 @@ struct Mesh {
   uint32_t count;
 };
 
+constexpr vk::Extent2D screen{width, height};
+
+// One, two or four components of each storage format. sRGB encodes colors, so it always has four.
+vk::Format pixelFormat(Surface kind, int channels) {
+  using F = vk::Format;
+  constexpr F formats[][3] = {{F::eR16Sfloat, F::eR16G16Sfloat, F::eR16G16B16A16Sfloat},
+                              {F::eR32Sfloat, F::eR32G32Sfloat, F::eR32G32B32A32Sfloat},
+                              {F::eR8Unorm, F::eR8G8Unorm, F::eR8G8B8A8Unorm}};
+  if (kind == Surface::Srgb8)
+    return colorFormat;
+  return formats[int(kind) - int(Surface::Half)][channels / 2];
+}
+
 struct Image {
   vk::UniqueDeviceMemory memory;
   vk::UniqueImage image;
   vk::UniqueImageView view;
   vk::ImageSubresourceRange range;
   vk::Extent2D extent;
+  vk::Format format;
+  size_t bytes;
   Layout layout = Layout::eUndefined;
   vk::PipelineStageFlags stage = Stage::eTopOfPipe;
   vk::AccessFlags access{};
@@ -70,7 +85,8 @@ struct Loop {
 
 // Mesh rows describe consecutive slices of meshes.bin. Only loop rows select shaders.
 std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& arraySlots,
-                            uint32_t& workgroupSize, auto&& loadMesh) {
+                            uint32_t& fetchedImages, uint32_t& storageImages, uint32_t& workgroupSize,
+                            auto&& loadMesh) {
   if (!file)
     throw std::runtime_error("Cannot read VG plan.txt");
   std::string header;
@@ -89,6 +105,11 @@ std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& ar
     if (op.kind == "arrays") {
       if (!(fields >> arraySlots) || !arraySlots)
         throw std::runtime_error("Invalid array binding count: " + line);
+      continue;
+    }
+    if (op.kind == "images") {
+      if (!(fields >> fetchedImages >> storageImages))
+        throw std::runtime_error("Invalid image binding count: " + line);
       continue;
     }
     fields >> op.source;
@@ -233,7 +254,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   vk::PhysicalDeviceFeatures core{
       .robustBufferAccess = available.features.robustBufferAccess,
       .vertexPipelineStoresAndAtomics = available.features.vertexPipelineStoresAndAtomics,
-      .fragmentStoresAndAtomics = available.features.fragmentStoresAndAtomics};
+      .fragmentStoresAndAtomics = available.features.fragmentStoresAndAtomics,
+      .shaderStorageImageReadWithoutFormat = available.features.shaderStorageImageReadWithoutFormat,
+      .shaderStorageImageWriteWithoutFormat = available.features.shaderStorageImageWriteWithoutFormat};
   const char* swapExtension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
   auto device = gpu.createDeviceUnique({.pNext = &features,
                                         .queueCreateInfoCount = 1,
@@ -253,6 +276,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     if ((flags & Mem::eDeviceLocal) && !(flags & Mem::eHostVisible))
       deviceOnlyTypes |= 1u << i;
   }
+  auto queue = dev.getQueue(family, 0);
+  const bool profile = std::getenv("VG_PROFILE") && queues[family].timestampValidBits;
+  GpuQueue jobs(dev, queue, family, profile);
   uint64_t allocated = 0, imageBytes = 0;
   auto allocate = [&](vk::MemoryRequirements req, vk::MemoryPropertyFlags flags, bool local = false) {
     if (local) req.memoryTypeBits &= deviceOnlyTypes;
@@ -295,7 +321,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
                                            .viewType = vk::ImageViewType::e2D,
                                            .format = fmt,
                                            .subresourceRange = range});
-    return Image{std::move(mem), std::move(img), std::move(view), range, {w, h}};
+    return Image{std::move(mem), std::move(img), std::move(view), range, {w, h}, fmt, size_t(req.size)};
   };
 
   const auto limits = gpu.getProperties().limits;
@@ -307,10 +333,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   std::vector<Mesh> meshes;
   std::ifstream blob(module / "meshes.bin", std::ios::binary);
   size_t uploaded = 0;
-  uint32_t arraySlots = 0, workgroupSize = 0;
+  uint32_t arraySlots = 0, maxReads = 0, storageImages = 0, workgroupSize = 0;
   Schedule schedule;
   auto loops =
-      read_plan(std::ifstream(module / "plan.txt"), schedule, arraySlots, workgroupSize,
+      read_plan(std::ifstream(module / "plan.txt"), schedule, arraySlots, maxReads, storageImages, workgroupSize,
                 [&](const std::string& name, uint32_t count, size_t bytes) {
         if (bytes > limits.maxStorageBufferRange || schedule.globals.contains(name + ".vertices"))
           throw std::runtime_error("Oversized or duplicate mesh: " + name);
@@ -327,9 +353,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   if (workgroupSize > limits.maxComputeWorkGroupSize[0] ||
       workgroupSize > limits.maxComputeWorkGroupInvocations)
     throw std::runtime_error("VG workgroup size exceeds device limits");
+  if (storageImages && !(core.shaderStorageImageReadWithoutFormat && core.shaderStorageImageWriteWithoutFormat))
+    throw std::runtime_error("Writing images requires storage images without a format");
   Buffer readback;
-  if (!live && !computeOnly)
-    readback = buffer(width * height * 4, vk::BufferUsageFlagBits::eTransferDst);
   using Usage = vk::ImageUsageFlagBits;
   // Only color targets use MSAA. Sampled depth images remain single-sampled.
   auto supported = [&](vk::Format fmt, Usage usage) {
@@ -342,17 +368,45 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
                        supported(depthFormat, Usage::eDepthStencilAttachment) & Samples::e4))
     samples = Samples::e4;
   std::vector<Target> targets;
-  auto acquire = [&](const std::string& name, Surface kind) {
+  // Free idle images that no job issued after this serial has used.
+  auto dropImages = [&](uint64_t serial) {
+    for (auto& t : targets)
+      if (t.kind > Surface::Shadow && t.ref.use_count() == 1 && t.ref->access.lastUse <= serial &&
+          jobs.ready(t.ref->access.lastUse)) {
+        imageBytes -= t.resolved.bytes;
+        Target retired{};
+        std::swap(retired, t);
+      }
+  };
+  auto acquire = [&](const std::string& name, Surface kind, vk::Extent2D extent = {},
+                     vk::Format format = {}) {
+    const bool sized = kind > Surface::Shadow;
     // The next GPU use is ordered after this slot's previous users by Schedule.
     for (auto& target : targets) {
-      if (target.ref.use_count() == 1 && target.kind == kind) {
+      if (target.ref.use_count() == 1 && target.kind == kind &&
+          (!sized || (target.resolved.extent == extent && target.resolved.format == format))) {
         target.ref->name = name;
         return target.ref;
       }
     }
-    auto ref = std::make_shared<Storage>(targets.size(), name);
-    auto& t = targets.emplace_back(Target{ref, kind, {}, {}});
-    if (kind == Surface::Shadow)
+    dropImages(jobs.issued);
+    size_t slot = 0;
+    while (slot < targets.size() && targets[slot].ref)
+      ++slot;
+    if (slot == targets.size())
+      targets.emplace_back();
+    auto ref = std::make_shared<Storage>(slot, name);
+    auto& t = targets[slot];
+    t.kind = kind;
+    if (sized) {
+      if (std::max(extent.width, extent.height) > limits.maxImageDimension2D)
+        throw std::runtime_error("VG E0202  Image exceeds the device limit of " +
+                                 std::to_string(limits.maxImageDimension2D) + " pixels per axis");
+      auto usage = Usage::eSampled | Usage::eTransferSrc | Usage::eTransferDst;
+      if (kind != Surface::Srgb8)
+        usage |= Usage::eStorage;
+      t.resolved = image(extent.width, extent.height, format, usage);
+    } else if (kind == Surface::Shadow)
       t.resolved = image(shadowSize, shadowSize, depthFormat,
                          Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst);
     else if (kind == Surface::Color) {
@@ -364,6 +418,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     } else {
       t.resolved = image(width, height, depthFormat, Usage::eDepthStencilAttachment, samples);
     }
+    t.ref = ref;
     return ref;
   };
 
@@ -374,12 +429,13 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   const uint32_t arrayBase =
       std::any_of(loops.begin(), loops.end(), [](const Loop& l) { return l.kind != "kernel"; });
   const auto storageSlots = std::max(arrayBase + arraySlots, 1u);
-  uint32_t maxReads = 0;
   for (const auto& loop : loops)
     maxReads = std::max(maxReads, uint32_t(loop.reads.size()));
   if (maxReads >
       std::min(limits.maxPerStageDescriptorSampledImages, limits.maxPerStageDescriptorSamplers))
     throw std::runtime_error("Too many images sampled in one loop");
+  if (storageImages > limits.maxPerStageDescriptorStorageImages)
+    throw std::runtime_error("Too many images written in one loop");
   std::vector<vk::DescriptorSetLayoutBinding> bindings{
       {0, Type::eStorageBuffer, 1, Shader::eCompute | Shader::eVertex}};
   if (storageSlots >
@@ -389,13 +445,19 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     bindings.push_back(
         {i, Type::eStorageBuffer, 1, Shader::eCompute | Shader::eVertex | Shader::eFragment});
   for (uint32_t i = 0; i < maxReads; ++i)
-    bindings.push_back({storageSlots + i, Type::eCombinedImageSampler, 1, Shader::eFragment});
+    bindings.push_back({storageSlots + i, Type::eCombinedImageSampler, 1,
+                        Shader::eCompute | Shader::eVertex | Shader::eFragment});
+  for (uint32_t i = 0; i < storageImages; ++i)
+    bindings.push_back({storageSlots + maxReads + i, Type::eStorageImage, 1, Shader::eCompute});
   auto descriptors = dev.createDescriptorSetLayoutUnique(
       {.bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()});
-  vk::DescriptorPoolSize sizes[] = {{Type::eStorageBuffer, setCount * storageSlots},
-                                    {Type::eCombinedImageSampler, setCount * maxReads}};
+  std::vector<vk::DescriptorPoolSize> sizes{{Type::eStorageBuffer, setCount * storageSlots}};
+  if (maxReads)
+    sizes.push_back({Type::eCombinedImageSampler, setCount * maxReads});
+  if (storageImages)
+    sizes.push_back({Type::eStorageImage, setCount * storageImages});
   auto pool = dev.createDescriptorPoolUnique(
-      {.maxSets = setCount, .poolSizeCount = maxReads ? 2u : 1u, .pPoolSizes = sizes});
+      {.maxSets = setCount, .poolSizeCount = uint32_t(sizes.size()), .pPoolSizes = sizes.data()});
   auto newSet = [&] {
     return dev.allocateDescriptorSets(
         {.descriptorPool = *pool, .descriptorSetCount = 1, .pSetLayouts = &*descriptors})[0];
@@ -439,6 +501,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
                                  .pBufferInfo = &storage};
     dev.updateDescriptorSets(write, {});
   };
+  // Reads may follow in any shader stage without another barrier.
+  const vk::PipelineStageFlags shaders =
+      computeOnly ? Stage::eComputeShader : Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
   // A clear can be folded into the next loadOp. A sample or presentation may
   // be the first observer instead. Preserve the initial value for MSAA loads.
   auto readable = [&](vk::CommandBuffer cmd, Target& t) -> Image& {
@@ -447,7 +512,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     auto& img = t.resolved;
     if (!t.readable) {
       use(cmd, img, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-      if (t.kind == Surface::Color)
+      if (t.kind != Surface::Shadow)
         cmd.clearColorImage(*img.image, img.layout, vk::ClearColorValue{t.initial.value()},
                             img.range);
       else
@@ -456,9 +521,6 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     }
     return img;
   };
-  auto queue = dev.getQueue(family, 0);
-  const bool profile = std::getenv("VG_PROFILE") && queues[family].timestampValidBits;
-  GpuQueue jobs(dev, queue, family, profile);
   ArrayStore arrays(dev, jobs, schedule, buffer, limits.maxStorageBufferRange, options.storage, deviceOnlyTypes != 0);
   for (size_t i = 0; i < loops.size(); ++i) {
     auto& loop = loops[i];
@@ -485,31 +547,38 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       set = newSet();
     if (loop.kind != "kernel")
       bindStorage(set, 0, meshes.at(resolved(loop.source + ".vertices")->slot).storage);
-    uint32_t index = storageSlots;
-    for (const auto& name : loop.reads) {
-      auto& img = targets.at(resolved(name)->slot).resolved;
-      vk::DescriptorImageInfo sample{*sampler, *img.view, Layout::eShaderReadOnlyOptimal};
+    // The compiler numbers the bindings of each kind in this order.
+    uint32_t index = arrayBase, fetched = storageSlots, stored = storageSlots + maxReads;
+    auto bindImage = [&](const Ref& ref, bool read) {
+      vk::DescriptorImageInfo info{*sampler, *targets.at(ref->slot).resolved.view,
+                                   read ? Layout::eShaderReadOnlyOptimal : Layout::eGeneral};
       vk::WriteDescriptorSet write{.dstSet = set,
-                                   .dstBinding = index++,
+                                   .dstBinding = read ? fetched++ : stored++,
                                    .descriptorCount = 1,
-                                   .descriptorType = Type::eCombinedImageSampler,
-                                   .pImageInfo = &sample};
+                                   .descriptorType = read ? Type::eCombinedImageSampler : Type::eStorageImage,
+                                   .pImageInfo = &info};
       dev.updateDescriptorSets(write, {});
+    };
+    for (const auto& arg : args) {
+      if (arg.view.image())
+        bindImage(arg.view.storage, arg.access == AccessMode::Read);
+      else
+        bindStorage(set, index++, arrays.buffer(arg.view.storage->slot), arg.view.count * arg.view.stride);
     }
-    index = arrayBase;
-    for (const auto& arg : args)
-      bindStorage(set, index++, arrays.buffer(arg.view.storage->slot), arg.view.count * arg.view.stride);
+    for (const auto& name : loop.reads)
+      bindImage(resolved(name), true);
     return set;
   };
 
   using Clock = std::chrono::steady_clock;
   auto start = Clock::now();
   size_t frame = 0, dispatches = 0, triangles = 0, passes = 0, draws = 0;
-  size_t indirectDispatches = 0, indirectDraws = 0, imageCopies = 0;
+  size_t indirectDispatches = 0, indirectDraws = 0, imageCopies = 0, imageCopyBytes = 0;
+  uint64_t frameStart = 0;
+  auto shown = screen;
   bool active = false, presented = false;
   Ref implicit;
   std::string output;
-  vk::Extent2D shown{};
   Frames frames{.values = std::as_writable_bytes(std::span(globals)),
                 .batchCount = schedule.batches.size()};
   frames.lengthWords = sizeof(vk::DispatchIndirectCommand) / sizeof(int) + 1;
@@ -517,18 +586,53 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * workgroupSize));
   arrays.bind(frames);
   frames.lookup = [&](const std::string& name) { return schedule.globals.at(name); };
-  frames.image = acquire;
+  frames.surface = [&](const std::string& name, Surface kind, Index shape, int channels) {
+    if (kind <= Surface::Shadow)
+      return ArrayView{acquire(name, kind), int(width * height), 4, ArrayRole::Target, {}, {}, {height, width}};
+    vk::Extent2D extent{uint32_t(shape.at[1]), uint32_t(shape.at[0])};
+    auto ref = acquire(name, kind, extent, pixelFormat(kind, channels));
+    auto& t = targets.at(ref->slot);
+    t.initial = Color{};
+    t.readable = false;
+    const size_t texel = channels * (kind == Surface::Float ? 4 : kind == Surface::Half ? 2 : 1);
+    return ArrayView{ref, shape.at[0] * shape.at[1], texel, ArrayRole::Image, {}, {}, shape};
+  };
+  frames.nextImage = [&](const ArrayView& src, bool preserve) {
+    auto& from = targets.at(src.storage->slot);
+    ArrayView dst{acquire(src.storage->name, from.kind, from.resolved.extent, from.resolved.format),
+                  src.count, src.stride, src.role, {}, {}, src.shape};
+    targets.at(dst.storage->slot).readable = true;  // A copy or the next loop defines every pixel.
+    if (!preserve)
+      return dst;
+    schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {}, [&](uint64_t dependency, auto&&) {
+      return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
+        auto& a = readable(cmd, targets.at(src.storage->slot));
+        auto& b = targets.at(dst.storage->slot).resolved;
+        use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
+        use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
+        vk::ImageCopy copy{.srcSubresource = {Aspect::eColor, 0, 0, 1},
+                           .dstSubresource = {Aspect::eColor, 0, 0, 1},
+                           .extent = {a.extent.width, a.extent.height, 1}};
+        cmd.copyImage(*a.image, a.layout, *b.image, b.layout, copy);
+        arrays.imageCopy(size_t(src.count) * src.stride);
+      });
+    });
+    return dst;
+  };
   frames.reset = [&](const Ref& ref, Color initial) {
     auto& t = targets.at(ref->slot);
+    if (t.kind > Surface::Shadow)
+      throw std::runtime_error("VG E0102  clear expects an image created with a color, not " + ref->name);
     if (t.kind != Surface::Color && !(initial[0] >= 0 && initial[0] <= 1))
       throw std::runtime_error("Initial depth must be in [0,1]");
     t.initial = initial;
     t.readable = false;
   };
-  auto observe = [&](const Ref& ref) {
+  auto observe = [&](const Ref& source) {
     frames.check();
-    auto& target = targets.at(ref->slot);
-    output = ref->name;
+    auto& target = targets.at(source->slot);
+    output = source->name;
+    shown = target.resolved.extent;
     if (live) {
       jobs.flush();  // The swapchain submits directly to the same queue.
       if (!swapchain->acquire())
@@ -537,20 +641,46 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       presentCmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
       auto& color = readable(presentCmd, target);
       use(presentCmd, color, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-      shown = color.extent;
       swapchain->present(queue, presentCmd, *color.image, shown);
       queue.waitIdle();
       return;
     }
+    const size_t bytes = size_t(shown.width) * shown.height * 4;
+    if (readback.capacity < bytes) {
+      if (readback.buffer)
+        jobs.wait(jobs.issued);
+      auto next = buffer(bytes, vk::BufferUsageFlagBits::eTransferDst);
+      std::swap(readback, next);
+    }
+    // A blit encodes linear pixels as sRGB.
+    const bool encode = target.kind != Surface::Color;
+    const auto ref = encode ? acquire("shown", Surface::Srgb8, shown, colorFormat) : source;
     auto serial = jobs.submit(jobs.issued, [&](vk::CommandBuffer cmd, size_t) {
-      auto& color = readable(cmd, target);
+      auto& result = targets.at(ref->slot);
+      if (encode) {
+        auto& linear = readable(cmd, targets.at(source->slot));
+        use(cmd, linear, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
+        use(cmd, result.resolved, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
+        const vk::Offset3D end{int(shown.width), int(shown.height), 1};
+        vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, 0, 0, 1},
+                           .srcOffsets = {{vk::Offset3D{}, end}},
+                           .dstSubresource = {Aspect::eColor, 0, 0, 1},
+                           .dstOffsets = {{vk::Offset3D{}, end}}};
+        cmd.blitImage(*linear.image, linear.layout, *result.resolved.image, result.resolved.layout, blit,
+                      vk::Filter::eNearest);
+        result.readable = true;
+      }
+      auto& color = readable(cmd, result);
       use(cmd, color, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
       vk::BufferImageCopy copy{.imageSubresource = {Aspect::eColor, 0, 0, 1},
-                               .imageExtent = {width, height, 1}};
+                               .imageExtent = {shown.width, shown.height, 1}};
       cmd.copyImageToBuffer(*color.image, Layout::eTransferSrcOptimal, *readback.buffer, copy);
       ++imageCopies;
+      imageCopyBytes += bytes;
     });
-    ref->access.record(AccessMode::Read, serial);
+    source->access.record(AccessMode::Read, serial);
+    if (encode)
+      ref->access.record(AccessMode::Write, serial);
   };
   frames.present = [&](const Ref& ref) {
     if (!active || presented)
@@ -563,6 +693,8 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     if (!active)
       return;
     arrays.trim();
+    dropImages(frameStart);
+    frameStart = jobs.issued;
     active = false;
     ++frame;
     if (!computeOnly && !presented) {
@@ -609,10 +741,17 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     const auto& batch = schedule.batches.at(index);
     auto& loop = loops.at(batch.begin);
     const auto* count = std::get_if<int>(&work);
-    if (args.size() > arraySlots)
+    if (args.size() > arraySlots + maxReads + storageImages)
       throw std::runtime_error("Invalid binding count");
     if (loop.kind == "kernel" && count && !*count)
       return;
+    if (loop.kind == "kernel" && count && *count > frames.maxItems)
+      frames.fail("VG E0202  Too many iterations for one dispatch (count " + std::to_string(*count) + ", limit " +
+                  std::to_string(frames.maxItems) + ")", nullptr);
+    for (const auto& arg : args)
+      if (arg.view.image() && arg.access != AccessMode::Read &&
+          targets.at(arg.view.storage->slot).resolved.format == colorFormat)
+        frames.fail("VG E0102  A loop cannot write " + arg.view.storage->name + ", which is stored as srgb8", nullptr);
     // Only the legacy implicit targets carry initialization on the first write.
     for (const auto& [name, mode] : batch.effects) {
       if (mode != AccessMode::Write)
@@ -633,6 +772,18 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t slot) {
         if (!globals.empty())
           cmd.pushConstants(*layout, range.stageFlags, 0, range.size, globals.data());
+        for (const auto& arg : args) {
+          if (!arg.view.image())
+            continue;
+          auto& t = targets.at(arg.view.storage->slot);
+          if (arg.writesEach && arg.access == AccessMode::Write && count && *count == arg.view.count)
+            t.readable = true;  // Every pixel gets a new value.
+          auto& img = readable(cmd, t);
+          if (arg.access == AccessMode::Read)
+            use(cmd, img, Layout::eShaderReadOnlyOptimal, shaders, Access::eShaderRead);
+          else
+            use(cmd, img, Layout::eGeneral, shaders, Access::eShaderRead | Access::eShaderWrite);
+        }
         if (loop.depth.empty()) {
           cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0,
                                  bindingsFor(loop, slot, args, resolved), {});
@@ -707,10 +858,15 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
             if (ref == depth.ref || (shaded && ref == resolved(batch.output)))
               throw std::runtime_error(std::string(function) + ": image feedback on " + ref->name);
             auto& input = readable(cmd, targets.at(ref->slot));
-            use(cmd, input, Layout::eShaderReadOnlyOptimal, Stage::eFragmentShader,
-                Access::eShaderRead);
+            use(cmd, input, Layout::eShaderReadOnlyOptimal, shaders, Access::eShaderRead);
           }
         }
+        if (shaded && targets.at(resolved(batch.output)->slot).kind != Surface::Color)
+          throw std::runtime_error("VG E0102  Cannot draw into " + resolved(batch.output)->name +
+                                   ", an image created with lengths");
+        for (const auto& arg : args)
+          if (shaded && arg.view.storage == resolved(batch.output))
+            throw std::runtime_error(std::string(function) + ": image feedback on " + arg.view.storage->name);
         auto attachment = [](Target& t, Image& img) {
           vk::RenderingAttachmentInfo result{.imageView = *img.view,
                                              .imageLayout = img.layout,
@@ -821,7 +977,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   if (!live && options.onImage) {
     auto pixels = static_cast<const unsigned char*>(dev.mapMemory(*readback.memory, 0, VK_WHOLE_SIZE));
     try {
-      options.onImage(width, height, {pixels, width * height * 4});
+      options.onImage(shown.width, shown.height, {pixels, size_t(shown.width) * shown.height * 4});
     } catch (...) {
       dev.unmapMemory(*readback.memory);
       throw;
@@ -837,6 +993,6 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
             << ", passes=" << passes << (indirectDraws ? ", direct_triangles=" : ", triangles=")
             << triangles << " | output " << output << " | frames=" << frame
             << ", presented=" << (live ? frame : 0) << ", host_waits=" << jobs.waits
-            << ", image_copies=" << imageCopies << ", image_copy_bytes=" << imageCopies * width * height * 4
-            << ", readback=" << (live ? 0 : width * height * 4) << " B\n";
+            << ", image_copies=" << imageCopies << ", image_copy_bytes=" << imageCopyBytes
+            << ", readback=" << (live ? 0 : shown.width * shown.height * 4) << " B\n";
 }

@@ -255,10 +255,11 @@ int main() {
 | `pool_bytes`、`peak_pool_bytes` | 数组池当前和峰值分配字节数，不含图像和暂存缓冲 |
 | `array_allocations`、`array_reuses`、`array_releases` | 运行期间数组主缓冲的分配、直接复用和释放次数 |
 | `host_reads` | CPU 逻辑读取，包含实际查询变长数组的有效长度 |
-| `upload_bytes`、`download_bytes`、`copy_bytes` | 数组数据显式上传、回读和设备内复制的字节数 |
+| `upload_bytes`、`download_bytes`、`copy_bytes` | 数组数据显式上传、回读和设备内复制的字节数。写入共用存储的图像时，复制也计入 `copy_bytes` |
 | `control_*`、`diagnostic_*` | 单列的长度、派发与绘制参数，以及错误状态的传输 |
 | `zero_bytes`、`staging_bytes` | 设备数组的清零字节数、回读暂存缓冲请求的容量 |
 | `transfer_submits`、`host_waits` | 单独提交的数组传输批次、主机等待队列时间线的次数 |
+| `image_bytes` | 报告时图像占用的设备内存字节数 |
 | `image_copy_bytes`、`readback` | 离屏图像复制的累计字节数、最终输出的图像字节数 |
 
 这些计数描述程序调用和 Vulkan 命令。映射访问没有显式复制命令，仍然可能发生硬件数据传输或等待。存储策略目前只影响数组，包括由数组承载的标量和有效长度。网格与图像沿用各自的分配方式。
@@ -268,6 +269,21 @@ CPU 和 Vulkan 的数组池都可把较大的缓冲交给较短的数组，程�
 `vg.py build` 或 `run` 加 `--dump-plan` 可查看每次派发的读写、版本和写冲突检查。`overwrite` 表示完整覆盖，`preserve by copy` 表示复制旧值以保留未改动部分，`dynamic overwrite` 在运行时比较范围和长度。实际复制量还取决于是否有其他值共享存储。
 
 `cpu-ref` 和 `native` 程序在设置 `VG_PROFILE=1` 后会向标准错误输出 `program_us` 和 `peak_pool_bytes`。Vulkan 独立应用默认将这些数据和上表的运行统计写到标准输出。设置 `VG_PROFILE=1` 后还会输出 `gpu_us` 和 `gpu_p95_us`，即每帧 GPU 工作时间的中位数和第 95 百分位，单位为微秒。前四分之一的帧用于预热，不计入。GPU 等待 CPU 的时间和窗口的最后一次缩放复制也不计入。测量时每帧单独提交命令。
+
+## 计算图像
+
+`Image<T> a(h,w);` 创建任意尺寸的图像，在并行循环中用 `a[y,x]` 读写像素。赋值和 `&` 借用的规则与二维数组相同。`T` 可为 `float`、`vec2` 或 `vec4`。
+
+```cpp
+Image<vec4> color(270,480);
+gpu void draw(float t) {
+    parallel for (int y, int x : range(270,480))
+        color[y,x] = vec4(float(x)/480.0, float(y)/270.0, 0.5 + 0.5*sin(t), 1.0);
+}
+cpu void main() { while (nextFrame()) { draw(seconds()); present(color); } }
+```
+
+像素默认存为 16 位浮点。`Image<vec4,unorm8>`、`Image<vec4,f32>` 可改用 8 位或 32 位。窗口会缩放图像，离屏按原尺寸写出 PNG。图像目前只能在 Vulkan 上使用，规则见[规格第 5.4 节](spec.md)。
 
 ## 二维热扩散
 

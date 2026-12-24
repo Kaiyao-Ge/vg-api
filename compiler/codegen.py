@@ -1,16 +1,17 @@
 """Shared expression and host emission, plus the Vulkan shader and plan writer."""
 from dataclasses import replace
+import itertools
 import json
 
 from .access import counted_range, dispatch_arrays
 from .shapes import axes
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, COLOR, F32, I32, I64, NUMERIC, STRING, VEC3, Op, branches, diagnostic, resource_name, step_first
+from .ir import BOOL, F32, I32, I64, NUMERIC, STRING, VEC3, Op, branches, diagnostic, resource_name, step_first
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
 from .native import wrapper
 from .streams import substitute
-from .vgtypes import WIDTH
+from .vgtypes import FORMATS, WIDTH
 
 HOST, KERNEL, GLSL = "host", "kernel", "glsl"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
@@ -23,8 +24,10 @@ QUALIFIER = {"read": "readonly ", "write": "writeonly ", "read_write": "", "size
 
 
 def typename(kind, host=False):
-    if kind.image or kind.name == "Mesh":
-        return "Ref" if host else "sampler2D"
+    if kind.image and not host:
+        return "sampler2D"
+    if kind.resource and not kind.array:
+        return "Ref"
     if kind.array:
         return f"Array<{typename(kind.element)}>"
     return NAMES.get(kind.name, "T_" + kind.name)
@@ -32,6 +35,11 @@ def typename(kind, host=False):
 
 def function_name(name):
     return name if name in ("main", "print") else "fn_" + name
+
+
+def handle(node):
+    """The storage a draw or a presentation names."""
+    return emit(node, HOST) + (".view.storage" if node.type.array else "")
 
 
 def origin(node):
@@ -98,7 +106,10 @@ def emit(node, language):
     if op == "slot":
         return "{}"
     if op in ("allocate", "shadow"):
-        if node.type.array:
+        if node.type.image and len(args) == 3:
+            h, w, surface = args
+            return f'vg.image<{typename(node.type.element)}>("{node.name}", {surface}, {{{h}, {w}}}, {origin(node)})'
+        if node.type.name == "Array":
             t = typename(node.type.element)
             stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
             rank = node.type.rank
@@ -108,10 +119,10 @@ def emit(node, language):
             elif node.site and node.args[0].op != "literal":
                 size = f"vg.capacity({size}, {origin(node)})"
             return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
-        surface = "Shadow" if op == "shadow" else "Color" if node.type == COLOR else "Depth"
+        surface = "Shadow" if op == "shadow" else "Color" if node.type.array else "Depth"
         return f'vg.makeImage("{node.name}", Surface::{surface}, {args[0]})'
     if op in ("clear", "present"):
-        return f"vg.{op}({', '.join(args)})"
+        return f"vg.{op}({', '.join([handle(node.args[0]), *args[1:]])})"
     if op in ("var", "global", "image", "mesh", "partials"):
         return "v_" + node.name
     if op == "instance":
@@ -423,7 +434,7 @@ def prepare_versions(batch, count, lengths=None):
                 test = f"{count} != {length}"
             else:
                 test = str(preserve).lower()
-            yield f"{typename(t)} v_{n}{{vg.successor(v_{a}.view, {test})}};"
+            yield f"{typename(t, True)} v_{n}{{vg.successor(v_{a}.view, {test})}};"
         elif n in batch.owners:
             size = f"v_{batch.owners[n]}.length()"
             if n in batch.sparse_keys:
@@ -584,12 +595,31 @@ for (int {i} = vgBase; {i} < {size}; ++{i}) {{
 }}"""
 
 
-def shader_code(loop, batch, header, push, index, shaders, base, slots, program, access, abi):
+def fetched(batch):
+    """Images only read come from a sampler. The others are storage images."""
+    return [n for n, kind, mode in batch.arrays if kind.image and mode == "read"]
+
+
+def places(program, base):
+    """Number the bindings of each batch: storage buffers, then sampled images, then storage images."""
+    slots = max((sum(not kind.image for _, kind, _ in b.arrays) for b in program.plan), default=0)
+    samplers = max((len(fetched(b)) + max(len(a.samples) for a in b.accesses) for b in program.plan), default=0)
+    images = max(base + slots, 1)  # The runtime always has one storage buffer.
+    result = []
+    for batch in program.plan:
+        free = [itertools.count(n) for n in (base, images, images + samplers)]
+        result.append([(name, kind, mode, next(free[kind.image and 1 + (mode != "read")]))
+                       for name, kind, mode in batch.arrays])
+    stores = max((sum(kind.image and mode != "read" for _, kind, mode in b.arrays) for b in program.plan), default=0)
+    return result, slots, images, samplers, stores
+
+
+def shader_code(loop, batch, header, push, index, shaders, images, rows, program, access, abi):
     var, source = loop.args[:2]
     direct = program.glsl not in (True, "graphics" if loop.op == "coverage" else "compute")
     if direct and loop.op != "coverage":
         from .spirv import compute_shader
-        shaders[f"{index}.comp"] = compute_shader(program, batch, loop, push, base, access, abi)
+        shaders[f"{index}.comp"] = compute_shader(program, rows, loop, push, access, abi)
         return "compute " + source.name if loop.op == "vertices" else "kernel " + (batch.function or "<static>")
     functions = helper_code(program, *loop.body)
     if loop.op in ("reduce", "scan"):
@@ -634,16 +664,16 @@ void main() {{
         slot = next(i for i, (n, _, _) in enumerate(batch.arrays) if n == instances.name)
         domain = f" @{slot}"
     clip, *payload = loop.args[2].args
-    images = {name: i for i, name in enumerate(access.samples, base + slots)}
+    sampled = {name: i for i, name in enumerate(access.samples, images + len(fetched(batch)))}
     if payload:
-        row = " ".join(["color", source.name, loop.args[3].name, loop.args[4].name, *images]) + domain
+        row = " ".join(["color", source.name, loop.args[3].name, loop.args[4].name, *sampled]) + domain
     else:
         row = f"depth {source.name} {loop.args[3].name}{domain}"
     if direct:
         from .spirv import fragment_shader, vertex_shader
-        shaders[f"{index}.vert"] = vertex_shader(program, batch, loop, push, base, abi)
+        shaders[f"{index}.vert"] = vertex_shader(program, rows, loop, push, abi)
         if payload:
-            shaders[f"{index}.frag"] = fragment_shader(program, batch, loop, push, base, images, abi)
+            shaders[f"{index}.frag"] = fragment_shader(program, rows, loop, push, sampled, abi)
         return row
     surface = typename(var.type)
     varying = f"layout(location=0) out {surface} vgSurface;" if payload else ""
@@ -661,7 +691,7 @@ void main() {{
     if not payload:
         return row
 
-    samplers = "".join(f"layout(binding={i}) uniform sampler2D v_{name};\n" for name, i in images.items())
+    samplers = "".join(f"layout(binding={i}) uniform sampler2D v_{name};\n" for name, i in sampled.items())
     shaders[f"{index}.frag"] = header + samplers + functions + f"""
 layout(location=0) in {surface} v_{var.name};
 layout(location=0) out vec4 vgOutput;
@@ -721,10 +751,14 @@ def lower(program, overrides=None):
     controls = control_arrays(program)
     for name, (kind, length) in program.arrays.items():
         layout = abi[kind.element]
+        fields.append(f"{typename(kind, True)} v_{name}{{}};")
+        if kind.image:
+            init.append(f'v_{name} = vg.image<{typename(kind.element)}>("{name}", '
+                        f"Surface::{FORMATS[program.formats[name]]}, {extents(program, name)});")
+            continue
         role = "Control" if name in controls else "Data"
         if program.fault and name == program.fault.name:
             role = "Diagnostic"
-        fields.append(f"{typename(kind)} v_{name}{{}};")
         init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, {layout.align(layout.size)}>"
                     f"({extents(program, name)}, ArrayRole::{role}, ArrayUse::{use(None, name)});")
     if program.fault:
@@ -736,14 +770,15 @@ def lower(program, overrides=None):
         init.append(f"vg.load<{offset}, {size}>(v_{name});")
 
     batches = program.plan
-    slots = max((len(b.arrays) for b in batches), default=0)
+    base = int(any(batch.loops[0].op in ("vertices", "coverage") for batch in batches))
+    bindings, slots, images, samplers, stores = places(program, base)
     plan, shaders = [], {}
     meshes = {n: mesh_data(program.meshes[n], abi) for n in used_meshes(program)}
     for n in meshes:
         fields.append(f"Ref v_{n}{{}};")
         init.append(f'v_{n} = vg.lookup("{n}.vertices");')
     for n, value in program.initializers.items():
-        fields.append(f"Ref v_{n}{{}};")
+        fields.append(f"{typename(value.type, True)} v_{n}{{}};")
         init.append(f"v_{n} = {emit(value, HOST)};")
     for n, counter in program.counts.items():
         if n in program.eliminated:
@@ -755,7 +790,8 @@ def lower(program, overrides=None):
     one_frame = program.graphics and not program.interactive
     if slots:
         plan.append(f"arrays {slots}")
-    base = int(any(batch.loops[0].op in ("vertices", "coverage") for batch in batches))
+    if any(kind.image for rows in bindings for _, kind, *_ in rows):
+        plan.append(f"images {samplers} {stores}")
     shared = "#version 450\nint vgIteration = -1, vgRow = -1;\n" + records(program, abi, False) + "\n"
     size, index = len(data), 0
     variants = []
@@ -783,9 +819,11 @@ def lower(program, overrides=None):
             if batch.function != name or batch.tests:
                 continue
             args, buffers = [], []
-            for slot, (n, kind, access) in enumerate(batch.arrays, base):
+            for n, kind, access, slot in bindings[batch_id]:
                 whole = ", true" if n in batch.accesses[0].writes_each else ""
                 args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
+                if kind.image and program.glsl:
+                    raise ValueError(diagnostic("E0102", "GLSL cannot read or write the pixels of " + n))
                 buffers.append(f"layout(std430, binding={slot}) {QUALIFIER[access]}buffer "
                                f"VgArray{slot} {{ {typename(kind.element)} v_{n}[]; }};\n")
             decl, push = fields_decl, [("v_" + n, t, off) for n, (off, _, t) in params.items()]
@@ -849,7 +887,7 @@ int vgCheckedCount(int n, int site) {{
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))
                 plan.append(shader_code(loop, batch, header + "".join(buffers), push, index, shaders,
-                                        base, slots, program, access, abi))
+                                        images, bindings[batch_id], program, access, abi))
                 index += 1
             # Bind only the active prefix for both launches, without changing
             # the shared scratch array. Schedule sees the actual storage used.
@@ -872,20 +910,20 @@ int vgCheckedCount(int n, int site) {{
             if batch.fast:
                 quick = batches[batch.fast]
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
-                variants.append((quick, header + "".join(buffers), push))
-            refs = {n: n for n in program.initializers}
-            refs.update((resource_name(p), p.name) for p in fn.params if p.type.resource)
-            bindings = ", ".join(f'{{"{n}", v_{refs[n]}}}' for n in batch.resources if n in refs)
+                variants.append((quick, header + "".join(buffers), push, bindings[batch_id]))
+            refs = {n: handle(Op("var", v.type, name=n)) for n, v in program.initializers.items()}
+            refs.update((resource_name(p), handle(p)) for p in fn.params if p.type.resource)
+            drawn = ", ".join(f'{{"{n}", {refs[n]}}}' for n in batch.resources if n in refs)
             methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
-                           f'{{{bindings}}}, "{name}");')
+                           f'{{{drawn}}}, "{name}");')
             methods.extend(commit_versions(batch))
             if level in program.levels:
                 methods.append("}" if loop.op == "scan" else "}}")
             if finish:
                 methods.append("}}")
         methods.append("}")
-    for index, (batch, header, push) in enumerate(variants, index):
-        plan.append(shader_code(batch.loops[0], batch, header, push, index, shaders, base, slots, program,
+    for index, (batch, header, push, rows) in enumerate(variants, index):
+        plan.append(shader_code(batch.loops[0], batch, header, push, index, shaders, images, rows, program,
                                 batch.accesses[0], abi))
     host = None
     if program.exports or "main" in program.functions or program.arrays or program.initializers:

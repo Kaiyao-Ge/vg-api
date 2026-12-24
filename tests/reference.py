@@ -55,7 +55,11 @@ class Parser:
             rank = int(self.take()) if self.eat(",") else 1
             self.take(">")
             t += "[" + ","*(rank-1) + "]"
-        elif t not in ("int", "float", "bool", "void") and t not in self.records:
+        elif t == "Image":
+            self.take("<")
+            t = self.kind() + ":" + (self.take() if self.eat(",") else "half") + "[,]"
+            self.take(">")
+        elif t not in ("int", "float", "bool", "void", "vec2", "vec4") and t not in self.records:
             raise NotImplementedError(t)
         return t
 
@@ -183,7 +187,7 @@ class Parser:
             step = self.update()
             self.take(")")
             return "for", init, test, step, self.block()
-        if self.peek() in ("int", "float", "Array") or self.peek() in self.records:
+        if self.peek() in ("int", "float", "Array", "Image", "vec2", "vec4") or self.peek() in self.records:
             kind, name = self.kind(), self.take()
             if self.eat("="):
                 value = self.expr(expected=kind)
@@ -219,7 +223,31 @@ def number(x):
 def cast(kind, x):
     if kind.endswith("]") or isinstance(x, dict):
         return x
-    return number({"int": int, "float": float, "bool": bool}[kind](x))
+    kind, _, form = kind.partition(":")
+    if kind.startswith("vec"):
+        lanes = x if isinstance(x, tuple) else (x,) * int(kind[3])
+        return tuple(cast("float:" + form, v) for v in lanes)
+    return stored(form, number({"int": int, "float": float, "bool": bool}[kind](x)))
+
+
+def stored(form, x):
+    """Round one component to what the pixels of an image hold."""
+    if form == "half":
+        return struct.unpack("e", struct.pack("e", x))[0]
+    if form in ("unorm8", "srgb8"):
+        return number(math.floor(min(max(x, 0), 1)*255 + 0.5) / 255)
+    return x
+
+
+def swizzle(names):
+    return ["xyzw".index(c) for c in names]
+
+
+def member(x, name):
+    if not isinstance(x, tuple):
+        return x[name]
+    lanes = tuple(x[i] for i in swizzle(name))
+    return lanes if len(lanes) > 1 else lanes[0]
 
 
 def wrap(x):
@@ -227,6 +255,10 @@ def wrap(x):
 
 
 def binary(op, a, b):
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        n = len(a if isinstance(a, tuple) else b)
+        a, b = (v if isinstance(v, tuple) else (v,)*n for v in (a, b))
+        return tuple(binary(op, x, y) for x, y in zip(a, b, strict=True))
     if op in ("<<", ">>") and not 0 <= b < 32:
         raise ArithmeticError("shift count")
     ops = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv,
@@ -336,6 +368,8 @@ class Machine:
         if write:
             if id(a) in self.readonly:
                 raise Fault("E0103")
+            if a.kind.endswith(":srgb8"):
+                raise Fault("E0102")
             if self.accesses is None:
                 self.modified.append(id(a))
             if self.accesses is not None and self.accesses.setdefault((a, i), self.lane) != self.lane:
@@ -361,7 +395,7 @@ class Machine:
                 raise Fault("E0103")
             return x
         if op == "field":
-            return get(args[0])[args[1]]
+            return member(get(args[0]), args[1])
         if op == "item":
             a, _, i = self.address(node, env)
             return self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
@@ -444,6 +478,8 @@ class Machine:
             finally:
                 self.readonly = outer
             return None
+        if name == "present":
+            return None
         if name == "print":
             self.out.append(args[0])
             return None
@@ -452,8 +488,9 @@ class Machine:
             return self.frames >= 0
         if name in FUNCTIONS:
             return number(float(FUNCTIONS[name](*args)))
-        if name in ("int", "float"):
-            return cast(name, args[0])
+        if name in ("int", "float", "vec2", "vec4"):
+            lanes = tuple(v for a in args for v in (a if isinstance(a, tuple) else (a,)))
+            return cast(name, lanes if len(lanes) > 1 else lanes[0])
         if name == "filter":
             a, fn, *extra = args
             items = [x for x in a.items if self.call(fn, [x, *extra])]
@@ -515,7 +552,11 @@ class Machine:
                     old = self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
                     rhs = get(expr)
                     i = self.check(a, at, True)
-                    if field:
+                    if field and isinstance(old, tuple):
+                        rhs = binary(update, member(old, field), rhs) if update else rhs
+                        lanes = dict(zip(swizzle(field), rhs if isinstance(rhs, tuple) else (rhs,)*len(field)))
+                        value = cast(a.kind, tuple(lanes.get(k, x) for k, x in enumerate(old)))
+                    elif field:
                         kind = next(t for t,k in self.records[a.kind] if k == field)
                         value = old | {field: cast(kind, binary(update, old[field], rhs) if update else rhs)}
                     else:
@@ -533,7 +574,7 @@ class Machine:
                     rhs = get(expr)
                     if isinstance(old, Array):
                         self.modified.append(id(old))
-                        old.items, old.shape = deepcopy(rhs.items), rhs.shape
+                        old.kind, old.items, old.shape = rhs.kind, deepcopy(rhs.items), rhs.shape
                     elif isinstance(old, dict):
                         old.update(deepcopy(rhs))
                     elif dst[0] == "field":

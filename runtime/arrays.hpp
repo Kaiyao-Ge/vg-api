@@ -295,6 +295,8 @@ public:
   void prepare(Arrays args, const int* count) {
     for (const auto& arg : args) {
       const auto& v = arg.view;
+      if (v.image())
+        continue;
       if (arg.access != AccessMode::Size) {
         auto& a = pool.at(v.storage->slot);
         // A write through one parameter may read its old input through another.
@@ -328,6 +330,7 @@ public:
     }
   }
   void controlUpload(size_t bytes) { stats[size_t(ArrayRole::Control)].upload.add(bytes); }
+  void imageCopy(size_t bytes) { stats[size_t(ArrayRole::Data)].copy.add(bytes); }
   void controlCopy(size_t bytes) { stats[size_t(ArrayRole::Control)].copy.add(bytes); }
 
   void report() const {

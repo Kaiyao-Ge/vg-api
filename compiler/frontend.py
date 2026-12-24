@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 import re
 
-from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC3, VEC4, VOID, Function, Mesh, Site,
+from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
                  Op, Program, Type, branches, diagnostic, inspect, legacy_targets, temporary)
 from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths, inline_scalars
@@ -14,7 +14,7 @@ from .access import check_access
 from .shapes import axes, shape
 from .versions import bind_values, borrow_error, location, share_values
 from .values import ZERO, order_values, single
-from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
+from .vgtypes import CPU, FORMATS, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
 
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
@@ -104,7 +104,7 @@ class Parser:
         self.reserved = {token for token, _ in self.tokens}
         self.pos = 0
         self.arrays = {}
-        self.shapes = {}
+        self.shapes, self.formats = {}, {}
         self.array_sites = {}
         self.pending = {}
         self.values = {}
@@ -155,7 +155,8 @@ class Parser:
             self.fail(f"Expected identifier, got {self.token}")
         return self.take()
 
-    def kind(self, stage=None):
+    def kind(self, stage=None, formats=False):
+        self.format = ""
         if stage == "cpu" and self.accept("string"):
             return STRING
         if self.accept("Depth"):
@@ -170,16 +171,20 @@ class Parser:
             self.fail(f"Unknown type {name}")
         if container == "Array" and name == "mat4":
             self.fail("mat4 cannot be an array element", self.pos - 1)
-        rank = 1
+        rank = 2 if container == "Image" else 1
         if container == "Array" and self.accept(","):
             if self.token not in ("1", "2", "3"):
                 self.fail("An Array has 1 to 3 dimensions")
             rank = int(self.take())
+        if container == "Image" and formats and self.accept(","):
+            self.format = self.take()
         if container:
             self.take(">")
         kind = NUMERIC.get(name, Type(name))
-        if container == "Image" and kind != VEC4:
-            self.fail("Only Image<vec4> is supported")
+        if container == "Image" and kind not in (F32, VEC2, VEC4):
+            self.fail("An Image holds float, vec2 or vec4")
+        if self.format not in FORMATS or self.format == "srgb8" and kind != VEC4:
+            self.fail(f"Cannot store {kind} as {self.format}")
         if container == "Mesh" and name not in self.records:
             self.fail("Expected a vertex struct")
         return Type(container, kind, rank) if container else kind
@@ -253,24 +258,32 @@ class Parser:
     def allocation(self, kind, name):
         if not self.accept("("):
             self.fail(f"{name} requires an initializer")
-        if kind.array:
-            first, sizes = self.site(), []
-            while len(sizes) < kind.rank:
-                if sizes:
-                    self.take(",")
-                site = self.site()
-                size = self.expr()
-                if size.type != I32 or size.op == "neg" or (size.op == "literal" and int(size.name) == 0):
-                    self.fail(f"Invalid array length for {name}", site=site)
-                sizes.append(size)
-            self.take(")")
-            return Op("allocate", kind, tuple(sizes), name, site=first)
-        shadow = kind == DEPTH and self.accept("shadowSize")
-        if shadow or self.accept("size"):
-            self.take(",")
-        initial = self.initializer(F32 if kind == DEPTH else VEC4)
+        start, form = self.pos, self.format
+        if kind.image:
+            shadow = kind == DEPTH and self.accept("shadowSize")
+            if shadow or self.accept("size"):
+                self.take(",")
+            initial = self.expr()
+            if kind == DEPTH or initial.type != I32:
+                if form or kind not in (DEPTH, COLOR):
+                    self.fail(f"{name} requires two lengths")
+                initial = self.convert(initial, F32 if kind == DEPTH else VEC4)
+                self.take(")")
+                return Op("shadow" if shadow else "allocate", kind, (initial,), name)
+            self.pos = start
+        first, sizes = self.site(), []
+        while len(sizes) < kind.rank:
+            if sizes:
+                self.take(",")
+            site = self.site()
+            size = self.expr()
+            if size.type != I32 or size.op == "neg" or (size.op == "literal" and int(size.name) == 0):
+                self.fail(f"Invalid array length for {name}", site=site)
+            sizes.append(size)
         self.take(")")
-        return Op("shadow" if shadow else "allocate", kind, (initial,), name)
+        if kind.image:
+            sizes.append(Op("builtin_var", name="Surface::" + FORMATS[form]))
+        return Op("allocate", kind, tuple(sizes), name, site=first)
 
     def program(self, fuse, exports, reference):
         # Collect signatures before checking bodies so CPU code can call later definitions.
@@ -281,15 +294,13 @@ class Parser:
             if self.accept("Mesh"):
                 self.mesh()
                 continue
-            if self.token in ("Image", "Depth"):
-                kind = self.kind()
+            if self.token in ("Array", "Image", "Depth"):
+                kind = self.kind(formats=True)
                 name = self.declaration()
-                self.initializers[name] = self.allocation(kind, name)
-                self.take(";")
-                continue
-            if self.token == "Array":
-                kind = self.kind()
-                name = self.declaration()
+                if kind.image and not self.tokens[self.pos + 1][0].isdecimal() or kind == DEPTH:
+                    self.initializers[name] = self.allocation(kind, name)
+                    self.take(";")
+                    continue
                 self.array_sites[name] = self.site(self.pos - 1)
                 if kind.rank == 1 and self.accept(";"):
                     self.arrays[name] = (kind, None)  # Infer capacity from the defining stream.
@@ -303,6 +314,7 @@ class Parser:
                         self.fail(f"Array {name}: invalid length")
                     sizes.append(int(self.take()))
                 self.arrays[name] = (kind, math.prod(sizes))
+                self.formats[name] = self.format
                 if kind.rank > 1:
                     self.shapes[name] = tuple(sizes)
                 self.take(")")
@@ -341,7 +353,7 @@ class Parser:
                 if external:
                     if kind.array != bool(mode):
                         self.fail("Only extern array parameters require in, out or inout")
-                    supported = kind.element in (I32, F32) if kind.array else kind in (I32, F32, STRING)
+                    supported = kind.element in (I32, F32) if kind.name == "Array" else kind in (I32, F32, STRING)
                     if not supported:
                         self.fail(f"Unsupported extern parameter {kind}")
                     modes.append(mode)
@@ -369,8 +381,8 @@ class Parser:
                 self.signatures[name] = (stage, tuple(params.values()), result, self.pos)
                 self.take(";")
                 continue
-            if stage == "gpu" and (result.array or
-                                   (result != VOID and any(p.type.array for p in params.values()))):
+            if stage == "gpu" and (result.name == "Array" or
+                                   (result != VOID and any(p.type.name == "Array" for p in params.values()))):
                 if not result.array and result not in (I32, F32):
                     self.fail("Expected an array or scalar GPU result")
                 self.results.add(name)
@@ -469,7 +481,7 @@ class Parser:
         self.arrays = {n: info for n, info in self.arrays.items() if n in used}
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
-                          exports=public, files=self.files, shapes=self.shapes)
+                          exports=public, files=self.files, shapes=self.shapes, formats=self.formats)
         infer_lengths(program, self.pending, self.array_sites)
         inline_scalars(program)
         check_access(program, reference)
@@ -675,6 +687,8 @@ class Parser:
             self.check_writable(name)
             dst = self.variable(name)
             self.take("=")
+        if dst.type.image:
+            self.fail("Copy an image in CPU scope or in a loop over both lengths")
         kind = dst.type.element if scalar and dst.type.array else dst.type
         if self.token in self.results and self.tokens[self.pos + 1][0] == "(":
             name = self.identifier()
@@ -847,7 +861,7 @@ class Parser:
                 return Op("function", Type("Function"), name=name)
             self.fail(f"Unknown variable {name}", start)
         value = self.vars[name]
-        if (value is self.globals.get(name) and value.type.array
+        if (value is self.globals.get(name) and name in self.arrays
                 and not any(p.name == name for p in self.signatures[self.function][1])):
             self.global_uses.setdefault(self.function, set()).add(name)
         if value.type.name in self.state and self.accept("."):
@@ -862,6 +876,13 @@ class Parser:
 
     def array_suffix(self, value, start):
         kind = value.type
+        if kind.image and self.token in ("[", "."):
+            if self.stage == "cpu" and self.token == "[":
+                self.fail("CPU code cannot index an image, copy the pixels to an array first")
+            if value.name in self.initializers and value is self.globals[value.name]:
+                self.fail(f"{value.name} needs two lengths to access its pixels")
+            if self.stage == "gpu" and self.result != VOID and value in self.signatures[self.function][1]:
+                self.fail("Pass pixels or lengths to a GPU helper, not the image")
         if self.accept("["):
             items = [self.expr()]
             while self.accept(","):
@@ -973,7 +994,7 @@ class Parser:
 
     def stream_inputs(self, args):
         sources = [stream(a) if a.type.array or a.op == "filter" else a for a in args]
-        if any(s.op != "stream" for s in sources):
+        if any(s.op != "stream" or s.args[0].type.image for s in sources):
             self.fail("Expected an Array or vertex stream")
         origins = tuple(dict.fromkeys(a for s in sources for a in s.args[:-1]))
         if len(origins) > 1 and any(a.op == "filter" for a in origins):
@@ -1115,7 +1136,7 @@ class Parser:
             return Op("stream", Type("Stream", mapped.type), (*origins, mapped))
         if name in ("reshape", "flatten") and self.stage == "cpu":
             sizes = args[1:]
-            if (not args or not args[0].type.array or any(n.type != I32 for n in sizes)
+            if (not args or args[0].type.name != "Array" or any(n.type != I32 for n in sizes)
                     or (args[0].type.rank == 1 or sizes if name == "flatten" else len(sizes) not in (2, 3))):
                 self.fail(f"Invalid {name} arguments")
             kind = replace(args[0].type, rank=len(sizes) or 1)
@@ -1278,6 +1299,22 @@ class Parser:
                 and self.vars[name].type.array):
             borrow_error(f"{self.function}: {name} is read-only, mark the parameter and argument with &", self.site())
 
+    def texel(self, old, value, fields):
+        """A pixel is written whole. The other components keep their old value."""
+        chosen = names = "xyzw"[:WIDTH[old.type]]
+        for field in fields:
+            group = next(g for g in ("xyzw", "rgba", "stpq") if set(field) <= set(g))
+            chosen = [chosen[group.index(c)] for c in field]
+        if len(set(chosen)) < len(chosen):
+            self.fail("Repeated component in an assignment")
+
+        def lane(c):
+            if c not in chosen:
+                return member(old, c, self.records, self.fail)
+            return value if value.type == F32 else member(value, names[chosen.index(c)], self.records, self.fail)
+
+        return Op("construct", old.type, tuple(map(lane, names)))
+
     def assignment(self):
         prefix = self.take() if self.token in ("++", "--") else None
         name = self.identifier()
@@ -1328,6 +1365,8 @@ class Parser:
             while target.op == "member":
                 fields.append(target.name)
                 target = target.args[0]
+            if fields and base.args[0].type.image:
+                value, fields = self.texel(base, value, fields[::-1]), ()
             store = Op("store", args=(*base.args, value), name=".".join(reversed(fields)), site=base.site)
             return Op("sequence", args=(store,), body=(binding,)) if binding else store
         return Op("assign", args=(target, value))
@@ -1377,11 +1416,11 @@ class Parser:
         if self.token in ("Array", "Image", "Depth", "Mesh"):
             if self.stage != "cpu":
                 self.fail("Local storage requires CPU scope")
-            kind = self.kind()
+            kind = self.kind(formats=True)
             name = self.identifier()
             if name in self.vars or name in self.meshes:
                 self.fail(f"Duplicate variable {name}")
-            if self.accept("="):
+            if not self.format and self.accept("="):
                 value = self.initializer(kind)
             elif kind.name == "Mesh":
                 self.fail("Local Mesh requires an existing mesh")
