@@ -36,6 +36,13 @@ void savePreview(const fs::path&, uint32_t, uint32_t, std::span<const unsigned c
 #undef VG
 static fs::path resources;
 
+#ifdef _MSC_VER
+static void sincosf(float x, float* sine, float* cosine) {
+  *sine = sinf(x);
+  *cosine = cosf(x);
+}
+#endif
+
 // The user's functions come from the library beside the program, all others from the runtime.
 static void* find(const std::string& name) {
 #define VG(name) {#name, reinterpret_cast<void*>(&name)},

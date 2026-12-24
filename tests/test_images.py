@@ -570,7 +570,7 @@ cpu void main() { while (nextFrame()) { draw(); present(color); } }
         self.assertEqual((height, width, len(image)), (3, 5, 3*5*4))
         for (y, x), color in (((0, 0), [0, 0, 255, 255]), ((0, 4), [255, 0, 255, 255]),
                               ((2, 0), [0, 188, 255, 255])):  # 0.5 is 188 in sRGB.
-            self.assertEqual(list(image[4*(5*y+x):][:4]), color)
+            self.assertPixel(image[4*(5*y+x):][:4], color)
 
     def test_frames_without_a_picture(self):
         """The last picture stays. The loop may also end before it draws."""
@@ -650,7 +650,7 @@ cpu void main() {
         for (y, x), color in (((0, 2), [0, 0, 0]), ((0, 3), [255, 255, 0]), ((1, 3), [255]*3), ((1, 4), [0]*3),
                               ((2, 9), [0, 255, 0]), ((400, 4), [0, 0, 255]), ((400, 5), [255, 255, 0]),
                               ((800, 4), [188]*3)):  # Two texels per pixel select level 1.
-            self.assertEqual(list(image[4*(1440*y+x):][:3]), color, (y, x))
+            self.assertPixel(image[4*(1440*y+x):][:3], color)
 
     def test_cube_fragments(self):
         """Neighbouring fragments choose the level. Both ways to read an image work in one draw."""
@@ -682,7 +682,7 @@ cpu void main() {
         image, *_ = self.execute(source, headless=True)
         for (y, x), color in (((0, 2), [0, 0, 255]), ((0, 3), [255, 0, 255]), ((500, 1000), [0, 0, 255]),
                               ((1040, 1000), [188, 0, 0])):  # Two pixels cross half of the face: an average.
-            self.assertEqual(list(image[4*(1440*y+x):][:3]), color, (y, x))
+            self.assertPixel(image[4*(1440*y+x):][:3], color)
 
     def run_app(self, source, folder):
         p = subprocess.run([sys.executable, "-B", demo.HERE / "vg.py", "run", source, "--out", folder / "app", "--",
@@ -745,7 +745,7 @@ cpu void main() {{
             pixels = self.pixels(path/"preview.png")
         at = lambda y, x: list(pixels[4*(1440*y+x):][:4])
         self.assertEqual(at(10, 700), [196, 206, 221, 255])
-        self.assertEqual(at(250, 700), [188, 188, 0, 255])  # Every smaller level is the mean of two rows.
+        self.assertPixel(at(250, 700), [188, 188, 0, 255])  # Every smaller level is the mean of two rows.
         self.assertEqual({tuple(at(y, 700)[2:]) for y in range(250, 1080)}, {(0, 255)})
         self.assertGreater(max(at(y, 700)[0]-at(y, 700)[1] for y in range(700, 1080)), 200)
         self.assertGreater(max(at(y, 700)[1]-at(y, 700)[0] for y in range(700, 1080)), 200)

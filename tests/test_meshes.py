@@ -7,7 +7,7 @@ import unittest
 
 import demo
 from .differential import mismatch, observe
-from .gpu import GpuTest
+from .gpu import STORAGE, GpuTest
 from .reference import evaluate
 
 POINTS = """
@@ -101,7 +101,7 @@ class MeshTest(GpuTest):
             with self.subTest(name):
                 source = POINTS.replace("BODY", body)
                 self.assertEqual(evaluate(source), (expected, None))
-                for options in ({}, {"storage": "device"}, {"reference": True}):
+                for options in ({}, {"storage": STORAGE}, {"reference": True}):
                     self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
 
     def test_faults(self):

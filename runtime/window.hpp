@@ -12,6 +12,7 @@ struct AppWindow {
 #ifdef _WIN32
   static constexpr const char* extension = "VK_KHR_win32_surface";
   HWND handle{};
+  std::array<bool, 256> pressed{};  // Since the last frame, so that a press shorter than a frame still counts.
   static LRESULT CALLBACK events(HWND hwnd, UINT message, WPARAM key, LPARAM data) {
     if (message == WM_CLOSE || (message == WM_KEYDOWN && key == VK_ESCAPE)) {
       PostQuitMessage(0);
@@ -41,6 +42,7 @@ struct AppWindow {
 
   // Return false once the user closes the window. Wait while nothing of it shows.
   bool poll() {
+    pressed = {};
     if (!IsWindowVisible(handle))
       ShowWindow(handle, SW_SHOW);
     for (;;) {
@@ -48,6 +50,8 @@ struct AppWindow {
       while (PeekMessageW(&event, nullptr, 0, 0, PM_REMOVE)) {
         if (event.message == WM_QUIT)
           return false;
+        for (UINT down : {WM_KEYDOWN, WM_SYSKEYDOWN, WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN})
+          if (event.message == down) addKeys(pressed);
         TranslateMessage(&event);
         DispatchMessageW(&event);
       }
@@ -59,14 +63,20 @@ struct AppWindow {
     }
   }
 
+  // The keyboard state follows the messages that this thread has taken from its queue.
+  static void addKeys(std::array<bool, 256>& down) {
+    BYTE keys[256]{};
+    if (GetKeyboardState(keys))
+      for (size_t i = 0; i < down.size(); ++i) down[i] |= (keys[i] & 128) != 0;
+  }
+
   // Positions count from the top left corner of the window.
   void snapshot(vg::Input& input) const {
     input.down = {};
     input.x = input.y = -1;
     if (GetFocus() != handle) return;
-    BYTE keys[256]{};
-    if (GetKeyboardState(keys))
-      for (size_t i = 0; i < input.down.size(); ++i) input.down[i] = (keys[i] & 128) != 0;
+    input.down = pressed;
+    addKeys(input.down);
     POINT p{};
     if (GetCursorPos(&p) && ScreenToClient(handle, &p)) {
       input.x = p.x;
@@ -94,6 +104,9 @@ struct AppWindow {
   ::Window handle{};
   Atom closing{};
   bool mapped = false;
+  // Key codes and buttons since the last frame, so that a press shorter than a frame still counts.
+  std::array<char, 32> pressed{};
+  unsigned clicked = 0;
 
   vk::UniqueSurfaceKHR open(vk::Instance instance, int width, int height) {
     x.emplace();
@@ -103,7 +116,7 @@ struct AppWindow {
     handle = x->XCreateSimpleWindow(display, DefaultRootWindow(display), 0, 0, unsigned(width), unsigned(height),
                                     0, 0, 0);
     x->XStoreName(display, handle, "VG");
-    x->XSelectInput(display, handle, KeyPressMask | StructureNotifyMask);
+    x->XSelectInput(display, handle, KeyPressMask | ButtonPressMask | StructureNotifyMask);
     closing = x->XInternAtom(display, "WM_DELETE_WINDOW", False);
     x->XSetWMProtocols(display, handle, &closing, 1);
     const VkXlibSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR, nullptr, 0, display, handle};
@@ -116,6 +129,8 @@ struct AppWindow {
 
   // Return false once the user closes the window. Wait while nothing of it shows.
   bool poll() {
+    pressed = {};
+    clicked = 0;
     while (!mapped || x->XPending(display)) {
       XEvent event;
       x->XNextEvent(display, &event);
@@ -124,6 +139,10 @@ struct AppWindow {
       else if ((event.type == ClientMessage && Atom(event.xclient.data.l[0]) == closing) ||
                (event.type == KeyPress && x->XLookupKeysym(&event.xkey, 0) == XK_Escape))
         return false;
+      else if (event.type == KeyPress)
+        pressed[event.xkey.keycode / 8] |= char(1 << event.xkey.keycode % 8);
+      else if (event.type == ButtonPress)
+        clicked |= Button1Mask << (event.xbutton.button - Button1);
     }
     return true;
   }
@@ -160,11 +179,12 @@ struct AppWindow {
     for (int i = 0; i < int(input.down.size()); ++i)
       if (const auto symbol = keysym(i)) {
         const auto key = x->XKeysymToKeycode(display, symbol);
-        input.down[i] = key && (keys[key / 8] >> key % 8 & 1);
+        input.down[i] = key && ((keys[key / 8] | pressed[key / 8]) >> key % 8 & 1);
       }
     for (int i : {0, 1, 2}) input.down[0x10 + i] = input.down[0xa0 + 2 * i] || input.down[0xa1 + 2 * i];
     unsigned buttons = 0;
     if (x->XQueryPointer(display, handle, &root, &child, &rootX, &rootY, &input.x, &input.y, &buttons)) {
+      buttons |= clicked;
       input.down[1] = buttons & Button1Mask;
       input.down[2] = buttons & Button3Mask;
       input.down[4] = buttons & Button2Mask;

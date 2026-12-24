@@ -520,7 +520,7 @@ $env:VG_TEST_ALL_FRAMES = '1'
 python -m unittest -v tests.test_native tests.test_app tests.test_targets tests.test_fluid
 ```
 
-Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。
+Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。llvmpipe 没有这种内存，运行绘制测试时设置 `VG_TEST_STORAGE=mapped`。
 
 ```powershell
 .\vg.cmd test

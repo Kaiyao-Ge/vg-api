@@ -19,6 +19,7 @@ jobs:
 
       - name: Test the compiler
         run: |
+          python3 -m pip install --target build/llvm llvmlite==0.48.0
           python3 -m unittest \
             tests.test_core.CoreTest tests.test_lifetime.FlowTest tests.test_access.AccessTest \
             tests.test_movement.HostLoopTest tests.test_modules.ModuleTest tests.test_native \
@@ -26,7 +27,8 @@ jobs:
             tests.test_filter.FilterTest tests.test_scan.ScanTest \
             tests.test_demo.TypedTest tests.test_demo.MapTest \
             tests.test_demo.LoopInferenceTest tests.test_demo.StreamGraphTest
-          for file in examples/*.vg; do
+          # The first micrograd draft is rejected on purpose.
+          for file in $(grep -rl "^cpu void main()" examples | grep -v micrograd/first); do
             python3 demo.py "$file" --dump-ir > /dev/null
             python3 demo.py "$file" --dump-ir --no-fuse > /dev/null
           done
@@ -35,7 +37,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
-          python3 -m pip install --target build/llvm llvmlite==0.48.0
           python3 -m unittest tests.test_aot tests.test_build tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential tests.test_shapes
 
       - name: Install Vulkan and build tools
@@ -79,6 +80,17 @@ jobs:
           cmp build/result/preview.png build/viewer/preview.png
           VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_fluid tests.test_differential.DifferentialTest.test_generated_program
           VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m unittest tests.test_shapes
+
+      - name: Draw on llvmpipe
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_VALIDATE_SYNC: "1"
+          VG_TEST_VULKAN: llvmpipe
+          VG_TEST_STORAGE: mapped
+        run: |
+          python3 -m unittest tests.test_basics tests.test_images tests.test_meshes tests.test_window
+          # The layer of Ubuntu 24.04 reports a read after write in the depth resolve that ends a pass. Newer ones do not.
+          VK_LAYER_MESSAGE_ID_FILTER=0xe4d96472 python3 -m unittest tests.test_draws tests.test_scenes
 
       - name: Check every shader operation and fault report
         env:

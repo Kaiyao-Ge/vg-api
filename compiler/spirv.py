@@ -219,6 +219,7 @@ class Module:
     def varying(self, kinds):
         """The inputs of a fragment. Integers keep the value of the first vertex."""
         name = self.declare("TypeStruct", *map(self.type, kinds), tag=FLAT)
+        self.mark("Decorate", name, BLOCK)  # Mesa reads the marks of members only in a block.
         for i, kind in enumerate(kinds):
             if kind == I32:
                 self.mark("MemberDecorate", name, i, FLAT)

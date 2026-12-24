@@ -226,4 +226,5 @@ cpu void main() { while (nextFrame()) { draw(); present(shown); } }
             image = demo.render(source, Path(tmp), self.device, frames=3, headless=True)
             width, height = struct.unpack_from("<II", (Path(tmp) / "frame.rgba").read_bytes())
         self.assertIsNone(re.search("VUID-|SYNC-HAZARD", log.getvalue()))
-        self.assertEqual((height, width, list(image)), (2, 3, [188, 255, 0, 255]*6))
+        self.assertEqual((height, width), (2, 3))
+        self.assertPixel(image, [188, 255, 0, 255]*6)

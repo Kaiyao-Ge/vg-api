@@ -111,13 +111,14 @@ cpu void main() { bad(); }"""
                     if target == "vulkan":
                         cmd.extend(["--device", os.environ["VG_TEST_VULKAN"]])
                     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    self.assertNotEqual(p.returncode, 0, p.stdout)
-                    self.assertNotRegex(p.stdout, "VUID-|SYNC-HAZARD|Validation Error|Traceback|returned non-zero")
-                    self.assertNotRegex(p.stdout, r"(?m)^(Vulkan:|\d+ kernel )")
-                    self.assertEqual(re.findall(r"(?m)^-?\d+$", p.stdout), list(trace), p.stdout)
+                    log = f"exit {p.returncode}\n{p.stdout}"
+                    self.assertNotEqual(p.returncode, 0, log)
+                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error|Traceback|returned non-zero")
+                    self.assertNotRegex(log, r"(?m)^(Vulkan:|\d+ kernel )")
+                    self.assertEqual(re.findall(r"(?m)^-?\d+$", log), list(trace), log)
                     for part in expected:
-                        self.assertIn(part, p.stdout)
-                    self.assertEqual(p.stdout.count("VG E02"), 1, p.stdout)
+                        self.assertIn(part, log)
+                    self.assertEqual(log.count("VG E02"), 1, log)
 
     def test_error_precedes_print(self):
         self.fail_program(MAIN, ["VG E0201", "step.vg:3:27", "src[i+delta]", "^",

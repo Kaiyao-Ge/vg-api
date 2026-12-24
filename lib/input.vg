@@ -1,4 +1,5 @@
-// Snapshot at nextFrame(). Positions in pixels of the last presented image, -1 outside it.
+// Snapshot at nextFrame(). A key pressed and released since the last one is down once.
+// Positions in pixels of the last presented image, -1 outside it.
 extern cpu int keyDown(int code);
 extern cpu int mouseDown(int button);
 extern cpu int mouseX();

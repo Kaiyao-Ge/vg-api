@@ -214,7 +214,7 @@ struct Frames {
   }
   void detach(ArrayView& a, bool discard = false) const {
     if (!a.version) return;
-    if (!a.version.unique()) a = successor(a, !discard);
+    if (a.version.use_count() > 1) a = successor(a, !discard);
     a.version.reset();
   }
   template<class T> Array<T>& detach(Array<T>& a) const {

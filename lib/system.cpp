@@ -12,6 +12,12 @@ static std::string utf8(const fs::path& path) {
   return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
 }
 
+static void checkFloats(const float* a, int32_t n, const char* path) {
+  for (int32_t i = 0; i < n; ++i)
+    if (!std::isfinite(a[i]))
+      throw std::runtime_error(std::string("Nonfinite float in ") + path);
+}
+
 extern "C" {
 int32_t vg_ext_argumentCount(vg_context* c, int32_t* result) {
   *result = int32_t(c->args.size());
@@ -94,11 +100,6 @@ int32_t vg_ext_floatCount(vg_context* c, const char* path, int32_t* result) {
       throw std::runtime_error(std::string("Invalid float file length: ") + path);
     *result = int32_t(bytes / 4);
   });
-}
-static void checkFloats(const float* a, int32_t n, const char* path) {
-  for (int32_t i = 0; i < n; ++i)
-    if (!std::isfinite(a[i]))
-      throw std::runtime_error(std::string("Nonfinite float in ") + path);
 }
 int32_t vg_ext_readFloats(vg_context* c, const char* path, float* a, int32_t n) {
   return c->invoke([&] {

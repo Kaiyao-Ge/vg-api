@@ -9,6 +9,8 @@ import unittest
 
 import demo
 
+STORAGE = os.environ.get("VG_TEST_STORAGE", "device")  # llvmpipe has no memory of its own and needs "mapped".
+
 
 class GpuTest(unittest.TestCase):
     device = os.environ.get("VG_TEST_VULKAN", "RTX")
@@ -17,7 +19,12 @@ class GpuTest(unittest.TestCase):
     def setUpClass(cls):
         demo.build()
 
-    def execute(self, source, storage="device", **options):
+    def assertPixel(self, pixel, expected):
+        """Devices may differ by one step when they convert to sRGB."""
+        self.assertEqual(len(pixel), len(expected))
+        self.assertLessEqual(max(abs(a - b) for a, b in zip(pixel, expected)), 1, (list(pixel), expected))
+
+    def execute(self, source, storage=STORAGE, **options):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
             image = demo.render(source, Path(tmp), self.device, storage=storage, **options)
         text = log.getvalue()
@@ -28,7 +35,7 @@ class GpuTest(unittest.TestCase):
             self.assertEqual(stats["device_arrays"], stats["arrays"])
         return image, values, stats
 
-    def run_program(self, source, storage="device", **options):
+    def run_program(self, source, storage=STORAGE, **options):
         _, values, stats = self.execute(source, storage, **options)
         return values, stats
 
