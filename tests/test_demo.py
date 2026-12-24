@@ -403,7 +403,7 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         self.assertIn("red", names(shaders["0.vert"]))
         self.assertNotIn("red", names(shaders["0.frag"]))
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            pixels = demo.render(source, Path(tmp), "RTX")
+            pixels = demo.render(source, Path(tmp), self.device)
             self.assertLess(pixels[0], 10)
             self.assertTrue(130 < pixels[720*4] < 145)
             self.assertTrue(180 < pixels[1439*4] < 195)
@@ -529,7 +529,7 @@ parallel for (auto f : rasterize(scene, eye, target(outColor,z))) { f.emit(readP
         program = demo.parse(code)
         self.assertEqual(program.batches()[1].resources["pic"], "read")
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(code, Path(tmp), "RTX")
+            pixels = demo.render(code, Path(tmp), self.device)
             self.assertEqual(max(pixels[0::4]), 255)
             self.assertIn("host_waits=1", log.getvalue())
         with self.assertRaisesRegex(ValueError, "feedback"):
@@ -549,7 +549,7 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(red()); }
         self.assertEqual(program.effects(update.loops[0])["palette"], "write")
         self.assertEqual(program.effects(draw.loops[0])["palette"], "size")
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            pixels = demo.render(source, Path(tmp), "RTX", headless=True)
+            pixels = demo.render(source, Path(tmp), self.device, headless=True)
             self.assertEqual(max(pixels[0::4]), 255)
 
 
@@ -881,10 +881,10 @@ cpu void main() {
 }
 """
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            pixels = demo.render(code, Path(tmp), "RTX", headless=True)
+            pixels = demo.render(code, Path(tmp), self.device, headless=True)
             self.assertEqual(pixels[:4], bytes([255, 255, 255, 255]))
             with self.assertRaises(subprocess.CalledProcessError) as error:
-                demo.render(code.replace("paint();", ""), Path(tmp), "RTX", headless=True)
+                demo.render(code.replace("paint();", ""), Path(tmp), self.device, headless=True)
             self.assertIn("base read before first write", error.exception.stdout)
 
     def test_frame_state_gpu(self):
@@ -912,8 +912,8 @@ gpu void paint() {
 }
 """
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            first = demo.render(code, Path(tmp), "RTX", frames=1, headless=True)
-            last = demo.render(code, Path(tmp), "RTX", frames=4, headless=True)
+            first = demo.render(code, Path(tmp), self.device, frames=1, headless=True)
+            last = demo.render(code, Path(tmp), self.device, frames=4, headless=True)
             self.assertEqual(first[0], first[1])
             self.assertTrue(130 < first[0] < 145)
             self.assertEqual(first[2], 0)
@@ -924,9 +924,9 @@ gpu void paint() {
             out = Path(tmp)
             # The live scene leaves the original albedos intact.
             reference = demo.render(self.source.replace("v.albedo *=", "v.albedo += 0.0 *"),
-                                    out, "RTX")
-            first = demo.render(self.live, out, "RTX", headless=True)
-            later = demo.render(self.live, out, "RTX", headless=True, frames=61)
+                                    out, self.device)
+            first = demo.render(self.live, out, self.device, headless=True)
+            later = demo.render(self.live, out, self.device, headless=True, frames=61)
             self.assertEqual(first, reference)
             self.assertNotEqual(first, later)
 
@@ -1025,7 +1025,7 @@ parallel for (auto f : rasterize(screen, project, target(pic,z))) {
 """
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             def pixel(src):
-                return demo.render(src, Path(tmp), "RTX")[:4]
+                return demo.render(src, Path(tmp), self.device)[:4]
 
             self.assertEqual(pixel(code), bytes([255, 255, 0, 255]))
             self.assertEqual(pixel(code.replace("vec3(1, 0, 0), 1", "vec3(1, 0, 0), 0")),
@@ -1054,7 +1054,7 @@ gpu vec4 farEye(Back v) { return vec4(v.point, 0.8, 1); }
         back = "parallel for (auto f : rasterize(large, farEye, target(pic,z))) { f.emit(vec3(0,0,1)); }"
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             def render(loops):
-                return demo.render(data + loops, Path(tmp), "RTX")
+                return demo.render(data + loops, Path(tmp), self.device)
 
             frame = render(paint + front + back)
             self.assertEqual(frame[:4], bytes([0, 0, 255, 255]))
@@ -1105,7 +1105,7 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
     def test_reordered_gpu(self):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             def render(loops):
-                return demo.render(EYE + loops, Path(tmp), "RTX")
+                return demo.render(EYE + loops, Path(tmp), self.device)
 
             plain = render(DRAW)
             red = render(BLACK + RED + DRAW)
@@ -1121,7 +1121,7 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
     def test_gpu(self):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             def render(code):
-                return demo.render(code, Path(tmp), "RTX")
+                return demo.render(code, Path(tmp), self.device)
 
             original = render(self.source)
             renamed = self.source.replace("camera", "viewer").replace("sun", "key")
@@ -1130,7 +1130,7 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertNotEqual(moved, original)
             rotated = render(self.source.replace("float sunAngle = 0;", "float sunAngle = -81;"))
             self.assertNotEqual(rotated, original)
-            self.assertEqual(rotated, demo.render(self.source, Path(tmp), "RTX", {"sunAngle": -81}))
+            self.assertEqual(rotated, demo.render(self.source, Path(tmp), self.device, {"sunAngle": -81}))
             unshadowed = render(self.source.replace(
                 "shadowTest(shadow, lightMatrix(), f.position, f.normal)", "1.0"))
             # Sunlight can only increase the red channel when occlusion is removed.

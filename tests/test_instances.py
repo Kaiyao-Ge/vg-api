@@ -81,7 +81,7 @@ class InstanceTest(unittest.TestCase):
 class InstanceGpuTest(GpuTest):
     def frame(self, source, limit, fuse=True, frames=1, indirect=True):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(source, Path(tmp), "RTX", {"limit": limit},
+            pixels = demo.render(source, Path(tmp), self.device, {"limit": limit},
                                  headless=True, frames=frames, fuse=fuse)
             self.assertIn("host_reads=0", log.getvalue())
             self.assertIn(f"indirect_draws={frames if indirect else 0}", log.getvalue())
@@ -93,7 +93,7 @@ class InstanceGpuTest(GpuTest):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             def render(fuse, frames=1):
                 with redirect_stdout(io.StringIO()) as log:
-                    pixels = demo.render(src, Path(tmp), "RTX", source_path=path,
+                    pixels = demo.render(src, Path(tmp), self.device, source_path=path,
                                          headless=True, frames=frames, fuse=fuse)
                     self.assertIn("host_reads=0", log.getvalue())
                     self.assertIn(f"indirect_draws={frames}", log.getvalue())
@@ -117,7 +117,7 @@ class InstanceGpuTest(GpuTest):
                         print(int(lamps[i].center.x * 100000.0));
                     }""")
             with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-                pixels = demo.render(source, Path(tmp), "RTX", {"visibilityCutoff": cutoff},
+                pixels = demo.render(source, Path(tmp), self.device, {"visibilityCutoff": cutoff},
                                      source_path=path, frames=frames, headless=True,
                                      fuse=fuse, reference=reference)
             self.assertIn(f"indirect_draws={frames}", log.getvalue())

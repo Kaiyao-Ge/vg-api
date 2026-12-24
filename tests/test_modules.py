@@ -163,7 +163,7 @@ int main(int argc, char** argv) try {
     std::cerr << e.what() << "\n";
     return 1;
 }
-''')
+'''.replace("RTX", self.device))
             app = build_app(root, root / "build")
             for mode in ("device", "auto"):
                 p = subprocess.run([app, mode], cwd=root, text=True, capture_output=True)
@@ -225,7 +225,7 @@ class ThermalTest(GpuTest):
             previous = None
             for mode in ("auto", "device"):
                 out = root / mode
-                p = subprocess.run([app,"--device","RTX","--storage",mode,"--headless","--frames","5",
+                p = subprocess.run([app,"--device",self.device,"--storage",mode,"--headless","--frames","5",
                                     "--out",out,*inputs], text=True, capture_output=True)
                 log = p.stdout + p.stderr
                 self.assertEqual(p.returncode, 0, log)

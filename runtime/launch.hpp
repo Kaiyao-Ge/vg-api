@@ -265,10 +265,11 @@ struct Launch {
       ++counts.indirectDispatches;
       // Preserve the result length even when zero groups run or src is later reused.
       if (src != dst) {
-        // A helper can read the previous destination length during this map.
+        // A helper can read the previous destination length during this map. AMD skips a barrier without accesses.
+        vk::MemoryBarrier read{.srcAccessMask = Access::eShaderRead, .dstAccessMask = Access::eTransferWrite};
         for (const auto& arg : args)
           if (arg.view.storage->slot == dst && arg.access == AccessMode::ReadWrite)
-            cmd.pipelineBarrier(Stage::eComputeShader, Stage::eTransfer, {}, {}, {}, {});
+            cmd.pipelineBarrier(Stage::eComputeShader, Stage::eTransfer, {}, read, {}, {});
         constexpr auto bytes = sizeof(vk::DispatchIndirectCommand) + sizeof(uint32_t);
         arrays.controlCopy(bytes);
         cmd.copyBuffer(command, *arrays.buffer(dst).buffer, vk::BufferCopy{.size = bytes});

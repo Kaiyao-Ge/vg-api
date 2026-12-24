@@ -110,7 +110,7 @@ parallel for (auto f : rasterize(screen, project, target(pic,z))) { f.emit(readC
 class LifetimeGpuTest(GpuTest):
     def frame(self, source, frames=1, fuse=True):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(source, Path(tmp), "RTX", frames=frames, headless=True, fuse=fuse)
+            pixels = demo.render(source, Path(tmp), self.device, frames=frames, headless=True, fuse=fuse)
             return pixels, log.getvalue()
 
     def test_local_return_alias_and_reuse(self):
