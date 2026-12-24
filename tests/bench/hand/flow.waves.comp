@@ -1,0 +1,25 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "flow.scene.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+layout(binding = 0, r32f) readonly uniform image2D height;
+layout(binding = 1, r32f) writeonly uniform image2D next;
+layout(std430, binding = 2) buffer Speeds { float speeds[]; };
+
+float at(ivec2 p) { return imageLoad(height, clamp(p, ivec2(0), ivec2(cells - 1))).r; }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    float h = at(p);
+    float around = at(p - ivec2(1, 0)) + at(p + ivec2(1, 0)) + at(p - ivec2(0, 1)) + at(p + ivec2(0, 1));
+    float speed = speeds[p.y * cells + p.x] + 0.2 * (around - 4 * h);
+    for (int k = 0; k < 5; ++k) {
+        float angle = 1.2566371 * k + (k % 2 == 0 ? 0.00055 : -0.0004) * tick;
+        vec2 d = vec2(p) - 1024 - (220.0 + 160 * k) * vec2(cos(angle), sin(angle));
+        float w = max(1 - dot(d, d) / 400, 0);
+        speed += 0.0012 * w * w * sin(0.06 * tick + k);
+    }
+    speed *= 0.9995;
+    speeds[p.y * cells + p.x] = speed;
+    imageStore(next, p, vec4(h + speed));
+}

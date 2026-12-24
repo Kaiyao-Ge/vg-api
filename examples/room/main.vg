@@ -1,0 +1,125 @@
+// An open hall with 576 turning objects, eight textured materials, a shadow map and 96 lamps.
+import "../scene.vg";
+import "materials.vg";
+import "shapes.vg";
+
+struct Lamp { vec3 center; vec3 color; };
+struct Point { vec3 world; vec3 normal; vec3 tangent; vec2 uv; int material; };
+
+Array<Lamp> lamps(96);
+vec3 toSun = vec3(0);
+mat4 sun = mat4(vec4(0),vec4(0),vec4(0),vec4(0));
+vec3 eye = vec3(0);
+mat4 camera = mat4(vec4(0),vec4(0),vec4(0),vec4(0));
+float time = 0;
+
+gpu void light(Array<Lamp>& lamps) {
+    parallel for (int k : range(lamps.length())) {
+        vec3 wave = cos(6.2831853*((k % 12)/12.0 + vec3(0,1,2)/3.0));
+        lamps[k] = { vec3(2.5*(k % 12) - 13.75, 2 + k % 3, 4*(k/12) - 14), 1.0 + wave };
+    }
+}
+
+gpu vec3 turned(vec3 p, Thing thing) {
+    float a = 0.6*thing.speed*time;
+    vec3 q = vec3(p.x, cos(a)*p.y - sin(a)*p.z, sin(a)*p.y + cos(a)*p.z);
+    float b = thing.speed*time;
+    return vec3(cos(b)*q.x + sin(b)*q.z, q.y, cos(b)*q.z - sin(b)*q.x);
+}
+gpu Point placed(Vertex v, Thing thing) {
+    return Point{ thing.center + turned(v.position, thing), turned(v.normal, thing), turned(v.tangent, thing), v.uv,
+                  v.material + thing.material };
+}
+gpu vec4 fromSun(Vertex v, Thing thing) { return sun*vec4(thing.center + turned(v.position, thing), 1); }
+gpu vec4 fromEye(Vertex v, Thing thing) { return camera*vec4(thing.center + turned(v.position, thing), 1); }
+
+// A box of 4 x 4 texels around the point. The border texels count by the covered part.
+gpu float sunlit(Depth shadow, vec3 p) {
+    vec3 q = (sun*vec4(p,1)).xyz;
+    vec2 at = (0.5*q.xy + 0.5)*vec2(shadow.length(1), shadow.length(0)) - 0.5;
+    vec2 part = fract(at);
+    float sum = 0;
+    for (int j = -2; j <= 2; ++j)
+        for (int i = -2; i <= 2; ++i) {
+            float wide = i == -2 ? 1.0 - part.x : i == 2 ? part.x : 1.0;
+            float high = j == -2 ? 1.0 - part.y : j == 2 ? part.y : 1.0;
+            int y = clamp(int(floor(at.y)) + j, 0, shadow.length(0) - 1);
+            int x = clamp(int(floor(at.x)) + i, 0, shadow.length(1) - 1);
+            sum += wide*high*step(q.z - 0.0005, shadow[y,x]);
+        }
+    return sum/16.0;
+}
+
+gpu vec3 reflected(vec4 surface, vec3 n, vec3 v, vec3 l) {
+    float power = pow(2.0, 2.0 + 8.0*surface.a);
+    float shine = (0.04 + 0.3*surface.a)*(power + 8.0)/8.0*pow(max(dot(n, normalize(l + v)), 0), power);
+    return (surface.rgb + shine)*max(dot(n,l), 0);
+}
+
+gpu vec3 shaded(Point p, Depth shadow, Images<vec4> colors, Images<vec4> bumps) {
+    vec4 surface = tile(colors[p.material], p.uv);
+    vec3 bump = 2.0*tile(bumps[p.material], p.uv).xyz - 1.0;
+    vec3 facing = normalize(p.normal);
+    vec3 t = normalize(p.tangent - dot(p.tangent, facing)*facing);
+    vec3 n = normalize(bump.x*t + bump.y*cross(facing,t) + bump.z*facing);
+    vec3 v = normalize(eye - p.world);
+    vec3 sum = surface.rgb*vec3(0.10,0.12,0.16);
+    sum += vec3(2.0,1.8,1.5)*sunlit(shadow, p.world + 0.03*facing)*reflected(surface, n, v, toSun);
+    for (int i = 0; i < lamps.length(); ++i) {
+        vec3 d = lamps[i].center - p.world;
+        float r2 = dot(d,d);
+        float w = max(1.0 - r2/49.0, 0);
+        if (w == 0) continue;
+        sum += lamps[i].color*w*w/(r2 + 0.1)*reflected(surface, n, v, d/sqrt(r2));
+    }
+    return tone(sum);
+}
+
+// The hall comes last, so the objects hide most of its floor before it is shaded.
+gpu void cast(Mesh<Vertex> ring, Mesh<Vertex> ball, Mesh<Vertex> hall, Array<Thing> rings, Array<Thing> balls,
+              Array<Thing> still, Depth& shadow) {
+    parallel for (auto f : instances(front(ring), rings, fromSun, fromSun, target(shadow))) f.emit();
+    parallel for (auto f : instances(front(ball), balls, fromSun, fromSun, target(shadow))) f.emit();
+    parallel for (auto f : instances(front(hall), still, fromSun, fromSun, target(shadow))) f.emit();
+}
+gpu void draw(Mesh<Vertex> ring, Mesh<Vertex> ball, Mesh<Vertex> hall, Array<Thing> rings, Array<Thing> balls,
+              Array<Thing> still, Depth shadow, Images<vec4> colors, Images<vec4> bumps,
+              Image<vec4>& picture, Depth& z) {
+    parallel for (auto f : instances(front(ring), rings, fromEye, placed, target(smooth(picture), z)))
+        f.emit(shaded(f, shadow, colors, bumps));
+    parallel for (auto f : instances(front(ball), balls, fromEye, placed, target(smooth(picture), z)))
+        f.emit(shaded(f, shadow, colors, bumps));
+    parallel for (auto f : instances(front(hall), still, fromEye, placed, target(smooth(picture), z)))
+        f.emit(shaded(f, shadow, colors, bumps));
+}
+
+cpu void main() {
+    toSun = normalize(vec3(0.5,1,0.35));
+    sun = ortho(30*toSun, vec3(0), vec2(22), 1, 60);
+    light(&lamps);
+    Images<vec4,srgb8> colors(8,512,512);
+    Images<vec4,unorm8> bumps(8,512,512);
+    paintAll(&colors, &bumps);
+    Mesh<Vertex> ring = grid(0);
+    Mesh<Vertex> ball = grid(1);
+    Mesh<Vertex> hall = boxes();
+    Array<Thing> rings = scatter(0);
+    Array<Thing> balls = scatter(1);
+    Array<Thing> still(1);
+
+    while (nextFrame()) {
+        time = seconds();
+        float turn = 0.4 + 0.1*time;
+        eye = vec3(14.5*cos(turn), 5, 14.5*sin(turn));
+        camera = perspective(eye, vec3(0,0.8,0), radians(55), 1280.0/720, 0.1, 60);
+
+        Depth shadow(2048,2048);
+        cast(ring, ball, hall, rings, balls, still, &shadow);
+
+        Image<vec4,srgb8> picture(720,1280);
+        Depth z(720,1280);
+        clear(picture, vec4(0.25,0.45,0.75,1));
+        draw(ring, ball, hall, rings, balls, still, shadow, colors, bumps, &picture, &z);
+        present(picture);
+    }
+}

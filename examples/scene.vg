@@ -1,0 +1,43 @@
+// Shapes and formulas that the four picture programs share.
+struct Corner { vec2 at; };
+struct Solid { vec3 position; vec3 normal; };
+
+Mesh<Corner> quad = {
+    { vec2(-1,-1) }, { vec2(1,-1) }, { vec2(-1,1) }, { vec2(-1,1) }, { vec2(1,-1) }, { vec2(1,1) },
+};
+Mesh<Corner> screen = { { vec2(-1,-1) }, { vec2(3,-1) }, { vec2(-1,3) } };
+
+Array<int> square = {0,1,2,2,1,3};  // the two triangles of four corners
+
+gpu vec4 cover(Corner c) { return vec4(c.at, 0, 1); }
+
+// The same number in [0, 1] on every device.
+gpu float hash(int x, int y, int k) {
+    int a = (157*x + 311*y + 71*k + 17) % 1009;
+    a = (a*a + 37*x + y) % 1013;
+    a = (a*a + 53*y + k) % 1009;
+    return a / 1008.0;
+}
+
+gpu vec3 tone(vec3 s) {
+    return clamp(s*(2.51*s + 0.03) / (s*(2.43*s + 0.59) + 0.14), 0, 1);
+}
+
+gpu vec3 axis(int k) { return vec3(float(k == 0), float(k == 1), float(k == 2)); }
+
+// Four corners per face, two triangles each, counterclockwise from outside.
+gpu void faces(Array<Solid,2>& v, Array<int,2>& order) {
+    parallel for (int f, int c : range(6,4)) {
+        vec3 n = (2.0*(f % 2) - 1.0) * axis(f/2);
+        vec3 t = axis((f/2 + 1) % 3);
+        v[f,c] = { 0.5*(n + (2.0*(c % 2) - 1.0)*t + (2.0*(c/2) - 1.0)*cross(n,t)), n };
+    }
+    parallel for (int f, int k : range(6,6))
+        order[f,k] = 4*f + square[k];
+}
+cpu Mesh<Solid> cube() {
+    Array<Solid,2> v(6,4);
+    Array<int,2> order(6,6);
+    faces(&v, &order);
+    return mesh(flatten(v), flatten(order));
+}

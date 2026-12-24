@@ -1,0 +1,12 @@
+#version 460
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D from;
+layout(binding = 1, rgba16f) uniform image2D to;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    vec2 uv = (vec2(p) + 0.5) / vec2(imageSize(to)), e = 0.5 / vec2(textureSize(from, 0));
+    vec3 sum = imageLoad(to, p).rgb;
+    for (int i = 0; i < 4; ++i) sum += textureLod(from, uv + (vec2(i % 2, i / 2) * 2 - 1) * e, 0).rgb / 4;
+    imageStore(to, p, vec4(sum, 1));
+}

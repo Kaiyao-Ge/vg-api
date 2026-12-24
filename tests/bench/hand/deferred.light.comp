@@ -1,0 +1,43 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "deferred.scene.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D depths;
+layout(binding = 1) uniform sampler2D surfaces;
+layout(binding = 2) uniform sampler2D normals;
+layout(binding = 3) uniform sampler2D glows;
+layout(binding = 4) uniform sampler2D open;
+layout(std430, binding = 5) readonly buffer Lamps { Lamp lamps[]; };
+layout(binding = 6, rgba16f) writeonly uniform image2D color;
+
+const vec3 haze = vec3(0.035, 0.045, 0.09), toMoon = normalize(vec3(-0.5, 0.8, 0.3));
+
+vec3 reflected(vec4 surface, vec3 n, vec3 v, vec3 l) {
+    float power = exp2(2 + 8 * surface.a);
+    float highlight = (0.04 + 0.3 * surface.a) * (power + 8) / 8 * pow(max(dot(n, normalize(l + v)), 0), power);
+    return (surface.rgb + highlight) * max(dot(n, l), 0);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = imageSize(color);
+    float depth = texelFetch(depths, p, 0).r;
+    if (depth == 1) {
+        imageStore(color, p, vec4(haze, 1));
+        return;
+    }
+    vec3 world = worldOf(p, size, depth), v = normalize(eye.xyz - world), n = texelFetch(normals, p, 0).xyz;
+    vec4 surface = texelFetch(surfaces, p, 0);
+    // The mean of 4x4 texels, which removes the 4x4 pattern of the directions.
+    float light = 0;
+    for (int i = 0; i < 4; ++i)
+        light += textureLod(open, vec2(p + ivec2(i % 2, i / 2) * 2 - 1) / vec2(size), 0).r / 4;
+    vec3 sum = surface.rgb * vec3(0.30, 0.38, 0.62) * light * light;
+    sum += vec3(0.20, 0.26, 0.42) * light * reflected(surface, n, v, toMoon);
+    for (int i = 0; i < lamps.length(); ++i) {
+        vec3 d = placeOf(lamps[i]) - world;
+        float r2 = dot(d, d), w = max(1 - r2 / (radius * radius), 0);
+        if (w > 0) sum += lamps[i].color.rgb * w * w / (r2 + 0.1) * light * reflected(surface, n, v, d / sqrt(r2));
+    }
+    sum += texelFetch(glows, p, 0).rgb;
+    imageStore(color, p, vec4(mix(haze, sum, exp(-0.012 * distance(world, eye.xyz))), 1));
+}

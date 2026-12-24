@@ -1,0 +1,72 @@
+struct Material { vec3 low; vec3 high; float gloss; };
+
+Array<Material> materials = {
+    { vec3(0.30,0.30,0.32), vec3(0.80,0.77,0.70), 0.6 },  // tiles
+    { vec3(0.60,0.58,0.54), vec3(0.62,0.27,0.18), 0.15 },  // bricks
+    { vec3(0.25,0.14,0.07), vec3(0.66,0.43,0.24), 0.35 },  // planks
+    { vec3(0.20,0.45,0.32), vec3(0.35,0.75,0.50), 0.7 },  // green stone
+    { vec3(0.85,0.60,0.12), vec3(0.10,0.10,0.12), 0.8 },  // warning stripes
+    { vec3(0.92,0.90,0.86), vec3(0.12,0.28,0.70), 0.9 },  // dotted china
+    { vec3(0.28,0.27,0.32), vec3(0.90,0.88,0.86), 0.85 },  // marble
+    { vec3(0.55,0.24,0.08), vec3(0.52,0.55,0.58), 0.45 },  // rust
+};
+
+gpu float noise(int x, int y, int k) {
+    float sum = 0;
+    float weight = 8.0/15.0;
+    for (int cell = 64; cell >= 8; cell = cell/2) {
+        int n = 512/cell;
+        int i = x/cell;
+        int j = y/cell;
+        vec2 f = vec2(x % cell, y % cell)/float(cell);
+        vec2 s = f*f*(3.0 - 2.0*f);
+        float a = mix(hash(i,j,k), hash((i + 1) % n,j,k), s.x);
+        float b = mix(hash(i,(j + 1) % n,k), hash((i + 1) % n,(j + 1) % n,k), s.x);
+        sum += weight*mix(a, b, s.y);
+        weight *= 0.5;
+    }
+    return sum;
+}
+gpu float bricks(int x, int y, int w, int h, int gap, int shift) {
+    int u = (x + y/h % 2*shift) % 512;
+    return u % w < gap || y % h < gap ? 0 : 1.0;
+}
+// The part of the high color in material k.
+gpu float pattern(int x, int y, int k, float rough) {
+    if (k == 0) return bricks(x,y,128,128,6,0)*(x/128 % 2 == y/128 % 2 ? 1.0 : 0.6);
+    if (k == 1) return bricks(x,y,128,64,8,64);
+    if (k == 2) return bricks(x,y,256,64,3,96)*(0.6 + 0.4*noise(x/8,y,9));
+    if (k == 3) return rough;
+    if (k == 4) return x % 32 < 16 ? 1.0 : 0;
+    if (k == 5) return (x % 64 - 32)*(x % 64 - 32) + (y % 64 - 32)*(y % 64 - 32) < 400 ? 1.0 : 0;
+    if (k == 6) return abs(sin(6.2831853*(x + y)/256.0 + 8.0*rough));
+    return smoothstep(0.45, 0.55, rough);
+}
+gpu void paint(int k, Material m, Array<float,2>& height, Image<vec4>& color, Image<vec4>& bump) {
+    parallel for (int y, int x : range(512,512)) {
+        float rough = noise(x,y,k);
+        float part = pattern(x,y,k,rough);
+        vec3 c = clamp(mix(m.low, m.high, part)*(0.75 + 0.5*rough), 0, 1);
+        height[y,x] = 0.8*part + 0.4*rough;
+        // The colors are chosen as they look on a screen, and a stored image holds light.
+        color[y,x] = vec4(linear(c), m.gloss);
+    }
+    parallel for (int y, int x : range(512,512)) {
+        float dx = height[y,(x + 511) % 512] - height[y,(x + 1) % 512];
+        float dy = height[(y + 511) % 512,x] - height[(y + 1) % 512,x];
+        bump[y,x] = vec4(0.5*normalize(vec3(dx,dy,1)) + 0.5, 1);
+    }
+}
+
+cpu void paintAll(Images<vec4>& colors, Images<vec4>& bumps) {
+    Array<float,2> height(512,512);
+    Image<vec4,f32> color(512,512);
+    Image<vec4,f32> bump(512,512);
+    for (int k = 0; k < materials.length(); ++k) {
+        paint(k, materials[k], &height, &color, &bump);
+        colors[k] = color;
+        bumps[k] = bump;
+    }
+    colors = mipmaps(colors);
+    bumps = mipmaps(bumps);
+}

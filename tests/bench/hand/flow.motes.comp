@@ -1,0 +1,22 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "flow.scene.glsl"
+layout(local_size_x = 256) in;
+layout(std430, binding = 0) buffer Motes { Mote motes[]; };
+layout(binding = 1) uniform sampler2D height;
+
+float at(vec2 p) { return textureLod(height, cellUv(p), 0).r; }
+
+void main() {
+    Mote m = motes[gl_GlobalInvocationID.x];
+    const float e = extent / cells, dt = 1.0 / 60;
+    vec2 slope = vec2(at(m.at + vec2(e, 0)) - at(m.at - vec2(e, 0)),
+                      at(m.at + vec2(0, e)) - at(m.at - vec2(0, e))) / (2 * e);
+    vec2 stream = 0.9 * sin(0.8 * m.at.yx + vec2(0, 2)) + vec2(0.45, -0.45) * cos(1.7 * m.at.yx);
+    m.speed += dt * (2 * (stream - m.speed) - 12 * slope);
+    m.at += dt * m.speed;
+    vec2 outside = step(vec2(7.8), abs(m.at));
+    m.speed *= 1 - 2 * outside;
+    m.at = clamp(m.at, -7.8, 7.8);
+    motes[gl_GlobalInvocationID.x] = m;
+}

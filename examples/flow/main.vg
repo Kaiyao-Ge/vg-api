@@ -1,0 +1,137 @@
+// Waves on a square of water carry a million glowing motes. Each frame fades into the next one.
+import "../scene.vg";
+
+struct Point { vec2 at; };
+struct Mote { vec2 at; vec2 speed; };
+struct Glow { vec2 at; vec3 light; };
+
+Image<float,f32> height(2048,2048);  // 16 units along each side, centered on the origin
+Array<float,2> rising(2048,2048);
+vec3 eye = vec3(0,5.5,11);
+mat4 camera = mat4(vec4(0),vec4(0),vec4(0),vec4(0));
+
+gpu float level(vec2 p) { return sample(height, p/16.0 + 0.5, 0); }
+// The change of the height across two cells along x and z.
+gpu vec2 change(vec2 p) {
+    float e = 16.0/2048.0;
+    return vec2(level(p + vec2(e,0)) - level(p - vec2(e,0)), level(p + vec2(0,e)) - level(p - vec2(0,e)));
+}
+
+gpu void wave(Image<float>& height, Array<float,2>& rising, int tick) {
+    parallel for (int y, int x : range(2048,2048)) {
+        float around = height[y,max(x-1,0)] + height[y,min(x+1,2047)] + height[max(y-1,0),x] + height[min(y+1,2047),x];
+        float speed = rising[y,x] + 0.2*(around - 4.0*height[y,x]);
+        for (int k = 0; k < 5; ++k) {
+            float a = 1.2566371*k + (k % 2 == 0 ? 0.00055 : -0.0004)*tick;
+            vec2 d = vec2(x,y) - 1024.0 - (220.0 + 160.0*k)*vec2(cos(a),sin(a));
+            float w = max(1.0 - dot(d,d)/400.0, 0);
+            speed += 0.0012*w*w*sin(0.06*tick + k);
+        }
+        speed *= 0.9995;
+        rising[y,x] = speed;
+        height[y,x] += speed;
+    }
+}
+
+gpu void line(Array<Mote>& motes) {
+    parallel for (int i : range(motes.length()))
+        motes[i].at = (vec2(i % 1024, i/1024) + 0.5)*(15.0/1024.0) - 7.5;
+}
+gpu void drift(Array<Mote>& motes) {
+    parallel for (int i : range(motes.length())) {
+        float dt = 1.0/60.0;
+        vec2 p = motes[i].at;
+        vec2 stream = 0.9*sin(0.8*p.yx + vec2(0,2)) + vec2(0.45,-0.45)*cos(1.7*p.yx);
+        vec2 slope = change(p)*(2048.0/32.0);
+        vec2 v = motes[i].speed;
+        v += dt*(2.0*(stream - v) - 12.0*slope);
+        p += dt*v;
+        if (abs(p.x) >= 7.8) v.x = -v.x;
+        if (abs(p.y) >= 7.8) v.y = -v.y;
+        motes[i] = { clamp(p, -7.8, 7.8), v };
+    }
+}
+
+gpu vec3 lifted(Point p) { return vec3(p.at.x, level(p.at), p.at.y); }
+gpu vec4 afloat(Point p) { return camera*vec4(lifted(p),1); }
+
+gpu vec3 sky(vec3 d) {
+    float moon = pow(max(dot(d, normalize(vec3(-0.3,0.45,-1))), 0), 400.0);
+    return mix(vec3(0.30,0.16,0.16), vec3(0.015,0.03,0.09), sqrt(max(d.y,0.0))) + moon*vec3(9,8,6.5);
+}
+gpu void drawWater(Mesh<Point> water, Image<vec4>& scene, Depth& z) {
+    parallel for (auto f : coverage(map(water.vertices, afloat), map(water.vertices, lifted), target(scene, z))) {
+        vec2 c = change(f.xz);
+        vec3 n = normalize(vec3(-c.x, 32.0/2048.0, -c.y));
+        vec3 v = normalize(eye - f);
+        float mirror = 0.02 + 0.98*pow(1.0 - max(dot(n,v),0.0), 5.0);
+        vec3 below = vec3(0.004,0.035,0.05) + vec3(0.08,0.64,0.6)*max(f.y + 0.08, 0);
+        f.emit(mix(below, sky(reflect(-v,n)), mirror));
+    }
+}
+
+gpu vec4 facing(Corner c, Mote m) {
+    return camera*vec4(m.at.x, level(m.at) + 0.03, m.at.y, 1) + vec4(0.02*c.at*vec2(0.5625,1), 0, 0);
+}
+gpu Glow shine(Corner c, Mote m) {
+    float t = min(0.5*length(m.speed), 1.0);
+    return Glow{ c.at, 0.35*mix(vec3(0.05,0.25,0.6), vec3(1,0.45,0.1), t*t) };
+}
+gpu void drawMotes(Array<Mote> motes, Image<vec4>& scene, Depth z) {
+    parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z))) {
+        float w = max(1.0 - dot(f.at,f.at), 0);
+        f.add(f.light*w*w);
+    }
+}
+
+struct Shown { vec4 history; vec4 picture; };
+gpu void show(Image<vec4> scene, Image<vec4> last, int frame, Image<vec4>& history, Image<vec4>& picture) {
+    parallel for (auto f : rasterize(screen, cover, target(history, picture))) {
+        int y = int(f.pixel.y);
+        int x = int(f.pixel.x);
+        vec3 s = mix(last[y,x].rgb, scene[y,x].rgb, frame == 0 ? 1.0 : 0.2);
+        f.emit(Shown{ vec4(s,1), vec4(tone(s),1) });
+    }
+}
+
+gpu void spread(Array<Point,2>& points, Array<int,3>& order) {
+    parallel for (int j, int i : range(points.length(0), points.length(1)))
+        points[j,i] = { vec2(i,j)/32.0 - 8.0 };
+    parallel for (int j, int i : range(order.length(0), order.length(1))) {
+        int a = 513*j + i;
+        order[j,i,0] = a;
+        order[j,i,1] = a + 513;
+        order[j,i,2] = a + 1;
+        order[j,i,3] = a + 1;
+        order[j,i,4] = a + 513;
+        order[j,i,5] = a + 514;
+    }
+}
+
+cpu void main() {
+    camera = perspective(eye, vec3(0,-0.6,0), radians(45), 1280.0/720, 0.1, 60);
+    Array<Point,2> points(513,513);
+    Array<int,3> order(512,512,6);
+    spread(&points, &order);
+    Mesh<Point> water = mesh(flatten(points), flatten(order));
+    Array<Mote> motes(1024*1024);
+    line(&motes);
+    Image<vec4> history(720,1280);
+
+    for (int frame = 0; nextFrame(); ++frame) {
+        for (int i = 0; i < 16; ++i) wave(&height, &rising, 16*frame + i);
+        drift(&motes);
+
+        Image<vec4> scene(720,1280);
+        Depth z(720,1280);
+        clear(scene, vec4(0.012,0.014,0.03,1));
+        drawWater(water, &scene, &z);
+        drawMotes(motes, &scene, z);
+
+        Image<vec4> next(720,1280);
+        Image<vec4,srgb8> picture(720,1280);
+        show(scene, history, frame, &next, &picture);
+        history = next;
+        present(picture);
+    }
+}
