@@ -54,9 +54,9 @@ UNIFORM, INPUT, OUTPUT, WORKGROUP, PRIVATE, FUNCTION, PUSH, BUFFER = 0, 1, 3, 4,
 BLOCK, STRIDE, BUILTIN, FLAT, READONLY, WRITEONLY, LOCATION, BINDING, SET, OFFSET = 2, 6, 11, 14, 24, 25, 30, 33, 34, 35
 COLUMNS, COLUMN_STRIDE = 5, 7
 VERTEX, FRAGMENT, COMPUTE = 0, 4, 5  # Execution models
-UINT = Type("unsigned int")  # Not a name a record can have.
-IVEC3 = Type("ivec3")
-CUBE = Type("Cube")
+UINT = Type("@uint")  # No record can have such a name.
+IVEC3 = Type("@ivec3")
+CUBE = Type("@cube")
 LANES = WIDTH | {IVEC2: 2, IVEC3: 3}
 SCALARS = {I32: ("TypeInt", 32, 1), UINT: ("TypeInt", 32, 0), F32: ("TypeFloat", 32), BOOL: ("TypeBool",),
            VOID: ("TypeVoid",)}
@@ -348,11 +348,9 @@ class Module:
 
     def write(self, target, value):
         """Find the target once, then evaluate the value. Components a swizzle omits stay untouched."""
-        lanes = None
-        while target.op == "member" and target.args[0].type in WIDTH:
-            chosen = self.lanes(target.name)
-            lanes = [chosen[i] for i in lanes] if lanes else chosen
-            target = target.args[0]
+        lanes = ()
+        if target.op == "member" and target.args[0].type in WIDTH:
+            lanes, target = self.lanes(target.name), target.args[0]
         kind, place, value = target.type, self.locate(target), self.value(value)
         stored = place[1] == BUFFER
         if lanes:

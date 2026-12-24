@@ -1,7 +1,7 @@
 """Logical lengths are inferred before fusion. Only the last pass assigns storage."""
 from dataclasses import replace
 
-from .access import direct_accesses
+from .access import any_layer, direct_accesses
 from .flow import walk_calls
 from .ir import F32, I32, Op, Type, diagnostic
 
@@ -193,11 +193,13 @@ def inline_scalars(program):
             if step.name == "scalar" and step.body[0].op == "store":
                 dst, index, expr = step.body[0].args
                 # Bound substitution growth for chains such as x = y+y.
-                if dst not in fn.params and dst.name in program.arrays and stable(expr) and sum(
-                        1 for _ in expr.walk()) <= 64:
-                    values[Op("load", expr.type, (dst, index))] = expr
-                    del program.arrays[dst.name]
-                    continue
+                size = any_layer(expr)
+                if dst not in fn.params and dst.name in program.arrays and stable(size) and sum(
+                        1 for _ in size.walk()) <= 64:
+                    values[Op("load", expr.type, (dst, index))] = size
+                    if size == expr:
+                        del program.arrays[dst.name]
+                        continue
             body.append(step)
         if values:
             program.functions[name] = replace(fn, body=tuple(body))

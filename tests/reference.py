@@ -270,7 +270,7 @@ def stored(form, x):
 
 
 def swizzle(names):
-    return ["xyzw".index(c) for c in names]
+    return [next(g.index(c) for g in ("xyzw", "rgba", "stpq") if c in g) for c in names]
 
 
 def member(x, name):

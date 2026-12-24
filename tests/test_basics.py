@@ -256,6 +256,44 @@ cpu void main() {
     float sum = 0; for (vec2 s = vec2(0); s.x < 3; s.xy += vec2(1,2)) sum += s.y;
     print(sum); print(swapped(vec4(1,2,3,4)));
 }""", [70, 6.0, 6.0, 5.0, 5.0, 6.0, 5.0, 6.0, 6.0, 2.0, 8.0, 9.0, 1.0, 2.0, 8.0, 7.0, 6.0, 21.0]
+SELECT = """struct Kept { Array<int> b; int n; };
+gpu bool large(int x) { return x > 1; }
+gpu void select(Array<int> x, Array<int>& y) { y = filter(x,large); }
+cpu void through(Array<int> x, Array<int>& y) { select(x,&y); }
+cpu Array<int> make() { return {0,0,0}; }
+cpu void main() { Array<int> a = {1,2,3}; BODY }"""
+PROGRAMS["filtered local array"] = SELECT.replace("cpu Array<int> make() { return {0,0,0}; }\n", "").replace("BODY", """
+    Array<int> b(3); select(a,&b); print(b.length()); print(b[0]);
+    Array<int> c = {0,0,0}; c = b; print(c.length()); print(c[1]);"""), [2, 2, 2, 3]
+PROGRAMS["parameters hide globals"] = """int g = 5; int n = 100; Array<int> a = {10,20}; Array<int> b(2);
+gpu int more(int x) { return x + g; }
+gpu int first(int x) { return x + a[0]; }
+gpu bool big(int x) { return x > a[1] - 118 + n; }
+gpu int own(int g) { return g + 1; }
+gpu void run(int g) { parallel for (int i : range(2)) b[i] = more(g) + own(i) + i; }
+gpu void take(Array<int> a) { parallel for (int i : range(2)) b[i] = first(a[i]); }
+gpu void keep(Array<int> a, Array<int>& n) { n = filter(a,big); }
+gpu void fill(Array<int>& a, int n) { parallel for (int i : range(a.length())) a[i] = n*i + (i < 2 ? first(i) : 0); }
+gpu int total(Array<int> a) { return sum(map(a,first)); }
+cpu int host(int g) { return more(g); }
+cpu void set(Array<int>& a, int n) { a[0] = n; print(a.length()); }
+cpu void main() {
+    run(7); print(b[0]); print(b[1]); print(host(7));
+    Array<int> c = {1,2,3,4,5}; take(c); print(b[1]);
+    Array<int> d(5); keep(c,&d); print(d.length()); print(d[0]); print(total(c));
+    fill(&c,10); print(c[1]); print(c[4]); set(&c,8); print(c[0]); print(a[0]);
+}""", [13, 15, 12, 12, 3, 3, 65, 21, 40, 5, 8, 10]
+VECTORS["nested components"] = """struct P { vec4 a; vec2 b; };
+Array<P> p(2); Array<vec4> v(2); Array<vec4> out(2);
+gpu void run() { parallel for (int i : range(2)) {
+    vec3 q = vec3(1,2,3); q.yx.x = 9; q.zy.xy = vec2(5,6); out[i].wzyx.yx = q.zyx.yx; out[i].bgr.zyx.x += 1; } }
+cpu void show(vec4 v) { print(v.x); print(v.y); print(v.z); print(v.w); }
+cpu void main() {
+    vec4 q = vec4(1,2,3,4); q.yx.x = 9; show(q); q.yx.xy = vec2(8,7); q.wzy.zyx.y *= 2; show(q);
+    v[0].yx.x = 5; v[0].yx.x += 1; v[0].wzyx.xw = vec2(3,4); show(v[0]);
+    p[1].a.zyx.xz += vec2(5,6); p[1].b.gr.r = 7; show(p[1].a); print(p[1].b.yx.x); print(p[1].a.wzyx.zw.y);
+    run(); show(out[1]);
+}""", [1.0, 9.0, 3.0, 4.0, 7.0, 8.0, 6.0, 4.0, 4.0, 6.0, 0.0, 3.0, 6.0, 0.0, 5.0, 0.0, 7.0, 6.0, 1.0, 0.0, 6.0, 5.0]
 ROW = "{0.1,-vec3(1,2,3)*0.1,mat4(vec4(vec3(1,2,3),4),vec4(vec2(5),vec2(6,true ? 7 : 8)),vec4(1),vec4(0)),7/2}"
 VECTORS["constant vectors"] = f"""struct R {{ float w; vec3 v; mat4 m; int k; }};
 R one = {ROW}; vec3 fill = vec3(1); vec4 nested = vec4(vec3(1,2,3),4); vec2 low = vec2(2,1)/2;
@@ -280,6 +318,11 @@ REJECTED = {
     "filtered list": ("""Array<int> a = {1,2}; Array<int> k; gpu bool odd(int x) { return x%2 == 1; }
 gpu int same(int x) { return x; } gpu void run() { k = filter(a,odd); a = map(k,same); } cpu void main() { run(); }""",
                       "cannot start as a list"),
+    **{"filtered local list " + name: (SELECT.replace("BODY", body), "cannot start as a list") for name, body in {
+        "argument": "Array<int> b = {0,0,0}; select(a,&b);", "copy": "Array<int> c = {0,0,0}; Array<int> b = c; select(a,&b);",
+        "result": "Array<int> b = make(); select(a,&b);", "field": "Kept s = {{0,0,0},1}; select(a,&s.b);",
+        "callee": "Array<int> b = {0,0,0}; through(a,&b);", "assignment": "Array<int> b(3); b = {7,8,9}; select(a,&b);",
+        "assigned array": "Array<int> b(3); Array<int> c = {0,0,0}; b = c; select(a,&b);"}.items()},
     "empty list": ("cpu void main() { Array<int> a = {}; }", "at least one"),
     "text target": ('cpu void main() { string s = "a"; s[0] = 1; }', "Invalid assignment"),
     "helper continue": ("gpu int f(int x) { continue; return x; } cpu void main() { }", "continue requires a sequential loop"),
@@ -298,8 +341,81 @@ gpu int same(int x) { return x; } gpu void run() { k = filter(a,odd); a = map(k,
                 "shader helper from the CPU"),
 }
 
+# Every name in the compiler. ZERO stands for a sum over all of them that is zero.
+SOURCES, LIBRARY = ("".join(p.read_text(encoding="utf8") for p in sorted((demo.HERE / folder).glob(files)))
+                    for folder, files in (("compiler", "*.py"), ("lib", "*.vg")))
+NAMES = sorted(set(re.findall(r"\b(?:vg|gl_)\w*", SOURCES)) - set(re.findall(r"(\w+)\(", LIBRARY))
+               | {"vgHost_twice", "vgStep0", "vgPartial0", "vgOutput1", "vgOut_run", "i", "lane", "Args"})
+TYPES = ["Aggregate", "Cube", "Fragments", "Function", "Index", "Stream", "Target", "color", "i64", "ivec3", "sampled"]
+NAMED = """Array<int> a(5); Array<int> b(5); Array<int> few; Array<int> ranks; Array<int,2> grid(2,3); int total = 0;
+Array<int> keys = {0,1,0,1,1}; Array<int> bins = {4,5};
+GLOBALS
+gpu int twice(int q PARAMS) { LOCALS return 2*q + ZERO; }
+gpu int next(int q PARAMS) { return q + 1 + SEEN; }
+gpu bool large(int q PARAMS) { return q + SEEN > 2; }
+gpu void run(int one PARAMS) {
+    parallel for (int y, int x : range(2,3)) { LOCALS grid[y,x] = 10*y + twice(x ARGS) + ZERO; }
+    b = map(a,next ARGS); ranks = scan(map(a,next ARGS)); few = filter(a,large ARGS); total = sum(map(a,next ARGS));
+    SCATTER
+}
+cpu void fill(Array<int>& a PARAMS) { LOCALS for (int j=0; j<5; ++j) a[j] = j + ZERO; }
+cpu void main() {
+    fill(&a VALUES); run(1 VALUES);
+    print(twice(3 VALUES)); print(total); print(few.length()); print(few[1]); print(b[4]); print(ranks[3]);
+    print(grid[1,2]); print(bins[0]); print(bins[1]);
+}"""
+
+
+def named(kind):
+    """The same program with the names of the compiler for its variables, functions or types."""
+    parts = dict.fromkeys(("GLOBALS", "LOCALS", "PARAMS", "ARGS", "VALUES"), "")
+    names = NAMES + TYPES*(kind == "record")
+
+    def each(text):
+        return "".join(text.format(name, k) for k, name in enumerate(names))
+
+    use, declared = {
+        "local": ("{}", {"LOCALS": "int {} = {}; "}),
+        "parameter": ("{}", {"PARAMS": ", int {}", "ARGS": ",{}", "VALUES": ",{1}"}),
+        "global": ("{}", {"GLOBALS": "int {} = {}; "}),
+        "array": ("{}[0]", {"GLOBALS": "Array<int> {}(1); "}),
+        "function": ("{}(0)", {"GLOBALS": "gpu int {}(int x) {{ return x+{}; }} "}),
+        "field": ("s.{}", {"GLOBALS": "int {}; ", "LOCALS": "{1},"}),
+        "record": ("s{1}.w", {"GLOBALS": "struct {} {{ int w; }}; ", "LOCALS": "{0} s{1} = {{{1}}}; "}),
+    }[kind]
+    parts |= {part: each(text) for part, text in declared.items()}
+    if kind == "field":
+        parts |= {"GLOBALS": f"struct S {{ {parts['GLOBALS']} }};", "LOCALS": f"S s = {{ {parts['LOCALS'][:-1]} }};"}
+    zero = " + ".join(use.format(name, k) for k, name in enumerate(names))
+    parts["ZERO"] = f"({zero} - {0 if kind == 'array' else sum(range(len(names)))})"
+    parts["SEEN"] = "0" if parts["LOCALS"] else parts["ZERO"]
+    parts["SCATTER"] = "scatterAdd(keys,one,&bins);" if kind != "parameter" else "".join(
+        f"scatterAdd(keys,{name},&bins); " for name in ("vgIndex", "vgIteration", "vgItem"))
+    return re.sub("|".join(parts), lambda m: parts[m[0]], NAMED)
+
 
 class BasicsTest(unittest.TestCase):
+    def test_names(self):
+        added = sum(map(NAMES.index, ("vgIndex", "vgIteration", "vgItem")))
+        for kind in ("local", "parameter", "global", "array", "function", "field", "record"):
+            n = added if kind == "parameter" else 1
+            expected = [6, 15, 2, 4, 5, 10, 14, 4+2*n, 5+3*n], None
+            source = named(kind)
+            with self.subTest(kind):
+                self.assertEqual(evaluate(source), expected)
+            for target in APPLICATIONS:
+                for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+                    with self.subTest(kind, target=target, options=options):
+                        self.assertEqual(observe(source, target, options), expected)
+
+    def test_reserved_functions(self):
+        """The language and its library keep these names."""
+        for name in ("print", "clear", "present", "target", "depthOnly", "seconds", "nextFrame", "vec2", "vgSum",
+                     "vgScan", "vgCompact", "scatterAdd", "exclusive"):
+            for stage in ("cpu", "gpu"):
+                with self.subTest(name, stage=stage), self.assertRaisesRegex(ValueError, f"E0101.*{name}"):
+                    demo.parse(f"{stage} int {name}(int x) {{ return x; }} cpu void main() {{ print(1); }}")
+
     def test_values(self):
         for name, (source, expected) in PROGRAMS.items():
             with self.subTest(name):

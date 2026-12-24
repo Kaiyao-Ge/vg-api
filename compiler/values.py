@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from .access import fault_buffer
 from .ir import BOOL, F32, I32, Function, Op, Type, diagnostic
-from .streams import substitute
+from .streams import ONE, ZERO, single, substitute
 
 
 def order_values(functions, temporary, state):
@@ -201,15 +201,6 @@ def forward_values(program, temporary):
         else:
             continue
         program.functions[name] = replace(fn, params=params, result=result, body=body)
-
-
-ZERO = Op("literal", I32, name="0")
-ONE = Op("literal", I32, name="1")
-
-
-def single(*statements, name=""):
-    return Op("parallel", args=(Op("builtin_var", I32, name="vgIndex"), ONE),
-              body=statements, name=name)
 
 
 def launches(program, temporary, steps, bindings):

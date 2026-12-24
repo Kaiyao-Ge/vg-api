@@ -32,7 +32,7 @@ class Type:
 
 
 I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
-I64 = Type("i64")  # Host comparisons only.
+I64 = Type("@i64")  # Host comparisons only. No record can have this name.
 STRING = Type("string")
 DEPTH = Type("Depth", F32, 2)
 VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
@@ -229,7 +229,7 @@ def inspect(root, functions):
             key = args[0].name
             access.lengths[bindings.get(key, key)] = None
         if node.op == "axis":
-            return  # One axis reaches a kernel as an integer.
+            args = args[1:]  # One axis reaches a kernel as an integer.
         if node.op == "insert":
             mark(bindings.get(args[0].name, args[0].name), "read_write")
         if node.op in ("clear", "present"):

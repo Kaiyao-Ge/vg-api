@@ -251,6 +251,33 @@ cpu void main() {
 }
 """, [0.0, 0.0, 0.0, 5.5, 0.0, 0.0, 0.0, 0.0]),
 }
+SIDES = SHOW + """
+Images<vec4> m(2,3,4); Array<int> w(1); Array<int,2> g(3,4);
+gpu int side(Images<vec4> a, int k) { return k >= 0 && k < a.length(0) ? a[k].length(1) : 0-1; }
+gpu void see(Images<vec4> a, int k) { BODY }
+cpu void main() { Images<vec4> a(2,3,4); for (int k=FROM; k<=LAYER; ++k) { w[0] = k; see(a,k); show(1); print(g[2,3]); } }
+"""
+
+
+def sides(body, last, first=None):
+    return SIDES.replace("BODY", body).replace("LAYER", str(last)).replace("FROM", str(last if first is None else first))
+
+
+ONE = "parallel for (int i : range(1)) out[i] = "
+# What uses a side of layer k, with the result in out[0] and g[2,3].
+USES = {
+    "height": (ONE + "a[k].length(0);", 3.0, 0), "width": (ONE + "m[k].length(1);", 4.0, 0),
+    "pixels": (ONE + "a[k].length();", 12.0, 0), "element": (ONE + "m[w[i]].length(1);", 4.0, 0),
+    "scalar": ("int n = a[k].length(0); " + ONE + "n+1;", 4.0, 0),
+    "unused scalar": ("int n = a[k].length(0); " + ONE + "1;", 1.0, 0),
+    "range": ("parallel for (int i : range(m[k].length(1))) out[i] = 2;", 2.0, 0),
+    "element in a range": ("parallel for (int i : range(m[w[0]].length(0))) out[i] = 2;", 2.0, 0),
+    "ranges": ("parallel for (int y, int x : range(a[k].length(0),a[k].length(1))) g[y,x] = 5;", 0.0, 5),
+    "scalar ranges": ("int h = a[k].length(0); parallel for (int y, int x : range(h,4)) g[y,x] = h;", 0.0, 3),
+}
+for name, (body, *expected) in USES.items():
+    PROGRAMS["side: " + name] = sides(body, 1, 0), expected*2
+PROGRAMS["side of no layer"] = sides(ONE + "side(a,k)+m[1].length(0)*m[0].length(1);", 2, 1), [16.0, 0, 11.0, 0]
 FACES = SHOW + """
 gpu void set(Image<vec4>& a, vec4 left, vec4 right, vec4 down) {
     parallel for (int y, int x : range(a.length(0), a.length(1))) a[y,x] = (x < a.length(1)/2 ? left : right) + y*down;
@@ -338,6 +365,10 @@ FAULTS = {
                          "cpu void main() { Images<float> m(1,1,1); Image<float> a(1,1); f(m,a); }", "E0103"),
     "write srgb8": (SHOW + "cpu void main() { Image<vec4,srgb8> a(1,1); fill(&a); read(a); show(4); }", "E0102"),
 }
+for name, (body, *_) in USES.items():
+    FAULTS["side past the last layer: " + name] = sides(body, 2), "E0201"
+for name in ("height", "width", "ranges"):
+    FAULTS["side before the first layer: " + name] = sides(USES[name][0], "0-1"), "E0201"
 RUN = "gpu void run() {{ {} }} cpu void main() {{ run(); }}"
 REJECTED = {
     "three components": ("Image<vec3> a(2,2); cpu void main() {}", "E0101.*float, vec2 or vec4"),
@@ -402,6 +433,15 @@ class ImagesTest(GpuTest):
                 demo.parse(source)
         with self.assertRaisesRegex(ValueError, "E0102.*requires graphics"):
             demo.parse(PROGRAMS["in place"][0], target="cpu-ref")  # The native target shares this check.
+
+    def test_known_layers(self):
+        """A literal inside the known count needs no check, and no launch of its own."""
+        for side, checks in (("m[1].length(0)", 0), ("a[0].length(1)", 0), ("a[1].length(0)", 1), ("m[k].length(1)", 1)):
+            with self.subTest(side):
+                inside, before = (demo.parse(sides(body, 0), target="vulkan").plan
+                                  for body in (ONE + side + ";", f"parallel for (int i : range({side})) w[0] = 1;"))
+                self.assertEqual(sum(n.op == "valid" for n in inside[0].loops[0].walk()), checks)
+                self.assertEqual(len(before), 1 + checks)
 
     def test_cube_sizes(self):
         with redirect_stderr(io.StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):

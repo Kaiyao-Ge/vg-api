@@ -60,17 +60,11 @@ def scan_passes(loop, size, partial):
 def split_collectives(program, reference=None):
     """Reuse partial arrays by type and extent. The scheduler tracks each use."""
     partials = {}
-    reserved = set(program.arrays) | set(program.values)
-    reserved.update(p.name for fn in program.functions.values() for p in fn.params)
 
     def partial(kind, size):
         key = kind, size
         if key not in partials:
-            name = f"vgPartial{len(partials)}"
-            while name in reserved:
-                name += "_"
-            partials[key] = Op("var", kind, name=name)
-            program.arrays[name] = key
+            partials[key] = program.temporary(f"vgPartial{len(partials)}", size, kind)
         return partials[key]
 
     def passes(loop, params):

@@ -53,6 +53,11 @@ def data(text):
     return ir.Constant(ir.ArrayType(i8, len(raw)), raw)
 
 
+def slot_name(node):
+    """The compiler's own variables never meet the names of a program."""
+    return "@"*(node.op == "builtin_var") + node.name
+
+
 def pack(axes):
     """A subscript or an extent in the C ABI: its rank, then always three axes."""
     return [i32(len(axes)), *axes, *[zero]*(3-len(axes))]
@@ -134,7 +139,7 @@ class Code:
         if node.op == "member":
             obj, = node.args
             return self.b.gep(self.address(obj), [zero, i32(self.field(obj.type, node.name))])
-        return self.slots[node.name]
+        return self.slots[slot_name(node)]
 
     @staticmethod
     def choose(b, condition, yes, no):
@@ -246,7 +251,7 @@ class Code:
                 return fp(float(name.rstrip("fF")))
             return ty(int(name=="true") if ty==i1 else int(name))
         if op in ("var", "global", "builtin_var", "partials", "image", "mesh"):
-            value = self.var(name)
+            value = self.var(slot_name(node))
             return self.call("vg_chars", ptr, value) if node.type == STRING else value
         if op == "member" and not self.kernel:
             # Transfer one field instead of the whole element.
@@ -626,7 +631,7 @@ class Code:
             at = b.load(k)
             b.store(b.add(b.load(first), at), self.slots[index.name])
             data = b.bitcast(b.load(item), self.type(array.type.element).as_pointer())
-            self.slots["vgItem"] = b.gep(data, [at])
+            self.slots["@vgItem"] = b.gep(data, [at])
             self.step(body)
             b.store(b.add(at, one), k)
 
@@ -640,7 +645,7 @@ class Code:
     def step(self, s):
         b, op, args = self.b, s.op, s.args
         if op == "let":
-            self.local(args[0].name, self.expr(args[1]), args[0].type)
+            self.local(slot_name(args[0]), self.expr(args[1]), args[0].type)
         elif op == "assign" and args[0].type == STRING:
             self.call("vg_assign", void, self.var(args[0].name), self.expr(args[1]))
         elif op == "assign" and args[0].type.resource:
@@ -1031,7 +1036,7 @@ class Code:
             self.local(name, next(args))
 
         b = self.b
-        cursor = self.local(loop.args[0].name, zero)
+        cursor = self.local(slot_name(loop.args[0]), zero)
         reduce = loop.op in ("reduce", "scan")
         if reduce:
             dst, _, term = loop.body[-1].args

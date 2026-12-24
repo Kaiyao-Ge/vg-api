@@ -6,6 +6,12 @@ from .flow import stream_edges
 from .ir import I32, Function, Op, Type, diagnostic
 
 STREAM_OPS = ("map", "reduce", "scan")
+ZERO, ONE = (Op("literal", I32, name=name) for name in "01")
+
+
+def single(*statements, name=""):
+    return Op("parallel", args=(Op("builtin_var", I32, name="vgIndex"), ONE),
+              body=statements, name=name)
 
 
 def element(origin):

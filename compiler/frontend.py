@@ -7,14 +7,14 @@ import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
                  Op, Program, Type, attachments, branches, diagnostic, inspect, legacy_targets, temporary, updates)
-from .streams import element, lower_streams, stream, substitute
+from .streams import ZERO, element, lower_streams, single, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
-from .access import check_access
+from .access import any_layer, check_access
 from .layout import constant
 from .shapes import axes, shape
 from .versions import bind_values, borrow_error, location, share_values
-from .values import ZERO, order_values, single
+from .values import order_values
 from .vgtypes import (CPU, FORMATS, IVEC2, LIMITS, REPLACED, SAMPLES, SIGNATURES, WIDTH, builtin, constructor, member,
                       surface, whole, zero)
 
@@ -29,6 +29,8 @@ PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
 SAMPLED = Type("sampled")
 HOSTED = "vgHost_"
+# A call of one of these always means the language's own function.
+RESERVED = {"print", "clear", "present", "target", "depthOnly", "ivec2", *CPU, *NUMERIC}
 TRUE, FALSE = (Op("literal", BOOL, name=name) for name in ("true", "false"))
 
 
@@ -112,10 +114,14 @@ class Parser:
         self.context = ()
         self.function = ""
         self.reserved = {token for token, _ in self.tokens}
+        self.hosted_prefix = HOSTED
+        while any(token.startswith(self.hosted_prefix) for token in self.reserved):
+            self.hosted_prefix += "_"
         self.pos = 0
         self.arrays = {}
         self.shapes, self.formats = {}, {}
         self.array_sites = {}
+        self.listed = set()
         self.pending = {}
         self.values = {}
         self.vars = {}
@@ -123,7 +129,7 @@ class Parser:
         self.initializers = {}
         self.signatures = {}
         self.work = []
-        self.writable = {}
+        self.writable, self.fixed = {}, set()
         self.state = {}
         self.calls = []
         self.global_uses = {}
@@ -142,7 +148,7 @@ class Parser:
     def site(self, pos=None):
         path, line, column, text = self.tokens[self.pos if pos is None else pos][1]
         file = path.relative_to(self.root.parent).as_posix() if path.is_relative_to(self.root.parent) else path.as_posix()
-        return Site(file, line, column, text, self.function.removeprefix(HOSTED), self.context)
+        return Site(file, line, column, text, self.function.removeprefix(self.hosted_prefix), self.context)
 
     def fail(self, message, pos=None, *, site=None):
         pos = self.pos if pos is None else pos
@@ -295,7 +301,7 @@ class Parser:
 
     def program(self, fuse, exports, reference):
         # Collect signatures before checking bodies so CPU code can call later definitions.
-        setup, listed = [], set()
+        setup = []
         while self.token and self.token != "parallel":
             if self.accept("struct"):
                 self.record()
@@ -313,7 +319,7 @@ class Parser:
                     continue
                 self.array_sites[name] = self.site(self.pos - 1)
                 if self.accept("="):
-                    listed.add(name)
+                    self.listed.add(name)
                     values = self.elements(kind)
                     if any(n.op == "call" for v in values for n in v.walk()):
                         self.fail(f"The elements of {name} cannot call functions")
@@ -385,9 +391,9 @@ class Parser:
                     break
             self.take(")")
             self.writable[name] = frozenset(writable)
+            if self.pos >= self.library_end and (name in RESERVED or external and name == "main"):
+                self.fail(f"Reserved function name {name}")
             if external:
-                if name in ("main", "print", "clear", "present", "ivec2") or name in CPU or name in NUMERIC:
-                    self.fail(f"Reserved extern name {name}")
                 if result not in (VOID, I32, F32, STRING):
                     self.fail(f"Unsupported extern result {result}")
                 self.externals[name] = tuple(modes)
@@ -450,11 +456,17 @@ class Parser:
             self.function = name
             self.global_uses[name] = set()
             self.vars = {} if start < self.library_end else self.globals.copy()
-            self.vars.update((param.name, param) for param in params)
+            # A helper expanded in this body still means the global that a parameter hides.
+            own = {p.name: self.temporary(p.name, None, p.type).name if p.name in self.globals or p.name in self.meshes
+                   else p.name for p in params}
+            params = tuple(replace(p, name=own[p.name]) for p in params)
+            writable = frozenset(own[n] for n in self.writable.get(name, ()))
+            self.vars.update(zip(own, params))
+            self.fixed = {p for p in params if p.name not in writable}
             self.readonly = {n for n, v in self.vars.items() if not v.type.array}
             self.fragment = None
             if name in self.results:
-                functions.update(self.result_entry(name, params, result))
+                functions.update(self.result_entry(name, params, result, writable))
                 continue
             entry = stage == "gpu" and result == VOID
             body = list(self.gpu_body(name)) if entry else []
@@ -466,7 +478,7 @@ class Parser:
             if result != VOID and not returns(body):
                 self.fail(f"Missing return from {name}")
             functions[name] = Function(stage, params, tuple(legacy_targets(body)), result,
-                                       writable=self.writable.get(name, frozenset()))
+                                       writable=writable)
         if setup and not public and "main" in functions:
             functions["main"] = replace(functions["main"], body=(*setup, *functions["main"].body))
             setup = []
@@ -497,8 +509,8 @@ class Parser:
                           exports=public, files=self.files, shapes=self.shapes, formats=self.formats,
                           startup=tuple(s for s in setup if s.args[0].name in used))
         infer_lengths(program, self.pending, self.array_sites)
-        for name in sorted(listed & program.dynamic):
-            self.fail(f"{name} takes the length of a filter result and cannot start as a list",
+        for name in sorted(self.listed & {key.split("@")[0] for key in program.dynamic}):
+            self.fail("An array that takes the length of a filter result cannot start as a list",
                       site=self.array_sites[name])
         inline_scalars(program)
         check_access(program, reference)
@@ -594,14 +606,14 @@ class Parser:
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
 
-    def result_entry(self, name, params, result):
+    def result_entry(self, name, params, result, writable):
         """Turn a whole-stream return into ordinary allocation, launch and return."""
         kind = result if result.array else Type("Array", result)
         dst = self.temporary("vgOut_" + name, None, kind)
         entry = self.temporary("vgRun_" + name, None).name
         self.result = VOID
         body = tuple(self.gpu_body(name, dst, not result.array))
-        kernel = Function("gpu", (*params, dst), body, writable=self.writable[name] | {dst.name})
+        kernel = Function("gpu", (*params, dst), body, writable=writable | {dst.name})
         one = Op("literal", I32, name="1")
         if result.array:
             # Follow the output stream back to the argument supplying its bound.
@@ -618,8 +630,7 @@ class Parser:
             value = Op("load", result, (dst, Op("literal", I32, name="0")))
         alloc = Op("let", args=(dst, Op("allocate", kind, size, dst.name)))
         call = Op("call", args=(*params, dst), name=entry)
-        wrapper = Function("cpu", params, (alloc, call, Op("return", args=(value,))), result,
-                           writable=self.writable[name])
+        wrapper = Function("cpu", params, (alloc, call, Op("return", args=(value,))), result, writable=writable)
         return {entry: kernel, name: wrapper}
 
     def gpu_body(self, name, output=None, scalar=False):
@@ -991,8 +1002,10 @@ class Parser:
                 self.fail(f"{value.name} has no axis {axis}", self.pos - 1)
             self.take(")")
             if value.op == "layer":
-                sides = (Op("axis", I32, value.args[:1], str(k)) for k in (1, 2))
-                return Op("axis", I32, value.args[:1], str(int(axis) + 1)) if axis else Op("*", I32, tuple(sides))
+                # The second argument is a layer to check. Its sides are those of every layer.
+                site = self.site(start)
+                sides = [Op("axis", I32, value.args, str(k), site=site) for k in (1, 2)]
+                return sides[int(axis)] if axis else Op("*", I32, (sides[0], replace(sides[1], args=value.args[:1])))
             return Op("axis", I32, (value,), axis) if axis and kind.rank > 1 else Op("length", I32, (value,))
         return value
 
@@ -1035,8 +1048,11 @@ class Parser:
 
     def initializer(self, kind):
         if kind.array and self.stage == "cpu" and self.token == "{":
+            site = self.site()
             values = self.elements(kind)
             var = self.temporary("vgList", None, kind)
+            self.listed.add(var.name)
+            self.array_sites[var.name] = site
             size = Op("literal", I32, name=str(len(values)))
             alloc = Op("let", args=(var, Op("allocate", kind, (size,), var.name)))
             return Op("sequence", kind, (var,), body=(alloc, *self.fill(var, values)))
@@ -1210,8 +1226,7 @@ class Parser:
                 if not args[0].type.image:
                     self.fail("clear expects an image")
                 args = args[0], self.convert(args[1], args[0].type.element)
-            fixed = args[0] in self.signatures[self.function][1] and args[0].name not in self.writable[self.function]
-            return Op(name, args=args, name="fixed" if fixed else "")
+            return Op(name, args=args, name="fixed" if args[0] in self.fixed else "")
         if (name in ("vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne")
                 and self.pos >= self.library_end):
             self.fail(f"{name} is private to the stream library")
@@ -1405,10 +1420,12 @@ class Parser:
                 for var, arg in bindings.items():
                     # A length may live on the device, but several axes must be known before the launch.
                     known = (arg.op == "axis" or arg.op == "length" and var in spans) and not resized(arg.args[0])
-                    if arg.op in ("load", "length", "axis") and not known or any(n in writes for n in arg.walk()):
+                    size = any_layer(arg)
+                    if (arg.op in ("load", "length", "axis") and not known or size != arg
+                            or any(n in writes for n in arg.walk())):
                         slot = self.temporary("vgSaved", 1, Type("Array", arg.type))
                         prefix.append(single(Op("store", args=(slot, ZERO, arg))))
-                        bindings[var] = Op("load", arg.type, (slot, ZERO))
+                        bindings[var] = size if size != arg else Op("load", arg.type, (slot, ZERO))
                 value = (*prefix, *(substitute(s, bindings) for s in value))
         else:
             self.take("return")
@@ -1422,7 +1439,7 @@ class Parser:
 
     def hosted(self, name):
         """The CPU gets its own copy of a GPU helper, checked by the rules for CPU code."""
-        copy = HOSTED + name
+        copy = self.hosted_prefix + name
         if copy not in self.signatures:
             self.signatures[copy] = "cpu", *self.signatures[name][1:]
             self.writable[copy] = frozenset()
@@ -1471,14 +1488,11 @@ class Parser:
                 and self.vars[name].type.value):
             borrow_error(f"{self.function}: {name} is read-only, mark the parameter and argument with &", self.site())
 
-    def texel(self, old, value, fields):
+    def texel(self, old, value, field):
         """A pixel is written whole. The other components keep their old value."""
-        chosen = names = "xyzw"[:WIDTH[old.type]]
-        for field in fields:
-            group = next(g for g in ("xyzw", "rgba", "stpq") if set(field) <= set(g))
-            chosen = [chosen[group.index(c)] for c in field]
-        if len(set(chosen)) < len(chosen):
-            self.fail("Repeated component in an assignment")
+        names = "xyzw"[:WIDTH[old.type]]
+        group = next(g for g in ("xyzw", "rgba", "stpq") if set(field) <= set(g))
+        chosen = [names[group.index(c)] for c in field]
 
         def lane(c):
             if c not in chosen:
@@ -1523,19 +1537,16 @@ class Parser:
             return Op("assign", args=(target, self.initializer(target.type)))
         if target.type.resource or target.op == "builtin" or base.op not in ("var", "global", "load", "member"):
             self.fail("Invalid assignment target")
-        part = target
-        while part.op == "member":
-            if part.args[0].type in WIDTH and len(set(part.name)) < len(part.name):
-                self.fail(f"Repeated component in {part.name}")
-            part = part.args[0]
+        swizzle = target.name if target.op == "member" and target.args[0].type in WIDTH else ""
+        if len(set(swizzle)) < len(swizzle):
+            self.fail(f"Repeated component in {swizzle}")
         if self.stage == "gpu" and (name in self.readonly or
                                     (base.op == "load" and (self.fragment or self.result != VOID))):
             self.fail(f"Cannot assign to {name}")
         if base.op == "load" and base.args[0].type == DEPTH:
             self.fail(f"Only a draw writes {name}")
         op = prefix or self.take()
-        wide = (self.stage == "cpu" and target.op == "member" and target.args[0].type in WIDTH
-                and len(target.name) > 1)
+        wide = self.stage == "cpu" and len(swizzle) > 1
         # Bind the location once, but check the live extent again on writeback.
         binding = None
         if (self.stage == "cpu" and base.op == "load" and (op != "=" or wide)
@@ -1573,7 +1584,7 @@ class Parser:
                 fields.append(target.name)
                 target = target.args[0]
             if fields and base.args[0].type.image:
-                value, fields = self.texel(base, value, fields[::-1]), ()
+                value, fields = self.texel(base, value, *fields), ()
             return Op("store", args=(*base.args, value), name=".".join(reversed(fields)), site=base.site)
         return Op("assign", args=(target, value))
 

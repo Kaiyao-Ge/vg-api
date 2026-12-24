@@ -6,6 +6,7 @@ from itertools import count as numbers
 
 from .ir import diagnostic, branches, BOOL, I32, I64, Op
 from .shapes import axes, shape
+from .streams import ZERO, single
 from .vgtypes import zero
 
 NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">": "<=", "<=": ">", ">=": "<"}
@@ -179,6 +180,13 @@ def combine(a, b, scale):
     if a is not None and b is not None:
         total = {t: a.get(t, 0) + scale * b.get(t, 0) for t in a | b}
         return {t: k for t, k in total.items() if k}
+
+
+def any_layer(size):
+    """All layers of an image have the same sides, so a side does not depend on the layer it names."""
+    if size.op == "axis":
+        return replace(size, args=size.args[:1])
+    return replace(size, args=tuple(map(any_layer, size.args))) if size.args else size
 
 
 def linear_forms(root, constant=lambda length: None):
@@ -355,14 +363,16 @@ def check_access(program, reference=False):
             yes = assume(facts, *bounds)
         body = tuple(visit(s, no if s.op == "else" else yes, nested or node.op == "if") for s in node.body)
         node = replace(node, args=args, body=body)
-        if node.op == "layer":
+        if node.op in ("layer", "axis") and args[1:]:
             a, i = args
-            layers = Op("axis", I32, (a,), "0")
+            side, layers = any_layer(node), Op("axis", I32, (a,), "0")
             if required(i, layers, facts) == () and not reference:
-                return node
-            # Choose another layer instead of branching, so that derivatives stay defined.
+                return node if node.op == "layer" else side
             valid = Op("valid", BOOL, (i, layers), site=node.site)
-            return replace(node, args=(a, Op("select", I32, (valid, i, Op("literal", I32, name="0")))))
+            if node.op == "axis":
+                return Op("select", I32, (valid, side, ZERO))
+            # Choose another layer instead of branching, so that derivatives stay defined.
+            return replace(node, args=(a, Op("select", I32, (valid, i, ZERO))))
         if node.op not in ("load", "store", "merge"):
             return node
         a, subscript = args[:2]
@@ -399,6 +409,11 @@ def check_access(program, reference=False):
             facts = ()
             linear, resolve, _ = linear_forms(step if fn.entry else Op("block", body=fn.body), extent)
             if step.op == "parallel":
+                # The host computes the count. Its layers are checked in a launch of their own.
+                for n in {n.args: n for n in axes(step.args[1]) if n.op == "axis" and n.args[1:]}.values():
+                    if (size := visit(n, facts)).op == "select":
+                        steps.append(single(Op("let", args=(Op("builtin_var", I32, name="vgSide"), size))))
+                step = replace(step, args=(step.args[0], any_layer(step.args[1]), *step.args[2:]))
                 index, count = step.args[:2]
                 for v, n in zip(axes(index), axes(count)):
                     facts = assume(facts, v, n)

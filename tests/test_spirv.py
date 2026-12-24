@@ -685,7 +685,7 @@ class SpirvTest(unittest.TestCase):
                 self.assertEqual(default, reference)
 
     def test_repeated_component(self):
-        for target in ("v.xx", "v.xyz.zz", "a[i].yxy"):
+        for target in ("v.xx", "v.xyz.zz", "v.yx.xx", "a[i].yxy"):
             with self.subTest(target), self.assertRaisesRegex(ValueError, "E0101.*Repeated component"):
                 demo.parse(f"""Array<vec3> a(2);
 gpu void run() {{ parallel for (int i : range(2)) {{ vec4 v = vec4(0.0); {target} = {target}; }} }}

@@ -30,9 +30,11 @@ LIMITS = {"abs": (1, abs), "min": (2, min), "max": (2, max),
 def member(base, field, records, fail):
     if base.type in WIDTH:
         size = WIDTH[base.type]
-        if not 1 <= len(field) <= 4 or not any(set(field) <= set(group[:size])
-                                              for group in ("xyzw", "rgba", "stpq")):
+        group = next((g for g in ("xyzw", "rgba", "stpq") if set(field) <= set(g[:size])), None)
+        if not group or not 1 <= len(field) <= 4:
             fail(f"Invalid swizzle {field} for {base.type}")
+        if base.op == "member" and base.args[0].type in WIDTH:
+            base, field = base.args[0], "".join(base.name[group.index(c)] for c in field)  # p.yx.x is p.y
         result = VECTORS.get(len(field), F32)
     else:
         result = records.get(base.type.name, {}).get(field)
