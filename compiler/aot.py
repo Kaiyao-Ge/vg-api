@@ -12,7 +12,8 @@ from .codegen import control_arrays, hidden_axes, launch_size, used_meshes, valu
 from .collectives import GROUP_SIZE
 from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, diagnostic, resource_name
+from .ir import (BOOL, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
+                 step_first)
 from .layout import globals_data, layouts
 from .vgtypes import WIDTH
 
@@ -21,6 +22,7 @@ fp, void = ir.FloatType(), ir.VoidType()
 ptr = i8.as_pointer()
 null = ptr(None)
 zero, one = i32(0), i32(1)
+INTEGER = {"%": "srem", "&": "and_", "|": "or_", "^": "xor", "<<": "shl", ">>": "ashr"}
 
 VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.ArrayType(fp, 4), 4)}
 HANDLES = {"allocate", "bounded", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet"}
@@ -58,6 +60,7 @@ class Code:
         self.module = module
         self.strings = {}
         self.globals = {}
+        self.exits, self.marks, self.returning = {}, [], None
         self.layout = layouts(program.records)
         self.types = {I32: i32, F32: fp, BOOL: i1, VOID: void, STRING: ptr, I64: i64}
         self.types.update((kind, ir.ArrayType(fp, n)) for kind, n in WIDTH.items())
@@ -295,8 +298,6 @@ class Code:
             return self.rt("reshape", ptr, array, *pack(axes), self.origin(node))
         if op in ("valid", "claim", "reserve", "owned"):
             return self.valid(node)
-        if op == "%":
-            return b.srem(*map(self.expr, a))
         if op == "sequence":
             for stmt in node.body:
                 self.stmt(stmt)
@@ -317,6 +318,10 @@ class Code:
                 return b.icmp_signed("!=", self.rt("next", i32), zero)
             if name in ("deltaTime", "seconds"):
                 return self.rt("clock", fp, i32(int(name=="deltaTime")))
+            if name in ("tan", "atan"):
+                return self.call({1: name, 2: "atan2"}[len(args)] + "f", fp, *args)
+            if name == "clamp":
+                return self.call("llvm.minnum.f32", fp, self.call("llvm.maxnum.f32", fp, *args[:2]), args[2])
             return self.call("llvm."+("fabs" if name=="abs" else name)+".f32", fp, *args)
         if op == "construct" and node.type.name in self.p.records:
             value = ty(None)
@@ -327,6 +332,8 @@ class Code:
             return self.cast(args[0], ty)
         if op == "neg":
             return b.fneg(args[0]) if ty == fp else b.neg(args[0])
+        if op in ("!", "~"):
+            return b.not_(args[0])
         if a and a[0].type == STRING:
             if op == "+":
                 return self.rt("concat", ptr, *args)
@@ -339,6 +346,8 @@ class Code:
         if op in ("+", "-", "*", "/"):
             ops = (b.fadd,b.fsub,b.fmul,b.fdiv) if ty == fp else (b.add,b.sub,b.mul,b.sdiv)
             return ops["+-*/".index(op)](*args)
+        if op in INTEGER:
+            return getattr(b, INTEGER[op])(*args)
         raise ValueError(diagnostic("E0102", f"Unsupported native operation {op}", node.site))
 
     def allocate(self, kind, shape, bounded, site=null, role="Data", use="Host"):
@@ -410,6 +419,9 @@ class Code:
         if name == "normalize":
             scale = b.fdiv(fp(1), self.norm(*args))
             return self.lanes(ty, b.fmul, [args[0], scale])
+        if name == "reflect":
+            twice = b.fmul(fp(2), self.dot(*args))
+            return self.lanes(ty, lambda x, n: b.fsub(x, b.fmul(twice, n)), args)
         if name == "cross":
             x, y = map(self.parts, args)
             return self.join(ty, [b.fsub(b.fmul(x[i], y[j]), b.fmul(y[i], x[j])) for i, j in ((1,2), (2,0), (0,1))])
@@ -464,15 +476,17 @@ class Code:
             return self.rt("print_"+kind.name, void, *args)
         if self.kernel:
             # GPU helpers are inlined so their captured globals share the kernel ABI.
-            outer = self.slots
-            self.slots = outer.copy()
+            outer = self.slots, self.returning
+            self.slots, self.returning = self.slots.copy(), (
+                self.entry.alloca(self.type(fn.result)), self.b.append_basic_block())
             for p, v in zip(fn.params, args):
                 self.local(p.name, v)
-            for stmt in fn.body[:-1]:
+            for stmt in fn.body:
                 self.stmt(stmt)
-            result = self.expr(fn.body[-1].args[0])
-            self.slots = outer
-            return result
+            dest, end = self.returning
+            self.b.position_at_end(end)
+            self.slots, self.returning = outer
+            return self.b.load(dest)
         if node.site:
             self.rt("enter", void, self.string(node.site.label()))
         if fn.external is not None:
@@ -497,17 +511,22 @@ class Code:
         scoped = self.creates(body)
         if scoped:
             mark = self.rt("mark", i32)
+            self.marks.append(mark)
         for stmt in body:
             self.stmt(stmt)
             if self.b.block.is_terminated:
                 break
-        if scoped and not self.b.block.is_terminated:
-            self.rt("release", void, mark, null)
+        if scoped:
+            self.marks.pop()
+            if not self.b.block.is_terminated:
+                self.rt("release", void, mark, null)
         self.slots = saved
 
     def loop(self, test, body):
         b = self.b
         cond, work, done = (b.append_basic_block() for _ in range(3))
+        outer = self.exits, self.marks
+        self.exits, self.marks = {"break": done, "continue": cond}, []
         b.branch(cond)
         b.position_at_end(cond)
         b.cbranch(test(), work, done)
@@ -516,6 +535,7 @@ class Code:
         if not b.block.is_terminated:
             b.branch(cond)
         b.position_at_end(done)
+        self.exits, self.marks = outer
 
     def stmt(self, s):
         if s.op == "for" and not self.kernel and (span := continuous(s)):
@@ -572,11 +592,21 @@ class Code:
         elif op == "block":
             self.scope(s.body)
         elif op == "if":
-            with b.if_then(self.expr(args[0])):
-                self.scope(s.body)
+            left = []
+            with b.if_else(self.expr(args[0])) as arms:
+                for arm, body in zip(arms, branches(s)):
+                    with arm:
+                        self.scope(body)
+                        left.append(b.block.is_terminated)
+            if all(left):
+                b.unreachable()
+        elif op in self.exits:
+            if self.marks:
+                self.rt("release", void, self.marks[0], null)
+            b.branch(self.exits[op])
         elif op in ("for","while"):
             def iteration():
-                self.scope(s.body)
+                self.scope(tuple(step_first(s.body, args[2])) if op=="for" else s.body)
                 if op=="for" and not b.block.is_terminated:
                     self.scope((args[2],))
             if op=="for":
@@ -597,7 +627,10 @@ class Code:
                 return
             value = self.expr(args[0])
             if self.kernel:
-                raise ValueError(diagnostic("E0102", "Unsupported early return in GPU helper", s.site))
+                dest, end = self.returning
+                b.store(value, dest)
+                b.branch(end)
+                return
             self.rt("release", void, self.mark, value if value.type==ptr else null)
             b.ret(value)
         elif op == "publish":

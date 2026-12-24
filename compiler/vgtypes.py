@@ -10,7 +10,7 @@ CPU = {
 SIGNATURES = CPU | {
     "mat4": (MAT4, VEC4, VEC4, VEC4, VEC4), "transpose": (MAT4, MAT4),
     "cross": (VEC3, VEC3, VEC3), "radians": (F32, F32),
-    "mod": (F32, F32, F32), "step": (F32, F32, F32),
+    "inverse": (MAT4, MAT4), "mod": (F32, F32, F32), "step": (F32, F32, F32),
     "textureLod": (VEC4, VEC2, F32),
     "texture": (VEC4, VEC2), "textureSize": (IVEC2, I32), "texelFetch": (VEC4, IVEC2, I32),
 }
@@ -56,10 +56,16 @@ def builtin(name, args, fail):
             return F32
         if name in ("normalize", "length") and len(types) == 1:
             return F32 if name == "length" else first
+        if name == "reflect" and types == (first, first):
+            return first
     if first == F32 or first in WIDTH:
-        if name in ("sin", "cos", "fract", "floor", "exp", "abs", "sqrt") and len(types) == 1:
+        if name in ("sin", "cos", "fract", "floor", "exp", "abs", "sqrt", "tan", "atan", "log") and len(types) == 1:
             return first
         if name == "mix" and types in ((first, first, first), (first, first, F32)):
+            return first
+        if name == "clamp" and types in ((first, first, first), (first, F32, F32)):
+            return first
+        if name in ("pow", "atan") and types == (first, first):
             return first
         if name in ("min", "max") and types in ((first, first), (first, F32)):
             return first

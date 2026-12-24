@@ -14,6 +14,30 @@ import demo
 from .reference import evaluate
 
 
+def statements(r, depth=3, loop=False):
+    """Random control flow over s, the element i and the enclosing counters. A guard always precedes its access."""
+    def test():
+        return r.choice(["i > 0 && c[i-1] > k", "i == 0 || c[i-1] < k", "(s & 3) == 1", "s%3 == n%2",
+                         "!(i+2 >= c.length() || c[i+2]%2 == 0)", "i-k < c.length() && i >= k && b[i-k] > 0"])
+    lines = []
+    for _ in range(r.randint(1, 3)):
+        kind = r.choice(["update", "if", "else", "for", "while"] + ["jump"]*loop) if depth else "update"
+        if kind == "update":
+            lines.append(r.choice(["s += n;", "s -= c[i]%7;", "s = s ^ n | 4;", "s = (s & 1023) << 1;",
+                                   "s = ~s >> 1;"]))
+        elif kind == "jump":
+            lines.append(f"if ({test()}) {r.choice(['break', 'continue'])};")
+        elif kind in ("for", "while"):
+            j = "j" + str(depth)
+            head = (f"for (int {j}=0; {j}<{r.randint(1, 4)}; ++{j})" if kind == "for" else
+                    f"while (n < {r.randint(3, 20)})")
+            lines.append(f"{head} {{ ++n; {statements(r, depth-1, True)} }}")
+        else:
+            other = f" else {{ {statements(r, depth-1, loop)} }}" if kind == "else" else ""
+            lines.append(f"if ({test()}) {{ {statements(r, depth-1, loop)} }}{other}")
+    return " ".join(lines)
+
+
 def generate(seed):
     """Generate a bounded program, not expected results. Vary both code and inputs."""
     r = random.Random(seed)
@@ -24,6 +48,7 @@ def generate(seed):
     trials = [(0, -100000), (7, 100000), (r.randrange(20), r.randint(-4, size))]
     trials += [(r.randrange(24), r.randrange(size+1)) for _ in range(3)]
     calls = "\n".join(f"    trial({offset},{limit});" for offset, limit in trials)
+    walk = f"int s = c[i]%1000; int n = 0; {statements(r)}"
     return f"""Array<int> a({size});
 Array<int> b({size});
 Array<int> middle({size});
@@ -42,6 +67,8 @@ gpu void run(int k) {{
     prefix = scan(mapped);
     total = sum(mapped);
 }}
+gpu void walk(int k) {{ parallel for (int i : range(c.length())) {{ {walk} middle[i] = s; }} }}
+cpu int visit(int i, int k) {{ {walk} return s; }}
 cpu void trial(int offset, int limit) {{
     for (int i=0; i<a.length(); ++i) {{
         a[i] = i-offset;
@@ -52,6 +79,8 @@ cpu void trial(int offset, int limit) {{
     print(prefix.length());
     for (int i=0; i<prefix.length(); ++i) print(prefix[i]);
     for (int i=0; i<c.length(); ++i) print(c[i]);
+    walk(limit);
+    for (int i=0; i<c.length(); i += 1+i/8) {{ print(middle[i]); print(visit(i,limit)); }}
 }}
 cpu void main() {{
 {calls}

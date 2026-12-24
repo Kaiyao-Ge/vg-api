@@ -5,8 +5,8 @@ import math
 from pathlib import Path
 import re
 
-from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC3, VEC4, VOID, Function, Mesh, Site, diagnostic,
-                 Op, Program, Type, inspect, legacy_targets, temporary)
+from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC3, VEC4, VOID, Function, Mesh, Site,
+                 Op, Program, Type, branches, diagnostic, inspect, legacy_targets, temporary)
 from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
@@ -18,9 +18,10 @@ from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
 
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
-                   r"\+\+|--|&&|\|\||[-+*/<>=!]=|.", re.S)
-PREC = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=": 4,
-        "+": 5, "-": 5, "*": 6, "/": 6}
+                   r"\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|.", re.S)
+PREC = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, "<=": 7, ">": 7, ">=": 7,
+        "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
+INTEGER = {"%", "&", "|", "^", "<<", ">>"}
 LIB = Path(__file__).resolve().parents[1] / "lib"
 PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
@@ -73,6 +74,11 @@ def module_tokens(path, source, files, active=()):
         yield "", (path, *loc)
 
 
+def returns(body):
+    """Every path ends in a return."""
+    return bool(body) and (body[-1].op == "return" or body[-1].op == "if" and all(map(returns, branches(body[-1]))))
+
+
 def located(parse):
     def parse_at(self, *args, **kwargs):
         site = self.site()
@@ -115,6 +121,7 @@ class Parser:
         self.region_call = None
         self.stage = "cpu"
         self.fragment = None
+        self.looping = False
 
     @property
     def token(self):
@@ -428,7 +435,7 @@ class Parser:
                     body.append(self.statement())
             if entry and not body:
                 self.fail("Expected parallel for")
-            if result != VOID and (not body or body[-1].op != "return"):
+            if result != VOID and not returns(body):
                 self.fail(f"Missing return from {name}")
             functions[name] = Function(stage, params, tuple(legacy_targets(body)), result,
                                        writable=self.writable.get(name, frozenset()))
@@ -783,6 +790,12 @@ class Parser:
         self.vars = outer
         return tuple(body)
 
+    def loop_body(self):
+        outer, self.looping = self.looping, True
+        body = self.region()
+        self.looping = outer
+        return body
+
     def convert(self, value, target):
         if value.type == target:
             return value
@@ -793,12 +806,16 @@ class Parser:
     def binary(self, op, left, right):
         a, b = left.type, right.type
         if op in ("&&", "||"):
-            if self.stage != "cpu" or a != BOOL or b != BOOL:
-                self.fail(f"{op} requires CPU boolean operands")
+            if a != BOOL or b != BOOL:
+                self.fail(f"{op} requires boolean operands")
             # Keep the right operand lazy, including any external calls.
             arms = (right, Op("literal", BOOL, name="false")) if op == "&&" else (
                 Op("literal", BOOL, name="true"), right)
             return Op("select", BOOL, (left, *arms))
+        if op in INTEGER:
+            if a != I32 or b != I32:
+                self.fail(f"{op} requires integer operands")
+            return Op(op, I32, (left, right))
         if a == b == STRING and op in ("+", "==", "!="):
             return Op(op, STRING if op == "+" else BOOL, (left, right))
         if a == MAT4 and b == VEC4 and op == "*":
@@ -899,6 +916,11 @@ class Parser:
             if value.type not in (I32, F32) and value.type not in WIDTH:
                 self.fail("Expected number")
             value = Op("neg", value.type, (value,))
+        elif token in ("!", "~"):
+            kind = BOOL if token == "!" else I32
+            value = Op(token, kind, (self.expr(PREC["*"] + 1),))
+            if value.args[0].type != kind:
+                self.fail(f"{token} requires {'a boolean' if token == '!' else 'an integer'} operand")
         elif token.startswith('"'):
             if self.stage != "cpu":
                 self.fail("String literals require CPU scope", self.pos - 1)
@@ -1298,6 +1320,12 @@ class Parser:
             value = self.initializer(self.result)
             self.take(";")
             return Op("return", args=(value,))
+        if self.token in ("break", "continue"):
+            if not self.looping:
+                self.fail(f"{self.token} requires a sequential loop")
+            op = self.take()
+            self.take(";")
+            return Op(op)
         if self.accept("discard"):
             if not self.fragment:
                 self.fail("discard requires a fragment")
@@ -1314,7 +1342,7 @@ class Parser:
             self.take(";")
             step = self.assignment()
             self.take(")")
-            body = self.region()
+            body = self.loop_body()
             self.vars = outer
             return Op("for", args=(init, condition, step), body=body)
         if self.token in ("if", "while"):
@@ -1324,7 +1352,10 @@ class Parser:
             if test.type != BOOL:
                 self.fail("Expected a bool condition")
             self.take(")")
-            return Op(op, args=(test,), body=self.region())
+            body = self.region() if op == "if" else self.loop_body()
+            if op == "if" and self.accept("else") and (other := self.region()):
+                body += Op("else", body=other),
+            return Op(op, args=(test,), body=body)
         if self.token in ("Array", "Image", "Depth", "Mesh"):
             if self.stage != "cpu":
                 self.fail("Local storage requires CPU scope")

@@ -133,6 +133,22 @@ def arguments(params, args, scope):
             for p, a in zip(params, args) if p.type.resource}
 
 
+def branches(node):
+    """Both bodies of an if. An else is its last statement."""
+    if node.body and node.body[-1].op == "else":
+        return node.body[:-1], node.body[-1].body
+    return node.body, ()
+
+
+def step_first(body, step):
+    """Run the step of the enclosing loop before each continue that belongs to it."""
+    for s in body:
+        if s.op == "continue":
+            yield Op("block", body=(step, s))
+        else:
+            yield s if s.op in ("for", "while") else replace(s, body=tuple(step_first(s.body, step)))
+
+
 def merge(uses, name, mode):
     if mode == "size":
         uses.setdefault(name, mode)

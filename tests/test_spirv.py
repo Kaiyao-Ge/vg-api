@@ -17,6 +17,7 @@ from .differential import mismatch, observe
 from .reference import evaluate
 from .shaders import names, opcodes, written_by_vg
 from .test_instances import SCENE
+from .test_shapes import PROGRAMS as SHAPES
 
 PATHS = ({}, {"glsl": True})
 
@@ -81,6 +82,10 @@ COMPONENTS = {
     "min(u,s)": lambda a, b: min(a, 2.5), "max(u,h)": lambda a, b: max(a, 0.25),
     "mix(u,v,h)": lambda a, b: 0.75*a+0.25*b, "mix(u,v,v)": lambda a, b: (1-b)*a+b*b,
     "smoothstep(u,u+abs(v),v)": lambda a, b: smooth(min(max((b-a)/abs(b), 0), 1)),
+    "tan(u/s)": lambda a, b: math.tan(a/2.5), "atan(u)": lambda a, b: math.atan(a),
+    "atan(v,u)": lambda a, b: math.atan2(b, a),
+    "log(abs(v))": lambda a, b: math.log(abs(b)), "pow(abs(u),v)": lambda a, b: abs(a)**b,
+    "clamp(u,v-1,v)": lambda a, b: min(max(a, b-1), b), "clamp(u,-h,s)": lambda a, b: min(max(a, -0.25), 2.5),
     "h > 1.0 ? u : v": lambda a, b: b, "same(u,v,n)": lambda a, b: 2*a-b,
 }
 U, V = (-1.25, 2.5, -4, 0.75), (0.5, -3, 2, 8)
@@ -170,7 +175,14 @@ GEOMETRY = vectors({
     "m*(m*vec4(0,0,0,1))": (7.5, -27, 18, -9.5),
     "vec4(rotateY(c,e),rotateY(c,-3*e).x)": (2, -2, -1, 2),
     "ortho(vec3(0,0,2*s),c*0,vec2(2,n),1.0,11.0)*vec4(2,3,1,1)": (1, -1, 0.3, 1),
+    "vec4(reflect(c,vec3(0,0.6,0.8)),reflect(a,b*0.5).x)": (1, -2.48, 1.36, 4.625),
+    "vec4(pow(2.0,0.5),atan(-1.0),log(3.0),tan(0.5))": (2**0.5, -math.pi/4, math.log(3), math.tan(0.5)),
+    "inverse(m)*(m*r)": (1, 2, -1, 0.5),
+    # A square view of 90 degrees from z = 5 towards the origin.
+    "view*vec4(2,3,3,1)": (1, -3, 11/10*(2-1), 2), "view*vec4(0,0,4,1)": (0, 0, 0, 1),
+    "view*vec4(0,0,-6,1)": (0, 0, 11, 11),
 }, """vec4 r = vec4(1,2,-1,0.5);
+        mat4 view = perspective(vec3(0,0,2*s),c*0,radians(e),2.0,1.0,11.0);
         mat4 m = mat4(p,q,vec4(c,1),vec4(a,b));
         mat4 g = m;
         if (n > 2) g = transpose(g);
@@ -287,6 +299,7 @@ gpu int classify(int x, int y) {
 gpu bool below(int i, int n) { return i*2 < n; }
 gpu int look(int i) { return i < table.length() ? table[i] : -1; }
 gpu int twice(int x) { return look(x)+look(x+1); }
+gpu int kind(int x) { if (x%3 == 0 && x > 0) return 3; else if (x < 0) { return -1; } else { int y = x*2; return y; } }
 gpu Pair advance(Pair p, int k) {
     Pair q = p;
     q.a += k;
@@ -310,7 +323,7 @@ gpu void run(int n) {
         out[i,4] = steps*100+x;
         Pair p = Pair{i,i};
         Pair q = advance(p,2);
-        out[i,5] = p.a*10+q.a;
+        out[i,5] = p.a*10+q.a+100*kind(i-2);
         real[i] = total(advance(q,1))-p.b;
     }
 }
@@ -612,6 +625,10 @@ FAULTS = {
     "target first": (fault("if (i == 4) dst[key[i+n] > 0 ? 0 : 1] = a[i+2*n];"), "E0201", "(index 7, length 5)"),
     "helper": (fault("int s = i; if (key[i] == n) s += fetch(s-2*n); dst[i] = s;"), "E0201", "(index -5, length 5)"),
     "inner loop": (fault("for (int j=0; j<=i+n-2; ++j) dst[i] += a[j];"), "E0201", "(index 5, length 5)"),
+    "else": (fault("if (i < n || key[i] < 0) dst[i] = 1; else if (!(i == n)) dst[i] = a[i+1];"), "E0201",
+             "(index 5, length 5)"),
+    "after continue": (fault("for (int j=0; j<=i+1; ++j) { if (j < 5) continue; dst[i] += a[j]; }"), "E0201",
+                       "(index 5, length 5)"),
     "vector field": (fault("if (i == 1) points[key[i]+n].y = 2;"), "E0201", "(index 6, length 5)"),
     "row": (fault(grid="if (x == 2) board[y+dy,x] = 1;", calls="grid(1,0);"), "E0201",
             "(index [3, 2], shape [3, 4], axis 0)"),
@@ -622,6 +639,7 @@ FAULTS = {
                       "at index [1, 0] with iteration"),
     "device count": (fault(calls="key[0] = -7; add(); again(total);"), "E0202", "GPU range out of bounds (count -1"),
 }
+PROGRAMS.update((name, SHAPES[name]) for name in ("jumps", "bits", "lazy", "steps"))
 PROGRAMS["untaken"] = fault(
     "if (i > 100) dst[i] = a[i+n]; if (i < 0) dst[0] = fetch(-1); dst[i] += i > 9 ? a[i*n] : 2;",
     "if (y > 5) board[y+dy,x] = 1; board[y,x] += x+dx < 4 ? 1 : 0;", "step(3,&dst); grid(1,1);"), [2, 1]

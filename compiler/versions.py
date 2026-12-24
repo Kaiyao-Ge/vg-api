@@ -2,7 +2,7 @@
 from dataclasses import replace
 from itertools import combinations
 
-from .ir import BOOL, I32, VOID, Op, diagnostic, inspect
+from .ir import BOOL, I32, VOID, Op, diagnostic, inspect, step_first
 from .access import affine, counted_range, fault_buffer, linear_forms
 from .shapes import axes, shape
 from .streams import substitute
@@ -161,7 +161,8 @@ def bind_values(parser, functions):
                                         for a in (s.args[0], s.args[2])):
                 # A fieldwise binding needs multiple statements in the loop header.
                 init, test, step = s.args
-                loop = Op("while", args=(rewrite(test),), body=tuple(block((*s.body, step))), site=s.site)
+                loop = Op("while", args=(rewrite(test),), body=tuple(block((*step_first(s.body, step), step))),
+                          site=s.site)
                 yield Op("if", args=(Op("literal", BOOL, name="true"),), body=(*block((init,)), loop))
             elif s.type.name in parser.state:
                 yield from initialize(fields(s.type, "vgUnused"), s)
@@ -261,7 +262,8 @@ def share_values(program):
             if stmt.op not in ("let", "assign"):
                 continue
             for v in dict.fromkeys(n.args[0] for n in stmt.walk() if n.op in ("share", "reshape")):
-                use = next((s for s in body[i+1:] if any(n == v or n.op == "return" for n in s.walk())), None)
+                use = next((s for s in body[i+1:] if any(
+                    n == v or n.op in ("return", "break", "continue") for n in s.walk())), None)
                 if (v.op == "var" and v.name not in program.arrays and use and use.op == "assign"
                         and use.args[0] == v and v not in use.args[1].walk()):
                     yield Op("unshare", args=(v,))
@@ -339,7 +341,7 @@ def reserve_writer(program, owner, index, sparse):
     slot = program.temporary("vgSlot", None, I32)
     old = program.temporary("vgWriter", None, I32)
     zero, one = (Op("literal", I32, name=s) for s in ("0", "1"))
-    first = Op("select", I32, (Op("<", BOOL, (index, size)), index, Op("%", I32, (index, size))))
+    first = Op("select", I32, (Op("<", BOOL, (index, size)), index, Op("%", I32, (index, size), "natural")))
     reserve = Op("reserve", I32, (owner, slot))
     other = Op("load", I32, (keys, Op("-", I32, (old, one))))
     retry = Op("select", BOOL, (Op("==", BOOL, (old, zero)), Op("literal", BOOL, name="false"),

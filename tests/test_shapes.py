@@ -410,6 +410,112 @@ def counted(span, k=1):
     return COUNTED.replace("BODY", body).replace("K", str(k))
 
 
+# The same statements run in a kernel and in a CPU function.
+JUMPS = """
+    int s = 0;
+    for (int j=0; j<10; ++j) {
+        if (j == k) continue;
+        else if (j > k+4) break;
+        else s += j;
+        if (j%2 == 0) { s *= 2; } else {
+            s -= 1;
+            for (int m=0; m<9; ++m) { if (m > j) break; if (m != 2) continue; s += 10; }
+        }
+    }
+    int n = 0;
+    while (!(n > 20)) { ++n; if (n < k) continue; s += n; if (n > 2*k && s > 0) break; }
+"""
+BITS = """
+    int x = 37*k-100; int y = k-3;
+    int s = (x%7) + 100*(x%-7) + (y < 0 || y > 0 ? 10000*(x%(y == 0 ? 1 : y)) : 5);
+    int n = (x & 60 | y ^ 5) + (~x << 3 >> 1) + (x >> k) + (1 << k+20) + (1+2<<3 & 28 ^ 5 | 64);
+    if (!(x > 0) && (x & 1) == 1) n = -n;
+"""
+SAME = """
+Array<int> a(6); Array<int> b(6);
+gpu void run() { parallel for (int k : range(a.length())) { BODY a[k] = s; b[k] = n; } }
+cpu void host(int k) { BODY print(s); print(n); }
+cpu void main() { run(); for (int k=0; k<6; ++k) { print(a[k]); print(b[k]); host(k); } }
+"""
+# Neither side may read outside a, whether or not the compiler can prove it.
+LAZY = """
+Array<int> a(5); Array<int> b(5);
+gpu void run(int d) {
+    parallel for (int i : range(a.length())) {
+        int s = 0;
+        if (i > 0 && a[i-1] > 2) s += 1;
+        if (i == 0 || a[i-1] > 2) s += 10;
+        if (!(i+1 >= a.length() || a[i+1] == 9)) s += 100; else s += 200;
+        if (i+d < a.length() && i+d >= 0 && a[i+d] != 1) { s += 1000*a[i+d]; }
+        if (i < 2) s += a[i+3]*10000; else s += a[i-2]*20000;
+        b[i] = s;
+    }
+}
+cpu void main() {
+    a[0] = 3; a[1] = 1; a[2] = 4; a[3] = 9; a[4] = 5;
+    run(-2); for (int i=0; i<5; ++i) print(b[i]);
+    for (int i=0; i<6; ++i) if (i < 5 && a[i] > 3) print(i); else if (i == 5 || a[i] == 3) print(-i); else print(100);
+}
+"""
+# The step stores to an array, so it becomes a guarded statement.
+STEPS = """
+Array<int> key(3); Array<int> a(3); Array<int> b(3);
+gpu void run(Array<int>& a) {
+    parallel for (int i : range(b.length())) {
+        for (int j=0; j<9; a[key[i]] += 10) {
+            ++j;
+            if (j%2 == i%2) continue;
+            else if (j > 5) break;
+            b[i] += j;
+        }
+        int j = 0;
+        while (a[key[i]] > 3) { a[key[i]] /= 2; if (j == i) { ++j; continue; } if (j > 3) { break; } j += 2; }
+        if (i == 1) b[i] += 1000*j; else { b[i] += 2000*j; a[key[i]] += 1; }
+    }
+}
+cpu void main() {
+    for (int i=0; i<3; ++i) { key[i] = 2-i; a[i] = i; }
+    run(&a);
+    for (int i=0; i<3; ++i) { print(a[i]); print(b[i]); }
+}
+"""
+LEAVE = """
+struct State { Array<int> data; int count; };
+cpu State add(State s, int x) {
+    Array<int> next(s.count+1);
+    for (int i=0; i<s.count; ++i) next[i] = s.data[i];
+    next[s.count] = x;
+    return State{next,s.count+1};
+}
+cpu State first() { Array<int> data(1); return State{data,0}; }
+cpu Array<int> two(int x) { Array<int> a(2); a[0] = x; a[1] = x+1; return a; }
+cpu int sign(int x) { if (x > 0) return 1; else if (x < 0) { return -1; } else return 0; }
+cpu int find(Array<int> a, int x) {
+    for (int i=0; i<a.length(); ++i) { Array<int> b = a; b[i] -= x; if (b[i] != 0) continue; return i; }
+    return -1;
+}
+cpu void main() {
+    int total = 0;
+    for (State s = first(); s.count < 6; s = add(s,s.count*s.count)) {
+        Array<int> t = two(s.count);
+        if (s.count == 2) continue;
+        else { Array<int> u = two(s.count*10); if (u[1] > 40) break; total += u[1]; }
+        total += t[1]*100+s.data[0];
+    }
+    print(total);
+    Array<int> a = two(5); Array<int> b(2); int turns = 0;
+    while (1 == 1) { b = a; if (turns == 2) break; ++turns; a = two(turns); }
+    b[0] = 9; print(a[0]); print(b[0]); print(b[1]);
+    if (turns == 2) a = two(7); else b = two(8);
+    print(a[0]+10*b[0]);
+    print(find(a,8)); print(find(a,1)); print(sign(-3)+10*sign(4)+100*sign(0));
+}
+"""
+MATHS = """
+    float x = 0.4*k+0.3; float y = 1.7-0.9*k;
+    float s = sin(x)+2.0*cos(y)+3.0*tan(0.3*x)+4.0*atan(y)+5.0*atan(y,x)+6.0*atan(y,-x);
+    float n = 10.0*log(x)+pow(x,1.5)+clamp(y,-1.0,0.5);
+"""
 COPY = "dst[y,x] = src[y+a,x+b];"
 PROGRAMS = {
     "row": (step("dst[y,x] = src[y,x]+x;", "1,5"), [0, 2, 4, 6, 8]),
@@ -479,6 +585,18 @@ for name, expected in {"shorter": [1, 7, 7, 1], "longer": [2, 3, 10, 1], "filter
         show + " print(t); print(seen.length());", REFILTER[name]), expected)
 PROGRAMS["refilter parameter"] = (rebound(
     REFILTER_DECL, "t = sum(a);", "pick(a,&b); print(b[0]); pick(kept,&b); print(b[0]);", REFILTER["shorter"]), [7, 5])
+PROGRAMS |= {
+    "jumps": (SAME.replace("BODY", JUMPS),
+             [x for pair in ((41, 1), (60, 3), (118, 5), (113, 7), (231, 9), (306, 11))
+              for x in pair*2]),
+    "bits": (SAME.replace("BODY", BITS),
+             [x for pair in ((-10202, 1048961), (-10000, -2097456), (-505, 4194488), (409, 8388667),
+                              (606, 16777168), (10101, 33554206))
+              for x in pair*2]),
+    "lazy": (LAZY, [90110, 50111, 63200, 20111, 84211, 0, 100, 2, 3, 4, -5]),
+    "steps": (STEPS, [4, 10009, 6, 4006, 4, 10009]),
+    "leave": (LEAVE, [743, 2, 9, 3, 97, 1, -1, 9]),
+}
 # Vulkan needs every axis before the launch.
 CPU_PROGRAMS = {
     "edited axis": (EDITED, [2, 12, 1]),
@@ -487,6 +605,23 @@ CPU_PROGRAMS = {
     "counted columns": (counted("int j, int i : range(1,w[k])"), [1, 2, 3, 0]),
     "forward element": (FORWARD.replace("ARGS", "a.length(0),w[0]"), [3]),
 }
+PROGRAMS["return anywhere"] = """
+Array<int> a(9); Array<int> b(9);
+gpu int find(int k) {
+    for (int j = 0; j < 9; ++j) {
+        if (a[j] == k) return j;
+        if (j == 6) break;
+    }
+    return -1;
+}
+gpu void run() { parallel for (int i : range(9)) b[i] = i%2 == 0 ? find(i) : 10*find(i); }
+cpu void main() {
+    for (int i = 0; i < 9; ++i) a[i] = 8-i;
+    run();
+    for (int i = 0; i < 9; ++i) print(b[i]);
+}
+""", [-1, -10, 6, 50, 4, 30, 2, 10, 0]
+
 FAULTS = {
     "box": (BOX.replace("ARGS", "50000,50000,1"), "E0202"),
     "rebound dot": (rebound("Array<int,2> q(1,4);", "t = dot(p,q);"), "E0202"),
@@ -518,6 +653,17 @@ FAULTS = {
 for k in (-1, 3):
     FAULTS[f"counted {k}"] = counted("int i : range(w[k])", k), "E0201"
     FAULTS[f"counted forward {k}"] = counted("fill(&d,w[k]);", k), "E0201"
+for name, body in {
+        "else": "if (i > 0) s = 1; else s = a[i-1];",
+        "else if": "if (i > 5) s = 1; else if (i < 4) s = 2; else s = a[i+1];",
+        "or": "if (i > 0 || a[i-1] > 0) s = 1;", "and": "if (i >= 0 && a[i-1] > 0) s = 1;",
+        "not": "if (!(i < 5)) s = 1; else s = a[i+1];",
+        "late break": "for (int j=0; j<9; ++j) { if (a[j] == 7) break; }",
+        "late continue": "for (int j=0; j<9; ++j) { if (j < 6) continue; s = a[j]; }"}.items():
+    FAULTS["taken " + name] = LAZY.replace("int s = 0;", "int s = 0; " + body), "E0201"
+FAULTS["conflict in else"] = LAZY.replace("b[i] = s;", "if (i < 3) b[i] = s; else b[4] = s;"), "E0203"
+FAULTS["conflict before break"] = LAZY.replace("b[i] = s;",
+    "while (1 == 1) { if (i > 2) b[i-i/4] = s; break; }"), "E0203"
 FAULTS["counted negative"] = counted("int i : range(w[k])", 2), "E0202"
 FAULTS["counted grid row"] = counted("int i : range(g[k,k+1])", 2), "E0201"
 CPU_FAULTS = {f"counted {span} {k}": (counted(span, k), code)
@@ -563,7 +709,12 @@ class ShapesTest(unittest.TestCase):
                 demo.parse(f"gpu void run() {{\nparallel for ({loop}) int k = 0;\n}}\ncpu void main() {{ run(); }}")
 
     def test_reference_keeps_proven_checks(self):
-        for body, *expected in (("dst[y,x] = 1;", 0, 1), ("if (x > 0) dst[y,x] = dst[y,x-1];", 0, 2)):
+        for body, *expected in (("dst[y,x] = 1;", 0, 1), ("if (x > 0) dst[y,x] = dst[y,x-1];", 0, 2),
+                                ("if (x == 0) dst[y,x] = 1; else dst[y,x] = dst[y,x-1];", 0, 3),
+                                ("if (x > 0 && dst[y,x-1] > 0) dst[y,x] = 1;", 0, 2),
+                                ("if (x == 0 || y < 0 || dst[y,x-1] > 0) dst[y,x] = 1;", 0, 2),
+                                ("if (!(x == 0 || y < 0)) dst[y,x] = dst[y,x-1];", 0, 2),
+                                ("for (int j=0; j<x; ++j) { if (j == y) break; dst[y,x] += dst[y,j]; }", 0, 3)):
             with self.subTest(body):
                 source = step(body, span="dst.length(0),dst.length(1)")
                 checks = [calls(module).count("vgReport") for reference in (False, True)
@@ -601,6 +752,9 @@ class ShapesTest(unittest.TestCase):
         source = rebound("Array<int,2> q(4,2);", "parallel for (int y, int x : range(kept.length(),2)) q[y,x] = 1;")
         with self.assertRaisesRegex(ValueError, "E0102.*lengths known before the launch"):
             demo.parse(source, target="vulkan")
+
+    def test_maths(self):
+        self.compare([("maths", SAME.replace("BODY", MATHS).replace("Array<int>", "Array<float>"))], {"glsl": True})
 
     def test_generated_programs(self):
         self.compare([(f"seed{seed}", generate_shapes(seed)) for seed in range(8)], {"reference": True})

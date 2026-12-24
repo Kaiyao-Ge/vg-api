@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import replace
 from functools import reduce
 
-from .ir import diagnostic, BOOL, I32, I64, Op
+from .ir import diagnostic, branches, BOOL, I32, I64, Op
 from .shapes import axes, shape
 
 NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">": "<=", "<=": ">", ">=": "<"}
@@ -19,10 +19,11 @@ def accesses(loop):
             yield from walk(test, path)
             # Compiler guards must not hide direct accesses from dispatch.
             yes = path if test.op in ("valid", "claim", "owned") else (*path, (test, True))
-            for stmt in node.body or arms[:1]:
+            then, other = branches(node) if node.op == "if" else (arms[:1], arms[1:])
+            for stmt in then:
                 yield from walk(stmt, yes)
-            if arms:
-                yield from walk(arms[1], (*path, (test, False)))
+            for stmt in other:
+                yield from walk(stmt, (*path, (test, False)))
             return
         if node.op in ("load", "store"):
             yield node, path
@@ -270,6 +271,11 @@ def check_access(program, reference=False):
 
     def implied(facts, test, holds):
         test = resolve(test)
+        if test.op == "!":
+            return implied(facts, test.args[0], not holds)
+        if test.op == "select" and test.args[2 if holds else 1] == Op("literal", BOOL, name=str(not holds).lower()):
+            # Both sides of a true && hold. Neither side of a false || does.
+            return implied(implied(facts, test.args[0], holds), test.args[1 if holds else 2], holds)
         if test.op not in NEGATED:
             return facts
         op, (a, b) = test.op if holds else NEGATED[test.op], map(linear, test.args)
@@ -318,11 +324,12 @@ def check_access(program, reference=False):
                                        visit(no, implied(facts, test, False), True)))
         nested = guarded or node.op in ("for", "while")
         args = tuple(visit(arg, facts, nested) for arg in node.args)
+        yes = no = facts
         if node.op == "if":
-            facts = implied(facts, node.args[0], True)
+            yes, no = (implied(facts, node.args[0], holds) for holds in (True, False))
         elif node.op == "for" and (bounds := counted_range(node)):
-            facts = assume(facts, *bounds)
-        body = tuple(visit(s, facts, nested or node.op == "if") for s in node.body)
+            yes = assume(facts, *bounds)
+        body = tuple(visit(s, no if s.op == "else" else yes, nested or node.op == "if") for s in node.body)
         node = replace(node, args=args, body=body)
         if node.op not in ("load", "store"):
             return node

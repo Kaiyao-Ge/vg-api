@@ -4,7 +4,7 @@ from collections import Counter
 from dataclasses import replace
 import math
 
-from .ir import Op, VOID, arguments, inspect, resource_name
+from .ir import Op, VOID, arguments, branches, inspect, resource_name
 
 
 class Definitions:
@@ -198,8 +198,19 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             declared = set(locals_seen)
             if explain:
                 lines.append(f"  {stmt.op} {{")
-            for sub in stmt.body:
+            yes, no = branches(stmt)
+            for sub in yes:
                 visit(sub, inner, owner)
+            if no:
+                if explain:
+                    lines.append("  } else {")
+                else:
+                    calls.append(None)
+                # Both arms start with the same definitions.
+                before, defs.current = defs.current, before
+                inner = scope.copy()
+                for sub in no:
+                    visit(sub, inner, owner)
             if stmt.op == "for":
                 visit(args[2], inner, owner)
             if explain:

@@ -5,7 +5,7 @@ import json
 from .access import counted_range, dispatch_arrays
 from .shapes import axes
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, COLOR, F32, I32, I64, NUMERIC, STRING, VEC3, Op, diagnostic, resource_name
+from .ir import BOOL, COLOR, F32, I32, I64, NUMERIC, STRING, VEC3, Op, branches, diagnostic, resource_name, step_first
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
 from .native import wrapper
@@ -16,6 +16,8 @@ HOST, KERNEL, GLSL = "host", "kernel", "glsl"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
     "bool": "bool", "string": "std::string",
     "mat4": "mat4", "void": "void", "ivec2": "ivec2", "Depth": "sampler2D", "@index": "Index"}
+FLOAT_NAMES = {"exp": "expf", "sqrt": "sqrtf", "abs": "fabsf", "floor": "floorf", "tan": "tanf", "log": "logf",
+               "pow": "powf", "clamp": "std::clamp<float>"}
 ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "Size"}
 QUALIFIER = {"read": "readonly ", "write": "writeonly ", "read_write": "", "size": "readonly "}
 
@@ -116,8 +118,8 @@ def emit(node, language):
         return f"{args[0]}[gl_InstanceIndex]"
     if op == "input":
         return "vgVertex"
-    if op in ("builtin_var", "discard"):
-        return node.name or "discard"
+    if op in ("builtin_var", "discard", "break", "continue"):
+        return node.name or op
     if op == "literal":
         if node.type == BOOL:
             return node.name
@@ -199,6 +201,10 @@ def emit(node, language):
         if language != GLSL and node.type.name not in NAMES:
             return f"{typename(node.type)}{{{', '.join(args)}}}"
         return f"{typename(node.type)}({', '.join(args)})"
+    if op in ("!", "~"):
+        return f"({op}{args[0]})"
+    if op == "%" and language == GLSL and not node.name:
+        return f"vgRemainder({args[0]}, {args[1]})"
     if op == "neg":
         return f"(-{args[0]})"
     if op == "select":
@@ -208,7 +214,7 @@ def emit(node, language):
     if op in ("call", "builtin", "sample"):
         name = function_name(node.name) if op == "call" else node.name
         if language != GLSL and op == "builtin" and node.type == F32:
-            name = {"exp": "expf", "sqrt": "sqrtf", "abs": "fabsf", "floor": "floorf"}.get(name, name)
+            name = ("atan2f" if args[1:] else "atanf") if name == "atan" else FLOAT_NAMES.get(name, name)
         call = f"{name}({', '.join(args)})"
         if language == HOST and op == "call" and name != "print" and node.site:
             return f"vg.diag.call({json.dumps(node.site.label())}, [&]() {{ return {call}; }})"
@@ -226,9 +232,12 @@ def emit(node, language):
         prefix = typename(node.args[0].type, language != GLSL) + " " if op == "let" else ""
         return f"{prefix}{args[0]} = {args[1]}"
     if op == "for" and node.args[2].op in ("if", "block"):
-        # Guards turn a step into a statement. VG has no continue, so the
-        # step can run after the body's scope ends.
-        return f"for ({args[0]}; {args[1]};) {{\n{{\n{block(node.body, language)}\n}}\n{args[2]}\n}}"
+        # Guards turn a step into a statement, which runs after the body's scope ends.
+        body = block(step_first(node.body, node.args[2]), language)
+        return f"for ({args[0]}; {args[1]};) {{\n{{\n{body}\n}}\n{args[2]}\n}}"
+    if op == "if" and branches(node)[1]:
+        yes, no = (block(body, language) for body in branches(node))
+        return f"if ({args[0]}) {{\n{yes}\n}} else {{\n{no}\n}}"
     if op in ("for", "if", "while"):
         return f"{op} ({'; '.join(args)}) {{\n{block(node.body, language)}\n}}"
     if op == "block":
@@ -298,8 +307,12 @@ def helpers(program, *roots):
 
 def helper_code(program, *roots):
     result = helpers(program, *roots)
-    return "\n".join(f"{signature(n, fn)} {{\n{block(fn.body, GLSL)}\n}}"
-                     for n, fn in result.items())
+    code = [f"{signature(n, fn)} {{\n{block(fn.body, GLSL)}\n}}" for n, fn in result.items()]
+    bodies = [s for fn in result.values() for s in fn.body]
+    if any(n.op == "%" and not n.name for s in (*roots, *bodies) for n in s.walk()):
+        # Vulkan leaves % undefined for negative operands.
+        code.insert(0, "int vgRemainder(int a, int b) { return a - b*(a/b); }")
+    return "\n".join(code)
 
 
 def launch_size(program, batch, loop):

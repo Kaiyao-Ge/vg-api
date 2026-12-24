@@ -29,6 +29,15 @@ gpu mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float nearPlane, float farP
         vec4(0, 0, 0, 1)));
 }
 
+// The view of ortho with depth 0 at nearPlane and 1 at farPlane. fovY is the full vertical angle in radians.
+gpu mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float nearPlane, float farPlane) {
+    float h = tan(0.5 * fovY);
+    mat4 rows = transpose(ortho(eye, target, vec2(h * aspect, h), 0.0, 1.0));
+    vec4 depth = rows * vec4(0, 0, 1, 0);
+    return transpose(mat4(rows * vec4(1, 0, 0, 0), rows * vec4(0, 1, 0, 0),
+        (depth - vec4(0, 0, 0, nearPlane)) * farPlane / (farPlane - nearPlane), depth));
+}
+
 gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
     vec4 clip = projection * vec4(p + 0.021 * normal, 1);
     vec3 q = clip.xyz / clip.w;

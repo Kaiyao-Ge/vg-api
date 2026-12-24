@@ -66,6 +66,22 @@ cpu void main() {{ Array<vec4> a(1); a = turn(a,{ones}); }}""", "1:37 in turn"))
             with self.subTest(name), self.assertRaisesRegex(ValueError, f"VG E0101.*m.vg:{place}.*mat4"):
                 specialize(analyze(source, source_path=Path("m.vg")))
 
+    def test_statements_and_operators(self):
+        for body, column, message in (
+                ("if (i > 0) break;", 12, "break requires a sequential loop"),
+                ("for (int j=0; j<3; ++j) s += j; continue;", 33, "continue requires a sequential loop"),
+                ("s = 1.0 % 2;", 12, "% requires integer operands"),
+                ("s = s << (s > 1);", 17, "<< requires integer operands"),
+                ("if (!s) s = 1;", 7, "! requires a boolean operand"),
+                ("s = ~(s > 1);", 13, "~ requires an integer operand"),
+                ("if (s && s > 1) s = 1;", 15, "&& requires boolean operands")):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, f"E0101 .*:2:{column} .*{re.escape(message)}"):
+                analyze("gpu void run() { parallel for (int i : range(4)) { int s = 0;\n" + body +
+                        "\n} }\ncpu void main() { run(); }")
+        for body in ("if (x > 0) return 1;", "if (x > 0) return 1; else x = 2;", "if (x > 0) x = 1; else return 1;"):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, "E0101.*Missing return from f"):
+                analyze("cpu int f(int x) { " + body + " }\ncpu void main() { f(1); }")
+
     def test_image_read_points_at_sample(self):
         from .test_demo import EYE, COPY, DRAW
         with self.assertRaisesRegex(ValueError, r"VG E0101.*image.vg:9:12.*pic read before first write"):

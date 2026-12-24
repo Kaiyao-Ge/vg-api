@@ -18,13 +18,13 @@ class Fault(Exception):
 
 class Parser:
     # A direct syntax tree. Keep calls and entire streams until evaluation.
-    precedence = {"==": 1, "!=": 1, "<": 2, ">": 2, "<=": 2, ">=": 2,
-                  "+": 3, "-": 3, "*": 4, "/": 4}
+    precedence = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, ">": 7, "<=": 7, ">=": 7,
+                  "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 
     def __init__(self, source):
         self.records = {}
         pattern = (r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
-                   r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|[-+*/<>=!]=|\S")
+                   r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
 
     def peek(self):
@@ -97,11 +97,13 @@ class Parser:
             node = self.expr()
             self.take(")")
         elif w == "-":
-            node = ("-", ("lit", 0), self.expr(5))
+            node = ("-", ("lit", 0), self.expr(11))
+        elif w in ("!", "~"):
+            node = (w, self.expr(11))
         elif w[0].isdigit() or w.startswith("."):
             node = ("lit", int(w) if w.isdigit() else float(w.rstrip("fF")))
         elif w == "&":
-            node = ("borrow", self.expr(5))
+            node = ("borrow", self.expr(11))
         elif w in self.records or self.eat("("):
             if w in self.records:
                 self.take("{")
@@ -163,7 +165,8 @@ class Parser:
             self.take("(")
             test = self.expr()
             self.take(")")
-            return op, test, self.block()
+            body = self.block()
+            return op, test, body, self.block() if op == "if" and self.eat("else") else []
         parallel = self.eat("parallel")
         if self.eat("for"):
             self.take("(")
@@ -193,6 +196,8 @@ class Parser:
             else:
                 raise SyntaxError(name)
             node = ("let", kind, name, value)
+        elif self.peek() in ("break", "continue"):
+            node = (self.take(),)
         elif self.eat("return"):
             node = ("return", self.expr(expected=self.result))
         else:
@@ -217,10 +222,17 @@ def cast(kind, x):
     return number({"int": int, "float": float, "bool": bool}[kind](x))
 
 
+def wrap(x):
+    return (x + 2**31) % 2**32 - 2**31
+
+
 def binary(op, a, b):
+    if op in ("<<", ">>") and not 0 <= b < 32:
+        raise ArithmeticError("shift count")
     ops = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv,
            "<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
-           "==": operator.eq, "!=": operator.ne}
+           "==": operator.eq, "!=": operator.ne, "&": operator.and_, "|": operator.or_, "^": operator.xor,
+           "<<": lambda x, n: wrap(x << n), ">>": operator.rshift, "%": lambda x, y: x - y*binary("/", x, y)}
     if isinstance(a, float) or isinstance(b, float):
         a, b = number(float(a)), number(float(b))
     elif op == "/":
@@ -249,6 +261,19 @@ def same(arrays):
 
 class Returned(Exception):
     pass
+
+
+class Break(Exception):
+    pass
+
+
+class Continue(Exception):
+    pass
+
+
+FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor, "sin": math.sin, "cos": math.cos,
+             "tan": math.tan, "log": math.log, "pow": math.pow, "atan": lambda y, x=1.0: math.atan2(y, x),
+             "clamp": lambda x, low, high: min(max(x, low), high)}
 
 
 def parts(value):
@@ -347,6 +372,12 @@ class Machine:
             n = extent(shape) if sizes else 0
             zero = {k: cast(field, 0) for field,k in self.records[t]} if t in self.records else cast(t, 0)
             return Array(t, [deepcopy(zero) for _ in range(n)], shape)
+        if op == "!":
+            return not get(args[0])
+        if op == "~":
+            return ~get(args[0])
+        if op in ("&&", "||"):
+            return get(args[1]) if get(args[0]) == (op == "&&") else op == "||"
         if op == "select":
             return get(args[1] if get(args[0]) else args[2])
         if op == "len":
@@ -404,6 +435,8 @@ class Machine:
         if name == "nextFrame":
             self.frames -= 1
             return self.frames >= 0
+        if name in FUNCTIONS:
+            return number(float(FUNCTIONS[name](*args)))
         if name in ("int", "float"):
             return cast(name, args[0])
         if name == "filter":
@@ -437,6 +470,16 @@ class Machine:
                 prefix.append(total)
             return Array(a.kind, prefix, a.shape) if name == "scan" else total
         raise NotImplementedError(name)
+
+    def loop(self, test, body, step, env):
+        while self.value(test, env):
+            try:
+                self.run(body, env)
+            except Break:
+                return
+            except Continue:
+                pass
+            self.run(step, env)
 
     def run(self, body, env):
         def get(n):
@@ -502,15 +545,13 @@ class Machine:
             elif op == "for":
                 init, test, step, statements = args
                 self.run([init], env)
-                while get(test):
-                    self.run(statements, env)
-                    self.run([step], env)
+                self.loop(test, statements, [step], env)
             elif op == "if":
-                if get(args[0]):
-                    self.run(args[1], env)
+                self.run(args[1] if get(args[0]) else args[2], env)
             elif op == "while":
-                while get(args[0]):
-                    self.run(args[1], env)
+                self.loop(args[0], args[1], [], env)
+            elif op in ("break", "continue"):
+                raise Break if op == "break" else Continue
             else:
                 raise NotImplementedError(op)
 

@@ -31,7 +31,8 @@ def check_compute(program):
                     message = f"{program.target}: {entry} requires graphics ({name})"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 if n.op == "builtin" and n.name not in (
-                        "seconds", "deltaTime", "nextFrame", "exp", "abs", "sqrt", "floor"):
+                        "seconds", "deltaTime", "nextFrame", "exp", "abs", "sqrt", "floor", "sin", "cos", "tan",
+                        "atan", "log", "pow", "clamp"):
                     message = f"{program.target}: {entry} uses unsupported builtin {n.name}"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 fields = program.records.get(kind.name, {})

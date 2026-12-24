@@ -1,12 +1,12 @@
 """Write shaders as SPIR-V 1.5 modules, straight from the typed program."""
 from ctypes import c_float, c_int32
-from math import cos, exp, radians, sin, sqrt
+from math import atan2, cos, exp, log, pow, radians, sin, sqrt, tan
 from operator import add, mul, neg, sub, truediv
 import struct
 
 from .codegen import GLSL, emit, helpers, prefetch_bounds
 from .collectives import GROUP_SIZE
-from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type
+from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type, branches, step_first
 from .shapes import axes
 from .streams import substitute
 from .vgtypes import IVEC2, WIDTH, member
@@ -24,24 +24,31 @@ CODES = {
     "ConvertSToF": 111,
     "Bitcast": 124, "SNegate": 126, "FNegate": 127, "IAdd": 128, "FAdd": 129, "ISub": 130, "FSub": 131,
     "IMul": 132, "FMul": 133, "SDiv": 135, "FDiv": 136, "SMod": 139, "FMod": 141, "MatrixTimesVector": 145,
-    "Dot": 148, "LogicalOr": 166, "LogicalAnd": 167, "Select": 169, "IEqual": 170, "INotEqual": 171,
+    "Dot": 148, "LogicalOr": 166, "LogicalAnd": 167, "LogicalNot": 168, "Select": 169, "IEqual": 170, "INotEqual": 171,
     "SGreaterThan": 173, "SGreaterThanEqual": 175, "ULessThan": 176, "SLessThan": 177, "ULessThanEqual": 178,
     "SLessThanEqual": 179, "FOrdEqual": 180, "FUnordNotEqual": 183, "FOrdLessThan": 184, "FOrdGreaterThan": 186,
-    "FOrdLessThanEqual": 188, "FOrdGreaterThanEqual": 190, "ControlBarrier": 224, "AtomicCompareExchange": 230,
-    "AtomicIAdd": 234, "Phi": 245, "LoopMerge": 246, "SelectionMerge": 247, "Label": 248, "Branch": 249,
-    "BranchConditional": 250, "Kill": 252, "Return": 253, "ReturnValue": 254, "CopyLogical": 400}
-TERMINATORS = {"Branch", "BranchConditional", "Kill", "Return", "ReturnValue"}
+    "FOrdLessThanEqual": 188, "FOrdGreaterThanEqual": 190, "ShiftRightArithmetic": 195, "ShiftLeftLogical": 196,
+    "BitwiseOr": 197, "BitwiseXor": 198, "BitwiseAnd": 199, "Not": 200, "ControlBarrier": 224,
+    "AtomicCompareExchange": 230, "AtomicIAdd": 234, "Phi": 245, "LoopMerge": 246, "SelectionMerge": 247,
+    "Label": 248, "Branch": 249, "BranchConditional": 250, "Kill": 252, "Return": 253, "ReturnValue": 254,
+    "Unreachable": 255, "CopyLogical": 400}
+TERMINATORS = {"Branch", "BranchConditional", "Kill", "Return", "ReturnValue", "Unreachable"}
 BINARY = {
     "+": ("IAdd", "FAdd"), "-": ("ISub", "FSub"), "*": ("IMul", "FMul"), "/": ("SDiv", "FDiv"), "%": ("SMod", "FMod"),
     "==": ("IEqual", "FOrdEqual"), "!=": ("INotEqual", "FUnordNotEqual"),
     "<": ("SLessThan", "FOrdLessThan"), "<=": ("SLessThanEqual", "FOrdLessThanEqual"),
-    ">": ("SGreaterThan", "FOrdGreaterThan"), ">=": ("SGreaterThanEqual", "FOrdGreaterThanEqual")}
+    ">": ("SGreaterThan", "FOrdGreaterThan"), ">=": ("SGreaterThanEqual", "FOrdGreaterThanEqual"),
+    "&": ("BitwiseAnd",), "|": ("BitwiseOr",), "^": ("BitwiseXor",), "<<": ("ShiftLeftLogical",),
+    ">>": ("ShiftRightArithmetic",)}
+UNARY = {"!": "LogicalNot", "~": "Not"}
 FOLD = {"+": add, "-": sub, "*": mul, "/": truediv, "neg": neg, "cast": float, "construct": float,
-        "sqrt": sqrt, "sin": sin, "cos": cos, "exp": exp, "radians": radians}
+        "sqrt": sqrt, "sin": sin, "cos": cos, "exp": exp, "radians": radians,
+        "tan": tan, "log": log, "pow": pow, "atan": lambda y, x=1.0: atan2(y, x)}
 BUILTINS = {"dot": "Dot", "mod": "FMod", "transpose": "Transpose", "mat4": "CompositeConstruct"}
-EXTENDED = {"abs": 4, "floor": 8, "fract": 10, "radians": 11, "sin": 13, "cos": 14, "exp": 27, "sqrt": 31, "min": 37,
-            "max": 40, "mix": 46, "step": 48, "smoothstep": 49, "length": 66, "cross": 68, "normalize": 69}
-SMAX = 42
+EXTENDED = {"abs": 4, "floor": 8, "fract": 10, "radians": 11, "sin": 13, "cos": 14, "tan": 15, "atan": 18,
+            "pow": 26, "exp": 27, "log": 28, "sqrt": 31, "inverse": 34, "min": 37, "max": 40, "clamp": 43, "mix": 46,
+            "step": 48, "smoothstep": 49, "length": 66, "cross": 68, "normalize": 69, "reflect": 71}
+ATAN2, SMAX = 25, 42
 LOD = 2  # The image operand of an explicit level.
 INPUTS = {"gl_NumWorkGroups": 24, "gl_WorkGroupID": 26, "gl_LocalInvocationID": 27, "gl_GlobalInvocationID": 28}
 UNIFORM, INPUT, OUTPUT, WORKGROUP, PRIVATE, FUNCTION, PUSH, BUFFER = 0, 1, 3, 4, 6, 7, 9, 12  # Storage classes
@@ -101,8 +108,8 @@ def folded(node):
 
 def simple(node):
     """Both sides of a conditional may run when neither can fault or touch memory."""
-    return all((n.op in BINARY or n.op in ("literal", "var", "global", "builtin_var", "member", "neg", "select",
-                                           "cast", "construct"))
+    return all((n.op in BINARY or n.op in UNARY or n.op in ("literal", "var", "global", "builtin_var", "member", "neg",
+                                                            "select", "cast", "construct"))
                and not (n.type == I32 and n.op in ("/", "%", "cast", "construct")) for n in node.walk())
 
 
@@ -114,7 +121,7 @@ class Module:
         self.bound = 1
         self.known, self.strings, self.names, self.marks, self.globals = {}, [], [], {}, []
         self.functions, self.calls, self.interface = [], {}, []
-        self.shared, self.places = {}, {}
+        self.shared, self.places, self.exits = {}, {}, {}
         self.code, self.locals = [], []
         self.block = self.site = self.line = self.reporter = None
         self.extended = self.new()
@@ -355,10 +362,16 @@ class Module:
             return self.sample(node, *values)
         if op == "neg":
             return self.op("SNegate" if kind == I32 else "FNegate", kind, *values)
+        if op in UNARY:
+            return self.op(UNARY[op], kind, *values)
         if op == "member":
             if first in WIDTH and len(node.name) > 1:
                 return self.op("VectorShuffle", kind, *values * 2, *self.lanes(node.name))
             return self.op("CompositeExtract", kind, *values, self.field(node))
+        if op == "%" and not node.name:
+            # Vulkan leaves SRem and SMod undefined for negative operands.
+            multiple = self.op("IMul", kind, values[1], self.op("SDiv", kind, *values))
+            return self.op("ISub", kind, values[0], multiple)
         if op in BINARY:
             if first == MAT4:
                 return self.op("MatrixTimesVector", kind, *values)
@@ -372,7 +385,7 @@ class Module:
         if op == "builtin" and node.name in BUILTINS:
             return self.op(BUILTINS[node.name], kind, *values)
         if op == "builtin" and node.name in EXTENDED:
-            code = SMAX if first == I32 else EXTENDED[node.name]
+            code = SMAX if first == I32 else ATAN2 if node.name == "atan" and args[1:] else EXTENDED[node.name]
             return self.op("ExtInst", kind, self.extended, code,
                            *(self.splat(v, a.type, first) for v, a in zip(values, args)))
         raise ValueError(f"No SPIR-V for {node.dump()}")
@@ -465,14 +478,17 @@ class Module:
         arms = [(self.new(), arm) if arm else (end, None) for arm in (then, otherwise)]
         self.do("SelectionMerge", end, 0)
         self.do("BranchConditional", test, *(label for label, _ in arms))
-        values = []
+        values, reached = [], not (then and otherwise)
         for label, arm in arms:
             if arm:
                 self.label(label)
                 values.extend((arm(), self.block))
                 if self.block:
                     self.do("Branch", end)
+                    reached = True
         self.label(end)
+        if not reached:
+            self.do("Unreachable")
         if kind != VOID:
             return self.op("Phi", kind, *values)
 
@@ -503,11 +519,14 @@ class Module:
                 for i, v in enumerate((groups, number(1), number(1), n)):
                     self.write(element(packet, number(i)), v)
         elif op == "if":
-            self.branch(self.value(args[0]), lambda: self.region(node.body))
+            yes, no = branches(node)
+            self.branch(self.value(args[0]), lambda: self.region(yes), (lambda: self.region(no)) if no else None)
         elif op in ("for", "while"):
             self.loop(node)
         elif op == "block":
             self.region(node.body)
+        elif op in self.exits:
+            self.do("Branch", self.exits[op])
         elif op == "return":
             self.do(*(("ReturnValue", self.value(args[0])) if args else ("Return",)))
         elif op == "emit":
@@ -526,6 +545,7 @@ class Module:
         if start:
             self.statement(start)
         head, check, body, again, end = (self.new() for _ in range(5))
+        outside, self.exits = self.exits, {"break": end, "continue": again}
         self.do("Branch", head)
         self.label(head)
         self.do("LoopMerge", end, again, 0)
@@ -533,7 +553,7 @@ class Module:
         self.label(check)
         self.do("BranchConditional", self.value(test), body, end)
         self.label(body)
-        self.region(node.body)
+        self.region(step_first(node.body, step) if step else node.body)
         if step and self.block:
             self.statement(step)
         if self.block:
@@ -541,7 +561,7 @@ class Module:
         self.label(again)
         self.do("Branch", head)
         self.label(end)
-        self.places = outer
+        self.places, self.exits = outer, outside
 
     def finish(self, program, model, roots, body):
         """Add the entry point, after the helpers that its statements call."""

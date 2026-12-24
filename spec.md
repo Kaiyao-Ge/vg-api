@@ -101,7 +101,8 @@ param      = (type | "auto" | "string") [ "&" ] id ;
 block      = "{" { statement } "}" ;
 body       = block | statement ;
 statement  = local ";" | update ";" | call ";" | "return" initializer ";"
-           | ("if" | "while") "(" expr ")" body
+           | "if" "(" expr ")" body [ "else" body ]
+           | "while" "(" expr ")" body | ("break" | "continue") ";"
            | "for" "(" local ";" expr ";" update ")" body
            | parallel | "discard" ";" | id "." "emit" "(" [expr] ")" ";" ;
 local      = type id ( "=" initializer | "(" [ sizeName "," ] exprs ")" ) | "string" id "=" expr ;
@@ -110,7 +111,7 @@ update     = lvalue ("=" | "+=" | "-=" | "*=" | "/=") initializer
 parallel   = "parallel" "for" "(" ( "int" id { "," "int" id } ":" "range" "(" exprs ")"
            | "auto" id ":" expr ) ")" body ;
 initializer= expr | "{" initializer { "," initializer } "}" ;
-expr       = primary | "-" expr | expr binary expr | expr "?" expr ":" expr ;
+expr       = primary | ("-" | "!" | "~") expr | expr binary expr | expr "?" expr ":" expr ;
 primary    = number | stringLiteral | lvalue | call | "(" expr ")" | recordName "{" expr { "," expr } "}"
            | id { "." id } "." "length" "(" [ number ] ")" | id "." "vertices"
            | primary "." id [ "[" exprs "]" | "." "length" "(" [ number ] ")" ] ;
@@ -119,12 +120,13 @@ exprs      = expr { "," expr } ;
 call       = id "(" [ arguments ] ")" ;
 arguments  = argument { "," argument } ;
 argument   = expr | "&" id { "." id } ;
-binary     = "*" | "/" | "+" | "-" | "<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||" ;
+binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">=" | "==" | "!="
+           | "&" | "^" | "|" | "&&" | "||" ;
 ```
 
 `id`、`recordName`、`path`、`number` 和 `positiveInteger` 分别指标识符、已声明结构体名、路径文字、数字和正整数字面量。`range`、`target` 等使用类似调用的专用形式。语法索引不表示任意语句都能放入 GPU 入口，也不表示所有类型都能作为全局常量。
 
-优先级由高到低为括号、调用、下标和成员，一元负号，乘除，加减，大小比较，相等比较，`&&`，`||`，条件表达式。二元运算从左结合，条件表达式从右结合。当前没有 `else`、`break`、`continue`、后置自增、`%`。
+优先级由高到低为括号、调用、下标和成员，一元 `-`、`!`、`~`，乘除和 `%`，加减，移位，大小比较，相等比较，`&`，`^`，`|`，`&&`，`||`，条件表达式，与 C 相同。二元运算从左结合，条件表达式从右结合。`else` 属于最近的 `if`。实参开头的 `&` 表示借用，两个值之间的 `&` 是按位与。当前没有后置自增，也没有 `%=`、`<<=` 等复合赋值。
 
 <a id="s3"></a>
 ## 3　类型与数值
@@ -145,7 +147,8 @@ binary     = "*" | "/" | "+" | "-" | "<" | "<=" | ">" | ">=" | "==" | "!=" | "&&
 ### 3.1　计算与转换
 
 1. 两个整数的加减乘除产生整数，除法向零截断。例如 `-7/2` 得 `-3`。比较产生 `bool`。标量混合运算先将整数转成浮点。允许从 `int` 隐式转换到 `float`，反向须显式写 `int(x)`。浮点转整数向零截断。显式数值转换将布尔假、真分别映射为 0、1。
-2. 可移植整数计算要求每一步以及归约允许的中间和都在表示范围内。除数不得为零，`INT_MIN / -1`、最小值取负、溢出和超范围转换均在定义域外。编译器拒绝越界整数字面量。当前没有一般的运行时算术陷阱，也不承诺回绕、饱和或跨平台相同的溢出结果。参考解释器在测试越界时中止该样本。
+   整数还支持 `%`、`&`、`|`、`^`、`~`、`<<`、`>>`，两侧都必须是 `int`。余数的符号跟随被除数，`-7 % 3` 得 `-1`，与浮点的 `mod` 不同。移位数须在 0 到 31 之间，`<<` 丢弃移出的高位，`>>` 保留符号。
+2. 可移植整数计算要求每一步以及归约允许的中间和都在表示范围内。除数不得为零，`INT_MIN / -1`、`INT_MIN % -1`、最小值取负、溢出和超范围转换均在定义域外。编译器拒绝越界整数字面量。当前没有一般的运行时算术陷阱，也不承诺回绕、饱和或跨平台相同的溢出结果。参考解释器在测试越界时中止该样本。
 3. 可移植浮点测试使用有限值、有限中间量和有定义的函数输入。不要依赖 NaN 载荷、有符号零的位模式、次正规数保留或超越函数末位一致。允许目标指令融合和归约重分组。依赖近似浮点结果的分支或筛选临界值必须另作稳定性分析。第 11 节的比较阈值只用于给定样本。
 4. 同宽向量或向量与标量的加减乘除按分量进行。单标量构造复制到所有分量，多参数构造按次序填满。`v.xy`、`v.rgb` 等分量选择来自同一套字母，长度 1 到 4，分量必须存在。可移植的 CPU 字段写入使用单分量。`mat4` 由四列 `vec4` 构造，支持矩阵乘 `vec4`。
 5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格要求可静态打包的数值、负号、转换和构造，不执行任意初始化函数。
@@ -154,8 +157,8 @@ binary     = "*" | "/" | "+" | "-" | "<" | "<=" | ">" | ">=" | "==" | "!=" | "&&
 ## 4　求值顺序、函数和控制流
 
 - CPU 按语句顺序执行。函数实参从左到右各求值一次。`f(a[i], change(&a))` 中第一个参数保留调用 `change` 之前的元素值。数组实参和可写实参遵守第 5.1 节。
-- CPU 的 `&&`、`||` 要求两侧都是 `bool`。前者在左侧为假时、后者在左侧为真时跳过右侧。被跳过的外部函数不会执行，也不会开始新帧。
-- 条件必须为 `bool`。`if` 为假时不执行主体。`cond ? yes : no` 只求选中的分支，两个结果类型必须相同。`while` 每轮前检查条件，`for` 先初始化一次，之后重复检查、主体、更新。零次迭代不访问主体。返回值函数要求末尾有适当的返回语句。
+- `&&`、`||` 要求两侧都是 `bool`，`!` 对 `bool` 取反。CPU 和 GPU 上都是 `&&` 在左侧为假时、`||` 在左侧为真时跳过右侧，因此 `i > 0 && a[i-1] > 0` 在第 0 项不读数组。被跳过的外部函数不会执行，也不会开始新帧。
+- 条件必须为 `bool`。`if` 为假时不执行主体，有 `else` 则执行 `else` 的主体。`cond ? yes : no` 只求选中的分支，两个结果类型必须相同。`while` 每轮前检查条件，`for` 先初始化一次，之后重复检查、主体、更新。零次迭代不访问主体。`break` 结束最内层的 `for` 或 `while`，`continue` 进入它的下一轮，`for` 仍先执行更新。两者不能离开 `parallel for`，否则为 `E0101`。返回值函数要求末尾是返回语句，或两个分支都以返回结束的 `if … else`。
 - 普通赋值先确定目标位置，再求右值并写回。`a[next()] += f()` 只求一次下标，读取旧值，执行右侧，写回时重新核对当前有效长度。赋值是语句。GPU 入口中的整组赋值有第 7 节的专门含义。
 - CPU 可以调用 CPU 函数、GPU 入口和整组返回函数。`gpu void` 入口由并行循环、整组运算、可展开调用和有界临时结果组成。入口中的标量中间结果可供后续计算使用。GPU 元素函数对一个值求值，可以有局部控制流，不能启动整组计算或调用 CPU。片元不能写普通数组。
 - 在 GPU 入口内调用另一个整组函数时，编译器可将其展开。要在调用点固定标量值，不能让后续写入改变已捕获的实参。资源实参必须能绑定到已有对象。`gpu auto` 和 `auto` 形参用于按已知类型特化的库表达式和区域，要求可展开，不能递归。
@@ -285,7 +288,7 @@ CPU 函数可以转换形状。`reshape(a,h,w)`、`reshape(a,d,h,w)` 和 `flatte
 
 已证明互斥的写入无需检查。多维写入中，每个循环变量各占一维，且那一维写成 `k*v+b`，就能证明互斥，例如 `c[y,x]`，以及一次写两列的 `c[y,2*x]` 和 `c[y,2*x+1]`。又如每次迭代负责一行，内层 `for (int j=0; j<width; ++j)` 只访问 `a[i*width+j]`，行间没有交叉读写，可以就地更新。只读回自己写入的元素也可就地执行。单次间接写入仍需检查其他迭代是否写到同一元素，即使只做 `+=`。读取其他迭代可能修改的元素时，需要保留循环入口的值。
 
-越界检查能省则省。编译器先去掉可证明的检查，依据是循环范围、外层 `if`、条件表达式和内层顺序循环，例如 `if (x > 0) s += p[y,x-1];` 和 `p[y, x > 0 ? x-1 : 0]`。对多维数组，若剩下的检查可以由派发前的比较代替，Vulkan 就再保留一份不做这些检查的着色器。派发前比较各维长度和整数实参，全部满足才使用它。比较本身从不报错。不能证明的下标，例如从数组读出的下标，总是逐次检查。`--dump-plan` 列出比较的条件。`--reference` 只用检查版，也保留可证明的检查。
+越界检查能省则省。编译器先去掉可证明的检查，依据是循环范围、外层 `if` 和 `else`、`&&` 和 `||` 的左侧、条件表达式和内层顺序循环，例如 `if (x > 0) s += p[y,x-1];` 和 `p[y, x > 0 ? x-1 : 0]`。对多维数组，若剩下的检查可以由派发前的比较代替，Vulkan 就再保留一份不做这些检查的着色器。派发前比较各维长度和整数实参，全部满足才使用它。比较本身从不报错。不能证明的下标，例如从数组读出的下标，总是逐次检查。`--dump-plan` 列出比较的条件。`--reference` 只用检查版，也保留可证明的检查。
 
 可证明的固定越界和冲突可提前拒绝。其余写入必须检查实际参加的迭代，包括间接下标和条件写入。错误最迟在第 10 节规定的观察边界报告。实现不能通过任意选择一个写者或改成顺序递推来消除冲突。
 
@@ -343,8 +346,8 @@ CPU 函数可以转换形状。`reshape(a,h,w)`、`reshape(a,d,h,w)` 和 `flatte
 | 作用 | 接口与约束 |
 |---|---|
 | CPU 时间与输出 | `nextFrame()`、`seconds()`、`deltaTime()`、`print(x)`、`clear(image,value)`、`present(image)` |
-| 数值与向量 | `sin`、`cos`、`fract`、`floor`、`exp`、`abs`、`sqrt`、`min`、`max`、`mix`、`smoothstep`、`mod`、`step`、`radians`。遵循目标提供的浮点或分量形式，例如 `mix(a,b,t)` 按 `(1-t)a+tb` 插值 |
-| 几何 | `dot`、`length`、`normalize`、`cross`、`transpose`、`mat4`。`rotateY` 按角度旋转，`ortho`、`shadowTest` 属于库 |
+| 数值与向量 | `sin`、`cos`、`tan`、`atan`、`log`、`pow`、`fract`、`floor`、`exp`、`abs`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`。遵循目标提供的浮点或分量形式，例如 `mix(a,b,t)` 按 `(1-t)a+tb` 插值 |
+| 几何 | `dot`、`length`、`normalize`、`cross`、`reflect`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
 | 采样 | `texture`、`textureLod`、`textureSize`、`texelFetch`，显式坐标与层级须在相应接口的定义域内。`gl_FragCoord` 只在片元上下文可见 |
 
 以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。内建调用按参数类型匹配，要求 `float` 的位置请写 `0.0` 或显式转换。
@@ -352,11 +355,15 @@ CPU 函数可以转换形状。`reshape(a,h,w)`、`reshape(a,d,h,w)` 和 `flatte
 | 签名 | 结果和定义域 |
 |---|---|
 | `sin(F)`、`cos(F)`、`fract(F)`、`floor(F)`、`exp(F)`、`abs(F)`、`sqrt(F)` | 返回 `F`，向量逐分量求值。角度以弧度计，`fract(x)=x-floor(x)`，平方根的输入非负 |
+| `tan(F)`、`atan(F)`、`atan(F,F)`、`log(F)`、`pow(F,F)` | 返回 `F`，逐分量求值。`atan(y,x)` 是点 `(x,y)` 的方位角，范围 −π 到 π，两者不得同时为零。`log` 是自然对数，要求输入为正。`pow(x,y)` 要求 `x>0`，或 `x=0` 且 `y>0` |
+| `clamp(F,F,F)`、`clamp(V,float,float)` | 与第一实参同型，即 `min(max(x,low),high)`，要求 `low≤high` |
 | `min(F,F)`、`max(F,F)`、`min(V,float)`、`max(V,float)` | 返回与第一实参同型的逐分量极值，标量可广播 |
 | `mix(F,F,F)`、`mix(V,V,float)`、`smoothstep(F,F,F)` | 与第一实参同型。平滑阶跃要求每个下边界小于相应上边界，将归一化位置夹在 [0,1] 得 `t`，结果为 `t*t*(3-2*t)` |
 | `radians(float)`、`mod(float,float)`、`step(float,float)` | 返回 `float`。分别为度转弧度、`x-y*floor(x/y)`（`y≠0`）、`step(edge,x)` 在 `x<edge` 时为 0，其余为 1 |
 | `length(V)`、`dot(V,V)`、`normalize(V)`、`cross(vec3,vec3)` | 前两者返回浮点长度和内积。归一化要求非零向量并保持类型。叉乘返回 `vec3` |
-| `transpose(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵和绕 Y 轴旋转指定度数的向量 |
+| `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
+| `transpose(mat4)`、`inverse(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵、逆矩阵和绕 Y 轴旋转指定度数的向量。求逆要求矩阵可逆 |
+| `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
 | `texture(image,vec2)`、`textureLod(image,vec2,float)`、`texelFetch(image,ivec2,int)` | 返回 `vec4`。前两种使用归一化坐标，后一种使用有效整数像素。当前图像只有第 0 级。读取阴影深度使用 `.r` |
 | `textureSize(image,int)` | 返回 `ivec2`，依次为宽、高 |
 
@@ -504,7 +511,7 @@ VG E0201  GPU array index out of bounds (index [3, -1], shape [4, 4], axis 1)
 | 能力 | Vulkan（`vulkan`） | CPU 参考目标（`cpu-ref`） | LLVM 原生 CPU（`native`） |
 |---|---|---|---|
 | 普通标量、标量字段结构体、数值数组、含数组的 CPU 记录和 CPU 控制流 | 支持 | 支持 | 支持 |
-| `exp`、`sqrt`、`abs`、`floor` 的 `float` 形式 | 支持 | 支持 | 支持 |
+| `exp`、`sqrt`、`abs`、`floor`、`sin`、`cos`、`tan`、`atan`、`log`、`pow`、`clamp` 的 `float` 形式 | 支持 | 支持 | 支持 |
 | 有效长度、标量流、筛选、扫描和归约 | 支持 | 顺序循环 | 顺序循环 |
 | 向量图形数学、网格、图像、绘制、窗口 | 支持，窗口限 Windows | 不支持 | 不支持 |
 | 存储策略选择、间接图形派发 | 支持 | 不适用 | 不适用 |

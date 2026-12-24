@@ -5,6 +5,8 @@
 #include <cmath>
 #include <iostream>
 
+using std::cos;
+using std::sin;
 #ifdef VG_COMPUTE
 #include "compute.hpp"
 #else
@@ -13,9 +15,6 @@ using glm::mat4;
 using glm::vec2;
 using glm::vec3;
 using glm::vec4;
-using std::cos;
-using std::sin;
-
 inline vec3 rotateY(vec3 p, float degreesY) {
   const float a = glm::radians(degreesY);
   return {cos(a) * p.x + sin(a) * p.z, p.y, cos(a) * p.z - sin(a) * p.x};
