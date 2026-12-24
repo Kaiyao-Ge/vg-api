@@ -533,6 +533,8 @@ PROGRAMS = {
     "guard subscript": (step("dst[y,x] = src[y, x > 0 ? x-1 : 0]+1;"), [1, 1, 2, 11, 11, 12]),
     "guard local": (step("int left = x > 0 ? x-1 : 0; dst[y,x] = src[y,left]+2;"), [2, 2, 3, 12, 12, 13]),
     "gather": (GATHER.replace("LAST", "1"), [23, 1, 10]),
+    "limits": (step("int row = clamp(y+a,0,src.length(0)-1); dst[y,x] = src[row,max(min(x+b,src.length(1)-1),0)]+1;",
+                    args="1,0-1"), [11, 11, 12, 11, 11, 12]),
     "neighbour": (step("if (x > 0) dst[y,x] = dst[y,x-1]*2;"), [0, 0, 2, 10, 20, 22]),
     "own write": (step("dst[y,x] += 1; dst[y,x] *= 2;"), [2, 4, 6, 22, 24, 26]),
     "conditional": (step("if (x > y) dst[y,x] = dst[x-1,y];"), [0, 0, 10, 10, 11, 11]),
@@ -671,6 +673,18 @@ CPU_FAULTS = {f"counted {span} {k}": (counted(span, k), code)
               for k, code in ((-1, "E0201"), (3, "E0201"), (2, "E0202"))}
 for offset in ("-1,0", "1,0", "0,-1", "0,1"):
     FAULTS["write " + offset] = step("dst[y+a,x+b] = 1;", "3,4", offset), "E0201"
+for body in ("min(x-1,2)", "max(x+1,0)", "clamp(x,a,b)"):
+    FAULTS[body] = step(f"dst[y,x] = src[y,{body}];", args="0-1,0-1"), "E0201"
+FAULTS["limits of nothing"] = """Array<int> all = {1,2};
+Array<int> none(2);
+Array<int> out(2);
+gpu bool never(int x) { return x > 9; }
+gpu void run() {
+    none = filter(all,never);
+    parallel for (int i : range(2)) out[i] = none[clamp(i,0,none.length()-1)];
+}
+cpu void main() { run(); print(out[0]); }
+""", "E0201"
 FAULTS["cpu read"] = POKE.replace("BODY", "print(p[y,x]);").replace("ARGS", "0,4"), "E0201"
 for at in ("-1,0", "3,0", "1,-1", "1,4"):
     FAULTS["cpu write " + at] = POKE.replace("BODY", "p[y,x] += 1;").replace("ARGS", at), "E0201"
@@ -714,6 +728,8 @@ class ShapesTest(unittest.TestCase):
                                 ("if (x > 0 && dst[y,x-1] > 0) dst[y,x] = 1;", 0, 2),
                                 ("if (x == 0 || y < 0 || dst[y,x-1] > 0) dst[y,x] = 1;", 0, 2),
                                 ("if (!(x == 0 || y < 0)) dst[y,x] = dst[y,x-1];", 0, 2),
+                                ("dst[y,x] = dst[clamp(y-1,0,dst.length(0)-1),min(x+1,dst.length(1)-1)];", 0, 2),
+                                ("dst[y,x] = dst[y,max(y,x)];", 1, 0, 2),
                                 ("for (int j=0; j<x; ++j) { if (j == y) break; dst[y,x] += dst[y,j]; }", 0, 3)):
             with self.subTest(body):
                 source = step(body, span="dst.length(0),dst.length(1)")

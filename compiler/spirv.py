@@ -689,6 +689,8 @@ class Module:
         modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, GROUP_SIZE, 1, 1),)}  # Upper left origin, local size.
         if "gl_FragDepth" in self.shared:
             modes[FRAGMENT] += (12,),  # The shader replaces the depth.
+        elif not any(n.op == "discard" for s in roots for n in s.walk()):
+            modes[FRAGMENT] += (9,),  # Hidden pixels are not shaded, although a fault report writes memory.
         head = [*(("Capability", n) for n in sorted(self.capabilities)),
                 ("ExtInstImport", self.extended, *text("GLSL.std.450")), ("MemoryModel", 0, 1),
                 ("EntryPoint", self.model, main, *text("main"), *self.interface),

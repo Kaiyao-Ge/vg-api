@@ -288,7 +288,17 @@ def check_access(program, reference=False):
 
     def arms(x, facts):
         value = resolve(x)
-        if value.op == "select":
+        if value.op == "builtin" and value.name in ("min", "max"):
+            test = Op("<=" if value.name == "min" else ">=", BOOL, value.args)
+            value = Op("select", I32, (test, *value.args))
+        if value.op == "builtin" and value.name == "clamp":
+            # A limit may be beyond the other one, so nothing more is known when it is the result.
+            i, low, high = value.args
+            for limit in (low, high):
+                yield from arms(limit, facts)
+            facts = implied(facts, Op(">=", BOOL, (i, low)), True)
+            yield from arms(i, implied(facts, Op("<=", BOOL, (i, high)), True))
+        elif value.op == "select":
             test, yes, no = value.args
             yield from arms(yes, implied(facts, test, True))
             yield from arms(no, implied(facts, test, False))
@@ -301,7 +311,8 @@ def check_access(program, reference=False):
         for i, n in zip(axes(subscript), axes(size)):
             for value, known in arms(i, facts):
                 for goal in inside(value, n):
-                    left = [] if goal is None else list(residuals(goal, known))
+                    sizes = tuple({t: 1, None: -1} for t in goal or () if t and t.op == "axis" and t.args[0].type.image)
+                    left = [] if goal is None else list(residuals(goal, known + sizes))  # An image is never empty.
                     if any(not f.keys() - {None} and f.get(None, 0) >= 0 for f in left):
                         continue
                     left = [f for f in left if f.keys() - {None} and subscript.op == "index" and index
