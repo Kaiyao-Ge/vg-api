@@ -198,7 +198,27 @@ VECTORS |= {
     "wide block": (WIDE, [x for k in range(0, 200, 33) for x in (
         (-k if k % 2 == 0 else -0.5*k)+4*k, (0.5 if k % 2 == 0 else -1)+2-k, 1.5+3+k, 0.5+5+2*k)]),
 }
+PROGRAMS["early return"] = loop("b[i] = pick(i);", "print(a[1]);", """Array<int> few(2);
+gpu int pick(int i) { if (i < 100) return a[i]; return few[5]; }"""), [-3, 5, 0, 7, -2, 4, 5]
+FAULTS["late return"] = loop("b[i] = pick(i+98);", "", """Array<int> few(2);
+gpu int pick(int i) { if (i < 100) return 1; return few[5]; }"""), "E0201"
+VECTORS["CPU components"] = """struct P { vec4 a; vec2 b; };
+Array<vec4> a(2); Array<P> p(3); vec3 g = vec3(1,2,3);
+cpu int at() { print(70); return 1; }
+gpu float swapped(vec4 v) { vec4 q = v; q.zx = q.xy; return q.x*10+q.z; }
+cpu void show(vec4 v) { print(v.x); print(v.y); print(v.z); print(v.w); }
+cpu void main() {
+    a[at()].zx = vec2(5,6); a[1].yw += a[1].xz; vec4 q = a[1]; show(q);
+    q.wzyx = q; q.xy = q.wx; show(q);
+    P one = p[0]; one.a.yz = vec2(8,9); one.b.yx = vec2(1,2); p[2] = one;
+    for (int i=0; i<3; ++i) p[i].a.xw += vec2(i,1);
+    show(p[2].a); print(p[2].b.x); g.zy = vec2(7,8); print(g.y); print(g.z);
+    float sum = 0; for (vec2 s = vec2(0); s.x < 3; s.xy += vec2(1,2)) sum += s.y;
+    print(sum); print(swapped(vec4(1,2,3,4)));
+}""", [70, 6.0, 6.0, 5.0, 5.0, 6.0, 5.0, 6.0, 6.0, 2.0, 8.0, 9.0, 1.0, 2.0, 8.0, 7.0, 6.0, 21.0]
 REJECTED = {
+    "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "cannot call functions"),
+    "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
     "variables stay integers": (loop("float x = 1.5; b[i] = int(max(x,a[i]));"), "invalid arguments for max"),
     "arms": (loop("float x = i > 1 ? n : 0.5;"), "Invalid conditional"),
     "break": (loop("break;"), "break requires a sequential loop"),

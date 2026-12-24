@@ -74,6 +74,8 @@ def infer_lengths(program, pending, declarations):
     for key, (_, size) in arrays.items():
         if not size:
             message = f"Cannot infer capacity for {key}: expected a bounded input"
+            if key.startswith("vgInput_"):
+                message = f"Unknown capacity: save the input of {key[8:]} in CPU scope first"
             raise ValueError(diagnostic("E0202", message, declarations.get(key)))
     # The unnamed result in sum(filter(a,p)) may hold any array bound to a. Only the sum reads it.
     for _, fn in entries:

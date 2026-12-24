@@ -187,17 +187,17 @@ std::vector<uint32_t> readWords(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary | std::ios::ate);
   auto size = std::streamoff(file.tellg());
   if (size < 0 || size % 4)
-    throw std::runtime_error(path.string());
+    throw std::runtime_error("Cannot read " + path.string());
   std::vector<uint32_t> words(size / 4);
   if (size && !file.seekg(0).read(reinterpret_cast<char*>(words.data()), size))
-    throw std::runtime_error(path.string());
+    throw std::runtime_error("Cannot read " + path.string());
   return words;
 }
 
 vk::UniqueShaderModule shader(vk::Device dev, const std::filesystem::path& path) {
   const auto code = readWords(path);
   if (code.size() < 5)
-    throw std::runtime_error(path.string());
+    throw std::runtime_error("Cannot read " + path.string());
   return dev.createShaderModuleUnique({.codeSize = code.size() * 4, .pCode = code.data()});
 }
 
@@ -442,6 +442,14 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       }
     }
     dropImages(jobs.issued);
+    size_t waiting = 0;
+    for (const auto& t : targets)
+      if (t.kind > Surface::Shadow && t.ref.use_count() == 1)
+        waiting += t.resolved.bytes;
+    if (waiting > waitingBytes) {
+      jobs.wait(jobs.issued);
+      dropImages(jobs.issued);
+    }
     size_t slot = 0;
     while (slot < targets.size() && targets[slot].ref)
       ++slot;
@@ -692,7 +700,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   size_t indirectDispatches = 0, indirectDraws = 0, imageCopies = 0, imageCopyBytes = 0;
   uint64_t frameStart = 0;
   auto shown = screen;
-  bool active = false, presented = false;
+  bool active = false, presented = false, finished = false;
   Ref implicit;
   std::string output;
   Frames frames{.values = std::as_writable_bytes(std::span(globals)),
@@ -894,16 +902,13 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     frameStart = jobs.issued;
     active = false;
     ++frame;
-    if (!computeOnly && !presented) {
-      if (!implicit)
-        throw std::runtime_error("CPU finished a frame without a color target or present");
-      if (live)
-        observe(implicit);
-    }
+    if (live && !presented && implicit)
+      observe(implicit);
   };
   frames.next = [&] {
     finishFrame();
-    if ((limit && frame >= limit) || (live && !window.poll()))
+    finished = finished || (limit && frame >= limit) || (live && !window.poll());
+    if (finished)
       return false;
     if (live) {
       swapchain->resize();
@@ -1277,10 +1282,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     program(frames);
     finishFrame();
     if (!live && !computeOnly) {
-      if (!frame)
-        throw std::runtime_error("CPU main finished without drawing a frame");
-      if (!presented)
+      if (!presented && implicit)
         observe(implicit);
+      if (output.empty())
+        throw std::runtime_error("CPU main finished without presenting an image");
     }
     jobs.wait(jobs.issued);
     frames.check();

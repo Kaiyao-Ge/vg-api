@@ -294,8 +294,9 @@ class Module:
 
     def function(self, label, result, params, body):
         """Build one function while its caller is suspended."""
-        outer = self.places, self.code, self.locals, self.block, self.site, self.line
+        outer = self.places, self.code, self.locals, self.block, self.site, self.line, self.stored
         self.places, self.code, self.locals, self.site = self.shared.copy(), [], [], None
+        self.stored = self.stored - {place_name(p) for p in params}  # A loop may write an image of that name.
         bound = [p.type.image or p.type == CUBE for p in params]
         kinds = [self.declare("TypePointer", UNIFORM, self.type(p.type)) if image else self.type(p.type)
                  for p, image in zip(params, bound)]
@@ -315,7 +316,7 @@ class Module:
             self.do("Return")
         entry, *rest = self.code
         self.functions.extend((*head, entry, *self.locals, *rest, ("FunctionEnd",)))
-        self.places, self.code, self.locals, self.block, self.site, self.line = outer
+        self.places, self.code, self.locals, self.block, self.site, self.line, self.stored = outer
         return name
 
     # Storage

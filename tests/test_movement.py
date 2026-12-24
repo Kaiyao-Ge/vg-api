@@ -181,6 +181,17 @@ cpu void main() {
         self.assertLessEqual(stats["arrays"], 8)
         self.assertLessEqual(stats["pool_bytes"], 4*1024*1024)
         self.assertGreater(stats["peak_pool_bytes"], stats["pool_bytes"])
+
+    def test_changing_sizes_wait_for_memory(self):
+        """Every round needs a larger array, so none can be used again while its job runs."""
+        values, stats = self.run_program("""
+gpu void fill(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = i; }
+cpu void main() {
+    for (int k = 0; k < 10; ++k) { Array<int> a(33554432+k); fill(&a); }
+    print(1);
+}""")
+        self.assertEqual(values, [1])
+        self.assertLess(stats["peak_pool_bytes"], 900 << 20)
         self.assertGreaterEqual(stats["array_releases"], 5)
 
     def test_automatic_placement(self):

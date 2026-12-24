@@ -39,6 +39,7 @@ cpu void main() {{
         paint(color, z);
         present(color);
     }}
+    if (nextFrame()) print(1);
 }}
 """
 

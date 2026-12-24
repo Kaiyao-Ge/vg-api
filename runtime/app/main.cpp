@@ -85,8 +85,8 @@ int main(int argc, char** argv) try {
   auto argument = [&](int i) { return std::string(argv[i]); };
 #endif
 #ifdef VG_AOT
-  // demo.py runs the launcher itself on the files in one folder.
-  const bool raw = argc > 2 && argument(1) == "--raw";
+  // demo.py runs the launcher itself on the files in one folder. A finished program has its own.
+  const bool raw = argc > 2 && argument(1) == "--raw" && !fs::exists(exe.parent_path() / "resources");
   resources = raw ? vg::fromUtf8(argument(2)) : exe.parent_path() / "resources";
   std::ifstream in(resources / "app.o", std::ios::binary);
   std::vector<char> file{std::istreambuf_iterator<char>(in), {}};

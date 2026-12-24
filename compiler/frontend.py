@@ -121,6 +121,7 @@ class Parser:
         self.records, self.meshes, self.images = {}, {}, {}
         self.initializers = {}
         self.signatures = {}
+        self.work = []
         self.writable = {}
         self.state = {}
         self.calls = []
@@ -316,6 +317,8 @@ class Parser:
                 if self.accept("="):
                     listed.add(name)
                     values = self.elements(kind)
+                    if any(n.op == "call" for v in values for n in v.walk()):
+                        self.fail(f"The elements of {name} cannot call functions")
                     self.take(";")
                     self.arrays[name] = kind, len(values)
                     setup += self.fill(Op("var", kind, name=name), values)
@@ -1527,9 +1530,11 @@ class Parser:
         if base.op == "load" and base.args[0].type == DEPTH:
             self.fail(f"Only a draw writes {name}")
         op = prefix or self.take()
+        wide = (self.stage == "cpu" and target.op == "member" and target.args[0].type in WIDTH
+                and len(target.name) > 1)
         # Bind the location once, but check the live extent again on writeback.
         binding = None
-        if (self.stage == "cpu" and base.op == "load" and op != "="
+        if (self.stage == "cpu" and base.op == "load" and (op != "=" or wide)
                 and base.args[1].op != "literal"):
             array, index = base.args
             saved = self.temporary("vgIndex", None, index.type)
@@ -1548,6 +1553,16 @@ class Parser:
         else:
             self.fail("Expected assignment")
         value = self.convert(value, target.type)
+        if wide:
+            # CPU code writes one component at a time.
+            saved = self.temporary("vgValue", None, value.type)
+            lanes = (self.written(base, replace(target, type=F32, name=lane), Op("member", F32, (saved,), k))
+                     for lane, k in zip(target.name, "xyzw"))
+            return Op("block", body=(*filter(None, (binding,)), Op("let", args=(saved, value)), *lanes))
+        store = self.written(base, target, value)
+        return Op("sequence", args=(store,), body=(binding,)) if binding else store
+
+    def written(self, base, target, value):
         if base.op == "load":
             fields = []
             while target.op == "member":
@@ -1555,8 +1570,7 @@ class Parser:
                 target = target.args[0]
             if fields and base.args[0].type.image:
                 value, fields = self.texel(base, value, fields[::-1]), ()
-            store = Op("store", args=(*base.args, value), name=".".join(reversed(fields)), site=base.site)
-            return Op("sequence", args=(store,), body=(binding,)) if binding else store
+            return Op("store", args=(*base.args, value), name=".".join(reversed(fields)), site=base.site)
         return Op("assign", args=(target, value))
 
     @located

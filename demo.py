@@ -119,12 +119,12 @@ def host_executable(host, target="cpu-ref"):
     return path.with_suffix(EXE.suffix)
 
 
-def save_png(path, w, h, rgba):
+def save_png(path, w, h, rgba, depth=8):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
 
-    rows = b"".join(b"\0"+rgba[i:i+4*w] for i in range(0, len(rgba), 4*w))
-    header = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    rows = b"".join(b"\0"+rgba[i:i+w*depth//2] for i in range(0, len(rgba), w*depth//2))
+    header = struct.pack(">IIBBBBB", w, h, depth, 6, 0, 0, 0)
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 

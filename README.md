@@ -88,7 +88,7 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 
 ## 对照开源项目
 
-[CUDA Samples](examples/cuda-samples/) 保留了求和、矩阵乘法、直方图的[首稿](examples/cuda-samples/first/)和[可运行的替代写法](examples/cuda-samples/kernels.vg)。直方图首稿只允许互不重复的键。含重复键时，每个桶由一次迭代独占写入。
+[CUDA Samples](examples/cuda-samples/) 保留了求和、矩阵乘法、直方图的[首稿](examples/cuda-samples/first/)和[可运行的替代写法](examples/cuda-samples/kernels.vg)。直方图首稿只允许互不重复的键。含重复键时，替代写法让每个桶由一次迭代独占写入，也可以直接用 `scatterAdd(keys, 1, &bins)`。
 
 [micrograd](examples/micrograd/) 用普通 VG 函数构造标量计算图并反向求导。[工厂函数](examples/micrograd/engine.vg) `tape(capacity)` 返回含节点数组和整数计数的 `Tape`。只读查询传 `t`，插入节点和反向传播传 `&t`。[首稿](examples/micrograd/first/engine.vg) 在只读参数上写入，触发 `E0103`。示例会打印表达式的值、梯度和小网络更新前后的损失。加 `cubic` 可以改变计算图。构造和遍历图均在 CPU 执行，建议用 `cpu-ref` 运行。
 
@@ -101,7 +101,7 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 
 ## 交互式二维流体
 
-[流体模拟器](examples/fluid/README.md) 用 VG 写出了 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) 的求解过程。保留了[首次移植](examples/fluid/first/)，可以对照[加入障碍物、黏性、存档和回放的版本](examples/fluid/application.vg)。两个 CPU 目标和 Vulkan 共用计算代码，窗口由 Windows 上的 Vulkan 提供。构建需要 libpng 和 zlib。
+[流体模拟器](examples/fluid/README.md) 用 VG 写出了 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) 的求解过程。保留了[首次移植](examples/fluid/first/)，可以对照[加入障碍物、黏性、存档和回放的版本](examples/fluid/application.vg)。两个 CPU 目标和 Vulkan 共用计算代码，窗口由 Vulkan 提供。
 
 ![VG 流体模拟，第 270 步的五色染料](assets/fluid.png)
 
@@ -119,7 +119,7 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 - [main.vg](examples/thermal/main.vg) 可用 `vulkan`、`cpu-ref` 或 `native` 运行计算，每帧在 `feedback.csv` 中记录图号、帧号、行均温和功率。
 - [viewer.vg](examples/thermal/viewer.vg) 在 Vulkan 上调用同一主循环并显示每一帧。按住鼠标左键定位热源，按住上下方向键调高或调低目标功率，按 Esc 退出。离屏运行保存 `preview.png`。
 
-构建热扩散、图像库或图形应用还需要支持简化读写接口的 libpng 1.6 和 zlib 开发文件。Windows 示例使用 PowerShell。Linux 和 WSL 下把 `.\vg.cmd` 换成 `sh ./vg` 或 `python3 vg.py`，图形程序加 `--headless`。
+`vulkan` 和 `native` 程序使用启动器中的 libpng。`cpu-ref` 会编译 C++，读写 PNG 时还需要 libpng 1.6 和 zlib 开发文件。Windows 示例使用 PowerShell。Linux 和 WSL 下把 `.\vg.cmd` 换成 `sh ./vg` 或 `python3 vg.py`，图形程序加 `--headless`。
 
 ```powershell
 .\vg.cmd run examples/thermal/main.vg --target cpu-ref -- assets/coffee.png --frames 42
@@ -522,7 +522,7 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khrono
 
 变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算要求编译器能证明等长，例如两路结果都保留了同一次筛选的长度。独立筛选即使容量相同也不能直接配对。
 
-整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点归约在不同目标上的求值顺序可能不同，比较时要给出误差范围。颜色和深度图仍为固定规格。
+整组计算可以通过具名数组参数写出结果，也可以返回数组或标量。CPU 和完整的 GPU 入口都能调用这类函数。GPU 入口可以把返回值绑定到局部变量，再交给后续循环。结果容量需要有可推导的上界，`filter` 的输入和输出必须是不同对象。单个元素或片元不能发起整组计算。空集上的 `max` 尚无定义，变长 `max` 会报错。浮点归约在不同目标上的求值顺序可能不同，比较时要给出误差范围。
 
 数组下标以当前有效长度为界。在 CPU 执行 `a[nextIndex()] += value();` 时，只求一次下标。若右侧改变了数组的有效长度，写回时会重新检查该下标。无条件逐项访问可以在启动前检查范围。分支只检查实际执行的访问，例如 `if (i < dst.length()) dst[i] = src[i];` 允许目标短于循环范围。GPU 可以延迟报告错误，但会在 CPU 取得计算结果、打印、呈现、进入下一帧、宿主写回或正常结束前检查此前未确认的工作。已经完成的输出保留，失败之后的输出不会发布。
 

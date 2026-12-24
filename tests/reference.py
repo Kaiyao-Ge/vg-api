@@ -280,6 +280,11 @@ def member(x, name):
     return lanes if len(lanes) > 1 else lanes[0]
 
 
+def replaced(x, name, value):
+    lanes = dict(zip(swizzle(name), value if isinstance(value, tuple) else (value,)*len(name)))
+    return tuple(lanes.get(k, old) for k, old in enumerate(x))
+
+
 def wrap(x):
     return (x + 2**31) % 2**32 - 2**31
 
@@ -477,6 +482,8 @@ class Machine:
             return self.value(n, env)
         if op == "lit":
             return number(args[0])
+        if op == "known":
+            return args[0]
         if op == "borrow":
             raise Fault("E0103")
         if op == "var":
@@ -707,8 +714,7 @@ class Machine:
                     i = self.check(a, at, True)
                     if field and isinstance(old, tuple):
                         rhs = binary(update, member(old, field), rhs) if update else rhs
-                        lanes = dict(zip(swizzle(field), rhs if isinstance(rhs, tuple) else (rhs,)*len(field)))
-                        value = cast(a.kind, tuple(lanes.get(k, x) for k, x in enumerate(old)))
+                        value = cast(a.kind, replaced(old, field, rhs))
                     elif field:
                         kind = next(t for t,k in self.records[a.kind] if k == field)
                         value = old | {field: cast(kind, binary(update, old[field], rhs) if update else rhs)}
@@ -719,11 +725,9 @@ class Machine:
                     else:
                         a.items[i] = value
                 else:
-                    key = dst[1]
                     old = get(dst)
                     if id(old) in self.readonly:
                         raise Fault("E0103")
-                    scope = env if key in env else self.globals
                     rhs = get(expr)
                     if isinstance(old, Mesh):
                         self.modified.append(id(old))
@@ -737,8 +741,14 @@ class Machine:
                         base = get(dst[1])
                         if id(base) in self.readonly:
                             raise Fault("E0103")
-                        base[dst[2]] = binary(update, old, rhs) if update else rhs
+                        rhs = binary(update, old, rhs) if update else rhs
+                        if isinstance(base, tuple):
+                            self.run([("write", dst[1], "", ("known", replaced(base, dst[2], rhs)))], env)
+                        else:
+                            base[dst[2]] = rhs
                     else:
+                        key = dst[1]
+                        scope = env if key in env else self.globals
                         kind = scope[key][0]
                         scope[key] = kind, cast(kind, binary(update, old, rhs) if update else rhs)
             elif op == "parallel":

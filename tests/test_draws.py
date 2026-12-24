@@ -167,6 +167,11 @@ class DrawsTest(GpuTest):
                     values, code = observe(source, "vulkan", options)
                     self.assertEqual((values, code), (expected, None))
 
+    def test_discard_protects_an_index(self):
+        source = draws(draw("screen", "middle", "a", "emit(vec3(few[7]))").replace("f.emit", "{ discard; f.emit") + "}",
+                       "clear(a, vec4(2)); draw(); reds(a); show(4);", "Array<float> few(4);")
+        self.assertEqual(observe(source, "vulkan", {}), ([2, 2, 2, 2], None))
+
     def test_faults(self):
         for name, (source, code) in FAULTS.items():
             with self.subTest(name):

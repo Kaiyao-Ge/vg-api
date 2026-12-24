@@ -22,6 +22,8 @@ def package(out):
     shutil.rmtree(out / "build", ignore_errors=True)
     for name in FOLDERS:
         shutil.copytree(demo.HERE / name, out / name, dirs_exist_ok=True, ignore=UNUSED)
+    for path in (out / "lib").glob("*.cpp"):
+        path.unlink()  # They are part of the launchers, and a newer source asks for another build.
     shutil.copytree(demo.LAUNCHERS, out / "build/launchers")
     for name in FILES:
         (out / name).parent.mkdir(exist_ok=True)

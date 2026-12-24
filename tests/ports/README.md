@@ -8,7 +8,7 @@
 |---|---|---|
 | [NVIDIA reduction](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/reduction/reduction_kernel.cu) | [直接求和](../../examples/cuda-samples/first/reduction.vg) | [先分段](../../examples/cuda-samples/kernels.vg)再求和。Vulkan 已支持数组参数的整数 `sum` 并行归约，可以直接求和 |
 | [NVIDIA matrixMul](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/0_Introduction/matrixMul/matrixMul.cu) | [每次迭代计算一个元素](../../examples/cuda-samples/first/matrixMul.vg) | 同时算两列，复用左矩阵的值。没有复刻共享内存分块 |
-| [NVIDIA histogram256](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/histogram/histogram256.cu) | [按键写入](../../examples/cuda-samples/first/histogram256.vg)只对唯一键安全 | 对重复键，每个桶独占一次迭代，扫描所有键。256 个桶需要 256N 次比较 |
+| [NVIDIA histogram256](https://github.com/NVIDIA/cuda-samples/blob/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/cpp/2_Concepts_and_Techniques/histogram/histogram256.cu) | [按键写入](../../examples/cuda-samples/first/histogram256.vg)只对唯一键安全 | 对重复键，每个桶独占一次迭代，扫描所有键。256 个桶需要 256N 次比较。整数计数也可以直接用 `scatterAdd(keys, 1, &bins)` |
 | [micrograd 引擎](https://github.com/karpathy/micrograd/blob/7bc720e951fe422b8f8814aa5aa1b64121d26b4c/micrograd/engine.py) 和[网络](https://github.com/karpathy/micrograd/blob/7bc720e951fe422b8f8814aa5aa1b64121d26b4c/micrograd/nn.py) | [图持有数组](../../examples/micrograd/first/engine.vg) 在只读参数上写入，报 `E0103` | [工厂函数](../../examples/micrograd/engine.vg)返回 `Tape{nodes,0}`，`Tape&` 允许更新节点数组和计数，[训练](../../examples/micrograd/nn.vg)支持两个输入、可变隐藏宽度和一个输出 |
 
 NVIDIA 源码固定在 `0ec046d5`，micrograd 固定在 `7bc720e9`。分发相应示例时请保留 [NVIDIA 许可](../../examples/cuda-samples/LICENSE) 和 [micrograd 许可](../../examples/micrograd/LICENSE)。

@@ -59,6 +59,9 @@ template<class T> struct List : std::span<const T> {
 enum class ArrayRole { Data, Control, Diagnostic, Image, Target };
 enum class ArrayUse { Host, Gpu, Shared, Overwrite };
 
+// Unused storage of other sizes that may wait for unfinished jobs before a new allocation waits for them.
+constexpr size_t waitingBytes = size_t(512) << 20;
+
 struct IdleBudget {
   size_t bytes = 4 * 1024 * 1024, slots = 8;
   bool keep(size_t size) {

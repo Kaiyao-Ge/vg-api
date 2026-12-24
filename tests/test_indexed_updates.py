@@ -195,6 +195,11 @@ class ScatterAddTest(unittest.TestCase):
 
 
 class IndexedUpdatesTest(unittest.TestCase):
+    def test_input_of_unknown_length(self):
+        source = "gpu void add(Array<int>& b) { scatterAdd(b,b,&b); } cpu void main() { int n = 4; Array<int> b(n); add(&b); }"
+        with self.assertRaisesRegex(ValueError, "E0202.*save the input of keys in CPU scope first"):
+            parse(source)
+
     def test_plan(self):
         for target in ("cpu-ref", "vulkan"):
             with self.subTest(target=target):

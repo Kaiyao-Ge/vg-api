@@ -101,7 +101,14 @@ class ArrayStore {
     if (best) {
       ++reuses;
     } else {
-      size_t capacity = bytes;
+      size_t capacity = bytes, waiting = 0;
+      for (const auto& a : pool)
+        if (&a != grow && a.view.storage.use_count() == 1)
+          waiting += a.buffer.bytes;
+      if (waiting > waitingBytes) {
+        jobs.wait(jobs.issued);
+        trim(grow);
+      }
       if (grow) {
         capacity = std::max(bytes, std::min(limit, 2 * grow->buffer.capacity));
         release(*grow);

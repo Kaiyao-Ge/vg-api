@@ -1,6 +1,7 @@
 """Prebuilt launchers, the objects they load, and the C++ hosts of the reference target."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -117,8 +118,24 @@ class LauncherTest(unittest.TestCase):
             with patch.object(aot, "SYMBOLS", newer), \
                     self.assertRaisesRegex(ValueError, "does not provide vg_print_i32"):
                 demo.compile_object(ir)
+            code.write_bytes(demo.compile_object(ir).replace(b"vg_print_i32", b"vg_print_old"))
+            self.assertIn("different VG versions", run(exe, "native").stderr)
             code.unlink()
             self.assertIn("Cannot read the application code", run(exe, "native").stderr)
+
+    def test_output_folder(self):
+        """Every argument reaches the program, and a folder of the user is not replaced."""
+        with tempfile.TemporaryDirectory() as folder:
+            source = f'import "{(demo.LIB / "system.vg").as_posix()}";\ncpu void main() {{ print(argument(0)); }}'
+            exe = self.program(folder, "native", source)
+            self.assertIn("--raw", run(exe, "native", "--raw", "photo").stdout.splitlines())
+            photo = Path(folder) / "package-native/resources/photo.txt"
+            shutil.rmtree(photo.parent)
+            photo.parent.mkdir()
+            photo.write_text("mine")
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.program(folder, "native", source)
+            self.assertEqual(photo.read_text(), "mine")
 
     def test_missing_definition(self):
         with tempfile.TemporaryDirectory() as folder:

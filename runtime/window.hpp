@@ -27,7 +27,7 @@ struct AppWindow {
     wc.hInstance = module;
     wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
     wc.lpszClassName = L"VGWindow";
-    if (!RegisterClassW(&wc))
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
       throw std::runtime_error("Cannot register Win32 window");
     RECT rect{0, 0, width, height};
     AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, false);

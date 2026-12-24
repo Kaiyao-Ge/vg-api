@@ -48,6 +48,8 @@ def link_library(ir, sources, folder):
 def package(ir, source, out, target, sources):
     """A program is a copy of the launcher beside its code, shaders and meshes."""
     resources = out / "resources"
+    if resources.is_dir() and any(resources.iterdir()) and not (resources / "app.o").is_file():
+        raise ValueError(f"{resources} holds other files. Choose another --out folder")
     exe = out / (source.stem + demo.EXE.suffix)
     launcher = demo.launcher(target)
     code = demo.compile_object(ir, bool(sources))

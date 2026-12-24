@@ -324,7 +324,9 @@ def check_access(program, reference=False):
         return tuple(needed)
 
     def visit(node, facts, guarded=False):
+        nonlocal leaves
         if not (node.args or node.body):
+            leaves = leaves or node.op in ("return", "discard", "break", "continue")
             return node
         if node.op == "select":
             test, yes, no = node.args
@@ -332,6 +334,7 @@ def check_access(program, reference=False):
                                        visit(no, implied(facts, test, False), True)))
         nested = guarded or node.op in ("for", "while")
         args = tuple(visit(arg, facts, nested) for arg in node.args)
+        leaves = leaves or node.op == "return"
         yes = no = facts
         if node.op == "if":
             yes, no = (implied(facts, node.args[0], holds) for holds in (True, False))
@@ -359,7 +362,7 @@ def check_access(program, reference=False):
             slope, offset = form
             span = offset, offset + slope * ((size or 1) - 1)
         # A runtime range may be empty, even when a constant subscript is invalid.
-        if span and not guarded and (size or index is None) and (min(span) < 0 or (n and max(span) >= n)):
+        if span and not guarded and not leaves and (size or index is None) and (min(span) < 0 or (n and max(span) >= n)):
             raise ValueError(diagnostic("E0201", f"{name}: index out of bounds for {a.name}"
                                         f" (indices {min(span)}..{max(span)}, length {n})", node.site))
         length = shape(a) if subscript.op == "index" else Op("length", I32, (a,))
@@ -375,9 +378,10 @@ def check_access(program, reference=False):
         if fn.stage != "gpu":
             continue
         live = live_arrays(program, name)
-        steps = []
+        steps, leaves = [], False
         for step in fn.body:
             index = direct = size = None
+            leaves = leaves and not fn.entry  # What follows such a statement in the same body may never run.
             facts = ()
             linear, resolve, _ = linear_forms(step if fn.entry else Op("block", body=fn.body), extent)
             if step.op == "parallel":

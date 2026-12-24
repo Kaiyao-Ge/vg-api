@@ -309,6 +309,14 @@ LAYERS = """
 gpu void see(Images<float> m, int k) {{ parallel for (int i : range(2)) out[i] = {}; }}
 cpu void main() {{ Images<float> m(3,2,2); Image<float> a({}); m[0] = a; see(m,3); show(2); }}
 """
+# The parameter of the helper has the name of the image that the loop writes.
+PROGRAMS["same name"] = SHOW + """
+Image<float> s(1,4); Image<float> d(1,4);
+gpu float get(Image<float> a, int x) { return a[0,x]*10.0; }
+gpu void copy(Image<float> src, Image<float>& a) { parallel for (int y, int x : range(1,4)) { a[y,x] = get(src,x); a[y,x] += 1.0; } }
+gpu void see(Image<float> a) { parallel for (int x : range(4)) out[x] = a[0,x]; }
+cpu void main() { clear(s, 3); copy(s, &d); see(d); show(4); }
+""", [31.0]*4
 FAULTS = {
     "read row": (step("a[y,x] = a[y+1,x];"), "E0201"),
     "read column": (step("a[y,x] = a[y,x-1];"), "E0201"),
@@ -476,6 +484,15 @@ cpu void main() {
             with self.subTest(last):
                 _, _, stats = self.execute(source.replace("LAST", last), frames=30)
                 self.assertLess(stats["image_bytes"], 100 << 20)
+        # Every round needs another size, so no image can be used again.
+        source = SHOW + """
+cpu void main() {
+    for (int i = 0; i < 10; ++i) { Image<vec4,f32> a(4096+i,2048); fill(&a); }
+    print(1);
+}
+"""
+        _, _, stats = self.execute(source)
+        self.assertLess(stats["image_bytes"], 800 << 20)
 
     def test_present(self):
         source = """
@@ -492,6 +509,26 @@ cpu void main() { while (nextFrame()) { draw(); present(color); } }
         for (y, x), color in (((0, 0), [0, 0, 255, 255]), ((0, 4), [255, 0, 255, 255]),
                               ((2, 0), [0, 188, 255, 255])):  # 0.5 is 188 in sRGB.
             self.assertEqual(list(image[4*(5*y+x):][:4]), color)
+
+    def test_frames_without_a_picture(self):
+        """The last picture stays. The loop may also end before it draws."""
+        source = """cpu void main() {
+    for (int i = 0; nextFrame(); ++i) {
+        if (i == 3) break;
+        Image<vec4> c(1,1);
+        clear(c, vec4(i,0,1,1));
+        if (WHEN) present(c);
+        print(i);
+    }
+}"""
+        for when, red in (("i != 2", 255), ("i == 0", 0)):
+            with self.subTest(when):
+                image, values, _ = self.execute(source.replace("WHEN", when), frames=5, headless=True)
+                self.assertEqual((list(image), values), ([red, 0, 255, 255], [0, 1, 2]))
+        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log, \
+                self.assertRaises(subprocess.CalledProcessError):
+            demo.render(source.replace("WHEN", "i > 9"), Path(tmp), self.device, frames=2, headless=True)
+        self.assertIn("without presenting an image", log.getvalue())
 
     def test_draws(self):
         # The sampler follows the images that the fragment loop fetches.
@@ -611,6 +648,10 @@ cpu void main() {{
             shown = [float(x) for x in re.findall(r"(?m)^[\d.]+$", log)]
             for x, y in zip(shown, (1.0, 0.502886, 3.0, 128/255), strict=True):
                 self.assertAlmostEqual(x, y, delta=5e-4)
+            self.assertEqual(self.pixels(path/"out.png"), pixels)
+            # 16 bits per channel hold the same sRGB values, although the file does not say so.
+            demo.save_png(path/"in.png", 3, 2, bytes(x for value in pixels for x in (value, value)), depth=16)
+            self.run_app(path/"copy.vg", path)
             self.assertEqual(self.pixels(path/"out.png"), pixels)
 
     def pixels(self, path):

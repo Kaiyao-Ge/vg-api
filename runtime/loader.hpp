@@ -54,7 +54,8 @@ class ObjectCode {
     auto& at = stubs[name];
     if (at) return at;
     void* target = find(name);
-    if (!target) throw std::runtime_error("Unknown runtime function " + name);
+    if (!target) throw std::runtime_error("This program needs " + name + ", which its launcher does not have. They come "
+                                             "from different VG versions. Build it again.");
     at = next;
     next += 16;
     std::memcpy(at, "\xff\x25\0\0\0\0", 6);
