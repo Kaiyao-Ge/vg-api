@@ -75,14 +75,21 @@ def infer_lengths(program, pending, declarations):
         if not size:
             message = f"Cannot infer capacity for {key}: expected a bounded input"
             raise ValueError(diagnostic("E0202", message, declarations.get(key)))
+    # The unnamed result in sum(filter(a,p)) may hold any array bound to a. Only the sum reads it.
+    for _, fn in entries:
+        for step, use in zip(fn.body, fn.body[1:]):
+            dst = step.args[0].name if step.op == "filter" and use.op == "reduce" else None
+            if dst and dst not in declarations and step.args[0] in use.args:
+                sizes = map(capacity, actuals.get((None, step.args[1].name), ()))
+                arrays[dst] = arrays[dst][0], max([arrays[dst][1], *filter(None, sizes)])
     for (entry, param), args in actuals.items():
         if dynamic.intersection(args):
             program.dynamic_params.setdefault(entry, set()).add(param)
-        if not program.functions[entry].entry:
+        if entry is not None and not program.functions[entry].entry:
             continue
         sizes = [capacity(k) for k in args]
-        if sizes and all(sizes):
-            program.capacities[entry, param] = max(sizes)
+        if entry is None or sizes and all(sizes):
+            program.capacities[entry, param] = max(filter(None, sizes))
 
     # Attach the result length to each allocation, so aliases and returns
     # share it, while two calls to the same function get distinct storage.
@@ -246,22 +253,21 @@ def bind_storage(program, temporary):
     def lower(loop):
         if not commands or loop.op not in ("parallel", "scan", "reduce"):
             return bind(loop)
-        index, count = loop.args[:2]
+        index, count, *checks = loop.args
         src = count.args[0] if count.op == "length" else None
         dst = src
         is_stream = loop.name == "map" or loop.op in ("scan", "reduce")
         if is_stream:
-            if src not in commands:
-                # A static shape still needs call-site checks on formal parameters.
-                return replace(loop, body=tuple(map(bind, loop.body)))
             if loop.op != "reduce":
                 dst = loop.body[-1].args[0]
-                if dst not in commands:
-                    raise ValueError(diagnostic("E0202", f"Missing result length for {dst.name}", loop.site))
-        elif src in commands and src not in fn.params:
+            # Equal lengths are proven only for filter results. Otherwise the host requires fixed shapes.
+            operands = {src, dst, *(n.args[0] for n in checks)} - ({dst} if dst.name in proven else set())
+            if not {src, dst} <= commands.keys() or src.name not in proven and operands - {src}:
+                return replace(loop, body=tuple(map(bind, loop.body)))
+        elif src in commands and src not in fn.params and src.name not in program.rebound:
             for node in direct_accesses(loop):
                 a = node.args[0]
-                if a not in fn.params and a not in commands and arrays[a.name][1] < arrays[src.name][1]:
+                if a not in fn.params and a.name not in live and arrays[a.name][1] < arrays[src.name][1]:
                     raise ValueError(diagnostic("E0202", f"Cannot prove range fits {a.name} capacity", loop.site))
         if src in commands:
             packets = (commands[src], commands[dst])
@@ -271,13 +277,20 @@ def bind_storage(program, temporary):
             else:
                 size = Op("indirect", I32, packets, src.name)
             return replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))
+        if count.op == "range" and not any(n.op == "var" and n.name in proven | reached for n in count.walk()):
+            return replace(loop, body=tuple(map(bind, loop.body)))
         return bind(loop)
 
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
             continue
         commands = {a: packet for a, packet in packets.items() if a not in fn.params}
-        rebound = [Op("var", arrays[k][0], name=k) for k in sorted(program.rebound)
+        proven = program.dynamic - {p.name for p in fn.params} | program.dynamic_params.get(name, set())
+        live = proven | program.rebound
+        reached = program.dynamic_params.get(None, set())
+        # The ranks of a filter take their length from its source.
+        ranked = {s.args[1].args[0].name for s in fn.body if s.op == "scan" and s.body[-1].args[0].name in proven}
+        rebound = [Op("var", arrays[k][0], name=k) for k in sorted(reached | ranked & program.rebound)
                    if k in arrays and not any(p.name == k for p in fn.params)]
         for p in (*fn.params, *rebound):
             if p not in rebound and p.name not in program.dynamic_params.get(name, ()):

@@ -295,6 +295,8 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
     if actuals is not None and rebound:
         if local_sizes is not None:
             program.rebound.update(rebound.keys() & program.arrays.keys())
+            # A global belongs to no function. Its origins tell whether a device length can reach it.
+            actuals.update({(None, a): {a} for a in program.rebound})
         for options in actuals.values():
             pending = list(options)
             while pending:

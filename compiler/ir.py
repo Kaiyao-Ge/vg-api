@@ -18,7 +18,7 @@ class Type:
 
     @property
     def image(self):
-        return self.name in ("Image", "depth")
+        return self.name in ("Image", "Depth")
 
     @property
     def resource(self):
@@ -28,7 +28,7 @@ class Type:
 I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
 I64 = Type("i64")  # Host comparisons only.
 STRING = Type("string")
-DEPTH = Type("depth")
+DEPTH = Type("Depth")
 VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
 COLOR = Type("Image", VEC4)
 VECTORS = {2: VEC2, 3: VEC3, 4: VEC4}
@@ -355,7 +355,7 @@ class Program:
     direct: bool = False  # Compute shaders skip GLSL.
     sites: tuple[str, ...] = ()
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
-    axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> length of one axis.
+    axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> axis at entry.
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)

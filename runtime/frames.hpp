@@ -301,7 +301,7 @@ struct Frames {
   }
   template <typename T> static int fixedLength(const Array<T>& a) {
     if (a.view.length)
-      throw std::runtime_error("This operation requires fixed-length arrays");
+      throw std::runtime_error("VG E0202  This operation requires fixed-length arrays");
     return a.length();
   }
   template <typename T> Array<T> bounded(Array<T> a) const {

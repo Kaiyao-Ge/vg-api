@@ -663,7 +663,8 @@ class SpirvTest(unittest.TestCase):
         for name, (source, _, _) in FAULTS.items():
             with self.subTest(name):
                 # Either lane of a conflict may report the other. The words stay the same.
-                first, *others = (sorted(self.report(source, options).split()) for options in PATHS)
+                first, *others = (sorted(self.report(source, options).split())
+                                  for options in (*PATHS, {"reference": True}))
                 for other in others:
                     self.assertEqual(first, other)
 

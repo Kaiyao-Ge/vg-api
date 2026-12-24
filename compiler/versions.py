@@ -242,13 +242,15 @@ def share_values(program):
         if x.op in ("let", "assign", "return") and args[-1].type.array:
             if x.op != "return" or args[-1].name not in allocated:
                 args[-1] = share(args[-1])
+        if x.op == "reshape" and args[0].op == "select":
+            args[0] = share(args[0])  # C++ copies the chosen handle, so the callee can only mark that copy.
         if x.op == "call" and x.name in program.functions:
             fn = program.functions[x.name]
             if fn.external is None:
                 borrowed = set() if pointwise(fn) else {a for p,a in zip(fn.params, args) if p.name in fn.writable}
                 for i, (p,a) in enumerate(zip(fn.params, args)):
-                    if p.type.array and p.name not in fn.writable and any(
-                            v in borrowed or v.name in globals_written[x.name] for v in a.walk() if v.type.array):
+                    if p.type.array and p.name not in fn.writable and (fn.stage == "cpu" and a.op == "select" or any(
+                            v in borrowed or v.name in globals_written[x.name] for v in a.walk() if v.type.array)):
                         args[i] = share(a)
         return replace(x, args=tuple(args), body=tuple(map(rewrite, x.body)))
 

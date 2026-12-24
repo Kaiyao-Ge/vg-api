@@ -14,7 +14,7 @@ from .test_domains import BASE, FILL
 DEVICE = os.environ.get("VG_TEST_VULKAN")
 BACKENDS = ("cpu-ref", "vulkan") if DEVICE else ("cpu-ref",)
 HAS_LLVM = importlib.util.find_spec("llvmlite") is not None or (demo.HERE / "build/llvm/llvmlite").is_dir()
-APPLICATIONS = BACKENDS + (("native",) if HAS_LLVM else ())
+APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or BACKENDS + (("native",) if HAS_LLVM else ())
 CLI = [sys.executable, "-B", demo.HERE / "vg.py"]
 
 

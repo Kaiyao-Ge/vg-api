@@ -26,12 +26,12 @@ PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
 
 
-def analyze(source, *, source_path=None, exports=(), library=None, fuse=True):
-    return Parser(source, library, source_path).program(fuse, exports)
+def analyze(source, *, source_path=None, exports=(), library=None, fuse=True, reference=False):
+    return Parser(source, library, source_path).program(fuse, exports, reference)
 
 
 def parse(source, *, target="vulkan", reference=False, **options):
-    return specialize(analyze(source, **options), target, reference)
+    return specialize(analyze(source, reference=reference, **options), target, reference)
 
 
 def tokenize(source):
@@ -263,7 +263,7 @@ class Parser:
         self.take(")")
         return Op("shadow" if shadow else "allocate", kind, (initial,), name)
 
-    def program(self, fuse, exports):
+    def program(self, fuse, exports, reference):
         # Collect signatures before checking bodies so CPU code can call later definitions.
         while self.token and self.token != "parallel":
             if self.accept("struct"):
@@ -455,7 +455,7 @@ class Parser:
                           exports=public, files=self.files, shapes=self.shapes)
         infer_lengths(program, self.pending, self.array_sites)
         inline_scalars(program)
-        check_access(program)
+        check_access(program, reference)
         counts = lower_streams(program, fuse, self.compact)
         program.count_only = {n.name for n in counts}
         # Specialize the VG library once. No target needs a parser to instantiate it.
@@ -517,7 +517,7 @@ class Parser:
             return self.convert(self.vars[name], COLOR if role == "color" else DEPTH)
         if name in self.meshes or self.images.setdefault(name, role) != role:
             self.fail(f"conflicting uses of image {name}")
-        return Op("image", Type(role), name=name)
+        return Op("image", DEPTH if role == "depth" else Type(role), name=name)
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
@@ -709,6 +709,8 @@ class Parser:
         while not auto and self.accept(","):
             self.take("int")
             names.append(self.identifier())
+            if names[-1] in names[:-1]:
+                self.fail(f"Loop variable {names[-1]} is repeated", self.pos-1)
         self.take(":")
         site, targets = self.site(), ()
         if self.accept("range"):
@@ -716,9 +718,10 @@ class Parser:
             sizes = [self.expr()]
             while self.accept(","):
                 sizes.append(self.expr())
-            if any(n.type != I32 or n.op not in ("literal", "var", "global", "load", "length", "axis") for n in sizes):
+            if any(n.type != I32 or n.op not in ("literal", "var", "global", "load", "length", "axis")
+                   and not (n.op == "neg" and n.args[0].op == "literal") for n in sizes):
                 self.fail("range expects an integer value or array.length()")
-            if len(sizes) != len(set(names)) or len(sizes) > 3:
+            if len(sizes) != len(names) or len(sizes) > 3:
                 self.fail("range expects one length for each of 1 to 3 loop variables")
             self.take(")")
             count = sizes[0] if len(sizes) == 1 else Op("range", I32, tuple(sizes), site=site)
@@ -737,7 +740,7 @@ class Parser:
         self.take(")")
         # A caller's array can have the same name as a library loop index.
         if len(names) > 1:
-            var = Op("index", Type("index", None, len(names)), tuple(
+            var = Op("index", Type("@index", None, len(names)), tuple(
                 self.temporary("vg_" + n, None, I32) if self.expanding else Op("var", I32, name=n) for n in names))
         else:
             var = (Op("builtin_var", I32, name="vgIndex") if self.expanding and op == "parallel"
@@ -841,7 +844,7 @@ class Parser:
             if len(items) != kind.rank:
                 self.fail(f"{value.name} expects {kind.rank} subscripts, got {len(items)}")
             self.take("]")
-            index = items[0] if kind.rank == 1 else Op("index", Type("index", None, kind.rank), tuple(items))
+            index = items[0] if kind.rank == 1 else Op("index", Type("@index", None, kind.rank), tuple(items))
             return Op("load", kind.element, (value, index), site=self.site(start))
         if kind.array and self.accept("."):
             self.take("length")
@@ -1153,11 +1156,14 @@ class Parser:
                     bindings[var] = arg
                     self.vars[p.name] = var
             value = tuple(self.gpu_body(name, output, output is not None and not result.array))
+
+            def resized(a):
+                return any(s.op in ("map", "filter", "scan") and s.args[0] == a for s in value)
+
             for src, tmp in copies.items():
                 # Element stores leave the extent intact. Keep its original binding
                 # even if the elements need a snapshot (including indirect ranges).
-                resize = any(s.op in ("map", "filter", "scan") and s.args[0] == src for s in value)
-                if not resize:
+                if not resized(src):
                     lengths = {Op("length", I32, (tmp,)): Op("length", I32, (src,))}
                     value = tuple(substitute(s, lengths) for s in value)
                 first = next((i for i,s in enumerate(value)
@@ -1173,9 +1179,12 @@ class Parser:
             if bindings:
                 writes = {s.args[0] for s in value if s.op == "reduce"}
                 writes.update(s.body[-1].args[0] for s in value if s.name == "scalar")
+                spans = {x for s in value for n in s.walk() if n.op == "range" for x in n.walk()}
                 prefix = []
                 for var, arg in bindings.items():
-                    if arg.op in ("load", "length", "axis") or any(n in writes for n in arg.walk()):
+                    # A length may live on the device, but several axes must be known before the launch.
+                    known = (arg.op == "axis" or arg.op == "length" and var in spans) and not resized(arg.args[0])
+                    if arg.op in ("load", "length", "axis") and not known or any(n in writes for n in arg.walk()):
                         slot = self.temporary("vgSaved", 1, Type("Array", arg.type))
                         prefix.append(single(Op("store", args=(slot, ZERO, arg))))
                         bindings[var] = Op("load", arg.type, (slot, ZERO))

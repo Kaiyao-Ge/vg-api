@@ -336,7 +336,10 @@ def lower_streams(program, fuse, compact):
                     ranks = statement.args[0]
                     program.dynamic.add(ranks.name)
                     src = first.args[1].name
-                    capacity = arrays[src][1] if src in arrays else program.capacities[name, src]
+                    owner = name if first.args[1] in functions[name].params else None
+                    capacity = arrays[src][1] if src in arrays else program.capacities[owner, src]
+                    if first.args[0] in counts:
+                        capacity = min(capacity, program.arrays[first.args[0].name][1])
                     program.arrays[ranks.name] = ranks.type, capacity
                 yield from lower(statement, arrays)
         elif first.op in STREAM_OPS:
@@ -347,7 +350,8 @@ def lower_streams(program, fuse, compact):
     for name, fn in functions.items():
         if fn.entry:
             arrays = known_arrays(program, fn)
-            dynamic = (program.dynamic & arrays.keys()) | program.dynamic_params.get(name, set())
+            dynamic = ((program.dynamic | program.rebound) - {p.name for p in fn.params}
+                       | program.dynamic_params.get(name, set()))
             body = tuple(op for group in regions[name] for op in lower(group, arrays))
             functions[name] = replace(fn, body=body)
     for array in removed:

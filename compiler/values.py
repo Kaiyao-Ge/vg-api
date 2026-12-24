@@ -220,7 +220,7 @@ def launches(program, temporary, steps, bindings):
             index, count = loop.args[:2]
             if count.op == "word" and count.name == "domain":
                 packet = count.args[0]
-            elif count.op == "range" and any(x.op in ("word", "load") for x in count.walk()):
+            elif count.op == "range" and any(x.op in ("word", "load", "device_length") for x in count.walk()):
                 message = "vulkan: a range over several axes requires lengths known before the launch"
                 raise ValueError(diagnostic("E0102", message, count.site))
             elif any(x.op in ("word", "load", "select") for x in count.walk()):

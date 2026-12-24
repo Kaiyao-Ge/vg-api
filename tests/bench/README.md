@@ -24,7 +24,29 @@ python -B tests/bench/measure.py hand build/bench/vulkan build/bench/cpu-ref bui
 python -B tests/bench/measure.py build/bench/vulkan --delta --cases small psum psum2
 ```
 
-把同一份 `tests/bench/` 复制到旧版源树后按上述方法构建，测量时再传入旧版的 `build/bench/vulkan` 路径即可同测。脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写标尺中的 Python 调用开销对短任务影响较大。`--delta` 改用 `VG_PROFILE=1` 的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
+与旧版对照时，两棵源树各自构建自己的 `kernels.vg`，再用新版脚本交替测量。18.2 及更早的版本没有多维数组，二维项只在新树上测。例如把 `ca931ca` 放到 `build/old`：
+
+```powershell
+git worktree add build/old ca931ca
+```
+
+在旧树中执行上面循环里 `vulkan` 的三条构建命令，再回到新树测量：
+
+```powershell
+python -B tests/bench/measure.py build/bench/vulkan build/old/build/bench/vulkan --cases small axpy stencil matmul psum psum2 gsum scan hist nbody temps fluid
+python -B tests/bench/measure.py build/bench/vulkan --cases stencil2 matmul2
+```
+
+[参数归约和筛选后扫描](reductions.vg) 单独构建，默认不测。它只用一维数组，复制到旧树的 `tests/bench/` 后可照样构建和对照。
+
+```powershell
+python -B vg.py build tests/bench/reductions.vg --native tests/ports/clock.cpp --target vulkan --out build/bench/vulkan/reductions
+python -B tests/bench/measure.py build/bench/vulkan --cases isum idot imax fsum fdot fmax pscan gscan kscan hscan
+```
+
+前六项是整数（`i`）和浮点（`f`）参数的 `sum`、`dot`、`max`，后四项依次为参数、全局、筛选后全部选中、约选中 43% 的 `scan`。输入都是 `i%7`，结果按公式精确核对。
+
+脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写标尺中的 Python 调用开销对短任务影响较大。`--delta` 改用 `VG_PROFILE=1` 的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
 
 `stencil2` 和 `matmul2` 是四邻域和矩阵乘的二维写法，与同一个手写 CUDA 内核比较。逐项更新与四邻域连续更新，其他内核重复读取同一输入。矩阵 A、B 分别用 `(i%13)/4`、`(i%11)/4`。n-body 从同一组 8192 个七浮点数的粒子出发，每轮算一步。整数求和与包含当前位置的扫描用 `i%7`，直方图用 `i%256`。手写求和每块处理 1024 项，递归归约到一个标量。扫描递归计算块偏移。手写直方图每轮清零后用原子加，VG 每桶扫描所有键。
 

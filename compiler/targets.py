@@ -57,6 +57,17 @@ def specialize(ir, target="vulkan", reference=False):
                       domains={}, counts={}, levels={}, axes={})
     if target == "cpu-ref":
         check_compute(program)
+
+        def unchecked(n):
+            if n.op == "select" and n.args[0].op == "valid":
+                n = n.args[1]
+            return replace(n, args=tuple(map(unchecked, n.args)))
+
+        # The host reads the extents of a launch and checks every subscript itself.
+        for name, fn in program.functions.items():
+            if fn.entry:
+                program.functions[name] = replace(fn, body=tuple(
+                    replace(s, args=tuple(map(unchecked, s.args))) for s in fn.body))
     else:
         def check(n):
             if not (n.args or n.body):

@@ -120,6 +120,32 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
                     self.assertIn("E0201", bad.stderr)
                     self.assertIn("storage.vg:", bad.stderr)
 
+    def test_loop_step_releases_its_values(self):
+        source = """
+cpu void main() {
+    int rounds=parseInt(argument(0));
+    Array<int,2> p(256,256);
+    Array<int> a(1);
+    for (int i=0; i<rounds; a=flatten(p)) { p[0,0]=i; ++i; }
+    print(a[0]);
+}
+"""
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
+            root = Path(folder)
+            path = root / "step.vg"
+            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + source)
+            for target in APPLICATIONS:
+                exe = build(root, path, target)
+                peaks = set()
+                for n in (8, 32):
+                    with self.subTest(target=target, n=n):
+                        result = run(exe, target, str(n))
+                        log = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, log)
+                        self.assertEqual(re.findall(r"(?m)^-?\d+$", result.stdout), [str(n-1)])
+                        peaks.update(re.findall(r"peak_pool_bytes=(\d+)", log))
+                self.assertEqual(len(peaks), 1, (target, peaks))
+
 
 @unittest.skipUnless(DEVICE, "requires Vulkan")
 class VulkanStorageTest(unittest.TestCase):

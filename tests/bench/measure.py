@@ -28,6 +28,9 @@ CASES = {
     "temps": ("temps", 4096, 400),
     "fluid": ("fluid", 96, 120),
 }
+# Rows of the table of parameter and filtered inputs, run on request.
+REDUCTIONS = {name: (name, 1048576, 200) for name in (
+    "isum", "idot", "imax", "fsum", "fdot", "fmax", "pscan", "gscan", "kscan", "hscan")}
 UPDATES = ("axpy", "stencil", "stencil2")  # The result depends on the iteration count.
 
 
@@ -59,9 +62,10 @@ def measure(folder, op, n, k, delta=False):
             raise ValueError(values)
         allocations = int(stats["array_allocations"]) if "array_allocations" in stats else None
         return int(stats["program_us"]), [int(stats["peak_pool_bytes"]), allocations]
+    app = "reductions" if op in REDUCTIONS else "kernels"
     if delta:
-        warm, _ = run(folder, "kernels", op, n, 0)
-    stats, values = run(folder, "kernels", op, n, k)
+        warm, _ = run(folder, app, op, n, 0)
+    stats, values = run(folder, app, op, n, k)
     us = int(stats["program_us"])-int(warm["program_us"]) if delta else values[0]
     return us/k, values[1:]
 
@@ -73,15 +77,21 @@ def iterations(target, name, k):
 
 
 def verify(folder, op, n, k, samples, expected):
-    def total(count):
-        q, r = divmod(count, 7)
-        return 21*q+r*(r-1)//2
+    def total(count, m=7, power=1):
+        q, r = divmod(count, m)
+        return q*sum(i**power for i in range(m))+sum(i**power for i in range(r))
     if op == "hist":
         ref = [n//256]*256
-    elif op == "scan":
-        ref = [total(i+1) for i in (0, 1, n//3, n//2+1, n-2048, n-1)]
-    elif op in ("psum", "gsum"):
+    elif op.endswith("scan"):
+        m = 3 if op == "hscan" else 7  # The filter keeps the values below m.
+        n = n//7*m+min(n%7, m)
+        ref = [total(i+1, m) for i in (0, 1, n//3, n//2+1, n-2048, n-1)]
+    elif op.endswith("sum"):
         ref = [total(n)]
+    elif op in ("idot", "fdot"):
+        ref = [total(n, power=2)]
+    elif op in ("imax", "fmax"):
+        ref = [6]
     else:
         key = k if op in UPDATES else op
         ref = expected.setdefault(key, samples)
@@ -96,8 +106,8 @@ def verify(folder, op, n, k, samples, expected):
 def benchmark(folders, rounds, cases, delta):
     data = {}
     for name in cases:
-        op, n, k = CASES[name]
-        targets = [f for f in folders if f != "hand" or name not in ("temps", "fluid")]
+        op, n, k = (CASES | REDUCTIONS)[name]
+        targets = [f for f in folders if f != "hand" or name not in ("temps", "fluid", *REDUCTIONS)]
         rows = data[name] = {}
         expected = {}
         snapshots = {}
@@ -135,7 +145,7 @@ if __name__ == "__main__":
     cli.add_argument("folders", nargs="+", help="hand or a directory named after a VG target")
     cli.add_argument("--rounds", type=int, default=5)
     cli.add_argument("--delta", action="store_true", help="use paired program_us differences for VG kernels")
-    cli.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
+    cli.add_argument("--cases", nargs="+", choices=CASES | REDUCTIONS, default=list(CASES))
     cli.add_argument("--out", type=Path)
     args = cli.parse_args()
     if args.rounds < 1:

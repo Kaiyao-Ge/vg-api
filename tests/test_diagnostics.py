@@ -137,6 +137,13 @@ cpu void main() { bad(); }"""
 cpu void main() { Array<int> a(4); Array<int> b(2); copy(a,&b); }
 """, ["VG E0202", "count 4", "length 2", "app.vg:2:", "app.vg:4:"])
 
+    def test_range_element(self):
+        self.fail_program("""Array<int> w(3);
+gpu void run(int k) {
+    parallel for (int i : range(w[k])) w[i] = 1;
+}
+cpu void main() { run(3); }""", ["VG E0201", "app.vg:3:33 in run()", "index 3", "length 3", "app.vg:5:"])
+
     def test_stream_shape(self):
         with self.assertRaisesRegex(ValueError, r"VG E0202.*shapes.vg:4:.*equal lengths"):
             analyze("""Array<int> a(2);

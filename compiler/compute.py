@@ -53,7 +53,11 @@ def dispatch_shape(program, batch):
     loop, = batch.loops
     _, count, *checks = loop.args
     if loop.op == "parallel" and loop.name != "map":
-        return count, dispatch_arrays(program, batch, loop), (), None
+        out = None
+        if loop.name == "compact" and count.args[0].name in program.rebound:
+            # The current source may exceed the declared capacity that the output covers.
+            out = next(n.args[0] for s in loop.body for n in s.walk() if n.op == "store")
+        return count, dispatch_arrays(program, batch, loop), (), out
     dst = loop.body[-1].args[0] if loop.op != "reduce" else None
     # A bounded output acquires a new length, independent of its previous value.
     if dst and (dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
@@ -127,7 +131,7 @@ def kernel(program, batch, number):
     place = emit(replace(count, op="index"), HOST) if count.op == "range" else "{}"
     call.append(f"vg.diag.current.range = {place};")
     call.append(f"{name}({', '.join(args)});")
-    if dst is not None:
+    if dst is not None and direct is None:
         call.append(f"if ({dst}.view.length) vg.write(Array<int>{{*{dst}.view.length}}, 0, vgN);")
     call.extend(commit_versions(batch))
     source = f"static void {name}({', '.join(params)}) {{\n" + "\n".join(body) + "\n}"

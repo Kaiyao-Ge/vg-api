@@ -15,7 +15,7 @@ from .vgtypes import WIDTH
 HOST, KERNEL, GLSL = "host", "kernel", "glsl"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
     "bool": "bool", "string": "std::string",
-    "mat4": "mat4", "void": "void", "ivec2": "ivec2", "depth": "sampler2D", "index": "Index"}
+    "mat4": "mat4", "void": "void", "ivec2": "ivec2", "Depth": "sampler2D", "@index": "Index"}
 ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "Size"}
 QUALIFIER = {"read": "readonly ", "write": "writeonly ", "read_write": "", "size": "readonly "}
 
@@ -323,9 +323,13 @@ def extent(program, batch, loop):
         if not count.name:
             return command  # The original range has per-access checks.
         source = domains.get(count.args[0].name)
-        if loop.name in ("map", "serial") or loop.op == "scan":
-            # The shape pass checked all input extents and the result capacity.
-            return command
+        if loop.name in ("map", "serial", "compact") or loop.op == "scan":
+            # The shape pass checked every declared capacity. A rebound source may exceed its own.
+            if source not in program.rebound:
+                return command
+            indexed = {n.args[0].name for s in loop.body for n in s.walk() if n.op == "store"}
+            indexed = sorted(batch.versions[n][0] if n in batch.versions else n for n in indexed)
+            formals = ()  # A result only needs the capacity.
         if source:
             sizes = ", ".join(checked_size(n) for n in indexed if n != source)
             if not sizes:
@@ -402,17 +406,18 @@ def prepare_versions(batch, count, lengths=None):
                 size = f"({keys} <= {size}/2 ? 2*{keys} : {size})"
             yield f"auto v_{n} = vg.array<int,4,4>({size}, ArrayRole::Data, ArrayUse::Gpu);"
         elif "write" in mode:
-            yield f"vg.detach(v_{n}.view, {discard_test(batch, n, mode)});"
+            yield f"vg.detach(v_{n}.view, {discard_test(batch, n, mode, count)});"
 
 
-def discard_test(batch, name, mode):
+def discard_test(batch, name, mode, total):
     if mode != "write" or name not in batch.accesses[0].writes_each:
         return "false"
     loop = batch.loops[0]
     count = loop.args[1]
     if count.op not in ("length", "literal", "range"):
         return "false"
-    extent = f"v_{count.args[0].name}.length()" if count.op == "length" else emit(count, KERNEL)
+    extent = (f"v_{count.args[0].name}.length()" if count.op == "length" else
+              total if count.op == "range" else emit(count, HOST))
     full = f"!v_{count.args[0].name}.view.length && " if count.op == "length" else ""
     return f"{full}{extent} == v_{name}.length()"
 
@@ -791,7 +796,8 @@ int vgCheckedCount(int n, int site) {{
             for loop, access in zip(batch.loops, batch.accesses):
                 if loop.op in ("parallel", "reduce", "scan"):
                     count = extent(program, batch, loop)
-                if access.conflicts or any(preserve is None for _, preserve in batch.versions.values()):
+                if (access.conflicts or loop.args[1].op == "range"
+                        or any(preserve is None for _, preserve in batch.versions.values())):
                     methods.append(f"const int vgCount{batch_id} = {count};")
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))

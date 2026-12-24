@@ -246,7 +246,7 @@ def comparison(form):
     return Op(">=", BOOL, (total(1), total(-1)))
 
 
-def check_access(program):
+def check_access(program, reference=False):
     def fixed(a):
         if a not in fn.params and a.name not in program.dynamic and a.name not in program.rebound:
             return program.arrays[a.name][1]
@@ -341,7 +341,7 @@ def check_access(program):
                                         f" (indices {min(span)}..{max(span)}, length {n})", node.site))
         length = shape(a) if subscript.op == "index" else Op("length", I32, (a,))
         conditions = required(subscript, length, facts)
-        if conditions == ():
+        if conditions == () and not reference:
             return node
         valid = Op("valid", BOOL, (subscript, length, *(conditions or ())), site=node.site)
         if node.op == "store":

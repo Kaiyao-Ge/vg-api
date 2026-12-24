@@ -20,18 +20,20 @@ def flatten(program, node, params=(), sources={}):
     lane = Op("builtin_var", I32, name="vgIndex")
     index = node.args[0]
 
+    def hidden(value):
+        for name, known in program.axes.items():
+            if known == value:
+                break
+        else:
+            name = program.temporary("vgAxis", None, I32).name
+            program.axes[name] = value
+        return Op("global", I32, name=name)
+
     def extent(a, k):
         a = sources.get(a.name, a)
         if a not in params and a.name in program.shapes and a.name not in program.rebound:
             return Op("literal", I32, name=str(program.shapes[a.name][k]))
-        length = Op("axis", I32, (a,), str(k))
-        for name, known in program.axes.items():
-            if known == length:
-                break
-        else:
-            name = program.temporary("vgAxis", None, I32).name
-            program.axes[name] = length
-        return Op("global", I32, name=name)
+        return hidden(Op("axis", I32, (a,), str(k)))
 
     def visit(n):
         if n.op == "axis":
@@ -54,7 +56,8 @@ def flatten(program, node, params=(), sources={}):
 
     if index.op != "index":
         return visit(node)
-    counts = [visit(n) for n in axes(node.args[1])]
+    # The body may change an element that sets an axis.
+    counts = [hidden(n) if any(x.op == "load" for x in n.walk()) else visit(n) for n in axes(node.args[1])]
     prefix, rest = [], lane
     for var, size in zip(axes(index)[:0:-1], counts[:0:-1]):
         outer = program.temporary("vgRow", None, I32)
@@ -63,4 +66,4 @@ def flatten(program, node, params=(), sources={}):
         rest = outer
     prefix.append(Op("let", args=(axes(index)[0], rest)))
     node = visit(node)
-    return replace(node, args=(lane, node.args[1]), body=(*prefix, *node.body))
+    return replace(node, args=(lane, replace(node.args[1], args=tuple(counts))), body=(*prefix, *node.body))

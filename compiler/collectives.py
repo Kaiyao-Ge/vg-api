@@ -79,7 +79,7 @@ def split_collectives(program, reference=None):
             return (reference(loop),)
         index, count, *_ = loop.args
         src = count.args[0].name
-        dynamic = count.op != "length" or src in params
+        dynamic = count.op != "length" or src in params or src in program.rebound
         dst, _, value = loop.body[-1].args
         if loop.op == "scan":
             if not dynamic:

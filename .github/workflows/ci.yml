@@ -13,7 +13,7 @@ permissions:
 jobs:
   vg:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
@@ -36,7 +36,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
           python3 -m pip install --target build/llvm llvmlite==0.48.0
-          python3 -m unittest tests.test_aot tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential
+          python3 -m unittest tests.test_aot tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential tests.test_shapes
 
       - name: Install Vulkan and build tools
         run: |
@@ -75,3 +75,4 @@ jobs:
           cmp build/result/heat.pgm build/viewer/heat.pgm
           cmp build/result/preview.png build/viewer/preview.png
           VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_fluid tests.test_diagnostics tests.test_differential.DifferentialTest.test_generated_program
+          VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m unittest tests.test_shapes tests.test_spirv

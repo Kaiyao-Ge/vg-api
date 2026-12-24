@@ -46,7 +46,7 @@ class Code:
             self.types[Type(name)] = ir.LiteralStructType([self.types[t] for t in fields.values()])
 
     def type(self, kind):
-        if kind.name == "index":
+        if kind.name == "@index":
             return ir.ArrayType(i32, 3)
         return ptr if kind.array else self.types[kind]
 
@@ -118,7 +118,7 @@ class Code:
         if node.op == "range":
             return pack([self.expr(x) for x in node.args])
         value = self.expr(node)
-        if node.type.name != "index":
+        if node.type.name != "@index":
             return pack([value])
         return pack([self.b.extract_value(value, k) for k in range(node.type.rank)])
 
@@ -327,11 +327,14 @@ class Code:
             self.rt("leave", void)
         return result
 
+    def creates(self, body):
+        return not self.kernel and any(n.op in ("allocate","share","slot","reshape") or n.type == STRING or
+                                       (n.op == "call" and n.type.array) for s in body for n in s.walk())
+
     def scope(self, body):
         # Locals declared inside an iteration die before the next iteration.
         saved = self.slots.copy()
-        scoped = not self.kernel and any(n.op in ("allocate","share","slot","reshape") or n.type == STRING or
-                                         (n.op == "call" and n.type.array) for s in body for n in s.walk())
+        scoped = self.creates(body)
         if scoped:
             mark = self.rt("mark", i32)
         for stmt in body:
@@ -373,12 +376,12 @@ class Code:
             def iteration():
                 self.scope(s.body)
                 if op=="for" and not b.block.is_terminated:
-                    self.stmt(args[2])
+                    self.scope((args[2],))
             if op=="for":
                 self.stmt(args[0])
             test = args[1 if op=="for" else 0]
             def condition():
-                if self.kernel or not any(x.op == "call" for x in test.walk()):
+                if not self.creates((test,)):
                     return self.expr(test)
                 mark = self.rt("mark", i32)
                 result = self.expr(test)
@@ -522,7 +525,7 @@ class Code:
         # start() creates fresh function state, sharing module types and interned strings.
         kernel = copy.copy(self).body(number, loop, batch.arrays, scalars, actuals)
         b.call(kernel, actuals)
-        if out is not None:
+        if out is not None and direct is None:
             self.rt("publish", void, self.var(out.name), n)
         for key, (prev, _) in batch.versions.items():
             self.call("vg_commit", void, self.var(prev), self.var(key))

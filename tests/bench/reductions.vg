@@ -1,0 +1,65 @@
+import "../../lib/system.vg";
+extern cpu int tick(float observed);
+
+Array<int> fixedInput(1048576);
+Array<int> prefix(1048576);
+Array<int> kept;
+Array<int> keptPrefix;
+
+gpu void ints(Array<int>& a) { parallel for (int i : range(a.length())) a[i]=i-i/7*7; }
+gpu void floats(Array<float>& a) { parallel for (int i : range(a.length())) a[i]=float(i-i/7*7); }
+gpu int intSum(Array<int> a) { return sum(a); }
+gpu int intDot(Array<int> a) { return dot(a,a); }
+gpu int intMax(Array<int> a) { return max(a); }
+gpu float floatSum(Array<float> a) { return sum(a); }
+gpu float floatDot(Array<float> a) { return dot(a,a); }
+gpu float floatMax(Array<float> a) { return max(a); }
+gpu void scanParam(Array<int> a) { prefix=scan(a); }
+gpu void scanGlobal() { prefix=scan(fixedInput); }
+gpu bool below(int x, int limit) { return x<limit; }
+gpu void choose(int limit) { kept=filter(fixedInput,below,limit); }
+gpu void scanKept() { keptPrefix=scan(kept); }
+
+cpu int step(string op, Array<int> a, Array<float> b) {
+    if (op=="isum") return intSum(a);
+    if (op=="idot") return intDot(a);
+    if (op=="imax") return intMax(a);
+    if (op=="fsum") return int(floatSum(b));
+    if (op=="fdot") return int(floatDot(b));
+    if (op=="fmax") return int(floatMax(b));
+    if (op=="pscan") scanParam(a);
+    if (op=="gscan") scanGlobal();
+    if (op=="kscan" || op=="hscan") scanKept();
+    return 0;
+}
+
+cpu int sample(int i, int n) {
+    if (i==0) return 0;
+    if (i==1) return 1;
+    if (i==2) return n/3;
+    if (i==3) return n/2+1;
+    if (i==4) return n-2048;
+    return n-1;
+}
+
+cpu void main() {
+    string op=argument(0);
+    int n=parseInt(argument(1));
+    int k=parseInt(argument(2));
+    Array<int> a(n);
+    Array<float> b(n);
+    ints(&a);
+    floats(&b);
+    ints(&fixedInput);
+    choose(op=="hscan" ? 3 : 7);
+    scanKept();
+    int r=step(op,a,b);
+    tick(float(r+prefix[0]+keptPrefix[0]));
+    for (int i=0; i<k; ++i) r=step(op,a,b);
+    print(tick(float(r+prefix[0]+keptPrefix[0])));
+    for (int i=0; i<6; ++i) {
+        if (op=="pscan" || op=="gscan") print(prefix[sample(i,n)]);
+        if (op=="kscan" || op=="hscan") print(keptPrefix[sample(i,keptPrefix.length())]);
+    }
+    if (r>0) print(r);
+}
