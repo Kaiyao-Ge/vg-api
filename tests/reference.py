@@ -59,6 +59,10 @@ class Parser:
             self.take("<")
             t = self.kind() + ":" + (self.take() if self.eat(",") else "half") + "[,]"
             self.take(">")
+        elif t == "Mesh":
+            self.take("<")
+            t = "Mesh " + self.kind()
+            self.take(">")
         elif t not in ("int", "float", "bool", "void", "vec2", "vec4") and t not in self.records:
             raise NotImplementedError(t)
         return t
@@ -174,6 +178,12 @@ class Parser:
         parallel = self.eat("parallel")
         if self.eat("for"):
             self.take("(")
+            if parallel and self.eat("auto"):
+                name = self.take()
+                self.take(":")
+                source = self.expr()
+                self.take(")")
+                return "vertices", name, source, self.block()
             if parallel:
                 names = self.several(lambda: self.take("int") and self.take())
                 for part in (":", "range", "("):
@@ -187,7 +197,7 @@ class Parser:
             step = self.update()
             self.take(")")
             return "for", init, test, step, self.block()
-        if self.peek() in ("int", "float", "Array", "Image", "vec2", "vec4") or self.peek() in self.records:
+        if self.peek() in ("int", "float", "Array", "Image", "Mesh", "vec2", "vec4") or self.peek() in self.records:
             kind, name = self.kind(), self.take()
             if self.eat("="):
                 value = self.expr(expected=kind)
@@ -221,7 +231,7 @@ def number(x):
 
 
 def cast(kind, x):
-    if kind.endswith("]") or isinstance(x, dict):
+    if kind.endswith("]") or isinstance(x, (dict, Mesh)):
         return x
     kind, _, form = kind.partition(":")
     if kind.startswith("vec"):
@@ -279,6 +289,11 @@ class Array:
     shape: tuple
 
 
+@dataclass(eq=False)
+class Mesh:
+    vertices: Array
+
+
 def extent(sizes, least=1):
     if min(sizes) < least or math.prod(sizes) >= 2**31:
         raise Fault("E0202")
@@ -309,7 +324,7 @@ FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor
 
 
 def parts(value):
-    if isinstance(value, (dict, Array)):
+    if isinstance(value, (dict, Array, Mesh)):
         yield id(value)
     if isinstance(value, dict):
         for field in value.values():
@@ -395,7 +410,8 @@ class Machine:
                 raise Fault("E0103")
             return x
         if op == "field":
-            return member(get(args[0]), args[1])
+            base = get(args[0])
+            return base.vertices if isinstance(base, Mesh) else member(base, args[1])
         if op == "item":
             a, _, i = self.address(node, env)
             return self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
@@ -501,6 +517,13 @@ class Machine:
             if name == "reshape" and extent(shape) != len(a.items):
                 raise Fault("E0202")
             return Array(a.kind, a.items, shape)
+        if name == "mesh":
+            vertices, *indices = args
+            if not vertices.items or any(len(a.items) % 3 for a in indices or args):
+                raise Fault("E0202")
+            for i in range(sum(len(a.items) for a in indices)):
+                self.check(vertices, [indices[0].items[i]], False)
+            return Mesh(Array(vertices.kind, vertices.items, vertices.shape))
         if name == "map":
             split = next(i for i, x in enumerate(args) if isinstance(x, str))
             fn, extra = args[split], args[split+1:]
@@ -572,7 +595,10 @@ class Machine:
                         raise Fault("E0103")
                     scope = env if key in env else self.globals
                     rhs = get(expr)
-                    if isinstance(old, Array):
+                    if isinstance(old, Mesh):
+                        self.modified.append(id(old))
+                        old.vertices = deepcopy(rhs.vertices)
+                    elif isinstance(old, Array):
                         self.modified.append(id(old))
                         old.kind, old.items, old.shape = rhs.kind, deepcopy(rhs.items), rhs.shape
                     elif isinstance(old, dict):
@@ -594,6 +620,19 @@ class Machine:
                     self.lane = lane
                     self.changes = {}
                     self.run(statements, env | {k: ("int", i) for k,i in zip(keys, lane, strict=True)})
+                    pending.update(self.changes)
+                for (a,i), x in pending.items():
+                    a.items[i] = x
+                self.accesses = None
+            elif op == "vertices":
+                name, source, statements = args
+                mesh = get(source[1])
+                if id(mesh) in self.readonly and any(s[0] == "write" and s[1][0] != "item" for s in statements):
+                    raise Fault("E0103")
+                self.accesses, self.changes, pending = {}, {}, {}
+                for self.lane, v in enumerate(mesh.vertices.items):
+                    self.changes = {}
+                    self.run(statements, env | {name: (mesh.vertices.kind, v)})
                     pending.update(self.changes)
                 for (a,i), x in pending.items():
                     a.items[i] = x

@@ -10,7 +10,7 @@ STREAM_OPS = ("map", "reduce", "scan")
 
 def element(origin):
     # Equal element types do not imply equal inputs. Vertices share one mesh origin.
-    return Op("input", origin.type.element, () if origin.op == "mesh" else (origin,))
+    return Op("input", origin.type.element, () if origin.type.name == "Mesh" else (origin,))
 
 
 def stream(origin):

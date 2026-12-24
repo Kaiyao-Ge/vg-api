@@ -35,9 +35,11 @@ using Aspect = vk::ImageAspectFlagBits;
 using Shader = vk::ShaderStageFlagBits;
 using Samples = vk::SampleCountFlagBits;
 
+// Triangles from meshes.bin.
 struct Mesh {
-  Buffer storage;
+  std::string name;
   uint32_t count;
+  size_t bytes;
 };
 
 constexpr vk::Extent2D screen{width, height};
@@ -78,6 +80,7 @@ struct Loop {
   std::string kind, source, color, depth;
   std::vector<std::string> reads;
   std::optional<size_t> instances;
+  vk::CullModeFlags cull = vk::CullModeFlagBits::eNone;
   std::array<Buffer, GpuQueue::capacity> draws{};
   vk::UniquePipeline pipeline;
   std::array<vk::DescriptorSet, GpuQueue::capacity> sets{};
@@ -134,6 +137,10 @@ std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& ar
         op.instances = std::stoul(name.substr(1));
         continue;
       }
+      if (name.starts_with('!')) {
+        op.cull = name == "!front" ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eFront;
+        continue;
+      }
       if (op.kind != "color")
         throw std::runtime_error("Unexpected image: " + line);
       op.reads.push_back(name);
@@ -164,7 +171,8 @@ vk::UniqueShaderModule shader(vk::Device dev, const std::filesystem::path& path)
 }
 
 vk::UniquePipeline graphics(vk::Device dev, vk::PipelineLayout layout, const std::filesystem::path& module,
-                            const std::string& id, bool shaded, Samples samples) {
+                            const std::string& id, bool shaded, Samples samples,
+                            vk::CullModeFlags cull) {
   auto vs = shader(dev, module / (id + ".vert.spv"));
   vk::UniqueShaderModule fs;
   if (shaded)
@@ -177,7 +185,8 @@ vk::UniquePipeline graphics(vk::Device dev, vk::PipelineLayout layout, const std
   vk::PipelineInputAssemblyStateCreateInfo assembly{.topology =
                                                         vk::PrimitiveTopology::eTriangleList};
   vk::PipelineViewportStateCreateInfo viewport{.viewportCount = 1, .scissorCount = 1};
-  vk::PipelineRasterizationStateCreateInfo raster{.lineWidth = 1.0f};
+  vk::PipelineRasterizationStateCreateInfo raster{
+      .cullMode = cull, .frontFace = vk::FrontFace::eCounterClockwise, .lineWidth = 1.0f};
   vk::PipelineMultisampleStateCreateInfo msaa{.rasterizationSamples = samples};
   vk::PipelineDepthStencilStateCreateInfo depth{
       .depthTestEnable = true, .depthWriteEnable = true, .depthCompareOp = vk::CompareOp::eLess};
@@ -338,17 +347,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   auto loops =
       read_plan(std::ifstream(module / "plan.txt"), schedule, arraySlots, maxReads, storageImages, workgroupSize,
                 [&](const std::string& name, uint32_t count, size_t bytes) {
-        if (bytes > limits.maxStorageBufferRange || schedule.globals.contains(name + ".vertices"))
-          throw std::runtime_error("Oversized or duplicate mesh: " + name);
-        auto storage = buffer(bytes, vk::BufferUsageFlagBits::eStorageBuffer);
-        auto dst = dev.mapMemory(*storage.memory, 0, bytes);
-        blob.read(static_cast<char*>(dst), bytes);
-        dev.unmapMemory(*storage.memory);
-        if (!blob)
-          throw std::runtime_error("Missing data in meshes.bin for " + name);
-        schedule.globals[name + ".vertices"] = std::make_shared<Storage>(meshes.size(), name);
-        meshes.push_back({std::move(storage), count});
-        uploaded += bytes;
+        meshes.push_back({name, count, bytes});
       });
   if (workgroupSize > limits.maxComputeWorkGroupSize[0] ||
       workgroupSize > limits.maxComputeWorkGroupInvocations)
@@ -535,18 +534,20 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       loop.pipeline = std::move(dev.createComputePipelineUnique({}, cs).value);
     } else {
       const bool shaded = !loop.color.empty();
-      loop.pipeline = graphics(dev, *layout, module, id, shaded, shaded ? samples : Samples::e1);
+      loop.pipeline = graphics(dev, *layout, module, id, shaded, shaded ? samples : Samples::e1, loop.cull);
     }
   }
 
   // A recording slot is safe to update after its previous submission completes.
   // Resolve even mesh and sampler descriptors again: the actuals may have changed.
-  auto bindingsFor = [&](Loop& loop, size_t slot, Arrays args, auto&& resolved) {
+  auto bindingsFor = [&](Loop& loop, size_t slot, Arrays args, auto&& resolved, auto&& mesh) {
     auto& set = loop.sets[slot];
     if (!set)
       set = newSet();
-    if (loop.kind != "kernel")
-      bindStorage(set, 0, meshes.at(resolved(loop.source + ".vertices")->slot).storage);
+    if (loop.kind != "kernel") {
+      const auto& vertices = mesh(loop);
+      bindStorage(set, 0, arrays.buffer(vertices.storage->slot), vertices.count * vertices.stride);
+    }
     // The compiler numbers the bindings of each kind in this order.
     uint32_t index = arrayBase, fetched = storageSlots, stored = storageSlots + maxReads;
     auto bindImage = [&](const Ref& ref, bool read) {
@@ -585,7 +586,16 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   frames.workgroupSize = int(workgroupSize);
   frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * workgroupSize));
   arrays.bind(frames);
-  frames.lookup = [&](const std::string& name) { return schedule.globals.at(name); };
+  std::map<std::string, ArrayView> models;
+  for (const auto& [name, count, bytes] : meshes) {
+    std::vector<std::byte> vertices(bytes);
+    if (!blob.read(reinterpret_cast<char*>(vertices.data()), bytes))
+      throw std::runtime_error("Missing data in meshes.bin for " + name);
+    models[name] = frames.allocate(count, bytes / count, ArrayRole::Data, ArrayUse::Host);
+    frames.writeBytes(models[name], 0, vertices);
+    uploaded += bytes;
+  }
+  frames.lookup = [&](const std::string& name) { return models.at(name); };
   frames.surface = [&](const std::string& name, Surface kind, Index shape, int channels) {
     if (kind <= Surface::Shadow)
       return ArrayView{acquire(name, kind), int(width * height), 4, ArrayRole::Target, {}, {}, {height, width}};
@@ -765,9 +775,16 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       frames.reset(ref, {color ? 0.f : 1.f});
     }
     arrays.prepare(args, count);
+    for (const auto& binding : bindings)
+      if (binding.mesh.storage)
+        arrays.prepare(binding.mesh);
     schedule.submit(batch, args, bindings, [&](uint64_t dependency, auto&& resolved) {
-      auto vertices = [&](const Loop& op) {
-        return meshes.at(resolved(op.source + ".vertices")->slot).count;
+      auto mesh = [&](const Loop& op) -> const ArrayView& {
+        return std::ranges::find(bindings, op.source + ".vertices", &Binding::name)->mesh;
+      };
+      auto corners = [&](const Loop& op) {
+        const auto& m = mesh(op);
+        return uint32_t(m.indices ? m.indices->count : m.count);
       };
       return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t slot) {
         if (!globals.empty())
@@ -786,10 +803,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
         }
         if (loop.depth.empty()) {
           cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0,
-                                 bindingsFor(loop, slot, args, resolved), {});
+                                 bindingsFor(loop, slot, args, resolved, mesh), {});
           cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *loop.pipeline);
           if (count) {
-            const uint32_t items = loop.kind == "kernel" ? uint32_t(*count) : vertices(loop);
+            const uint32_t items = loop.kind == "kernel" ? uint32_t(*count) : uint32_t(mesh(loop).count);
             const uint32_t groups = 1 + (items - 1) / workgroupSize;
             if (groups > limits.maxComputeWorkGroupCount[0])
               throw std::runtime_error("Too many elements for one dispatch: " + loop.source);
@@ -833,12 +850,13 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           if (draw.instances && items(draw).length) {
             auto& packet = draw.draws[slot];
             if (!packet.buffer)
-              packet = buffer(sizeof(vk::DrawIndirectCommand),
+              packet = buffer(sizeof(vk::DrawIndexedIndirectCommand),
                               vk::BufferUsageFlagBits::eTransferDst |
                                   vk::BufferUsageFlagBits::eIndirectBuffer);
             const auto dst = *packet.buffer;
             const auto src = *arrays.buffer(items(draw).length->storage->slot).buffer;
-            const auto n = vertices(draw);
+            const auto n = corners(draw);
+            // Both commands start with the corners and the instances. The rest is zero.
             cmd.updateBuffer(dst, 0, sizeof(n), &n);
             arrays.controlUpload(sizeof(n));
             arrays.controlCopy(sizeof(uint32_t));
@@ -848,7 +866,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
                                .dstOffset = offsetof(vk::DrawIndirectCommand, instanceCount),
                                .size = sizeof(uint32_t)});
             cmd.fillBuffer(dst, offsetof(vk::DrawIndirectCommand, firstVertex),
-                           2 * sizeof(uint32_t), 0);
+                           3 * sizeof(uint32_t), 0);
             vk::MemoryBarrier ready{.srcAccessMask = Access::eTransferWrite,
                                     .dstAccessMask = Access::eIndirectCommandRead};
             cmd.pipelineBarrier(Stage::eTransfer, Stage::eDrawIndirect, {}, ready, {}, {});
@@ -919,14 +937,25 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           auto& draw = loops[j];
           cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, *draw.pipeline);
           cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout, 0,
-                                 bindingsFor(draw, slot, args, resolved), {});
+                                 bindingsFor(draw, slot, args, resolved, mesh), {});
+          const auto& indices = mesh(draw).indices;
+          if (indices)
+            cmd.bindIndexBuffer(*arrays.buffer(indices->storage->slot).buffer, 0, vk::IndexType::eUint32);
           if (draw.instances && items(draw).length) {
-            cmd.drawIndirect(*draw.draws[slot].buffer, 0, 1, sizeof(vk::DrawIndirectCommand));
+            const auto packet = *draw.draws[slot].buffer;
+            if (indices)
+              cmd.drawIndexedIndirect(packet, 0, 1, sizeof(vk::DrawIndexedIndirectCommand));
+            else
+              cmd.drawIndirect(packet, 0, 1, sizeof(vk::DrawIndirectCommand));
             ++indirectDraws;
           } else {
             const auto instances = draw.instances ? uint32_t(items(draw).count) : 1u;
-            cmd.draw(vertices(draw), instances, 0, 0);
-            triangles += size_t(vertices(draw) / 3) * instances;
+            const auto n = corners(draw);
+            if (indices)
+              cmd.drawIndexed(n, instances, 0, 0, 0);
+            else
+              cmd.draw(n, instances, 0, 0);
+            triangles += size_t(n / 3) * instances;
           }
           ++draws;
         }

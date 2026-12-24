@@ -349,11 +349,11 @@ cpu void main() {
     def test_mesh_alias_and_rebinding(self):
         src = SCREEN + """
 Mesh<V> other = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
-gpu void move(Mesh<V> part) {
+gpu void move(Mesh<V>& part) {
     parallel for (auto v : part.vertices) { v.p.x += 5; }
 }
 cpu void main() {
-    move(screen);
+    move(&screen);
     while(nextFrame()) {
         Image<vec4> p(vec4(0)); Depth z(1);
         paint(other,p,z,vec3(1,0,0));

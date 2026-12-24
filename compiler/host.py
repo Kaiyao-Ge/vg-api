@@ -90,6 +90,9 @@ def array_uses(program):
                     host.update(keys(fn, node.args[0].name))
                 if node.op == "reshape":
                     gpu.update(keys(fn, node.args[0].name))  # Its elements continue under another shape.
+                if node.op == "build":
+                    gpu.update(*(keys(fn, a.name) for a in node.args))
+                    host.update(*(keys(fn, a.name) for a in node.args[1:]))  # The indices are checked once.
                 if node.op == "store":
                     written.update(keys(fn, node.args[0].name))
                 if node.op == "for" and (span := continuous(node)):

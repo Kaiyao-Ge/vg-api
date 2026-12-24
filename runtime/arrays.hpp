@@ -106,7 +106,7 @@ class ArrayStore {
         capacity = std::max(bytes, std::min(limit, 2 * grow->buffer.capacity));
         release(*grow);
       }
-      auto storage = make(capacity, Usage::eStorageBuffer | Usage::eIndirectBuffer |
+      auto storage = make(capacity, Usage::eStorageBuffer | Usage::eIndirectBuffer | Usage::eIndexBuffer |
                                     Usage::eTransferSrc | Usage::eTransferDst, local);
       if (!storage.buffer) {
         if (policy == "auto" && local)
@@ -315,6 +315,11 @@ public:
       if (arg.view.length)
         flush(pool.at(arg.view.length->storage->slot));
     }
+  }
+  void prepare(const ArrayView& mesh) {
+    flush(pool.at(mesh.storage->slot));
+    if (mesh.indices)
+      flush(pool.at(mesh.indices->storage->slot));
   }
   const Buffer& buffer(size_t slot) const { return pool.at(slot).buffer; }
   size_t size() const { return allocations - releases; }

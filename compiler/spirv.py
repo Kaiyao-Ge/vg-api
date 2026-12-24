@@ -6,7 +6,7 @@ import struct
 
 from .codegen import GLSL, emit, helpers, prefetch_bounds
 from .collectives import GROUP_SIZE
-from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type, branches, step_first
+from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type, branches, resource_name, step_first
 from .shapes import axes
 from .streams import substitute
 from .vgtypes import IVEC2, WIDTH, member
@@ -52,7 +52,7 @@ ATAN2, SMAX = 25, 42
 LOD = 2  # The image operand of an explicit level.
 INPUTS = {"gl_NumWorkGroups": 24, "gl_WorkGroupID": 26, "gl_LocalInvocationID": 27, "gl_GlobalInvocationID": 28}
 UNIFORM, INPUT, OUTPUT, WORKGROUP, PRIVATE, FUNCTION, PUSH, BUFFER = 0, 1, 3, 4, 6, 7, 9, 12  # Storage classes
-BLOCK, STRIDE, BUILTIN, READONLY, WRITEONLY, LOCATION, BINDING, SET, OFFSET = 2, 6, 11, 24, 25, 30, 33, 34, 35
+BLOCK, STRIDE, BUILTIN, FLAT, READONLY, WRITEONLY, LOCATION, BINDING, SET, OFFSET = 2, 6, 11, 14, 24, 25, 30, 33, 34, 35
 VERTEX, FRAGMENT, COMPUTE = 0, 4, 5  # Execution models
 UINT = Type("unsigned int")  # Not a name a record can have.
 LANES = WIDTH | {IVEC2: 2}
@@ -182,6 +182,14 @@ class Module:
             self.mark("Decorate", name, BLOCK)
         for i, offset in enumerate(offsets):
             self.mark("MemberDecorate", name, i, OFFSET, offset)
+        return name
+
+    def varying(self, kinds):
+        """The inputs of a fragment. Integers keep the value of the first vertex."""
+        name = self.declare("TypeStruct", *map(self.type, kinds), tag=FLAT)
+        for i, kind in enumerate(kinds):
+            if kind == I32:
+                self.mark("MemberDecorate", name, i, FLAT)
         return name
 
     def image(self, use=1):
@@ -711,10 +719,12 @@ def compute_shader(program, rows, loop, push, access, abi):
         body = (scan if loop.op == "scan" else reduction)(loop, shared)
     elif loop.op == "vertices":
         vertices, index = builtin("vgVertices", Type("Array", var.type)), builtin("i")
-        module.buffer("vgVertices", var.type, 0, "read_write")
+        mode = access.uses[resource_name(source)]
+        module.buffer("vgVertices", var.type, 0, mode)
+        write = (Op("store", args=(vertices, index, var)),) if mode == "read_write" else ()
         body = (let(index, lane), assign(ITERATION, index), Op("if", args=(
             binary("<", index, Op("length", I32, (vertices,))),),
-            body=(let(var, element(vertices, index)), *loop.body, Op("store", args=(vertices, index, var)))))
+            body=(let(var, element(vertices, index)), *loop.body, *write)))
     else:
         bound = number(1) if loop.name == "serial" else source
         body = (let(var, lane), Op("if", args=(binary(">=", var, bound),), body=(Op("return"),)),
@@ -762,11 +772,22 @@ def fragment_shader(program, rows, loop, push, images, abi):
     for name, binding in images.items():
         module.picture("v_" + name, binding)
     module.share("gl_FragCoord", module.type(VEC4), INPUT, (BUILTIN, 15))
-    module.share(emit(var, GLSL), module.type(var.type), INPUT, (LOCATION, 0))
     module.share("vgOutput", module.type(VEC4), OUTPUT, (LOCATION, 0))
+    body = (assign(ITERATION, x), *loop.body)
+    fields = module.records.get(var.type.name, {})
+    if I32 not in (var.type, *fields.values()):
+        module.share(emit(var, GLSL), module.type(var.type), INPUT, (LOCATION, 0))
+    elif fields:
+        # Only this record may say which members are not interpolated.
+        surface = builtin("vgSurface", var.type)
+        module.share("vgSurface", module.varying(fields.values()), INPUT, (LOCATION, 0))
+        parts = tuple(member(surface, name, module.records, None) for name in fields)
+        body = (let(var, Op("construct", var.type, parts)), *body)
+    else:
+        module.share(emit(var, GLSL), module.type(I32), INPUT, (LOCATION, 0), (FLAT,))
 
     def main():
         module.site = loop.site
-        module.region((assign(ITERATION, x), *loop.body))
+        module.region(body)
 
     return module.finish(program, FRAGMENT, loop.body, main)

@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
-                 Op, Program, Type, branches, diagnostic, inspect, legacy_targets, temporary)
+                 Op, Program, Type, branches, diagnostic, inspect, legacy_targets, temporary, updates)
 from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
@@ -362,8 +362,8 @@ class Parser:
                 borrow = self.accept("&")
                 param = self.identifier()
                 if borrow:
-                    if external or not (kind.array or kind.name in self.state or kind == AUTO):
-                        borrow_error("Expected an array or CPU state parameter", self.site(self.pos-1))
+                    if external or not (kind.value or kind.name in self.state or kind == AUTO):
+                        borrow_error("Expected an array, mesh or CPU state parameter", self.site(self.pos-1))
                     writable.add(param)
                 if param in params:
                     self.fail(f"Duplicate parameter {param}")
@@ -722,7 +722,7 @@ class Parser:
             if dst.type != value.args[0].type:
                 self.fail(f"filter preserves the input element type, expected {value.args[0].type}")
             return Op("filter", args=(dst, *value.args))
-        if value.op != "stream" or value.args[0].op == "mesh":
+        if value.op != "stream" or value.args[0].type.name == "Mesh":
             self.fail("Expected map over an Array")
         *sources, expr = value.args
         return Op("map", args=(dst, *sources, self.convert(expr, dst.type.element)))
@@ -760,6 +760,7 @@ class Parser:
         else:
             if not auto:
                 self.fail("Expected auto for mesh or raster iteration")
+            mesh = self.token
             source = self.expr()
             if source.op == "coverage":
                 targets = source.args[2:]
@@ -781,6 +782,8 @@ class Parser:
         if op != "vertices":
             self.readonly.update(names)
         body = self.region(dict(zip(names, axes(var))))
+        if op == "vertices" and updates(Op(op, args=(var,), body=body)):
+            self.check_writable(mesh)
         if targets:
             emits = [node for stmt in body for node in stmt.walk() if node.op == "emit"]
             if len(emits) != 1 or len(emits[0].args) != len(targets) - 1:
@@ -856,6 +859,7 @@ class Parser:
             return Op("builtin_var", VEC4, name=name)
         if name not in self.vars:
             if self.pos >= self.library_end and name in self.meshes:
+                self.global_uses.setdefault(self.function, set()).add(name)
                 return Op("mesh", Type("Mesh", self.meshes[name].vertex), name=name)
             if self.signature(name):
                 return Op("function", Type("Function"), name=name)
@@ -906,7 +910,7 @@ class Parser:
 
     def fields(self, base):
         while self.accept("."):
-            if base.op == "mesh" and self.accept("vertices"):
+            if base.type.name == "Mesh" and self.accept("vertices"):
                 base = stream(base)
             else:
                 base = member(base, self.identifier(), self.records, self.fail)
@@ -1093,7 +1097,7 @@ class Parser:
                     or not (args[0].type.array or args[0].op in ("stream", "filter"))):
                 self.fail(f"{name} expects one Array stream")
             origins, (value,) = self.stream_inputs(args)
-            if origins[0].op == "mesh" or value.type not in (I32, F32):
+            if origins[0].type.name == "Mesh" or value.type not in (I32, F32):
                 self.fail(f"{name} requires int or float elements")
             if name == "scan" and origins[0].type.rank > 1:
                 self.fail("scan expects a one-dimensional Array")
@@ -1143,6 +1147,16 @@ class Parser:
             var = self.temporary("vgShaped", None, kind)
             view = Op("let", args=(var, Op("reshape", kind, args, site=site)))
             return Op("sequence", kind, (var,), body=(view,))
+        if name == "mesh" and self.stage == "cpu":
+            source, *indices = [a.type for a in args] or [VOID]
+            if (source.name != "Array" or source.rank > 1 or source.element.name not in self.records
+                    or indices not in ([], [Type("Array", I32)])):
+                self.fail("mesh expects an Array of vertex records and an optional Array<int>")
+            return Op("build", Type("Mesh", source.element), args)
+        if name in ("front", "back") and self.stage == "gpu":
+            if len(args) != 1 or args[0].op != "mesh":
+                self.fail(f"{name} expects a mesh")
+            return Op(name, args[0].type, args)
         if name == "coverage":
             return self.coverage(args)
         if name in CPU:
@@ -1192,8 +1206,8 @@ class Parser:
             copies = {}
             writable = {a for p,a in zip(params, actual) if p.name in self.writable[name]}
             for p, arg in zip(params, actual):
-                if arg.type.array and arg in writable and p.name not in self.writable[name]:
-                    if arg.type.rank > 1:
+                if arg.type.value and arg in writable and p.name not in self.writable[name]:
+                    if arg.type.rank > 1 or not arg.type.array:
                         borrow_error(f"{name}: save the input of {p.name} in CPU scope first", site)
                     # Inlining must preserve an input across all loops of the callee.
                     if arg not in copies:
@@ -1276,27 +1290,25 @@ class Parser:
             self.fail("coverage expects positions, attributes and a target")
         positions, attributes, destination = args
         mesh = positions.args[0]
-        if mesh.op != "mesh" or mesh != attributes.args[0]:
+        side = mesh.op if mesh.op in ("front", "back") else ""
+        if mesh.type.name != "Mesh" or mesh != attributes.args[0]:
             self.fail("Both vertex streams must have the same mesh origin")
         clip, payload = positions.args[-1], attributes.args[-1]
         if clip.type != VEC4:
             self.fail("Clip positions must be vec4")
         targets = destination.args
-        record = self.records.get(payload.type.name)
-        fields = record.values() if record else (payload.type,)
-        if len(targets) == 2 and any(t != F32 and t not in WIDTH for t in fields):
-            self.fail(f"Cannot interpolate {payload.type}, expected floating-point fields")
         outputs = (clip, payload) if len(targets) == 2 else (clip,)
         if len({n.args[0] for out in outputs for n in out.walk() if n.op == "instance"}) > 1:
             self.fail("A draw requires a single instance domain")
-        vertex = Op("export", args=outputs)
+        vertex = Op("export", args=outputs, name=side)
+        mesh = mesh.args[0] if side else mesh
         return Op("coverage", Type("Fragments", payload.type), (mesh, vertex, *targets))
 
     def check_writable(self, name):
         if (self.pos >= self.library_end and self.function in self.expanding
                 and name not in self.writable[self.function]
                 and any(p.name == name for p in self.signatures[self.function][1])
-                and self.vars[name].type.array):
+                and self.vars[name].type.value):
             borrow_error(f"{self.function}: {name} is read-only, mark the parameter and argument with &", self.site())
 
     def texel(self, old, value, fields):
@@ -1330,7 +1342,7 @@ class Parser:
         self.check_writable(name)
         base = self.variable(name)
         target = self.fields(base)
-        if self.stage == "cpu" and target.type.array and self.accept("="):
+        if self.stage == "cpu" and target.type.value and self.accept("="):
             return Op("assign", args=(target, self.initializer(target.type)))
         if target.type.resource or base.op not in ("var", "global", "load", "member"):
             self.fail("Invalid assignment target")
@@ -1423,7 +1435,7 @@ class Parser:
             if not self.format and self.accept("="):
                 value = self.initializer(kind)
             elif kind.name == "Mesh":
-                self.fail("Local Mesh requires an existing mesh")
+                self.fail("Local Mesh requires an initial value")
             else:
                 value = self.allocation(kind, name)
             var = Op("mesh" if kind.name == "Mesh" else "var", kind, name=name)

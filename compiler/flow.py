@@ -231,7 +231,7 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             var, init = args
             name = resource_name(var)
             init = evaluate(init, scope, owner)
-            if var.type.resource and init.op not in ("allocate", "shadow", "slot", "reshape"):
+            if var.type.resource and init.op not in ("allocate", "shadow", "slot", "reshape", "build"):
                 key = resource_name(init)
                 scope[name] = scope.get(key, key)
                 if explain and var.type.array:

@@ -22,8 +22,13 @@ class Type:
         return self.name in ("Image", "Depth")
 
     @property
+    def value(self):
+        """Copied on assignment, but lazily: only when one side changes."""
+        return self.array or self.name == "Mesh"
+
+    @property
     def resource(self):
-        return self.array or self.image or self.name == "Mesh"
+        return self.value or self.image
 
 
 I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
@@ -150,6 +155,18 @@ def step_first(body, step):
             yield s if s.op in ("for", "while") else replace(s, body=tuple(step_first(s.body, step)))
 
 
+def updates(loop):
+    """Does a loop over vertices change them?"""
+    for node in loop.walk():
+        if node.op == "assign":
+            target = node.args[0]
+            while target.op == "member":
+                target = target.args[0]
+            if target == loop.args[0]:
+                return True
+    return False
+
+
 def merge(uses, name, mode):
     if mode == "size":
         uses.setdefault(name, mode)
@@ -204,6 +221,10 @@ def inspect(root, functions):
         elif node.op in ("instance", "word", "reshape"):
             name = args[0].name
             mark(bindings.get(name, name), "read")
+        elif node.op == "build":
+            for src in args:
+                mark(bindings.get(src.name, src.name), "read")
+                access.lengths[bindings.get(src.name, src.name)] = None
         elif node.op == "length":
             name = args[0].name
             mark(bindings.get(name, name), "size")
@@ -236,7 +257,7 @@ def inspect(root, functions):
             args = args[1:]
         elif node.op in ("vertices", "coverage"):
             mesh = resource_name(args[1])
-            mark(bindings.get(mesh, mesh), "read_write" if node.op == "vertices" else "read")
+            mark(bindings.get(mesh, mesh), "read_write" if node.op == "vertices" and updates(node) else "read")
             for target in args[3:]:
                 mark(bindings.get(target.name, target.name),
                      "write" if node.name == "clear" else "read_write")

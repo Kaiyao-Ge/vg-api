@@ -26,6 +26,8 @@ QUALIFIER = {"read": "readonly ", "write": "writeonly ", "read_write": "", "size
 def typename(kind, host=False):
     if kind.image and not host:
         return "sampler2D"
+    if kind.name == "Mesh":
+        return "ArrayView"
     if kind.resource and not kind.array:
         return "Ref"
     if kind.array:
@@ -151,6 +153,9 @@ def emit(node, language):
     if op == "reshape":
         view = f", Index{{{', '.join(args[1:])}}}, {origin(node)}" if args[1:] else ""
         return f"vg.reshape({args[0]}{view})"
+    if op == "build":
+        views = [a + ".view" for a in args] + ["ArrayView{}"] * (2 - len(args))
+        return f"vg.mesh({', '.join(views)}, {origin(node)})"
     if op == "length":
         return f"vg.length({args[0]})" if language == HOST else args[0] + ".length()"
     if op == "axis":
@@ -289,7 +294,7 @@ def signature(name, fn):
         ty = typename(p.type, host)
         if mutable:
             ty += "&"
-        elif p.type.array and fn.stage == "cpu":
+        elif p.type.value and fn.stage == "cpu":
             ty = f"const {ty}&"
         return ("[[maybe_unused]] " if p in unused else "") + f"{ty} v_{p.name}"
     params = ", ".join(param(p, i) for i,p in enumerate(fn.params))
@@ -443,6 +448,9 @@ def prepare_versions(batch, count, lengths=None):
             yield f"auto v_{n} = vg.array<int,4,4>({size}, ArrayRole::Data, ArrayUse::Gpu);"
         elif "write" in mode:
             yield f"vg.detach(v_{n}.view, {discard_test(batch, n, mode, count)});"
+    for n, mode in batch.resources.items():
+        if n.endswith(".vertices") and "write" in mode:
+            yield f"vg.detach(v_{n.removesuffix('.vertices')});"
 
 
 def discard_test(batch, name, mode, total):
@@ -642,13 +650,13 @@ void main() {{
         return "kernel " + (batch.function or "<static>")
 
     vertex = typename(source.type.element)
-    qualifier = "readonly " if loop.op == "coverage" else ""
+    qualifier = QUALIFIER[access.uses[resource_name(source)]]
     mesh = f"layout(std430, binding=0) {qualifier}buffer VgMesh {{ {vertex} vgVertices[]; }};"
     if loop.op == "vertices":
         shaders[f"{index}.comp"] = header + functions + f"""
 layout(local_size_x={GROUP_SIZE}) in;
 {mesh}
-void vgUpdate(inout {vertex} v_{var.name}) {{
+void vgUpdate({"" if qualifier else "inout "}{vertex} v_{var.name}) {{
 {block(loop.body, GLSL)}
 }}
 void main() {{
@@ -669,12 +677,16 @@ void main() {{
         row = " ".join(["color", source.name, loop.args[3].name, loop.args[4].name, *sampled]) + domain
     else:
         row = f"depth {source.name} {loop.args[3].name}{domain}"
+    if loop.args[2].name:
+        row += " !" + loop.args[2].name
     if direct:
         from .spirv import fragment_shader, vertex_shader
         shaders[f"{index}.vert"] = vertex_shader(program, rows, loop, push, abi)
         if payload:
             shaders[f"{index}.frag"] = fragment_shader(program, rows, loop, push, sampled, abi)
         return row
+    if payload and I32 in (var.type, *program.records.get(var.type.name, {}).values()):
+        raise ValueError(diagnostic("E0102", "--glsl has no integer attributes", loop.site))
     surface = typename(var.type)
     varying = f"layout(location=0) out {surface} vgSurface;" if payload else ""
     export = f"vgSurface = {emit(payload[0], GLSL)};" if payload else ""
@@ -775,8 +787,8 @@ def lower(program, overrides=None):
     plan, shaders = [], {}
     meshes = {n: mesh_data(program.meshes[n], abi) for n in used_meshes(program)}
     for n in meshes:
-        fields.append(f"Ref v_{n}{{}};")
-        init.append(f'v_{n} = vg.lookup("{n}.vertices");')
+        fields.append(f"ArrayView v_{n}{{}};")
+        init.append(f'v_{n} = vg.lookup("{n}");')
     for n, value in program.initializers.items():
         fields.append(f"{typename(value.type, True)} v_{n}{{}};")
         init.append(f"v_{n} = {emit(value, HOST)};")
@@ -912,8 +924,10 @@ int vgCheckedCount(int n, int site) {{
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
                 variants.append((quick, header + "".join(buffers), push, bindings[batch_id]))
             refs = {n: handle(Op("var", v.type, name=n)) for n, v in program.initializers.items()}
-            refs.update((resource_name(p), handle(p)) for p in fn.params if p.type.resource)
-            drawn = ", ".join(f'{{"{n}", {refs[n]}}}' for n in batch.resources if n in refs)
+            refs.update((p.name, handle(p)) for p in fn.params if p.type.image)
+            drawn = ", ".join([f'{{"{n}", {refs[n]}}}' for n in batch.resources if n in refs]
+                              + [f'{{"{n}", v_{m}.storage, v_{m}}}' for n in batch.resources
+                                 if (m := n.removesuffix(".vertices")) != n])
             methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
                            f'{{{drawn}}}, "{name}");')
             methods.extend(commit_versions(batch))

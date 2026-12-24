@@ -453,8 +453,8 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         }"""
         self.assertEqual(demo.parse(code).dump(),
                          demo.parse(code.replace("rasterize", "view"), library=user).dump())
-        bad = code.replace("gpu vec4 eye", "gpu int index(Vertex v) { return 1; } gpu vec4 eye")
-        with self.assertRaisesRegex(ValueError, "interpolat"):
+        bad = code.replace("gpu vec4 eye", "gpu bool index(Vertex v) { return 1 > 0; } gpu vec4 eye")
+        with self.assertRaisesRegex(ValueError, "Invalid map result bool"):
             demo.parse(bad.replace("rasterize(scene, eye,",
                                    "coverage(map(scene.vertices, eye), map(scene.vertices, index),"))
 

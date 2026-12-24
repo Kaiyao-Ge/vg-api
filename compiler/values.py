@@ -26,7 +26,7 @@ def order_values(functions, temporary, state):
                 if fn.params[i].name in fn.writable or fn.external and "write" in fn.external[i]:
                     continue
             if (arg.op in ("literal", "mesh") or node.op == "store" and i == 0
-                    or arg.type.resource and arg.op == "var" and node.op not in ("construct", "reshape")):
+                    or arg.type.resource and arg.op == "var" and node.op not in ("construct", "reshape", "build")):
                 continue
             var = temporary("vgArg", None, arg.type)
             before.append(Op("let", args=(var, arg)))

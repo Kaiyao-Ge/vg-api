@@ -25,7 +25,7 @@ zero, one = i32(0), i32(1)
 INTEGER = {"%": "srem", "&": "and_", "|": "or_", "^": "xor", "<<": "shl", ">>": "ashr"}
 
 VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.ArrayType(fp, 4), 4)}
-HANDLES = {"allocate", "bounded", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet"}
+HANDLES = {"allocate", "bounded", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet", "build"}
 
 # Values of the enumerations in frames.hpp.
 SURFACE = {name: k for k, name in enumerate(("Color", "Depth", "Shadow", "Half", "Float", "Unorm8", "Srgb8"))}
@@ -296,6 +296,9 @@ class Code:
         if op == "reshape":
             array, *axes = map(self.expr, a)
             return self.rt("reshape", ptr, array, *pack(axes), self.origin(node))
+        if op == "build":
+            vertices, indices = *map(self.expr, a), *[null]*(2-len(a))
+            return self.rt("mesh", ptr, vertices, indices, self.origin(node))
         if op in ("valid", "claim", "reserve", "owned"):
             return self.valid(node)
         if op == "sequence":
@@ -714,7 +717,7 @@ class Code:
             for name, (at, length, _) in self.places.items():
                 self.rt("load", void, i32(at), i32(length), b.bitcast(self.globals[name], ptr))
             for name in used_meshes(p):
-                b.store(self.rt("lookup", ptr, self.string(name+".vertices")), self.globals[name])
+                b.store(self.rt("lookup", ptr, self.string(name)), self.globals[name])
         else:
             for name, value in p.values.items():
                 b.store(self.expr(value), self.globals[name])
@@ -791,6 +794,9 @@ class Code:
                         if t == kind and "read" in use:
                             extent = b.select(b.icmp_unsigned("==", self.var(key), self.var(other)), i32(-1), extent)
                 self.rt("edit", void, self.var(key), extent)
+        for key, mode in batch.resources.items():
+            if key.endswith(".vertices") and "write" in mode:
+                self.rt("edit", void, self.var(key.removesuffix(".vertices")), i32(-1))
 
     def commit(self, batch):
         for key, (prev, _) in batch.versions.items():
@@ -899,7 +905,9 @@ class Code:
             drawn = {name: Op("var", value.type, name=name) for name, value in p.initializers.items()}
             drawn.update((resource_name(q), q) for q in fn.params if q.type.resource)
             for key in batch.resources:
-                if key in drawn:
+                if key.endswith(".vertices"):
+                    self.rt("bind_mesh", void, self.string(key), self.var(key.removesuffix(".vertices")))
+                elif key in drawn:
                     self.rt("bind_image", void, self.string(key), self.storage(drawn[key]))
             kernel = i32(number)
             if batch.fast:

@@ -224,6 +224,29 @@ cpu void main() {
                 _, stats = self.run_program(source.replace("BODY", body))
                 self.assertEqual((stats["copies"], stats["copy_bytes"]), (copies, copies*4*8*8))
 
+    def test_grid_is_copied_only_when_values_remain(self):
+        source = SHOW + """
+gpu void all(KIND& a, int h, int w) {
+    parallel for (int y, int x : range(h,w)) a[y,x] = x > 0 ? a[y,x-1] + 1.0 : 5.0;
+}
+gpu void some(KIND& a, int h, int w) {
+    parallel for (int y, int x : range(h,w)) if (x > 0) a[y,x] = a[y,x-1] + 1.0;
+}
+gpu void corners(KIND a) { parallel for (int i : range(2)) out[i] = a[i,2*i]; }
+cpu void main() {
+    KIND a(2,3);
+    CALL
+    corners(a);
+    show(2);
+}
+"""
+        for kind in ("Array<float,2>", "Image<float>"):
+            for call, expected, copies in (("all(&a,2,3);", [5, 1], 0), ("all(&a,2,2);", [5, 0], 1),
+                                           ("some(&a,2,3);", [0, 1], 1)):
+                with self.subTest(kind=kind, call=call):
+                    values, stats = self.run_program(source.replace("KIND", kind).replace("CALL", call))
+                    self.assertEqual((values, stats["copies"]), (expected, copies))
+
     def test_memory_returns(self):
         source = SHOW + """
 cpu void main() {

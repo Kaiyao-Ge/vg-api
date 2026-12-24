@@ -49,17 +49,12 @@ using Ref = std::shared_ptr<Storage>;
 using Color = std::array<float, 4>;
 // The first three have fixed sizes and keep their identity. The others are values.
 enum class Surface { Color, Depth, Shadow, Half, Float, Unorm8, Srgb8 };
-struct Binding {
-  std::string_view name;
-  Ref storage;
-};
 // C++ callers pass a braced list, the C interface a vector.
 template<class T> struct List : std::span<const T> {
   List() = default;
   List(std::initializer_list<T> x) : std::span<const T>(x.begin(), x.size()) {}
   List(const std::vector<T>& x) : std::span<const T>(x) {}
 };
-using Bindings = List<Binding>;
 
 enum class ArrayRole { Data, Control, Diagnostic, Image, Target };
 enum class ArrayUse { Host, Gpu, Shared, Overwrite };
@@ -82,8 +77,16 @@ struct ArrayView {
   std::shared_ptr<ArrayView> length{};
   mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
   Index shape{};  // Used when the rank is above one.
+  std::shared_ptr<ArrayView> indices{};  // The corners of the triangles, if this is an indexed mesh.
   bool image() const { return role == ArrayRole::Image || role == ArrayRole::Target; }
 };
+// An image, or the vertices of a mesh.
+struct Binding {
+  std::string_view name;
+  Ref storage;
+  ArrayView mesh{};
+};
+using Bindings = List<Binding>;
 struct ArrayBinding {
   ArrayView view;
   AccessMode access;
@@ -152,7 +155,7 @@ struct Frames {
   std::function<void(ArrayView, ArrayView, size_t)> copyValue{};
   std::function<void(const ArrayView&, size_t, std::span<std::byte>)> readBytes{};
   std::function<void(const ArrayView&, size_t, std::span<const std::byte>)> writeBytes{};
-  std::function<Ref(const std::string&)> lookup{};
+  std::function<ArrayView(const std::string&)> lookup{};
   std::function<ArrayView(const std::string&, Surface, Index, int)> surface{};
   std::function<ArrayView(const ArrayView&, bool)> nextImage{};
   std::function<void(const Ref&, Color)> reset{};
@@ -177,12 +180,21 @@ struct Frames {
     }
     return dst;
   }
+  // Share the current elements under a length that no longer changes.
+  static ArrayView fixed(const ArrayView& src, int count) {
+    if (!src.version) src.version = std::make_shared<char>();
+    auto dst = src;
+    dst.count = count;
+    dst.length.reset();
+    return dst;
+  }
   template<class T> Array<T> share(const Array<T>& src) const { return {share(src.view)}; }
   ArrayView successor(const ArrayView& src, bool preserve) const {
     if (src.role == ArrayRole::Image) return nextImage(src, preserve);
     auto dst = allocate(src.count, src.stride, src.role, ArrayUse::Overwrite);
     dst.length = src.length;
     dst.shape = src.shape;
+    dst.indices = src.indices;
     if (preserve) copyArray(src, dst);
     return dst;
   }
@@ -311,10 +323,27 @@ struct Frames {
     if (count != live)
       fail("VG E0202  reshape requires equal element counts (" + std::to_string(live) + " vs "
            + std::to_string(count) + ")", site);
-    auto dst = share(a);
-    dst.view.count = count;
-    dst.view.length.reset();
+    Array<T> dst{fixed(a.view, count)};
     dst.view.shape = shape;
+    return dst;
+  }
+  ArrayView mesh(const ArrayView& vertices, const ArrayView& indices, const char* site) const {
+    const int n = length(Array<int>{vertices});
+    auto dst = fixed(vertices, n);
+    if (!n) fail("VG E0202  A mesh needs at least one vertex", site);
+    const int corners = indices.storage ? length(Array<int>{indices}) : n;
+    if (corners % 3)
+      fail("VG E0202  A mesh needs three " + std::string(indices.storage ? "indices" : "vertices")
+           + " per triangle (count " + std::to_string(corners) + ")", site);
+    if (!indices.storage) return dst;
+    check();
+    std::vector<int> at(corners);
+    if (corners) readBytes(indices, 0, std::as_writable_bytes(std::span(at)));
+    for (int k = 0; k < corners; ++k)
+      if (at[k] < 0 || at[k] >= n)
+        fail("VG E0201  Mesh index out of bounds (index " + std::to_string(at[k]) + ", length "
+             + std::to_string(n) + ") at position " + std::to_string(k), site);
+    dst.indices = std::make_shared<ArrayView>(fixed(indices, corners));
     return dst;
   }
   template <typename T> static int fixedLength(const Array<T>& a) {

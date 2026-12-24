@@ -92,6 +92,10 @@ ArrayView* vg_reshape(State* s, ArrayView* v, int rank, int n0, int n1, int n2, 
   Array<int> a{s->f.share(*v)};  // Mark the caller's handle, not a copy of it.
   return &s->save((rank ? s->f.reshape(a, subscript(rank, n0, n1, n2), site) : s->f.reshape(a)).view);
 }
+ArrayView* vg_mesh(State* s, ArrayView* vertices, ArrayView* indices, const char* site) {
+  static const ArrayView none{};
+  return &s->save(s->f.mesh(*vertices, indices ? *indices : none, site));
+}
 void vg_unshare(ArrayView* v) { v->version.reset(); }
 void vg_rebind(ArrayView* dst, ArrayView* src) { *dst = *src; }
 void vg_edit(State* s, ArrayView* v, int extent) { s->f.detach(*v, v->count == extent); }
@@ -186,7 +190,7 @@ void vg_print_f32(State* s, float v) { s->f.check(); std::cout << v << '\n'; }
 void vg_print_string(State* s, const char* v) { s->f.check(); std::cout << v << '\n'; }
 
 // Images and Vulkan launches.
-Ref* vg_lookup(State* s, const char* name) { return &s->save(s->f.lookup(name)); }
+ArrayView* vg_lookup(State* s, const char* name) { return &s->save(s->f.lookup(name)); }
 // Color images are values with a shape. Depth images are only storage.
 void* vg_target(State* s, const char* name, int kind, const Color* value) {
   auto view = s->f.surface(name, Surface(kind), {}, 4);
@@ -248,6 +252,7 @@ void vg_drop_level(State* s) { s->levels.pop_back(); }
 
 void vg_bind(State* s, ArrayView* v, int mode, int whole) { s->arrays.push_back({*v, AccessMode(mode), whole != 0}); }
 void vg_bind_image(State* s, const char* name, Ref* ref) { s->images.push_back({name, *ref}); }
+void vg_bind_mesh(State* s, const char* name, ArrayView* v) { s->images.push_back({name, v->storage, *v}); }
 void vg_launch(State* s, int kernel, int n, ArrayView* src, ArrayView* dst, const char* function) {
   DispatchSize size = n;
   if (src) size = DeviceRange{src->storage->slot, dst->storage->slot};

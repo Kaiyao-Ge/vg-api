@@ -50,6 +50,9 @@ struct Schedule {
     auto visit = [&](auto&& apply) {
       for (const auto& [name, mode] : batch.effects)
         apply(resolved(name)->access, mode);
+      for (const auto& entry : bindings)
+        if (entry.mesh.indices)
+          apply(entry.mesh.indices->storage->access, AccessMode::Read);
       for (const auto& arg : arrays) {
         apply(arg.view.storage->access, arg.access);
         if (arg.view.length)

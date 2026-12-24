@@ -26,7 +26,8 @@ class ViewGpuTest(GpuTest):
         self.assertRegex(log.getvalue(), rf"\bindirect_draws={frames * 2}\b")
         if transfers is not None:
             upload, download = transfers
-            self.assertRegex(log.getvalue(), rf"\bupload_bytes={upload}\b")
+            # The vertices of the two meshes take 72 bytes.
+            self.assertRegex(log.getvalue(), rf"\bupload_bytes={72 + upload}\b")
             self.assertRegex(log.getvalue(), rf"\bdownload_bytes={download}\b")
             # Two dispatch packets and two vertex counts per frame.
             self.assertRegex(log.getvalue(), rf"\bcontrol_upload_bytes={frames * (32 + 8)}\b")
