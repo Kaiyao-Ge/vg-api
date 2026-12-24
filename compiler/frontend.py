@@ -14,7 +14,8 @@ from .access import check_access
 from .shapes import axes, shape
 from .versions import bind_values, borrow_error, location, share_values
 from .values import ZERO, order_values, single
-from .vgtypes import CPU, FORMATS, IVEC2, REPLACED, SAMPLES, WIDTH, builtin, constructor, member, surface
+from .vgtypes import (CPU, FORMATS, IVEC2, LIMITS, REPLACED, SAMPLES, SIGNATURES, WIDTH, builtin, constructor, member,
+                      surface, whole, zero)
 
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
@@ -26,6 +27,8 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
 SAMPLED = Type("sampled")
+HOSTED = "vgHost_"
+TRUE, FALSE = (Op("literal", BOOL, name=name) for name in ("true", "false"))
 
 
 def analyze(source, *, source_path=None, exports=(), library=None, fuse=True, reference=False):
@@ -80,6 +83,11 @@ def returns(body):
     return bool(body) and (body[-1].op == "return" or body[-1].op == "if" and all(map(returns, branches(body[-1]))))
 
 
+def skips(body):
+    """Does a continue of the enclosing loop occur here?"""
+    return any(s.op == "continue" or s.op in ("if", "else") and skips(s.body) for s in body)
+
+
 def located(parse):
     def parse_at(self, *args, **kwargs):
         site = self.site()
@@ -132,7 +140,7 @@ class Parser:
     def site(self, pos=None):
         path, line, column, text = self.tokens[self.pos if pos is None else pos][1]
         file = path.relative_to(self.root.parent).as_posix() if path.is_relative_to(self.root.parent) else path.as_posix()
-        return Site(file, line, column, text, self.function, self.context)
+        return Site(file, line, column, text, self.function.removeprefix(HOSTED), self.context)
 
     def fail(self, message, pos=None, *, site=None):
         pos = self.pos if pos is None else pos
@@ -171,8 +179,6 @@ class Parser:
             self.fail("Records containing arrays require CPU scope")
         if name not in NUMERIC and name not in self.records and name != "mat4":
             self.fail(f"Unknown type {name}")
-        if container == "Array" and name == "mat4":
-            self.fail("mat4 cannot be an array element", self.pos - 1)
         rank = {"Image": 2, "Images": 3}.get(container, 1)
         image = container in ("Image", "Images")
         if container == "Array" and self.accept(","):
@@ -207,7 +213,7 @@ class Parser:
         self.take("{")
         fields = {}
         while not self.accept("}"):
-            if self.token not in NUMERIC and self.token != "Array":
+            if self.token not in NUMERIC and self.token not in ("Array", "mat4"):
                 self.fail(f"Unsupported field type {self.token}")
             kind = self.kind()
             field = self.identifier()
@@ -290,6 +296,7 @@ class Parser:
 
     def program(self, fuse, exports, reference):
         # Collect signatures before checking bodies so CPU code can call later definitions.
+        setup, listed = [], set()
         while self.token and self.token != "parallel":
             if self.accept("struct"):
                 self.record()
@@ -306,6 +313,13 @@ class Parser:
                     self.take(";")
                     continue
                 self.array_sites[name] = self.site(self.pos - 1)
+                if self.accept("="):
+                    listed.add(name)
+                    values = self.elements(kind)
+                    self.take(";")
+                    self.arrays[name] = kind, len(values)
+                    setup += self.fill(Op("var", kind, name=name), values)
+                    continue
                 if kind.rank == 1 and self.accept(";"):
                     self.arrays[name] = (kind, None)  # Infer capacity from the defining stream.
                     continue
@@ -326,12 +340,9 @@ class Parser:
                 continue
             if self.token not in ("cpu", "gpu", "extern"):
                 kind = self.kind()
-                if kind == MAT4:
-                    self.fail("mat4 cannot be a global value", self.pos - 1)
                 name = self.declaration()
-                self.take("=")
                 try:
-                    self.values[name] = self.initializer(kind)
+                    self.values[name] = self.initializer(kind) if self.accept("=") else zero(kind, self.records)
                 except ValueError as error:
                     self.fail(f"Invalid initializer for {kind} {name}: {error}")
                 self.take(";")
@@ -341,7 +352,7 @@ class Parser:
             modes = []
             if stage == "gpu" and self.accept("auto"):
                 result = AUTO
-            elif stage == "gpu" and self.accept("bool"):
+            elif not external and self.accept("bool"):
                 result = BOOL
             else:
                 result = VOID if self.accept("void") else self.kind(stage)
@@ -428,7 +439,9 @@ class Parser:
         self.globals.update((n, Op("var", v.type, name=n)) for n, v in self.initializers.items())
         self.globals.update((n, Op("global", v.type, name=n)) for n, v in self.values.items())
         functions = {}
-        for name, (stage, params, result, start) in self.signatures.items():
+        self.work = list(self.signatures)
+        for name in self.work:
+            stage, params, result, start = self.signatures[name]
             if name in self.externals:
                 functions[name] = Function(stage, params, (), result, self.externals[name])
                 continue
@@ -455,6 +468,9 @@ class Parser:
                 self.fail(f"Missing return from {name}")
             functions[name] = Function(stage, params, tuple(legacy_targets(body)), result,
                                        writable=self.writable.get(name, frozenset()))
+        if setup and not public and "main" in functions:
+            functions["main"] = replace(functions["main"], body=(*setup, *functions["main"].body))
+            setup = []
         # Sequence arguments while a CPU record is still one operand.
         order_values(functions, self.temporary, self.state)
         bind_values(self, functions)
@@ -476,17 +492,15 @@ class Parser:
                     if op.op == "var" and op.type.array:
                         used.add(op.name)
         functions = {n: f for n, f in functions.items() if n in reached}
-        for name, (_, params, _, start) in self.signatures.items():
-            if (name in functions and (functions[name].entry or name in self.results)
-                    and any(p.type == MAT4 for p in params)):
-                self.function = name
-                at = next(i for i in range(start - 1, 0, -1) if self.tokens[i][0] == "mat4")
-                self.fail("mat4 cannot be a parameter of a GPU entry", at)
         self.arrays = {n: info for n, info in self.arrays.items() if n in used}
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
-                          exports=public, files=self.files, shapes=self.shapes, formats=self.formats)
+                          exports=public, files=self.files, shapes=self.shapes, formats=self.formats,
+                          startup=tuple(s for s in setup if s.args[0].name in used))
         infer_lengths(program, self.pending, self.array_sites)
+        for name in sorted(listed & program.dynamic):
+            self.fail(f"{name} takes the length of a filter result and cannot start as a list",
+                      site=self.array_sites[name])
         inline_scalars(program)
         check_access(program, reference)
         counts = lower_streams(program, fuse, self.compact)
@@ -813,7 +827,9 @@ class Parser:
         self.readonly = {n for n, v in self.vars.items() if not v.type.array}
         if op != "vertices":
             self.readonly.update(names)
-        body = self.region(dict(zip(names, axes(var))))
+        outer, self.looping = self.looping, "parallel"
+        body = self.skip(self.region(dict(zip(names, axes(var)))))
+        self.looping = outer
         if op == "vertices" and updates(Op(op, args=(var,), body=body)):
             self.check_writable(mesh)
         if targets:
@@ -823,6 +839,27 @@ class Parser:
             if not self.outputs and body != tuple(emits):
                 self.fail("A draw into depth only supports emit()")
         return Op(op, args=(var, *args), body=body)
+
+    def skip(self, body, done=None):
+        """Turn the continue of a parallel loop into branches. Every later check then sees its condition."""
+        for k, s in enumerate(body):
+            if s.op == "continue":
+                return (*body[:k], *([Op("assign", args=(done, TRUE))] if done else ()))
+            if not skips((s,)):
+                continue
+            (yes, no), rest, before = branches(s), body[k+1:], body[:k]
+            if yes and yes[-1].op == "continue" and not no:
+                return (*before, replace(s, body=(*self.skip(yes, done), *self.other(rest, done))))
+            if not done:
+                done = self.temporary("vgDone", None, BOOL)
+                before += Op("let", args=(done, FALSE)),
+            s = replace(s, body=(*self.skip(yes, done), *self.other(no, done)))
+            live = Op("if", args=(Op("!", BOOL, (done,)),), body=self.skip(rest, done))
+            return (*before, s, live) if rest else (*before, s)
+        return body
+
+    def other(self, body, done):
+        return (Op("else", body=self.skip(body, done)),) if body else ()
 
     def region(self, bindings={}):
         outer = self.vars
@@ -840,7 +877,7 @@ class Parser:
         return tuple(body)
 
     def loop_body(self):
-        outer, self.looping = self.looping, True
+        outer, self.looping = self.looping, "sequential"
         body = self.region()
         self.looping = outer
         return body
@@ -879,6 +916,13 @@ class Parser:
         kind = F32 if F32 in (a, b) else I32
         return Op(op, BOOL if PREC[op] < PREC["+"] else kind,
                   (self.convert(left, kind), self.convert(right, kind)))
+
+    def floats(self, name, args):
+        """Integer literals become floats wherever a function expects no integer."""
+        if name in LIMITS and all(a.type == I32 for a in args):
+            return args
+        wanted = SIGNATURES[name][1:] if name in SIGNATURES else (F32,)*len(args)
+        return tuple(self.convert(a, F32) if whole(a) and wanted[i:i+1] == (F32,) else a for i, a in enumerate(args))
 
     def signature(self, name):
         # A library body can only see user functions passed explicitly as arguments.
@@ -927,7 +971,7 @@ class Parser:
         if kind.image and self.token in ("[", "."):
             if self.stage == "cpu" and self.token == "[":
                 self.fail("CPU code cannot index an image, copy the pixels to an array first")
-        if self.accept("["):
+        if kind != STRING and self.accept("["):
             items = [self.expr()]
             while self.accept(","):
                 items.append(self.expr())
@@ -954,8 +998,18 @@ class Parser:
         return value
 
     def fields(self, base):
-        while self.accept("."):
-            if base.type.name == "Mesh" and self.accept("vertices"):
+        while (index := base.type == STRING and self.accept("[")) or self.accept("."):
+            if base.type == STRING:
+                site = self.site(self.pos - 1)
+                if index:
+                    args, end = (base, self.convert(self.expr(), I32)), "]"
+                else:
+                    self.take("length")
+                    self.take("(")
+                    args, end = (base,), ")"
+                self.take(end)
+                base = Op("builtin", I32, args, "textAt" if index else "textLength", site=site)
+            elif base.type.name == "Mesh" and self.accept("vertices"):
                 base = stream(base)
             else:
                 base = member(base, self.identifier(), self.records, self.fail)
@@ -963,7 +1017,30 @@ class Parser:
                     base = self.array_suffix(base, self.pos - 1)
         return base
 
+    def elements(self, kind):
+        if kind.rank > 1 or kind.name != "Array":
+            self.fail("Only a one-dimensional Array has a list of elements")
+        self.take("{")
+        values = []
+        while self.token != "}":
+            values.append(self.initializer(kind.element))
+            if not self.accept(","):
+                break
+        self.take("}")
+        if not values:
+            self.fail("An Array needs at least one element")
+        return values
+
+    def fill(self, array, values):
+        return [Op("store", args=(array, Op("literal", I32, name=str(i)), x)) for i, x in enumerate(values)]
+
     def initializer(self, kind):
+        if kind.array and self.stage == "cpu" and self.token == "{":
+            values = self.elements(kind)
+            var = self.temporary("vgList", None, kind)
+            size = Op("literal", I32, name=str(len(values)))
+            alloc = Op("let", args=(var, Op("allocate", kind, (size,), var.name)))
+            return Op("sequence", kind, (var,), body=(alloc, *self.fill(var, values)))
         if kind.name in self.records and self.accept("{"):
             args = []
             for item in self.records[kind.name].values():
@@ -1009,6 +1086,8 @@ class Parser:
             if kind == F32 and not math.isfinite(float(token.rstrip("fF"))):
                 self.fail("Numbers must be finite")
             value = Op("literal", kind, name=token)
+        elif token in ("true", "false"):
+            value = Op("literal", BOOL, name=token)
         elif token in self.records and self.token == "{":
             if token in self.state and self.stage != "cpu":
                 self.fail("Records containing arrays require CPU scope")
@@ -1029,6 +1108,8 @@ class Parser:
             yes = self.expr()
             self.take(":")
             no = self.expr()
+            if F32 in (yes.type, no.type):
+                yes, no = (self.convert(x, F32) if whole(x) else x for x in (yes, no))
             if value.type != BOOL or yes.type != no.type:
                 self.fail("Invalid conditional expression")
             return Op("select", yes.type, (value, yes, no))
@@ -1138,6 +1219,7 @@ class Parser:
                 self.fail("print expects a CPU scalar")
             return Op("call", VOID, args, name)
         if self.stage == "cpu" and name in CPU:
+            args = self.floats(name, args)
             return Op("builtin", builtin(name, args, self.fail), args, name)
         if sig:
             self.calls.append((self.function, name, args, site))
@@ -1185,7 +1267,7 @@ class Parser:
             if any(a.type.element for a in values):
                 self.fail("map expects streams before the function and values after it")
             mapped = self.invoke(args[pos].name, elements + values, site=site)
-            if mapped.type not in NUMERIC.values() and mapped.type.name not in self.records:
+            if mapped.type not in (*NUMERIC.values(), MAT4) and mapped.type.name not in self.records:
                 self.fail(f"Invalid map result {mapped.type}")
             return Op("stream", Type("Stream", mapped.type), (*origins, mapped))
         if name in ("reshape", "flatten") and self.stage == "cpu":
@@ -1220,6 +1302,7 @@ class Parser:
             if len(args) != 1 or not args[0].type.image or args[0].type == DEPTH:
                 self.fail("mipmaps expects an image")
             return Op("mipmaps", args[0].type, args)
+        args = self.floats(name, args)
         return Op("builtin", builtin(name, args, self.fail), args, name)
 
     def invoke(self, name, args, output=None, site=None):
@@ -1237,7 +1320,9 @@ class Parser:
         if self.stage == "gpu" and name in self.results and output is None:
             self.fail("Calls returning storage require a whole GPU entry")
         if self.stage == "cpu" and stage == "gpu" and result != VOID and name not in self.results:
-            self.fail("Cannot call a shader helper from the CPU")
+            if result == AUTO or any(p.type.image for p in params):
+                self.fail("Cannot call a shader helper from the CPU")
+            name = self.hosted(name)
         if len(args) != len(params):
             self.fail(f"Wrong argument count for {name}")
         actual = tuple(a if p.type == AUTO else self.convert(a, p.type) for a, p in zip(args, params))
@@ -1324,6 +1409,15 @@ class Parser:
         self.function, self.context = caller, context
         self.expanding.remove(name)
         return value
+
+    def hosted(self, name):
+        """The CPU gets its own copy of a GPU helper, checked by the rules for CPU code."""
+        copy = HOSTED + name
+        if copy not in self.signatures:
+            self.signatures[copy] = "cpu", *self.signatures[name][1:]
+            self.writable[copy] = frozenset()
+            self.work.append(copy)
+        return copy
 
     def scatter(self, args, site):
         ints = Type("Array", I32)
@@ -1417,7 +1511,7 @@ class Parser:
         target = self.fields(base)
         if self.stage == "cpu" and target.type.value and self.accept("="):
             return Op("assign", args=(target, self.initializer(target.type)))
-        if target.type.resource or base.op not in ("var", "global", "load", "member"):
+        if target.type.resource or target.op == "builtin" or base.op not in ("var", "global", "load", "member"):
             self.fail("Invalid assignment target")
         part = target
         while part.op == "member":
@@ -1469,7 +1563,9 @@ class Parser:
             self.take(";")
             return Op("return", args=(value,))
         if self.token in ("break", "continue"):
-            if not self.looping:
+            if self.token == "continue" and self.looping == "parallel" and self.fragment:
+                self.fail("Use discard to end a fragment")
+            if self.looping != "sequential" and (self.token == "break" or not self.looping):
                 self.fail(f"{self.token} requires a sequential loop")
             op = self.take()
             self.take(";")
@@ -1520,8 +1616,8 @@ class Parser:
             var = Op("mesh" if kind.name == "Mesh" else "var", kind, name=name)
             self.vars[name] = var
             result = Op("let", args=(var, value))
-        elif self.token in NUMERIC or self.token in self.records or self.token in ("mat4", "string"):
-            kind = self.kind(self.stage)
+        elif self.token in NUMERIC or self.token in self.records or self.token in ("mat4", "string", "bool"):
+            kind = BOOL if self.accept("bool") else self.kind(self.stage)
             name = self.identifier()
             if name in self.vars:
                 self.fail(f"Duplicate variable {name}")

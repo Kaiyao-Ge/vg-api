@@ -128,6 +128,10 @@ struct Frames {
     if (packet[0]) diag.report(packet);
     diag.pending.clear();
   }
+  int textAt(std::string_view text, int i, const char* site) const {
+    if (i < 0 || size_t(i) >= text.size()) diag.bounds(i, int(text.size()), site);
+    return static_cast<unsigned char>(text[size_t(i)]);
+  }
   int ticket(Index range = {}) {
     if (diag.pending.size() >= 1024) check();
     diag.pending.push_back(diag.current);

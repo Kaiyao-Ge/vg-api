@@ -79,17 +79,17 @@ external   = "extern" "cpu" (scalar | "void") id "(" [ nativeArg { "," nativeArg
 scalar     = "int" | "float" | "string" ;
 nativeArg  = scalar id | ("in" | "out" | "inout") "Array" "<" ("int" | "float") [ rank ] ">" id ;
 record     = "struct" id "{" field { field } "}" ";" ;
-field      = (numeric | array) id ";" ;
+field      = (numeric | "mat4" | array) id ";" ;
 array      = "Array" "<" element [ rank ] ">" ;
 rank       = "," ("1" | "2" | "3") ;
 numeric    = "int" | "float" | "vec2" | "vec3" | "vec4" ;
 valueType  = numeric | recordName | "mat4" ;
 resource   = array | "Mesh" "<" recordName ">"
            | ( "Image" | "Images" ) "<" pixel ">" | "Depth" ;
-element    = numeric | recordName ;
+element    = numeric | "mat4" | recordName ;
 type       = valueType | resource ;
-global     = valueType id "=" initializer ";"
-           | array id [ "(" positiveInteger { "," positiveInteger } ")" ] ";"
+global     = valueType id [ "=" initializer ] ";"
+           | array id [ "(" positiveInteger { "," positiveInteger } ")" | "=" initializer ] ";"
            | imageType id "(" [ sizeName "," ] expr ")" ";"
            | sized id "(" positiveInteger { "," positiveInteger } ")" ";" ;
 imageType  = "Image" "<" "vec4" ">" | "Depth" ;
@@ -108,7 +108,7 @@ statement  = local ";" | update ";" | call ";" | "return" initializer ";"
            | "while" "(" expr ")" body | ("break" | "continue") ";"
            | "for" "(" local ";" expr ";" update ")" body
            | parallel | "discard" ";" | id "." ( "emit" | "over" | "add" ) "(" [expr] ")" ";" ;
-local      = type id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
+local      = (type | "bool") id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
            | sized id "(" exprs ")" | "string" id "=" expr ;
 update     = lvalue ("=" | "+=" | "-=" | "*=" | "/=") initializer
            | ("++" | "--") lvalue ;
@@ -139,11 +139,11 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 |---|---|
 | `int` | 有符号 32 位整数，−2³¹ 到 2³¹−1。正整数字面量至多为 2147483647。最小值可写作 `-2147483647 - 1` |
 | `float` | 单精度二进制浮点。持久存储宽度为 32 位 |
-| `string` | CPU 局部值、形参或返回值。内容为不含 NUL 的 UTF-8 字节串，按值传递。支持赋值、拼接 `+`、`+=`、按字节比较 `==` 与 `!=`，不做 Unicode 归一化。不可用于全局、字段、数组或 GPU |
-| `bool` | 比较、谓词和条件的结果。支持 GPU 谓词返回。当前不提供一般的布尔数组、布尔字段或 `true`、`false` 文字 |
+| `string` | CPU 局部值、形参或返回值。内容为不含 NUL 的 UTF-8 字节串，按值传递。支持赋值、拼接 `+`、`+=`、按字节比较 `==` 与 `!=`。`s.length()` 是字节数，`s[i]` 是第 `i` 个字节的值，类型为 `int`，越界为 `E0201`，不能赋值。不做 Unicode 归一化。不可用于全局、字段、数组或 GPU |
+| `bool` | 比较、谓词和条件的结果，文字为 `true` 和 `false`。可作局部变量，也可作 CPU 函数和 GPU 元素函数的返回值。不能作形参、全局变量、字段或数组元素 |
 | `vec2`、`vec3`、`vec4` | 2、3、4 个 `float` 分量。`ivec2` 只在图形内建接口中使用 |
-| `mat4` | 图形表达式与局部变量使用的 4×4 浮点矩阵。当前不能作数组元素、全局数据或 GPU 入口的参数，否则为 `E0101` |
-| `struct S { … };` | 具名值类型。至少一个字段，字段名唯一。普通记录为数值字段。含数组字段的记录可作 CPU 局部值、形参和返回值，不能作全局变量、数组元素、网格顶点或 GPU 参数与返回值 |
+| `mat4` | 4×4 浮点矩阵，由四列 `vec4` 组成，按 16 字节对齐。可作局部变量、全局变量、字段、数组元素和各种函数的参数。全局变量和入口的值参数合计不能超过设备上限，桌面设备常见为 128 或 256 字节，一个 `mat4` 占 64 字节 |
+| `struct S { … };` | 具名值类型。至少一个字段，字段名唯一。普通记录的字段为数值或 `mat4`。含数组字段的记录可作 CPU 局部值、形参和返回值，不能作全局变量、数组元素、网格顶点或 GPU 参数与返回值 |
 | `Array<T>`、`Array<T,2>`、`Array<T,3>` | 由长度和元素构成的值，见第 5 节。维数属于类型，`Array<T,1>` 就是 `Array<T>` |
 | `Image<T>` | 由高、宽和像素构成的值，`T` 为 `float`、`vec2` 或 `vec4`，见第 5.4 节 |
 | `Mesh<V>` | 由顶点和可选的索引构成的值，规则与数组相同，见第 8 节 |
@@ -153,21 +153,22 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 
 ### 3.1　计算与转换
 
-1. 两个整数的加减乘除产生整数，除法向零截断。例如 `-7/2` 得 `-3`。比较产生 `bool`。标量混合运算先将整数转成浮点。允许从 `int` 隐式转换到 `float`，反向须显式写 `int(x)`。浮点转整数向零截断。显式数值转换将布尔假、真分别映射为 0、1。
+1. 两个整数的加减乘除产生整数，除法向零截断。例如 `-7/2` 得 `-3`。比较产生 `bool`。标量混合运算先将整数转成浮点。允许从 `int` 隐式转换到 `float`，反向须显式写 `int(x)`。需要 `float` 的位置写整数文字即可，例如 `max(x,0)`、`x > 1 ? 1 : 0.5`。整数变量在内建函数和条件表达式中仍须写 `float(n)`。浮点转整数向零截断。显式数值转换将布尔假、真分别映射为 0、1。
    整数还支持 `%`、`&`、`|`、`^`、`~`、`<<`、`>>`，两侧都必须是 `int`。余数的符号跟随被除数，`-7 % 3` 得 `-1`，与浮点的 `mod` 不同。移位数须在 0 到 31 之间，`<<` 丢弃移出的高位，`>>` 保留符号。
 2. 可移植整数计算要求每一步以及归约允许的中间和都在表示范围内。除数不得为零，`INT_MIN / -1`、`INT_MIN % -1`、最小值取负、溢出和超范围转换均在定义域外。编译器拒绝越界整数字面量。当前没有一般的运行时算术陷阱，也不承诺回绕、饱和或跨平台相同的溢出结果。参考解释器在测试越界时中止该样本。
 3. 可移植浮点测试使用有限值、有限中间量和有定义的函数输入。不要依赖 NaN 载荷、有符号零的位模式、次正规数保留或超越函数末位一致。允许目标指令融合和归约重分组。依赖近似浮点结果的分支或筛选临界值必须另作稳定性分析。第 11 节的比较阈值只用于给定样本。
 4. 同宽向量或向量与标量的加减乘除按分量进行。单标量构造复制到所有分量，多参数构造按次序填满。`v.xy`、`v.rgb` 等分量选择来自同一套字母，长度 1 到 4，分量必须存在。可移植的 CPU 字段写入使用单分量。`mat4` 由四列 `vec4` 构造，支持矩阵乘 `vec4`。
-5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格要求可静态打包的数值、负号、转换和构造，不执行任意初始化函数。
+5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格要求可静态打包的数值、负号、转换和构造，不执行任意初始化函数。全局值不写初值时全部为零，例如 `mat4 camera;`。
+6. 一维数组可以写成元素列表，例如 `Array<int> a = {1,2,3};` 和 `Array<P> p = { {1,0.5}, {2,1} };`，长度即元素个数，不能为空。列表可用于全局数组、CPU 局部数组、赋值和返回值。全局列表的元素不能调用程序中的函数。长度来自筛选结果的数组不能以列表开始。
 
 <a id="s4"></a>
 ## 4　求值顺序、函数和控制流
 
 - CPU 按语句顺序执行。函数实参从左到右各求值一次。`f(a[i], change(&a))` 中第一个参数保留调用 `change` 之前的元素值。数组实参和可写实参遵守第 5.1 节。
 - `&&`、`||` 要求两侧都是 `bool`，`!` 对 `bool` 取反。CPU 和 GPU 上都是 `&&` 在左侧为假时、`||` 在左侧为真时跳过右侧，因此 `i > 0 && a[i-1] > 0` 在第 0 项不读数组。被跳过的外部函数不会执行，也不会开始新帧。
-- 条件必须为 `bool`。`if` 为假时不执行主体，有 `else` 则执行 `else` 的主体。`cond ? yes : no` 只求选中的分支，两个结果类型必须相同。`while` 每轮前检查条件，`for` 先初始化一次，之后重复检查、主体、更新。零次迭代不访问主体。`break` 结束最内层的 `for` 或 `while`，`continue` 进入它的下一轮，`for` 仍先执行更新。两者不能离开 `parallel for`，否则为 `E0101`。返回值函数要求末尾是返回语句，或两个分支都以返回结束的 `if … else`。
+- 条件必须为 `bool`。`if` 为假时不执行主体，有 `else` 则执行 `else` 的主体。`cond ? yes : no` 只求选中的分支，两个结果类型必须相同。`while` 每轮前检查条件，`for` 先初始化一次，之后重复检查、主体、更新。零次迭代不访问主体。`break` 结束最内层的 `for` 或 `while`，`continue` 进入它的下一轮，`for` 仍先执行更新。直接写在 `parallel for` 中的 `continue` 结束当前元素，之前的写入保留。片元循环用 `discard`。`break` 不能离开 `parallel for`，否则为 `E0101`。返回值函数要求末尾是返回语句，或两个分支都以返回结束的 `if … else`。
 - 普通赋值先确定目标位置，再求右值并写回。`a[next()] += f()` 只求一次下标，读取旧值，执行右侧，写回时重新核对当前有效长度。赋值是语句。GPU 入口中的整组赋值有第 7 节的专门含义。
-- CPU 可以调用 CPU 函数、GPU 入口和整组返回函数。`gpu void` 入口由并行循环、整组运算、可展开调用和有界临时结果组成。入口中的标量中间结果可供后续计算使用。GPU 元素函数对一个值求值，可以有局部控制流，不能启动整组计算或调用 CPU。片元不能写普通数组。
+- CPU 可以调用 CPU 函数、GPU 入口、整组返回函数和只做计算的 GPU 元素函数，例如 `camera = perspective(...)`。元素函数在 CPU 上直接执行，不启动 GPU。含图像形参或返回 `auto` 的函数不行。`gpu void` 入口由并行循环、整组运算、可展开调用和有界临时结果组成。入口中的标量中间结果可供后续计算使用。GPU 元素函数对一个值求值，可以有局部控制流，不能启动整组计算或调用 CPU。片元不能写普通数组。
 - 在 GPU 入口内调用另一个整组函数时，编译器可将其展开。要在调用点固定标量值，不能让后续写入改变已捕获的实参。资源实参必须能绑定到已有对象。`gpu auto` 和 `auto` 形参用于按已知类型特化的库表达式和区域，要求可展开，不能递归。
 - `cpu` 可请求局部存储，`gpu` 不能在每个迭代中动态申请数组。整组临时数组须有可推导的正容量上界。单元素计算可以用局部数值。`print(x)` 接受 CPU 标量或字符串，每次追加换行，布尔值为 0 或 1。诊断和执行统计与程序输出分开解释。
 
@@ -421,12 +422,13 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | 几何 | `dot`、`length`、`normalize`、`cross`、`reflect`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
 | 采样 | `sample`、`tile`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
-以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。内建调用按参数类型匹配，要求 `float` 的位置请写 `0.0` 或显式转换。
+以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。内建调用按参数类型匹配，要求 `float` 的位置可写整数文字，整数变量须显式转换。
 
 | 签名 | 结果和定义域 |
 |---|---|
 | `sin(F)`、`cos(F)`、`fract(F)`、`floor(F)`、`exp(F)`、`abs(F)`、`sqrt(F)` | 返回 `F`，向量逐分量求值。角度以弧度计，`fract(x)=x-floor(x)`，平方根的输入非负 |
 | `tan(F)`、`atan(F)`、`atan(F,F)`、`log(F)`、`pow(F,F)` | 返回 `F`，逐分量求值。`atan(y,x)` 是点 `(x,y)` 的方位角，范围 −π 到 π，两者不得同时为零。`log` 是自然对数，要求输入为正。`pow(x,y)` 要求 `x>0`，或 `x=0` 且 `y>0` |
+| `abs(int)`、`min(int,int)`、`max(int,int)`、`clamp(int,int,int)` | 返回 `int`。`abs` 对最小值回绕，结果仍为最小值 |
 | `clamp(F,F,F)`、`clamp(V,float,float)` | 与第一实参同型，即 `min(max(x,low),high)`，要求 `low≤high` |
 | `min(F,F)`、`max(F,F)`、`min(V,float)`、`max(V,float)` | 返回与第一实参同型的逐分量极值，标量可广播 |
 | `mix(F,F,F)`、`mix(V,V,float)`、`smoothstep(F,F,F)` | 与第一实参同型。平滑阶跃要求每个下边界小于相应上边界，将归一化位置夹在 [0,1] 得 `t`，结果为 `t*t*(3-2*t)` |
@@ -435,9 +437,10 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
 | `transpose(mat4)`、`inverse(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵、逆矩阵和绕 Y 轴旋转指定度数的向量。求逆要求矩阵可逆 |
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
+| `linear(vec3)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 
-`vulkan`、`cpu-ref` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。图形内建不保证能在 CPU 上调用。接口的参数类型和构造规则见 [vgtypes.py](compiler/vgtypes.py)。
+`vulkan`、`cpu-ref` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。向量和矩阵的数学函数在 `vulkan` 的 CPU 代码中也可调用。`cpu-ref` 和 `native` 没有向量，遇到时报 `E0102`。接口的参数类型和构造规则见 [vgtypes.py](compiler/vgtypes.py)。
 
 ### 8.3　帧
 

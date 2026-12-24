@@ -23,7 +23,7 @@ class Parser:
 
     def __init__(self, source):
         self.records = {}
-        pattern = (r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
+        pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
 
@@ -66,7 +66,7 @@ class Parser:
             self.take("<")
             t = "Mesh " + self.kind()
             self.take(">")
-        elif t not in ("int", "float", "bool", "void", "vec2", "vec4") and t not in self.records:
+        elif t not in ("int", "float", "bool", "void", "vec2", "vec3", "vec4", "mat4", "string") and t not in self.records:
             raise NotImplementedError(t)
         return t
 
@@ -101,6 +101,14 @@ class Parser:
 
     def expr(self, priority=0, expected=None):
         w = self.take()
+        if w == "{" and expected and expected.endswith("[]"):
+            items = []
+            while self.peek() != "}":
+                items.append(self.expr(expected=expected[:-2]))
+                if not self.eat(","):
+                    break
+            self.take("}")
+            return "list", expected[:-2], items
         if w == "{" and expected in self.records:
             self.tokens.append(w)
             w = expected
@@ -113,6 +121,10 @@ class Parser:
             node = (w, self.expr(11))
         elif w[0].isdigit() or w.startswith("."):
             node = ("lit", int(w) if w.isdigit() else float(w.rstrip("fF")))
+        elif w in ("true", "false"):
+            node = ("lit", w == "true")
+        elif w.startswith('"'):
+            node = ("lit", w[1:-1].encode())
         elif w == "&":
             node = ("borrow", self.expr(11))
         elif w in self.records or self.eat("("):
@@ -200,8 +212,8 @@ class Parser:
             step = self.update()
             self.take(")")
             return "for", init, test, step, self.block()
-        if (self.peek() in ("int", "float", "Array", "Image", "Images", "Depth", "Mesh", "vec2", "vec4")
-                or self.peek() in self.records):
+        if self.peek() in ("int", "float", "bool", "string", "Array", "Image", "Images", "Depth", "Mesh", "vec2", "vec3",
+                           "vec4", "mat4") or self.peek() in self.records:
             kind, name = self.kind(), self.take()
             if self.eat("="):
                 value = self.expr(expected=kind)
@@ -212,7 +224,7 @@ class Parser:
                     self.take(")")
                 value = ("new", kind, sizes)
             else:
-                raise SyntaxError(name)
+                value = ("zero", kind)
             node = ("let", kind, name, value)
         elif self.peek() in ("break", "continue"):
             node = (self.take(),)
@@ -225,6 +237,8 @@ class Parser:
 
 
 def number(x):
+    if isinstance(x, bytes):
+        return x
     if isinstance(x, float):
         x, = struct.unpack("f", struct.pack("f", x))
         if not math.isfinite(x):
@@ -235,8 +249,10 @@ def number(x):
 
 
 def cast(kind, x):
-    if kind.endswith("]") or isinstance(x, (dict, Mesh)):
+    if kind.endswith("]") or isinstance(x, (dict, Mesh, bytes)):
         return x
+    if kind == "mat4":
+        return tuple(cast("vec4", column) for column in (x if isinstance(x, tuple) else (x,)*4))
     kind, _, form = kind.partition(":")
     if kind.startswith("vec"):
         lanes = x if isinstance(x, tuple) else (x,) * int(kind[3])
@@ -269,6 +285,11 @@ def wrap(x):
 
 
 def binary(op, a, b):
+    if op == "*" and isinstance(a, tuple) and isinstance(a[0], tuple):
+        total, *rest = (binary("*", column, x) for column, x in zip(a, b, strict=True))
+        for part in rest:
+            total = binary("+", total, part)
+        return total
     if isinstance(a, tuple) or isinstance(b, tuple):
         n = len(a if isinstance(a, tuple) else b)
         a, b = (v if isinstance(v, tuple) else (v,)*n for v in (a, b))
@@ -366,7 +387,7 @@ class Continue(Exception):
 
 FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor, "sin": math.sin, "cos": math.cos,
              "tan": math.tan, "log": math.log, "pow": math.pow, "atan": lambda y, x=1.0: math.atan2(y, x),
-             "clamp": lambda x, low, high: min(max(x, low), high)}
+             "min": min, "max": max, "clamp": lambda x, low, high: min(max(x, low), high)}
 
 
 def parts(value):
@@ -460,6 +481,10 @@ class Machine:
             return base.vertices if isinstance(base, Mesh) else member(base, args[1])
         if op == "item":
             a, at = get(args[0]), list(map(get, args[1]))
+            if isinstance(a, bytes):
+                if not 0 <= at[0] < len(a):
+                    raise Fault("E0201")
+                return a[at[0]]
             if len(at) < len(a.shape):
                 return layer(a, *at)
             i = self.check(a, at, False)
@@ -467,13 +492,16 @@ class Machine:
         if op == "new":
             kind, sizes = args
             t = kind.split("[")[0]
+            zero = self.zero(t)
             shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
             n = extent(shape) if sizes else 0
-            if t in self.records:
-                first = {k: cast(field, 0) for field,k in self.records[t]}
-            else:
-                first = cast(t, 1 if t == "float:depth" else 0)
+            first = 1.0 if t == "float:depth" else zero
             return Array(t, [deepcopy(first) for _ in range(n)], shape)
+        if op == "zero":
+            return self.zero(args[0])
+        if op == "list":
+            kind, items = args
+            return Array(kind, [deepcopy(cast(kind, get(n))) for n in items], (len(items),))
         if op == "!":
             return not get(args[0])
         if op == "~":
@@ -483,8 +511,10 @@ class Machine:
         if op == "select":
             return get(args[1] if get(args[0]) else args[2])
         if op == "len":
-            shape = get(args[0]).shape
-            return math.prod(shape) if args[1] is None else shape[args[1]]
+            a = get(args[0])
+            if isinstance(a, bytes):
+                return len(a)
+            return math.prod(a.shape) if args[1] is None else a.shape[args[1]]
         if op == "call":
             name, actual = args
             if name in self.records:
@@ -522,6 +552,9 @@ class Machine:
             self.borrowed = outer
             return result
         return binary(op, get(args[0]), get(args[1]))
+
+    def zero(self, kind):
+        return {k: self.zero(t) for t, k in self.records[kind]} if kind in self.records else cast(kind, 0)
 
     def scatter(self, keys, values, bins):
         self.modified.append(id(bins))
@@ -570,9 +603,13 @@ class Machine:
         if name == "nextFrame":
             self.frames -= 1
             return self.frames >= 0
-        if name in FUNCTIONS:
+        if name in ("abs", "min", "max", "clamp") and args[-1:] and all(type(x) is int for x in args):
+            return wrap(FUNCTIONS[name](*args))
+        if name in FUNCTIONS and not isinstance(args[0], Array):
             return number(float(FUNCTIONS[name](*args)))
-        if name in ("int", "float", "vec2", "vec4"):
+        if name == "mat4":
+            return cast(name, tuple(args))
+        if name in ("int", "float", "vec2", "vec3", "vec4"):
             lanes = tuple(v for a in args for v in (a if isinstance(a, tuple) else (a,)))
             return cast(name, lanes if len(lanes) > 1 else lanes[0])
         if name == "filter":
@@ -696,7 +733,10 @@ class Machine:
                 for lane in product(*map(range, counts)):
                     self.lane = lane
                     self.changes = {}
-                    self.run(statements, env | {k: ("int", i) for k,i in zip(keys, lane, strict=True)})
+                    try:
+                        self.run(statements, env | {k: ("int", i) for k,i in zip(keys, lane, strict=True)})
+                    except Continue:
+                        pass
                     pending.update(self.changes)
                 for (a,i), x in pending.items():
                     a.items[i], a.levels = x, ()

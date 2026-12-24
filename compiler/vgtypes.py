@@ -22,6 +22,9 @@ def surface(kind, form):
 SAMPLES = {"sample", "tile"}
 REPLACED = {"texture": "sample(img,uv) or img[y,x]", "textureLod": "sample(img,uv,level)",
             "textureSize": "img.length(0) and img.length(1)", "texelFetch": "img[y,x]", "gl_FragCoord": "f.pixel"}
+# Functions that integers have too, with the number of arguments.
+LIMITS = {"abs": (1, abs), "min": (2, min), "max": (2, max),
+          "clamp": (3, lambda x, low, high: min(max(x, low), high))}
 
 
 def member(base, field, records, fail):
@@ -36,6 +39,19 @@ def member(base, field, records, fail):
         if base.type.array or result is None:
             fail(f"Unknown field {field} on {base.type}")
     return Op("member", result, (base,), field)
+
+
+def zero(kind, records):
+    if kind == MAT4:
+        return Op("builtin", MAT4, (zero(VEC4, records),)*4, "mat4")
+    fields = records.get(kind.name)
+    args = tuple(zero(t, records) for t in fields.values()) if fields else (Op("literal", I32, name="0"),)
+    return Op("construct", kind, args)
+
+
+def whole(node):
+    """An integer literal, with or without a sign."""
+    return node.type == I32 and (node.args[0] if node.op == "neg" else node).op == "literal"
 
 
 def constructor(kind, args, fail):
@@ -58,6 +74,8 @@ def builtin(name, args, fail):
     if name in SIGNATURES:
         fail(f"{name} expects " + ", ".join(map(str, SIGNATURES[name][1:])))
     first = types[0] if types else None
+    if name in LIMITS and types == (I32,)*LIMITS[name][0]:
+        return I32
     if first in WIDTH:
         if name == "dot" and types == (first, first):
             return F32

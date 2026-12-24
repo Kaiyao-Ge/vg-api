@@ -184,6 +184,7 @@ const char* vg_concat(State* s, const char* a, const char* b) {
 // A variable owns its copy even when assigned a temporary in a nested scope.
 std::string* vg_text(State* s, const char* value) { return &s->save(std::string(value)); }
 const char* vg_chars(const std::string* text) { return text->c_str(); }
+int vg_text_at(State* s, const char* text, int i, const char* site) { return s->f.textAt(text, i, site); }
 void vg_assign(std::string* text, const char* value) { *text = value; }
 void vg_print_i32(State* s, int v) { s->f.check(); std::cout << v << '\n'; }
 void vg_print_f32(State* s, float v) { s->f.check(); std::cout << v << '\n'; }

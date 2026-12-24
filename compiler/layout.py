@@ -4,8 +4,8 @@ import math
 from pathlib import Path
 import struct
 
-from .ir import Type, I32, F32, VEC2, VEC3, VEC4
-from .vgtypes import WIDTH
+from .ir import Type, I32, F32, MAT4, VEC2, VEC3, VEC4
+from .vgtypes import LIMITS, WIDTH
 
 
 @dataclass(frozen=True)
@@ -20,7 +20,7 @@ class Layout:
 
 def layouts(records):
     result = {I32: Layout(4, 4), F32: Layout(4, 4), VEC2: Layout(8, 8),
-              VEC3: Layout(12, 16), VEC4: Layout(16, 16)}
+              VEC3: Layout(12, 16), VEC4: Layout(16, 16), MAT4: Layout(64, 16)}
     for name, fields in records.items():
         size, alignment, offsets = 0, 1, []
         for kind in fields.values():
@@ -37,7 +37,9 @@ def constant(node):
         return int(node.name) if node.type == I32 else float(node.name.rstrip("fF"))
     if node.op == "neg":
         return -constant(node.args[0])
-    if node.op == "cast":
+    if node.op == "builtin" and node.name in LIMITS:
+        return LIMITS[node.name][1](*map(constant, node.args))
+    if node.op in ("cast", "construct") and node.type in (I32, F32):
         return (int if node.type == I32 else float)(constant(node.args[0]))
     raise ValueError("Global and mesh initializers require numeric literals")
 
@@ -52,6 +54,10 @@ def pack(node, abi):
             if len(values) == 1:
                 values *= WIDTH[kind]
             return struct.pack("<" + "f" * WIDTH[kind], *values)
+        if kind == MAT4 and node.name == "mat4":
+            return b"".join(pack(column, abi) for column in node.args)
+        if node.op != "construct":
+            raise ValueError("Global and mesh initializers require numeric literals")
         layout = abi[kind]
         data = bytearray(layout.size)
         for offset, arg in zip(layout.offsets, node.args, strict=True):

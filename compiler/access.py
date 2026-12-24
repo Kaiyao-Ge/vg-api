@@ -5,6 +5,7 @@ from functools import reduce
 
 from .ir import diagnostic, branches, BOOL, I32, I64, Op
 from .shapes import axes, shape
+from .vgtypes import zero
 
 NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">": "<=", "<=": ">", ">=": "<"}
 
@@ -257,11 +258,6 @@ def check_access(program, reference=False):
         if n := fixed(length.args[0]):
             return program.shapes[length.args[0].name][int(length.name)] if length.name else n
 
-    def zero(kind):
-        fields = program.records.get(kind.name)
-        args = tuple(map(zero, fields.values())) if fields else (Op("literal", I32, name="0"),)
-        return Op("construct", kind, args)
-
     def inside(i, n):
         """0 <= i < n as two forms that must not be negative."""
         i = linear(i)
@@ -362,7 +358,7 @@ def check_access(program, reference=False):
         valid = Op("valid", BOOL, (subscript, length, *(conditions or ())), site=node.site)
         if node.op != "load":
             return Op("if", args=(valid,), body=(node,))
-        return Op("select", node.type, (valid, node, zero(node.type)))
+        return Op("select", node.type, (valid, node, zero(node.type, program.records)))
 
     for name, fn in program.functions.items():
         if fn.stage != "gpu":

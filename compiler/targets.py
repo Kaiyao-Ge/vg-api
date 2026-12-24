@@ -32,7 +32,7 @@ def check_compute(program):
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 if n.op == "builtin" and n.name not in (
                         "seconds", "deltaTime", "nextFrame", "exp", "abs", "sqrt", "floor", "sin", "cos", "tan",
-                        "atan", "log", "pow", "clamp"):
+                        "atan", "log", "pow", "clamp", "min", "max", "textLength", "textAt"):
                     message = f"{program.target}: {entry} uses unsupported builtin {n.name}"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 fields = program.records.get(kind.name, {})
@@ -47,6 +47,7 @@ def check_compute(program):
     program.arrays = {n: a for n, a in program.arrays.items() if n in objects}
     program.values = {n: v for n, v in program.values.items() if n in objects}
     program.images, program.meshes, program.initializers = {}, {}, {}
+    program.startup = tuple(s for s in program.startup if s.args[0].name in objects)
 
 
 def specialize(ir, target="vulkan", reference=False):

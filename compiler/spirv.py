@@ -10,7 +10,7 @@ from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VOID, Op, Type, 
                  resource_name, step_first)
 from .shapes import axes
 from .streams import substitute
-from .vgtypes import IVEC2, WIDTH, member
+from .vgtypes import IVEC2, LIMITS, WIDTH, member
 
 CODES = {
     "Name": 5, "String": 7, "Line": 8, "ExtInstImport": 11, "ExtInst": 12, "MemoryModel": 14, "EntryPoint": 15,
@@ -44,17 +44,19 @@ BINARY = {
 UNARY = {"!": "LogicalNot", "~": "Not"}
 FOLD = {"+": add, "-": sub, "*": mul, "/": truediv, "neg": neg, "cast": float, "construct": float,
         "sqrt": sqrt, "sin": sin, "cos": cos, "exp": exp, "radians": radians,
-        "tan": tan, "log": log, "pow": pow, "atan": lambda y, x=1.0: atan2(y, x)}
+        "tan": tan, "log": log, "pow": pow, "atan": lambda y, x=1.0: atan2(y, x), **{name: fold for name, (_, fold) in LIMITS.items()}}
 BUILTINS = {"dot": "Dot", "mod": "FMod", "transpose": "Transpose", "mat4": "CompositeConstruct"}
 EXTENDED = {"abs": 4, "floor": 8, "fract": 10, "radians": 11, "sin": 13, "cos": 14, "tan": 15, "atan": 18,
             "pow": 26, "exp": 27, "log": 28, "sqrt": 31, "inverse": 34, "min": 37, "max": 40, "clamp": 43, "mix": 46,
             "step": 48, "smoothstep": 49, "length": 66, "cross": 68, "normalize": 69, "reflect": 71}
-ATAN2, SMAX = 25, 42
+ATAN2 = 25
+INTEGER = {"abs": 5, "min": 39, "max": 42, "clamp": 45}
 LOD = 2  # The image operand of an explicit level.
 SAMPLERS = {"sample": 0, "tile": 1, "nearest": 2}  # Bindings of set 1 in runtime/render.cpp.
 INPUTS = {"gl_NumWorkGroups": 24, "gl_WorkGroupID": 26, "gl_LocalInvocationID": 27, "gl_GlobalInvocationID": 28}
 UNIFORM, INPUT, OUTPUT, WORKGROUP, PRIVATE, FUNCTION, PUSH, BUFFER = 0, 1, 3, 4, 6, 7, 9, 12  # Storage classes
 BLOCK, STRIDE, BUILTIN, FLAT, READONLY, WRITEONLY, LOCATION, BINDING, SET, OFFSET = 2, 6, 11, 14, 24, 25, 30, 33, 34, 35
+COLUMNS, COLUMN_STRIDE = 5, 7
 VERTEX, FRAGMENT, COMPUTE = 0, 4, 5  # Execution models
 UINT = Type("unsigned int")  # Not a name a record can have.
 IVEC3 = Type("ivec3")
@@ -111,7 +113,7 @@ def folded(node):
     if node.op == "literal" and node.type in (I32, F32):
         return float(node.name.rstrip("fF"))
     name = node.name if node.op == "builtin" else node.op
-    if name not in FOLD or node.type != F32 and name not in ("+", "-", "*", "neg"):
+    if name not in FOLD or node.type != F32 and name not in ("+", "-", "*", "neg", *LIMITS):
         return None
     values = [folded(a) for a in node.args]
     try:
@@ -137,6 +139,7 @@ class Module:
         self.functions, self.calls, self.interface = [], {}, []
         self.shared, self.places, self.exits = {}, {}, {}
         self.stored, self.samplers, self.capabilities = set(), {}, {1}
+        self.matrices = set()  # Types whose columns need a stride in memory.
         self.code, self.locals = [], []
         self.block = self.site = self.line = self.reporter = None
         self.extended = self.new()
@@ -184,7 +187,9 @@ class Module:
         if kind in LANES:
             return self.declare("TypeVector", self.type(I32 if kind in (IVEC2, IVEC3) else F32), LANES[kind])
         if kind == MAT4:
-            return self.declare("TypeMatrix", self.type(VEC4), 4)
+            matrix = self.declare("TypeMatrix", self.type(VEC4), 4)
+            self.matrices.add(matrix)
+            return matrix
         if kind.image:
             return self.image(kind.rank)
         fields = [self.type(t, stored) for t in self.records[kind.name].values()]
@@ -196,6 +201,9 @@ class Module:
             self.mark("Decorate", name, BLOCK)
         for i, offset in enumerate(offsets):
             self.mark("MemberDecorate", name, i, OFFSET, offset)
+            if fields[i] in self.matrices:
+                self.mark("MemberDecorate", name, i, COLUMNS)
+                self.mark("MemberDecorate", name, i, COLUMN_STRIDE, 16)
         return name
 
     def varying(self, kinds):
@@ -231,6 +239,8 @@ class Module:
     def buffer(self, label, kind, binding, mode):
         layout = self.abi[kind]
         array = self.declare("TypeRuntimeArray", self.type(kind, True))
+        if kind == MAT4:
+            self.matrices.add(array)
         self.mark("Decorate", array, STRIDE, layout.align(layout.size))
         access = {"read_write": (), "write": ((WRITEONLY,),)}.get(mode, ((READONLY,),))
         name = self.variable(self.struct((array,), (0,), True), BUFFER, label, (SET, 0), (BINDING, binding), *access)
@@ -449,7 +459,7 @@ class Module:
         if op == "builtin" and node.name in BUILTINS:
             return self.op(BUILTINS[node.name], kind, *values)
         if op == "builtin" and node.name in EXTENDED:
-            code = SMAX if first == I32 else ATAN2 if node.name == "atan" and args[1:] else EXTENDED[node.name]
+            code = INTEGER[node.name] if first == I32 else ATAN2 if node.name == "atan" and args[1:] else EXTENDED[node.name]
             return self.op("ExtInst", kind, self.extended, code,
                            *(self.splat(v, a.type, first) for v, a in zip(values, args)))
         raise ValueError(f"No SPIR-V for {node.dump()}")

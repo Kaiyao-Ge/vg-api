@@ -216,7 +216,7 @@ def bind_scalars(program):
         initial.append(Op("store", args=(array, zero, program.values.pop(target.name))))
 
     if program.exports:
-        program.startup = tuple(initial)
+        program.startup += tuple(initial)
 
     def bind(node):
         if node.op == "global" and node in scalars:

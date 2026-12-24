@@ -18,7 +18,9 @@ NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
     "bool": "bool", "string": "std::string",
     "mat4": "mat4", "void": "void", "@index": "Index"}
 FLOAT_NAMES = {"exp": "expf", "sqrt": "sqrtf", "abs": "fabsf", "floor": "floorf", "tan": "tanf", "log": "logf",
-               "pow": "powf", "clamp": "std::clamp<float>"}
+               "pow": "powf", "clamp": "std::clamp<float>", "min": "std::min<float>", "max": "std::max<float>",
+               **{name: "glm::" + name for name in ("fract", "mix", "mod", "step", "smoothstep", "radians")}}
+INTEGER_NAMES = {"abs": "std::abs", "min": "std::min<int>", "max": "std::max<int>", "clamp": "std::clamp<int>"}
 ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "Size"}
 
 
@@ -190,10 +192,16 @@ def emit(node, language):
         return f"({args[0]} ? {args[1]} : {args[2]})"
     if op == "sequence":
         return f"([&]() {{ {block(node.body, HOST)} return {args[0]}; }}())"
+    if op == "builtin" and node.name == "textLength":
+        return f"int({args[0]}.size())"
+    if op == "builtin" and node.name == "textAt":
+        return f"vg.textAt({', '.join(args)}, {origin(node)})"
     if op in ("call", "builtin"):
         name = function_name(node.name) if op == "call" else node.name
         if op == "builtin" and node.type == F32:
             name = ("atan2f" if args[1:] else "atanf") if name == "atan" else FLOAT_NAMES.get(name, name)
+        elif op == "builtin" and node.type == I32:
+            name = INTEGER_NAMES.get(name, name)
         call = f"{name}({', '.join(args)})"
         if language == HOST and op == "call" and name != "print" and node.site:
             return f"vg.diag.call({json.dumps(node.site.label())}, [&]() {{ return {call}; }})"

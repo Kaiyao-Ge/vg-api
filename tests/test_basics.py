@@ -1,0 +1,219 @@
+"""Small conveniences of the language: integer limits, literals, bools, continue, matrices, lists and text."""
+from contextlib import redirect_stdout
+import io
+from pathlib import Path
+import tempfile
+import unittest
+
+import demo
+from .differential import check, mismatch, observe
+from .reference import evaluate
+from .test_app import APPLICATIONS, DEVICE
+
+
+def loop(body, cpu="", helpers="", kind="int", size=6):
+    """Fill b from a = {-3, 5, 0, 7, -2, 4} and print it."""
+    return f"""Array<int> a = {{-3,5,0,7,-2,4}};
+Array<{kind}> b({size});
+{helpers}
+gpu void run(int n) {{ parallel for (int i : range(b.length())) {{ {body} }} }}
+cpu void main() {{ run(3); for (int i=0; i<{size}; ++i) print(b[i]); {cpu} }}"""
+
+
+MATRIX = """struct View { float near; mat4 camera; vec3 eye; };
+Array<View> views(2);
+Array<mat4> plain(3);
+Array<vec4> out(4);
+gpu vec4 through(View v, vec4 p) { return v.camera*p+vec4(v.eye,v.near); }
+gpu void fill(mat4 m) { parallel for (int i : range(plain.length())) { plain[i] = m; if (i == 0) views[0].near = 9.0; } }
+gpu void run(View v) {
+    parallel for (int i : range(1)) {
+        vec4 p = vec4(1,2,3,4);
+        out[0] = v.camera*p; out[1] = v.camera*p; out[2] = through(v,p); out[3] = plain[2]*p+through(views[1],p);
+        mat4 local = v.camera; local = plain[1]; out[0] += local*p+plain[2]*p;
+    }
+}
+cpu void show(vec4 v) { print(v.x); print(v.y); print(v.z); print(v.w); }
+cpu void main() {
+    mat4 m = mat4(vec4(1,0,0,1),vec4(0,2,0,0),vec4(0,0,3,0),vec4(5,0,0,4));
+    show(plain[0]*vec4(1)); print(views[1].near);
+    View view = views[0]; view.camera = m; view = View{1,view.camera,vec3(7,8,9)};
+    views[1] = view; views[1].camera = m;
+    fill(m); run(view);
+    for (int i=0; i<4; ++i) show(out[i]);
+    show(views[1].camera*vec4(0,0,0,1));
+}"""
+SHARED = """mat4 turn = mat4(vec4(0,1,0,0),vec4(-1,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
+mat4 shared;
+Array<vec4> out(2);
+gpu vec4 twice(vec4 v) { return turn*(turn*v); }
+gpu void run() { parallel for (int i : range(2)) out[i] = shared*twice(vec4(i,2,3,4)); }
+cpu void main() { shared = mat4(vec4(2),vec4(0),vec4(0,1,0,0),turn*vec4(1,0,0,0)); run(); print(out[1].x); print(out[1].y); }"""
+COLOR = """gpu vec3 shade(float x) { vec3 v = normalize(vec3(3,0,4))*x; return x > 0.25 ? v : cross(v,v); }
+gpu float level(float x) { return mix(1,3,fract(x))+step(0.5,x)+mod(7,4)+smoothstep(0,1,x)+max(x,0); }
+Array<float> seen(1);
+gpu void run() { parallel for (int i : range(1)) seen[i] = level(1.25)+dot(shade(0.5),vec3(1)); }
+cpu void main() {
+    vec3 c = shade(0.5); print(c.x); print(c.z);
+    run(); print(seen[0]); print(level(1.25)+dot(c,vec3(1)));
+"""
+PERSPECTIVE = COLOR + """
+    mat4 m = perspective(vec3(1,2,3),vec3(0,0.5,0),1,1.5,0.1,20);
+    vec4 p = inverse(m)*(m*vec4(3,-2,1,1)); print(p.x); print(p.y); print(p.z); print(p.w);
+    vec4 q = inverse(mat4(vec4(1,0,0,1),vec4(0,2,0,0),vec4(0,0,3,0),vec4(5,0,0,4)))*vec4(6,2,3,5);
+    print(q.x); print(q.y); print(q.z); print(q.w);
+    vec3 l = linear(vec3(0.5,0.02,1)); print(l.x); print(l.y); print(l.z);
+}"""
+# The camera moves a triangle that is off screen onto all of it. The third corner is skipped by the vertex loop.
+DRAWN = """struct Corner { vec2 p; mat4 tint; };
+struct Look { mat4 camera; };
+Mesh<Corner> screen = {
+    {vec2(9,-1),mat4(vec4(0),vec4(0),vec4(0),vec4(1))}, {vec2(13,-1),mat4(vec4(0),vec4(0),vec4(0),vec4(1))},
+    {vec2(9,3),mat4(vec4(0),vec4(0),vec4(0),vec4(1))} };
+Look look;
+gpu vec4 project(Corner v) { return look.camera*vec4(v.p,0.5,1); }
+gpu void lift() { parallel for (auto v : screen.vertices) { v.p.x += 1; if (v.p.y > 0) continue; v.p.x += 0; } }
+gpu void draw(Image<vec4> color, Depth z, mat4 paint) {
+    parallel for (auto f : rasterize(screen, project, target(color,z))) f.emit((paint*(f.tint*vec4(0,0,0,1))).xyz);
+}
+cpu void main() {
+    Image<vec4> color(vec4(0)); Depth z(1);
+    lift();
+    look.camera = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(-11,0,0,1));
+    draw(color,z,mat4(vec4(1,0,0,0),vec4(0,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1))); present(color);
+}"""
+PROGRAMS = {
+    "limits": (loop("b[i] = max(a[i],0)*100 + min(a[i],n)*10 + abs(a[i]) + clamp(a[i],-1,2)*1000;",
+                    "print(max(a[0],a[1])); print(min(2,-4)); print(abs(a[0])); print(clamp(9,0,a[3]));"),
+               [-1027, 2535, 0, 2737, -1018, 2434, 5, -4, 3, 7]),
+    "smallest": (loop("b[i] = abs(-2147483647-1+min(a[i],0)*0);", "print(abs(-2147483647-1+0*a[0]) < 0);"),
+                 [-2147483648]*6 + [1]),
+    "constant": ("float scale = max(1,2); int n = clamp(9,0,abs(-5)); cpu void main() { print(scale); print(n); }",
+                 [2.0, 5]),
+    "literals": (loop("float x = float(a[i])/2; b[i] = max(x,0)+clamp(x,-1,1)+(x > 1 ? 1 : 0.5)+half(3)+min(-1,x);",
+                      "print(max(0.5,1)); print(sqrt(4)); print(half(1));",
+                      "gpu float half(float x) { return x/2; }", "float"),
+                 [-0.5, 5.0, 1.0, 6.0, 0.0, 4.5, 1.0, 2.0, 0.5]),
+    "bools": (loop("""bool low = a[i] < 0; bool seen = false; for (int j=0; j<i; ++j) seen = seen || a[j] == 5;
+        bool both = low && odd(a[i]); if (both) low = !low; b[i] = int(low)+int(seen)*10+int(both)*100;""",
+                   "bool yes = odd(3); print(yes); yes = !yes || any(0); print(yes); print(any(7) ? 1 : 2);",
+                   "gpu bool odd(int x) { return (x & 1) == 1; } cpu bool any(int x) { if (x > 3) return true; return false; }"),
+              [100, 0, 10, 10, 11, 10, 1, 0, 1]),
+    "guard": (loop("bool inner = i > 0 && i < 5; b[i] = inner ? a[i-1]+a[i+1] : 0;"), [0, -3, 12, -2, 11, 0]),
+    "continue": (loop("b[i] = 1; if (a[i] < 0) continue; b[i] = 2; if (a[i] == 0) { b[i] = 3; continue; } b[i] += a[i];"),
+                 [1, 7, 3, 9, 1, 6]),
+    "continue proof": (loop("if (i == 0) continue; b[i] = a[i-1];"), [0, -3, 5, 0, 7, -2]),
+    "continue nested": (loop("""b[i] = -1;
+        if (a[i] > 3) { b[i] = 4; if (a[i] == 5) continue; b[i] = 6; } else { if (a[i] == 0) continue; b[i] = 8; }
+        for (int j=0; j<4; ++j) { if (j == 1) continue; b[i] += j*10; }
+        if (i == 5) { continue; } int k = b[i]; b[i] = k+1;"""), [59, 4, -1, 57, 59, 56]),
+    "continue last": (loop("if (i > 3) { b[i] = 1; continue; }"), [0, 0, 0, 0, 1, 1]),
+    "continue old values": ("""Array<int> a = {1,2,3,4};
+gpu void run() { parallel for (int i : range(a.length())) { if (i == 2) continue; a[i] = a[(i+1)%4]; } }
+cpu void main() { run(); for (int i=0; i<4; ++i) print(a[i]); }""", [2, 3, 3, 1]),
+    "lists": ("""struct P { int x; float y; };
+Array<P> ps = { {1,2}, P{3,0.5}, };
+Array<float> fs = {1,-2.5,abs(-3)};
+Array<int> spare = {4,5};
+cpu Array<int> make(int n) { return {n,n+1,n*2}; }
+gpu void twice(Array<P>& p) { parallel for (int i : range(p.length())) p[i].x *= 2; }
+cpu void main() {
+    twice(&ps); print(ps.length()); print(ps[0].x); print(ps[1].x); print(ps[1].y); print(fs[1]+fs[2]);
+    for (int k=0; k<2; ++k) { Array<P> local = { {k,1}, {k+1,2}, {7,k} }; twice(&local);
+        print(local.length()+local[1].x); print(local[2].y); }
+    Array<int> made = make(5); print(made[2]); made[0] = 9; Array<int> again = make(5); print(again[0]);
+}""", [2, 2, 6, 0.5, 0.5, 5, 0.0, 7, 1.0, 10, 5]),
+    "text": ("""cpu int sum(string s) { int n = 0; for (int i=0; i<s.length(); ++i) n += s[i]; return n; }
+cpu void main() { string s = "Az é"; print(s.length()); print(s[0]); print(s[s.length()-1]); print(sum("ab"));
+    print("".length()); print("xyz"[1]); s = s + "!"; print(s[5]); }""", [5, 65, 169, 195, 0, 121, 33]),
+    "host helper": ("""gpu int square(int x) { return x*x; }
+gpu int sum(int x) { int s = 0; for (int i=1; i<=x; ++i) { if (i == 2) continue; s += square(i); } return s; }
+Array<int> b(1);
+gpu void run() { parallel for (int i : range(1)) b[i] = sum(4); }
+cpu void main() { run(); print(b[0]+sum(3)); print(square(b[0]) > 9 ? square(2) : 0); }""", [36, 4]),
+    "zero globals": ("struct S { int a; float b; }; S s; int n; cpu void main() { print(s.a+n); print(s.b); n = 4; print(n); }",
+                     [0, 0.0, 4]),
+}
+FAULTS = {
+    "text end": ('cpu void main() { string s = "abc"; print(s[s.length()]); }', "E0201"),
+    "text before": ('cpu void main() { string s = "abc"; print(s[-1]); }', "E0201"),
+    "after continue": (loop("if (i < 3) continue; b[i] = a[i+1];"), "E0201"),
+}
+VECTORS = {
+    "shared matrix": (SHARED, [-2.0, 5.0]),
+    "matrix": (MATRIX, [0.0]*4 + [0.0] + [21.0*3, 4.0*3, 9.0*3, 17.0*3] + [21.0, 4.0, 9.0, 17.0] + [28.0, 12.0, 18.0, 18.0]
+               + [49.0, 16.0, 27.0, 35.0] + [5.0, 0.0, 0.0, 4.0]),
+}
+REJECTED = {
+    "variables stay integers": (loop("float x = 1.5; b[i] = int(max(x,a[i]));"), "invalid arguments for max"),
+    "arms": (loop("float x = i > 1 ? n : 0.5;"), "Invalid conditional"),
+    "break": (loop("break;"), "break requires a sequential loop"),
+    "fragment": (DRAWN.replace("f.emit(", "{ if (f.p.x > 0) continue; f.emit(").replace("xyz);", "xyz); }"), "Use discard"),
+    "grid list": ("cpu void main() { Array<int,2> a = {1,2}; }", "one-dimensional"),
+    "filtered list": ("""Array<int> a = {1,2}; Array<int> k; gpu bool odd(int x) { return x%2 == 1; }
+gpu int same(int x) { return x; } gpu void run() { k = filter(a,odd); a = map(k,same); } cpu void main() { run(); }""",
+                      "cannot start as a list"),
+    "empty list": ("cpu void main() { Array<int> a = {}; }", "at least one"),
+    "text target": ('cpu void main() { string s = "a"; s[0] = 1; }', "Invalid assignment"),
+    "helper continue": ("gpu int f(int x) { continue; return x; } cpu void main() { }", "continue requires a sequential loop"),
+    "computed global": ("mat4 m = transpose(mat4(vec4(1),vec4(1),vec4(1),vec4(1))); cpu void main() { print(m*vec4(1) == m*vec4(1)); }",
+                        "Invalid"),
+    "bool field": ("struct S { bool b; }; cpu void main() { }", "Unsupported field"),
+    "sampler": ("""cpu void main() { Depth z(1); print(shadowTest(z,mat4(vec4(1),vec4(1),vec4(1),vec4(1)),vec3(1),vec3(1))); }""",
+                "shader helper from the CPU"),
+}
+
+
+class BasicsTest(unittest.TestCase):
+    def test_values(self):
+        for name, (source, expected) in PROGRAMS.items():
+            with self.subTest(name):
+                self.assertEqual(evaluate(source), (expected, None))
+            for target in APPLICATIONS:
+                for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+                    with self.subTest(name, target=target, options=options):
+                        check("basics " + name, source, target, options)
+
+    def test_faults(self):
+        for name, (source, code) in FAULTS.items():
+            with self.subTest(name):
+                self.assertEqual(evaluate(source)[1], code)
+            for target in APPLICATIONS:
+                with self.subTest(name, target=target):
+                    check("basics " + name, source, target, {})
+
+    def test_rejected(self):
+        for name, (source, message) in REJECTED.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "E0101.*(?s:.*)" + message):
+                demo.parse(source)
+
+    def test_vectors(self):
+        """The computing targets have no vectors."""
+        for name, (source, expected) in VECTORS.items():
+            with self.subTest(name):
+                self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
+        third = 1.5 + 1 + 3 + 1 + 1.25
+        vectors = VECTORS | {"camera": (PERSPECTIVE, [0.3, 0.4, third+0.7, third+0.7, 3.0, -2.0, 1.0, 1.0,
+                                                      1.0, 1.0, 1.0, 1.0, 0.2140411, 0.0015480, 1.0])}
+        for name, (source, expected) in vectors.items():
+            with self.assertRaisesRegex(ValueError, "E0102"):
+                demo.parse(source, target="cpu-ref")
+            if DEVICE:
+                for options in ({}, {"reference": True}):
+                    with self.subTest(name, options=options):
+                        self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
+
+    @unittest.skipUnless(DEVICE, "Set VG_TEST_VULKAN to test drawing")
+    def test_draw(self):
+        path = demo.EXAMPLES / "views.vg"
+        source = 'import "../lib/graphics.vg";\n' + DRAWN
+        for options in ({}, {"reference": True}):
+            with (self.subTest(options), tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp,
+                    redirect_stdout(io.StringIO())):
+                image = demo.render(source, Path(tmp), DEVICE, source_path=path, headless=True, **options)
+                self.assertEqual(image[:4], bytes((255, 0, 255, 255)))
+                self.assertEqual(image[-4:], bytes((255, 0, 255, 255)))
+
+
+if __name__ == "__main__":
+    unittest.main()

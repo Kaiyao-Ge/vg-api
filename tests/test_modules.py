@@ -75,7 +75,7 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app app.vg scale bump nextValue scatter total corner)
+vg_add_module(app app.vg scale bump nextValue scatter total corner basics)
 """)
             (root / "app.vg").write_text("""
 import "ops.vg";
@@ -90,6 +90,17 @@ gpu void ramp(Image<float>& p) {
 }
 gpu void look(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[1,2]; }
 gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][1,2]; }
+Array<int> table = {4,-5,6};
+mat4 camera;
+gpu float shade(vec3 v) { return mix(1,3,fract(v.x))+smoothstep(0,1,v.y)+step(0.5,v.z)+max(v.x,0); }
+cpu float basics(int k) {
+    string s = "abc"; bool late = false;
+    Array<int> list = {k,max(k,table[2]),abs(table[1])};
+    camera = perspective(vec3(0,0,2),vec3(0),1,1.5,1,9);
+    vec4 p = inverse(camera)*(camera*vec4(0.25,1,0.5,1));
+    for (int i=0; i<s.length(); ++i) late = late || s[i] == 99;
+    return late ? shade(vec3(p.x,p.y,p.z))+float(list[1]*10+list[2]) : 0;
+}
 cpu float corner(int n) {
     Image<float> p(n,n+1);
     Image<float> q = p;
@@ -141,7 +152,7 @@ int main(int argc, char** argv) try {
         catch(const std::exception&) { std::cout << "overlap\n"; }
         try { app.scale(x, std::span(x).first(0),1.f); }
         catch(const std::exception&) { std::cout << "empty\n"; }
-        std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\n";
+        std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\nbasics=" << app.basics(2) << "\n";
     });
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
@@ -156,7 +167,7 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\ncorner=12\n", log)
+                self.assertIn("sum=32\ncorner=12\nbasics=68.75\n", log)
                 self.assertIn("dispatches=10 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)

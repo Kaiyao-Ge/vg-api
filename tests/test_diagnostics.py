@@ -51,25 +51,9 @@ class DiagnosticTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"(?s)VG E01\d\d.*oops.vg:2:\d+.*missing.*\^"):
             analyze("cpu void main() {\n    print(missing);\n}", source_path=Path("oops.vg"))
 
-    def test_matrix_is_not_stored(self):
-        ones = "mat4(vec4(1),vec4(1),vec4(1),vec4(1))"
-        for name, source, place in (
-                ("value", f"mat4 m = {ones};\ncpu void main() {{ }}", "1:1 "),
-                ("array", "Array<mat4> a(2);\ncpu void main() { }", "1:7 "),
-                ("entry", f"""Array<vec4> a(1);
-gpu void run(int k,
-             mat4 m) {{ parallel for (int i : range(1)) a[i] = m*a[k]; }}
-cpu void main() {{ run(0,{ones}); }}""", "3:14 in run"),
-                ("result", f"""gpu Array<vec4> turn(Array<vec4> a, mat4 m) {{ return map(a,apply,m); }}
-gpu vec4 apply(vec4 v, mat4 m) {{ return m*v; }}
-cpu void main() {{ Array<vec4> a(1); a = turn(a,{ones}); }}""", "1:37 in turn")):
-            with self.subTest(name), self.assertRaisesRegex(ValueError, f"VG E0101.*m.vg:{place}.*mat4"):
-                specialize(analyze(source, source_path=Path("m.vg")))
-
     def test_statements_and_operators(self):
         for body, column, message in (
                 ("if (i > 0) break;", 12, "break requires a sequential loop"),
-                ("for (int j=0; j<3; ++j) s += j; continue;", 33, "continue requires a sequential loop"),
                 ("s = 1.0 % 2;", 12, "% requires integer operands"),
                 ("s = s << (s > 1);", 17, "<< requires integer operands"),
                 ("if (!s) s = 1;", 7, "! requires a boolean operand"),

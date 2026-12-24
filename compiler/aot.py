@@ -15,7 +15,7 @@ from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, DEPTH, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
                  step_first)
 from .layout import globals_data, layouts
-from .vgtypes import WIDTH, surface
+from .vgtypes import LIMITS, WIDTH, surface
 
 i1, i8, i32, i64 = map(ir.IntType, (1, 8, 32, 64))
 fp, void = ir.FloatType(), ir.VoidType()
@@ -321,11 +321,17 @@ class Code:
         if node.type.name not in self.p.records and (ty in VECTORS or any(self.type(x.type) in VECTORS for x in a)):
             return self.vector(node)
         args = [self.expr(x) for x in a]
+        if op == "builtin" and ty == i32 and name in LIMITS:
+            return self.limit(name, *args)
         if op == "builtin" and node.type == F32 and name in SCALAR_MATH:
             return SCALAR_MATH[name](self, *args)
         if op == "builtin":
             if name == "nextFrame":
                 return b.icmp_signed("!=", self.rt("next", i32), zero)
+            if name == "textLength":
+                return b.trunc(self.call("strlen", i64, *args), i32)
+            if name == "textAt":
+                return self.rt("text_at", i32, *args, self.origin(node))
             if name in ("deltaTime", "seconds"):
                 return self.rt("clock", fp, i32(int(name=="deltaTime")))
             if name in ("tan", "atan"):
@@ -359,6 +365,13 @@ class Code:
         if op in INTEGER:
             return getattr(b, INTEGER[op])(*args)
         raise ValueError(diagnostic("E0102", f"Unsupported native operation {op}", node.site))
+
+    def limit(self, name, x, *bounds):
+        if name == "abs":
+            return self.call("llvm.abs.i32", i32, x, i1(0))
+        if name != "min":
+            x = self.call("llvm.smax.i32", i32, x, bounds[0])
+        return x if name == "max" else self.call("llvm.smin.i32", i32, x, bounds[-1])
 
     def allocate(self, kind, shape, bounded, site=null, role="Data", use="Host"):
         layout = self.layout[kind.element]
@@ -429,6 +442,8 @@ class Code:
             return self.join(ty, args)
         if name == "transpose":
             return self.join(ty, [self.join(ty.element, row) for row in zip(*map(self.parts, self.parts(args[0])))])
+        if name == "inverse":
+            return self.inverse(ty, args[0])
         if op == "*" and node.args[0].type == MAT4:
             rows = zip(*map(self.parts, self.parts(args[0])))
             return self.join(ty, [self.dot(self.join(ty, row), args[1]) for row in rows])
@@ -452,6 +467,26 @@ class Code:
         # Every other operation works on each component as on scalars.
         return self.lanes(ty, lambda *row: self.expr(replace(node, type=F32, args=tuple(
             Op("value", F32, name=x) for x in row))), args)
+
+    def inverse(self, ty, matrix):
+        """The adjugate divided by the determinant. LLVM shares the repeated products."""
+        b, m = self.b, [self.parts(column) for column in self.parts(matrix)]
+
+        def minor(rows, columns):
+            total, (row, *rest) = None, rows
+            for k, c in enumerate(columns):
+                term = m[c][row]
+                if rest:
+                    term = b.fmul(term, minor(rest, [x for x in columns if x != c]))
+                total = term if total is None else (b.fsub if k % 2 else b.fadd)(total, term)
+            return total
+
+        def entry(row, column):
+            value = minor([x for x in range(4) if x != column], [x for x in range(4) if x != row])
+            return b.fmul(scale, b.fneg(value) if (row + column) % 2 else value)
+
+        scale = b.fdiv(fp(1), minor([*range(4)], [*range(4)]))
+        return self.join(ty, [self.join(ty.element, [entry(r, c) for r in range(4)]) for c in range(4)])
 
     def wide(self, node):
         """64-bit integers only occur in the tests before a launch."""
