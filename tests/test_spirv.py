@@ -1,4 +1,4 @@
-"""Every operation a compute shader can use, through each shader back end."""
+"""Every operation a shader can use, through each shader back end."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import math
@@ -12,8 +12,10 @@ import unittest
 
 import demo
 from compiler import codegen
+from compiler.spirv import CODES
 from .differential import mismatch, observe
 from .reference import evaluate
+from .test_instances import SCENE
 
 PATHS = ({}, {"direct": True})
 
@@ -548,18 +550,20 @@ NAMES = """
 struct u32 { float a; float b; };
 Array<u32> pairs(2); Array<vec2> v(8); Array<vec4> w(2); Array<int> k(2);
 gpu int vgReport(int x) { return x+1; }
+gpu float four() { return 2*v[0].x; }
 gpu void run() {
     parallel for (int i : range(1)) v[int(v[0].x)].xy = vec2(5.0,6.0);
     parallel for (int i : range(2)) {
         pairs[i].b = pairs[i].a + float(vgReport(k[k[i]]));
         w[i] = vec4(vec2(ivec2(i,3)),ivec2(v[0].y,3));
+        v[6+i].x = four()+i;
     }
 }
 cpu void main() {
     pairs[0].a = 1; pairs[1].a = 2; k[0] = 1;
     run();
     print(v[0].x); print(v[0].y); print(v[5].y); print(pairs[0].b); print(pairs[1].b);
-    print(w[1].x); print(w[1].y); print(w[1].z); print(w[1].w);
+    print(w[1].x); print(w[1].y); print(w[1].z); print(w[1].w); print(v[7].x);
 }
 """
 
@@ -570,7 +574,7 @@ PROGRAMS = {
     "control": (CONTROL, None), "writes": (WRITES, None), "reduce": (REDUCE, None), "scan": (SCAN, None),
     "filter": (FILTER, None), "prefetch": (PREFETCH, None),
     "empty": (EMPTY, EMPTY_EXPECTED), "mesh": (MESH, MESH_EXPECTED),
-    "names": (NAMES, [5, 6, 0, 2, 4, 1, 3, 6, 3]),
+    "names": (NAMES, [5, 6, 0, 2, 4, 1, 3, 6, 3, 11]),
 }
 
 # Exactly one lane fails, so the report does not depend on the schedule.
@@ -620,6 +624,16 @@ FAULTS = {
 PROGRAMS["untaken"] = fault(
     "if (i > 100) dst[i] = a[i+n]; if (i < 0) dst[0] = fetch(-1); dst[i] += i > 9 ? a[i*n] : 2;",
     "if (y > 5) board[y+dy,x] = 1; board[y,x] += x+dx < 4 ? 1 : 0;", "step(3,&dst); grid(1,1);"), [2, 1]
+
+
+def opcodes(module):
+    """The names of the instructions, in order. The header records the generator, which is zero here."""
+    words, names = struct.unpack(f"<{len(module)//4}I", module), {code: name for name, code in CODES.items()}
+    at, result = 5, []
+    while at < len(words):
+        result.append(names[words[at] & 0xffff])
+        at += words[at] >> 16
+    return result
 
 
 class SpirvTest(unittest.TestCase):
@@ -687,19 +701,48 @@ cpu void main() {{ run(); }}""")
                 module, = codegen.lower(ir)[1].values()
                 self.assertIn(struct.pack("<f", value), module)
 
+    def test_conditional_division_stays_in_its_arm(self):
+        ir = demo.parse("""Array<int> a(2);
+gpu void run() { parallel for (int i : range(2)) a[i] = i == 0 ? 0 : 1/i; }
+cpu void main() { run(); }""")
+        ir.direct = True
+        module, = codegen.lower(ir)[1].values()
+        self.assertNotIn("Select", opcodes(module))
+
     def test_modules_are_stable_and_name_the_source(self):
         code = """import sys, demo
 from compiler import codegen
-path = demo.EXAMPLES / "fluid/main.vg"
+path = demo.EXAMPLES / "MAIN"
 ir = demo.parse(path.read_text(encoding="utf8"), source_path=path)
 ir.direct = True
-shaders = codegen.lower(ir)[1]
-assert all(isinstance(s, bytes) == n.endswith(".comp") for n, s in shaders.items())
-sys.stdout.buffer.write(b"".join(s for s in shaders.values() if isinstance(s, bytes)))"""
-        first, second = (subprocess.check_output([sys.executable, "-B", "-c", code], cwd=demo.HERE,
-                                                 env=dict(os.environ, PYTHONHASHSEED=seed)) for seed in "12")
-        self.assertEqual(first, second)
-        self.assertIn(b"solver.vg\0", first)
+sys.stdout.buffer.write(b"".join(codegen.lower(ir)[1].values()))"""
+        for main, name in (("fluid/main.vg", b"solver.vg\0"), ("split.vg", b"split.vg\0")):
+            first, second = (subprocess.check_output([sys.executable, "-B", "-c", code.replace("MAIN", main)],
+                                                     cwd=demo.HERE, env=dict(os.environ, PYTHONHASHSEED=seed))
+                             for seed in "12")
+            self.assertEqual(first, second)
+            self.assertIn(name, first)
+
+    def test_images(self):
+        """Each path writes its own stages, and all of them draw the same pixels."""
+        def draw(source, path, frames, direct):
+            with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+                image = demo.render(source, Path(tmp), os.environ.get("VG_TEST_VULKAN", "RTX"), source_path=path,
+                                    frames=frames, headless=True, direct=direct)
+                stages = {(p.name.split(".")[1], p.read_bytes()[8:12] == bytes(4)) for p in Path(tmp).glob("*.spv")}
+            return image, {stage for stage, ours in stages if ours}, {stage for stage, ours in stages if not ours}
+
+        compute, graphics = {"comp"}, {"vert", "frag"}
+        for name, frames in (("texelFetch", 1), ("split", None), ("views", 2)):
+            path = demo.EXAMPLES / (name + ".vg")
+            source = SCENE if name == "texelFetch" else path.read_text(encoding="utf8")
+            expected, *stages = draw(source, path, frames, False)
+            self.assertEqual(stages, [set(), compute | graphics])
+            for direct, ours in (("compute", compute), ("graphics", graphics), (True, compute | graphics)):
+                with self.subTest(name, direct=direct):
+                    image, *stages = draw(source, path, frames, direct)
+                    self.assertEqual(stages, [ours, (compute | graphics) - ours])
+                    self.assertTrue(image == expected)
 
 
 if __name__ == "__main__":

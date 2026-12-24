@@ -1,4 +1,4 @@
-"""Write compute shaders as SPIR-V 1.5 modules, straight from the typed program."""
+"""Write shaders as SPIR-V 1.5 modules, straight from the typed program."""
 from ctypes import c_float, c_int32
 from math import cos, exp, radians, sin, sqrt
 from operator import add, mul, neg, sub, truediv
@@ -6,7 +6,7 @@ import struct
 
 from .codegen import GLSL, emit, helpers, prefetch_bounds
 from .collectives import GROUP_SIZE
-from .ir import BOOL, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type
+from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type
 from .shapes import axes
 from .streams import substitute
 from .vgtypes import IVEC2, WIDTH, member
@@ -14,11 +14,14 @@ from .vgtypes import IVEC2, WIDTH, member
 CODES = {
     "Name": 5, "String": 7, "Line": 8, "ExtInstImport": 11, "ExtInst": 12, "MemoryModel": 14, "EntryPoint": 15,
     "ExecutionMode": 16, "Capability": 17, "TypeVoid": 19, "TypeBool": 20, "TypeInt": 21, "TypeFloat": 22,
-    "TypeVector": 23, "TypeMatrix": 24, "TypeArray": 28, "TypeRuntimeArray": 29, "TypeStruct": 30,
-    "TypePointer": 32, "TypeFunction": 33, "ConstantTrue": 41, "ConstantFalse": 42, "Constant": 43,
+    "TypeVector": 23, "TypeMatrix": 24, "TypeImage": 25, "TypeSampledImage": 27, "TypeArray": 28,
+    "TypeRuntimeArray": 29, "TypeStruct": 30, "TypePointer": 32, "TypeFunction": 33,
+    "ConstantTrue": 41, "ConstantFalse": 42, "Constant": 43,
     "Function": 54, "FunctionParameter": 55, "FunctionEnd": 56, "FunctionCall": 57, "Variable": 59, "Load": 61,
     "Store": 62, "AccessChain": 65, "ArrayLength": 68, "Decorate": 71, "MemberDecorate": 72, "VectorShuffle": 79,
-    "CompositeConstruct": 80, "CompositeExtract": 81, "Transpose": 84, "ConvertFToS": 110, "ConvertSToF": 111,
+    "CompositeConstruct": 80, "CompositeExtract": 81, "Transpose": 84, "ImageSampleImplicitLod": 87,
+    "ImageSampleExplicitLod": 88, "ImageFetch": 95, "Image": 100, "ImageQuerySizeLod": 103, "ConvertFToS": 110,
+    "ConvertSToF": 111,
     "Bitcast": 124, "SNegate": 126, "FNegate": 127, "IAdd": 128, "FAdd": 129, "ISub": 130, "FSub": 131,
     "IMul": 132, "FMul": 133, "SDiv": 135, "FDiv": 136, "SMod": 139, "FMod": 141, "MatrixTimesVector": 145,
     "Dot": 148, "LogicalOr": 166, "LogicalAnd": 167, "Select": 169, "IEqual": 170, "INotEqual": 171,
@@ -26,8 +29,8 @@ CODES = {
     "SLessThanEqual": 179, "FOrdEqual": 180, "FUnordNotEqual": 183, "FOrdLessThan": 184, "FOrdGreaterThan": 186,
     "FOrdLessThanEqual": 188, "FOrdGreaterThanEqual": 190, "ControlBarrier": 224, "AtomicCompareExchange": 230,
     "AtomicIAdd": 234, "Phi": 245, "LoopMerge": 246, "SelectionMerge": 247, "Label": 248, "Branch": 249,
-    "BranchConditional": 250, "Return": 253, "ReturnValue": 254, "CopyLogical": 400}
-TERMINATORS = {"Branch", "BranchConditional", "Return", "ReturnValue"}
+    "BranchConditional": 250, "Kill": 252, "Return": 253, "ReturnValue": 254, "CopyLogical": 400}
+TERMINATORS = {"Branch", "BranchConditional", "Kill", "Return", "ReturnValue"}
 BINARY = {
     "+": ("IAdd", "FAdd"), "-": ("ISub", "FSub"), "*": ("IMul", "FMul"), "/": ("SDiv", "FDiv"), "%": ("SMod", "FMod"),
     "==": ("IEqual", "FOrdEqual"), "!=": ("INotEqual", "FUnordNotEqual"),
@@ -39,13 +42,16 @@ BUILTINS = {"dot": "Dot", "mod": "FMod", "transpose": "Transpose", "mat4": "Comp
 EXTENDED = {"abs": 4, "floor": 8, "fract": 10, "radians": 11, "sin": 13, "cos": 14, "exp": 27, "sqrt": 31, "min": 37,
             "max": 40, "mix": 46, "step": 48, "smoothstep": 49, "length": 66, "cross": 68, "normalize": 69}
 SMAX = 42
+LOD = 2  # The image operand of an explicit level.
 INPUTS = {"gl_NumWorkGroups": 24, "gl_WorkGroupID": 26, "gl_LocalInvocationID": 27, "gl_GlobalInvocationID": 28}
-INPUT, WORKGROUP, PRIVATE, FUNCTION, PUSH, BUFFER = 1, 4, 6, 7, 9, 12  # Storage classes
-BLOCK, STRIDE, BUILTIN, READONLY, WRITEONLY, BINDING, SET, OFFSET = 2, 6, 11, 24, 25, 33, 34, 35  # Decorations
+UNIFORM, INPUT, OUTPUT, WORKGROUP, PRIVATE, FUNCTION, PUSH, BUFFER = 0, 1, 3, 4, 6, 7, 9, 12  # Storage classes
+BLOCK, STRIDE, BUILTIN, READONLY, WRITEONLY, LOCATION, BINDING, SET, OFFSET = 2, 6, 11, 24, 25, 30, 33, 34, 35
+VERTEX, FRAGMENT, COMPUTE = 0, 4, 5  # Execution models
 UINT = Type("unsigned int")  # Not a name a record can have.
 LANES = WIDTH | {IVEC2: 2}
 SCALARS = {I32: ("TypeInt", 32, 1), UINT: ("TypeInt", 32, 0), F32: ("TypeFloat", 32), BOOL: ("TypeBool",),
            VOID: ("TypeVoid",)}
+FRAGCOORD = Op("builtin_var", VEC4, name="gl_FragCoord")
 ITERATION = Op("builtin_var", I32, name="vgIteration")
 
 
@@ -95,16 +101,16 @@ def folded(node):
 
 def simple(node):
     """Both sides of a conditional may run when neither can fault or touch memory."""
-    return all(n.op in BINARY or n.op in ("literal", "var", "global", "builtin_var", "member", "neg", "select",
-                                          "cast", "construct")
+    return all((n.op in BINARY or n.op in ("literal", "var", "global", "builtin_var", "member", "neg", "select",
+                                           "cast", "construct"))
                and not (n.type == I32 and n.op in ("/", "%", "cast", "construct")) for n in node.walk())
 
 
 class Module:
     """One shader. Types and constants exist once, in the order of first use."""
 
-    def __init__(self, program, abi):
-        self.records, self.abi = program.records, abi
+    def __init__(self, program, abi, row):
+        self.records, self.abi, self.row = program.records, abi, row
         self.bound = 1
         self.known, self.strings, self.names, self.marks, self.globals = {}, [], [], {}, []
         self.functions, self.calls, self.interface = [], {}, []
@@ -157,6 +163,8 @@ class Module:
             return self.declare("TypeVector", self.type(I32 if kind == IVEC2 else F32), LANES[kind])
         if kind == MAT4:
             return self.declare("TypeMatrix", self.type(VEC4), 4)
+        if kind.image:
+            return self.declare("TypeSampledImage", self.image())
         fields = [self.type(t, stored) for t in self.records[kind.name].values()]
         return self.struct(fields, self.abi[kind].offsets if stored else ())
 
@@ -167,6 +175,10 @@ class Module:
         for i, offset in enumerate(offsets):
             self.mark("MemberDecorate", name, i, OFFSET, offset)
         return name
+
+    def image(self):
+        """Two dimensions, without depth comparison, layers or multisampling. Only for sampling."""
+        return self.declare("TypeImage", self.type(F32), 1, 0, 0, 0, 1, 0)
 
     def constant(self, kind, value):
         word = c_float(value) if kind == F32 else c_int32(value)
@@ -181,6 +193,10 @@ class Module:
             self.mark("Decorate", name, *mark)
         self.interface.append(name)
         return name
+
+    def share(self, label, kind, storage, *marks):
+        """A module variable that every function finds by name."""
+        self.shared[label] = self.variable(kind, storage, label, *marks), storage, ()
 
     def buffer(self, label, kind, binding, mode):
         layout = self.abi[kind]
@@ -202,7 +218,7 @@ class Module:
     def input(self, name):
         kind = self.declare("TypeVector", self.type(UINT), 3)
         if name not in self.shared:
-            self.shared[name] = self.variable(kind, INPUT, name, (BUILTIN, INPUTS[name])), INPUT, ()
+            self.share(name, kind, INPUT, (BUILTIN, INPUTS[name]))
         lanes = self.op("Load", kind, self.shared[name][0])
         return self.op("Bitcast", I32, self.op("CompositeExtract", UINT, lanes, 0))
 
@@ -220,7 +236,8 @@ class Module:
         """Build one function while its caller is suspended."""
         outer = self.places, self.code, self.locals, self.block, self.site, self.line
         self.places, self.code, self.locals, self.site = self.shared.copy(), [], [], None
-        kinds = [self.type(p.type) for p in params]
+        kinds = [self.declare("TypePointer", UNIFORM, self.type(p.type)) if p.type.image else self.type(p.type)
+                 for p in params]
         kind, name = self.type(result), self.new()
         head = [("Function", kind, name, 0, self.declare("TypeFunction", kind, *kinds))]
         self.names.append(("Name", name, *text(label)))
@@ -228,7 +245,10 @@ class Module:
         head.extend(("FunctionParameter", kind, value) for kind, value in zip(kinds, values))
         self.label(self.new())
         for param, value in zip(params, values):
-            self.let(param, value)
+            if param.type.image:
+                self.places[emit(param, GLSL)] = value, UNIFORM, ()
+            else:
+                self.let(param, value)
         body()
         if self.block:
             self.do("Return")
@@ -241,13 +261,16 @@ class Module:
 
     def locate(self, node):
         """The variable, storage class and subscripts of an expression that names storage."""
+        if node.op == "instance":
+            node = element(*node.args, builtin("gl_InstanceIndex"))
         if node.op == "load":
             variable, storage, path = self.places[emit(node.args[0], GLSL)]
             return variable, storage, (*path, self.value(node.args[1]))
         if node.op == "member" and (node.args[0].type not in WIDTH or len(node.name) == 1):
             place = self.locate(node.args[0])
             return place and (*place[:2], (*place[2], self.constant(I32, self.field(node))))
-        return self.places.get(emit(node, GLSL)) if node.op in ("var", "global", "builtin_var") else None
+        named = node.op in ("var", "global", "builtin_var", "image", "input")
+        return self.places.get(emit(node, GLSL)) if named else None
 
     def field(self, node):
         kind = node.args[0].type
@@ -326,8 +349,10 @@ class Module:
             for n in args[1:]:
                 total = binary("*", total, n)
             return self.value(total)
-        values = [self.value(a) for a in args]
-        first = args[0].type
+        values = [self.locate(a)[0] if a.type.image or a.op == "image" else self.value(a) for a in args]
+        first = args[0].type if args else None
+        if op == "sample":
+            return self.sample(node, *values)
         if op == "neg":
             return self.op("SNegate" if kind == I32 else "FNegate", kind, *values)
         if op == "member":
@@ -351,6 +376,17 @@ class Module:
             return self.op("ExtInst", kind, self.extended, code,
                            *(self.splat(v, a.type, first) for v, a in zip(values, args)))
         raise ValueError(f"No SPIR-V for {node.dump()}")
+
+    def sample(self, node, image, at, *level):
+        source = self.op("Load", DEPTH, image)  # Color images have the same type.
+        if node.name == "texture":
+            return self.op("ImageSampleImplicitLod", node.type, source, at)
+        if node.name == "textureLod":
+            return self.op("ImageSampleExplicitLod", node.type, source, at, LOD, *level)
+        image = self.op("Image", self.image(), source)
+        if node.name == "textureSize":
+            return self.op("ImageQuerySizeLod", node.type, image, at)
+        return self.op("ImageFetch", node.type, image, at, LOD, *level)
 
     def splat(self, value, kind, target):
         if kind in LANES or target not in LANES:
@@ -407,7 +443,7 @@ class Module:
 
         def body():
             kind, site, i0, n0, *rest = params
-            words = (site, i0, n0, ITERATION, builtin("vgTicket"), number(-1), *rest)
+            words = (site, i0, n0, ITERATION, builtin("vgTicket"), self.row, *rest)
             old = self.exchange(self.locate(element(fault, number(0))), self.value(kind))
             self.branch(self.op("IEqual", BOOL, old, self.constant(I32, 0)), lambda: [
                 self.write(element(fault, number(k)), word) for k, word in enumerate(words, 2)])
@@ -474,6 +510,10 @@ class Module:
             self.region(node.body)
         elif op == "return":
             self.do(*(("ReturnValue", self.value(args[0])) if args else ("Return",)))
+        elif op == "emit":
+            self.write(builtin("vgOutput", VEC4), Op("construct", VEC4, (*args, Op("literal", F32, name="1.0"))))
+        elif op == "discard":
+            self.do("Kill")
         elif op == "barrier":
             group = self.constant(UINT, 2)
             self.do("ControlBarrier", group, group, self.constant(UINT, 0x108))  # Acquire, release and group memory.
@@ -503,9 +543,17 @@ class Module:
         self.label(end)
         self.places = outer
 
-    def finish(self, main):
-        head = [("Capability", 1), ("ExtInstImport", self.extended, *text("GLSL.std.450")), ("MemoryModel", 0, 1),
-                ("EntryPoint", 5, main, *text("main"), *self.interface), ("ExecutionMode", main, 17, GROUP_SIZE, 1, 1)]
+    def finish(self, program, model, roots, body):
+        """Add the entry point, after the helpers that its statements call."""
+        for name, fn in helpers(program, *roots).items():
+            self.calls[name] = self.function(name, fn.result, fn.params, lambda: self.region(fn.body))
+        main = self.function("main", VOID, (), body)
+        modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, GROUP_SIZE, 1, 1),)}  # Upper left origin, local size.
+        queries = any(op == "ImageQuerySizeLod" for op, *_ in self.functions)
+        head = [("Capability", 1), *[("Capability", 50)] * queries,
+                ("ExtInstImport", self.extended, *text("GLSL.std.450")), ("MemoryModel", 0, 1),
+                ("EntryPoint", model, main, *text("main"), *self.interface),
+                *(("ExecutionMode", main, *mode) for mode in modes[model])]
         words = [0x07230203, 0x00010500, 0, self.bound, 0]
         for op, *rest in (*head, *self.strings, *self.names, *self.marks, *self.globals, *self.functions):
             words.extend((len(rest) + 1 << 16 | CODES[op], *map(int, rest)))
@@ -580,21 +628,25 @@ def prefetch(module, loop, bounds):
            body=loop.body)))
 
 
-def compute_shader(program, batch, loop, push, base, access, abi):
+def shader(program, batch, push, base, abi, row=number(-1)):
     """Bindings and push constant offsets come from the plan that the host code uses."""
-    module = Module(program, abi)
+    module = Module(program, abi, row)
     for slot, (name, kind, mode) in enumerate(batch.arrays, base):
         module.buffer("v_" + name, kind.element, slot, mode)
     if push:
         module.push(push)
-    module.shared["vgIteration"] = module.variable(module.type(I32), PRIVATE, "vgIteration"), PRIVATE, ()
+    module.share("vgIteration", module.type(I32), PRIVATE)
+    return module
+
+
+def compute_shader(program, batch, loop, push, base, access, abi):
+    module = shader(program, batch, push, base, abi)
     var, source = loop.args[:2]
     lane = builtin("gl_GlobalInvocationID")
     if loop.op in ("reduce", "scan"):
         kind = loop.body[-1].args[2].type
         shared = builtin("vgShared", Type("Array", kind))
-        lanes = module.variable(module.array(kind, GROUP_SIZE), WORKGROUP, "vgShared")
-        module.shared["vgShared"] = lanes, WORKGROUP, ()
+        module.share("vgShared", module.array(kind, GROUP_SIZE), WORKGROUP)
         body = (scan if loop.op == "scan" else reduction)(loop, shared)
     elif loop.op == "vertices":
         vertices, index = builtin("vgVertices", Type("Array", var.type)), builtin("i")
@@ -613,6 +665,47 @@ def compute_shader(program, batch, loop, push, base, access, abi):
             bounds = loop.op == "parallel" and prefetch_bounds(stmt, access, program.records, abi)
             module.statement(prefetch(module, stmt, bounds) if bounds else stmt)
 
-    for name, fn in helpers(program, *loop.body).items():
-        module.calls[name] = module.function(name, fn.result, fn.params, lambda: module.region(fn.body))
-    return module.finish(module.function("main", VOID, (), main))
+    return module.finish(program, COMPUTE, loop.body, main)
+
+
+def vertex_shader(program, batch, loop, push, base, abi):
+    """A fault names the vertex, and row -2 says so. Without a payload only depth is drawn."""
+    module = shader(program, batch, push, base, abi, number(-2))
+    export = loop.args[2]
+    clip, *payload = export.args
+    kind = loop.args[1].type.element
+    index, vertices = builtin("gl_VertexIndex"), builtin("vgVertices", Type("Array", kind))
+    module.buffer("vgVertices", kind, 0, "read")
+    module.share("gl_VertexIndex", module.type(I32), INPUT, (BUILTIN, 42))
+    if any(n.op == "instance" for n in export.walk()):
+        module.share("gl_InstanceIndex", module.type(I32), INPUT, (BUILTIN, 43))
+    outputs = [(builtin("gl_Position", VEC4), clip, (BUILTIN, 0))]
+    outputs.extend((builtin("vgSurface", value.type), value, (LOCATION, 0)) for value in payload)
+    for target, _, mark in outputs:
+        module.share(target.name, module.type(target.type), OUTPUT, mark)
+    body = (assign(ITERATION, index), let(Op("input", kind), element(vertices, index)),
+            *(assign(target, value) for target, value, _ in outputs))
+
+    def main():
+        module.site = loop.site
+        module.region(body)
+
+    return module.finish(program, VERTEX, (export,), main)
+
+
+def fragment_shader(program, batch, loop, push, base, images, abi):
+    """A fault names the pixel. `images` gives the binding of each sampled image."""
+    x, y = (Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "xy")
+    module = shader(program, batch, push, base, abi, y)
+    var = loop.args[0]
+    for name, binding in images.items():
+        module.share("v_" + name, module.type(DEPTH), UNIFORM, (SET, 0), (BINDING, binding))
+    module.share("gl_FragCoord", module.type(VEC4), INPUT, (BUILTIN, 15))
+    module.share(emit(var, GLSL), module.type(var.type), INPUT, (LOCATION, 0))
+    module.share("vgOutput", module.type(VEC4), OUTPUT, (LOCATION, 0))
+
+    def main():
+        module.site = loop.site
+        module.region((assign(ITERATION, x), *loop.body))
+
+    return module.finish(program, FRAGMENT, loop.body, main)

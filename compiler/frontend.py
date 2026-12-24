@@ -161,6 +161,8 @@ class Parser:
             self.fail("Records containing arrays require CPU scope")
         if name not in NUMERIC and name not in self.records and name != "mat4":
             self.fail(f"Unknown type {name}")
+        if container == "Array" and name == "mat4":
+            self.fail("mat4 cannot be an array element", self.pos - 1)
         rank = 1
         if container == "Array" and self.accept(","):
             if self.token not in ("1", "2", "3"):
@@ -301,6 +303,8 @@ class Parser:
                 continue
             if self.token not in ("cpu", "gpu", "extern"):
                 kind = self.kind()
+                if kind == MAT4:
+                    self.fail("mat4 cannot be a global value", self.pos - 1)
                 name = self.declaration()
                 self.take("=")
                 try:
@@ -449,6 +453,12 @@ class Parser:
                     if op.op == "var" and op.type.array:
                         used.add(op.name)
         functions = {n: f for n, f in functions.items() if n in reached}
+        for name, (_, params, _, start) in self.signatures.items():
+            if (name in functions and (functions[name].entry or name in self.results)
+                    and any(p.type == MAT4 for p in params)):
+                self.function = name
+                at = next(i for i in range(start - 1, 0, -1) if self.tokens[i][0] == "mat4")
+                self.fail("mat4 cannot be a parameter of a GPU entry", at)
         self.arrays = {n: info for n, info in self.arrays.items() if n in used}
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy(),

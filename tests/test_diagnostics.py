@@ -51,6 +51,21 @@ class DiagnosticTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"(?s)VG E01\d\d.*oops.vg:2:\d+.*missing.*\^"):
             analyze("cpu void main() {\n    print(missing);\n}", source_path=Path("oops.vg"))
 
+    def test_matrix_is_not_stored(self):
+        ones = "mat4(vec4(1),vec4(1),vec4(1),vec4(1))"
+        for name, source, place in (
+                ("value", f"mat4 m = {ones};\ncpu void main() {{ }}", "1:1 "),
+                ("array", "Array<mat4> a(2);\ncpu void main() { }", "1:7 "),
+                ("entry", f"""Array<vec4> a(1);
+gpu void run(int k,
+             mat4 m) {{ parallel for (int i : range(1)) a[i] = m*a[k]; }}
+cpu void main() {{ run(0,{ones}); }}""", "3:14 in run"),
+                ("result", f"""gpu Array<vec4> turn(Array<vec4> a, mat4 m) {{ return map(a,apply,m); }}
+gpu vec4 apply(vec4 v, mat4 m) {{ return m*v; }}
+cpu void main() {{ Array<vec4> a(1); a = turn(a,{ones}); }}""", "1:37 in turn")):
+            with self.subTest(name), self.assertRaisesRegex(ValueError, f"VG E0101.*m.vg:{place}.*mat4"):
+                specialize(analyze(source, source_path=Path("m.vg")))
+
     def test_image_read_points_at_sample(self):
         from .test_demo import EYE, COPY, DRAW
         with self.assertRaisesRegex(ValueError, r"VG E0101.*image.vg:9:12.*pic read before first write"):
@@ -213,30 +228,44 @@ cpu void main() { Array<int> a(4); move(a,&a); }
 """, ["VG E0203", "parallel access conflict", "app.vg:2:", "app.vg:4:"])
 
     @unittest.skipUnless(os.getenv("VG_TEST_VULKAN"), "requires Vulkan")
-    def test_fragment_fault_prevents_presentation(self):
-        src = """struct Point { vec2 p; };
-Mesh<Point> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
-Array<int> a(1);
-gpu vec4 project(Point v) { return vec4(v.p,0.5,1); }
+    def test_graphics_fault_prevents_presentation(self):
+        """The first frame is fine. In the second, one vertex or one pixel reads past the end."""
+        src = """struct Point { vec2 p; float id; };
+Mesh<Point> screen = { {vec2(-1,-1),0}, {vec2(3,-1),1}, {vec2(-1,3),2} };
+Array<float> a(2);
+gpu vec4 project(Point v, int k) {
+    return vec4(v.p,0.5+VERTEX,1);
+}
+gpu int here(vec2 p) { return int(p.x>700.0)*int(p.x<701.0)*int(p.y>500.0)*int(p.y<501.0); }
 gpu void draw(Image<vec4> image, Depth z, int k) {
-    parallel for (auto f : rasterize(screen,project,target(image,z))) {
-        f.emit(vec3(float(a[k])));
+    parallel for (auto f : coverage(map(screen.vertices,project,k),screen.vertices,target(image,z))) {
+        f.emit(vec3(PIXEL));
     }
 }
 cpu void main() {
-    Image<vec4> image(vec4(0));
-    Depth z(1);
-    draw(image,z,2);
-    present(image);
-    print(91);
+    int k = 0;
+    while (nextFrame()) {
+        Image<vec4> image(vec4(0));
+        Depth z(1);
+        print(k);
+        draw(image,z,k);
+        present(image);
+        print(91);
+        ++k;
+    }
 }"""
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "pixel.vg"
-            path.write_text(src)
-            p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--out", folder,
-                                "--device", os.environ["VG_TEST_VULKAN"]],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            self.assertNotEqual(p.returncode, 0, p.stdout)
-            self.assertNotRegex(p.stdout, r"(?m)^91$|VUID-|SYNC-HAZARD|Validation Error")
-            self.assertRegex(p.stdout, r"(?s)VG E0201.*pixel\.vg:7:.*frame 1.*pixel \(\d+, \d+\)")
-            self.assertFalse(path.with_suffix(".png").exists())
+        for vertex, pixel, line, place in (("a[int(v.id)*k]", "0.0", 5, "vertex 2"),
+                                           ("0.0", "a[2*k*here(gl_FragCoord.xy)]", 10, r"pixel \(700, 500\)")):
+            for option in ((), ("--direct-spirv",)):
+                with self.subTest(place, option=option), tempfile.TemporaryDirectory() as folder:
+                    path = Path(folder) / "scene.vg"
+                    path.write_text(src.replace("VERTEX", vertex).replace("PIXEL", pixel))
+                    p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--frames", "3",
+                                        "--out", folder, "--device", os.environ["VG_TEST_VULKAN"], *option],
+                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                    self.assertNotEqual(p.returncode, 0, p.stdout)
+                    self.assertNotRegex(p.stdout, r"VUID-|SYNC-HAZARD|Validation Error")
+                    self.assertEqual(re.findall(r"(?m)^\d+$", p.stdout), ["0", "91", "1"], p.stdout)
+                    self.assertRegex(p.stdout, r"(?s)VG E0201.*index 2, length 2"
+                                               rf".*scene\.vg:{line}:.*frame 2\n  {place}\n")
+                    self.assertFalse(path.with_suffix(".png").exists())

@@ -123,7 +123,7 @@ def emit_module(ir, out, source_path):
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
            fuse=True, reference=False, storage="mapped", target="vulkan", direct=False):
     ir = parse(source, source_path=source_path, fuse=fuse, reference=reference, target=target)
-    ir.direct |= direct
+    ir.direct = direct
     if frames is not None and not 1 <= frames <= 2**31 - 1:
         raise ValueError("--frames expects a positive frame count")
     if any(f.external is not None for f in ir.functions.values()):
@@ -174,7 +174,7 @@ def main():
     cli.add_argument("--dump-logical", action="store_true", help="Print shared IR before target selection")
     cli.add_argument("--no-fuse", action="store_true", help="Disable loop inference, fusion and draw grouping")
     cli.add_argument("--reference", action="store_true", help="Use sequential VG definitions for integer sums and scans")
-    cli.add_argument("--direct-spirv", action="store_true", help="Write compute shaders without glslc (experimental)")
+    cli.add_argument("--direct-spirv", action="store_true", help="Write shaders without glslc (experimental)")
     opts = cli.parse_args()
     if opts.out is None:
         opts.out = build_dir(opts.target) / "output"
@@ -192,7 +192,7 @@ def main():
     if opts.dump_ir or opts.exports:
         ir = parse(source, source_path=opts.source, exports=opts.exports, target=opts.target,
                    fuse=not opts.no_fuse, reference=opts.reference)
-        ir.direct |= opts.direct_spirv
+        ir.direct = opts.direct_spirv
         if opts.dump_ir:
             print(ir.dump(locations=True))
         else:

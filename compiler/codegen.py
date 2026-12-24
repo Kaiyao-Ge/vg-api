@@ -561,7 +561,8 @@ for (int {i} = vgBase; {i} < {size}; ++{i}) {{
 
 def shader_code(loop, batch, header, push, index, shaders, base, slots, program, access, abi):
     var, source = loop.args[:2]
-    if program.direct and loop.op != "coverage":
+    direct = program.direct in (True, "graphics" if loop.op == "coverage" else "compute")
+    if direct and loop.op != "coverage":
         from .spirv import compute_shader
         shaders[f"{index}.comp"] = compute_shader(program, batch, loop, push, base, access, abi)
         return "compute " + source.name if loop.op == "vertices" else "kernel " + (batch.function or "<static>")
@@ -608,6 +609,17 @@ void main() {{
         slot = next(i for i, (n, _, _) in enumerate(batch.arrays) if n == instances.name)
         domain = f" @{slot}"
     clip, *payload = loop.args[2].args
+    images = {name: i for i, name in enumerate(access.samples, base + slots)}
+    if payload:
+        row = " ".join(["color", source.name, loop.args[3].name, loop.args[4].name, *images]) + domain
+    else:
+        row = f"depth {source.name} {loop.args[3].name}{domain}"
+    if direct:
+        from .spirv import fragment_shader, vertex_shader
+        shaders[f"{index}.vert"] = vertex_shader(program, batch, loop, push, base, abi)
+        if payload:
+            shaders[f"{index}.frag"] = fragment_shader(program, batch, loop, push, base, images, abi)
+        return row
     surface = typename(var.type)
     varying = f"layout(location=0) out {surface} vgSurface;" if payload else ""
     export = f"vgSurface = {emit(payload[0], GLSL)};" if payload else ""
@@ -622,12 +634,9 @@ void main() {{
     {export}
 }}"""
     if not payload:
-        return f"depth {source.name} {loop.args[3].name}{domain}"
+        return row
 
-    rgb, depth = loop.args[3:]
-    reads = list(access.samples)
-    samplers = "".join(f"layout(binding={i}) uniform sampler2D v_{name};\n"
-                       for i, name in enumerate(reads, base + slots))
+    samplers = "".join(f"layout(binding={i}) uniform sampler2D v_{name};\n" for name, i in images.items())
     shaders[f"{index}.frag"] = header + samplers + functions + f"""
 layout(location=0) in {surface} v_{var.name};
 layout(location=0) out vec4 vgOutput;
@@ -636,7 +645,7 @@ void main() {{
     vgRow = int(gl_FragCoord.y);
 {block(loop.body, GLSL)}
 }}"""
-    return " ".join(["color", source.name, rgb.name, depth.name, *reads]) + domain
+    return row
 
 
 def hidden_axes(program, loops):
