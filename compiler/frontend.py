@@ -1238,6 +1238,11 @@ class Parser:
             return Op("assign", args=(target, self.initializer(target.type)))
         if target.type.resource or base.op not in ("var", "global", "load", "member"):
             self.fail("Invalid assignment target")
+        part = target
+        while part.op == "member":
+            if part.args[0].type in WIDTH and len(set(part.name)) < len(part.name):
+                self.fail(f"Repeated component in {part.name}")
+            part = part.args[0]
         if self.stage == "gpu" and (name in self.readonly or
                                     (base.op == "load" and (self.fragment or self.result != VOID))):
             self.fail(f"Cannot assign to {name}")

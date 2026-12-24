@@ -507,8 +507,8 @@ void main() {{
 }}"""
 
 
-def prefetch_records(loop, access, records, abi):
-    """Overlap independent record loads while evaluating each iteration in order."""
+def prefetch_bounds(loop, access, records, abi):
+    """The index, bound and chunk width of a loop that only reads small records."""
     if loop.op != "for" or loop.args[0].op != "let" or not (bounds := counted_range(loop)):
         return
     index, bound = bounds
@@ -523,8 +523,18 @@ def prefetch_records(loop, access, records, abi):
     if (nodes.count(item) < 2 or any(s.op not in ("let", "assign") for s in loop.body)
             or any(n.op in ("call", "valid", "select", "store") for n in nodes)):
         return
-    # At most 256 bytes per invocation. Keep the original loop for the tail.
-    width = 8
+    return index, bound, 8  # At most 256 bytes per invocation.
+
+
+def prefetch_records(loop, access, records, abi):
+    """Overlap independent record loads while evaluating each iteration in order."""
+    if not (bounds := prefetch_bounds(loop, access, records, abi)):
+        return
+    # Keep the original loop for the tail.
+    index, bound, width = bounds
+    array, = bound.args
+    kind = array.type.element
+    item = Op("load", kind, (array, index))
     cached = Op("builtin_var", kind, name="vgChunk[vgK]")
     body = tuple(substitute(s, {item: cached}) for s in loop.body)
     i, size, src = (emit(n, GLSL) for n in (index, bound, array))
@@ -544,8 +554,12 @@ for (int {i} = vgBase; {i} < {size}; ++{i}) {{
 }}"""
 
 
-def shader_code(loop, batch, header, index, shaders, sampler_base, program, access, abi):
+def shader_code(loop, batch, header, push, index, shaders, base, slots, program, access, abi):
     var, source = loop.args[:2]
+    if program.direct and loop.op != "coverage":
+        from .spirv import compute_shader
+        shaders[f"{index}.comp"] = compute_shader(program, batch, loop, push, base, access, abi)
+        return "compute " + source.name if loop.op == "vertices" else "kernel " + (batch.function or "<static>")
     functions = helper_code(program, *loop.body)
     if loop.op in ("reduce", "scan"):
         kernel = scan_code if loop.op == "scan" else reduction_code
@@ -608,7 +622,7 @@ void main() {{
     rgb, depth = loop.args[3:]
     reads = list(access.samples)
     samplers = "".join(f"layout(binding={i}) uniform sampler2D v_{name};\n"
-                       for i, name in enumerate(reads, sampler_base))
+                       for i, name in enumerate(reads, base + slots))
     shaders[f"{index}.frag"] = header + samplers + functions + f"""
 layout(location=0) in {surface} v_{var.name};
 layout(location=0) out vec4 vgOutput;
@@ -722,12 +736,13 @@ def lower(program, overrides=None):
                 args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
                 buffers.append(f"layout(std430, binding={slot}) {QUALIFIER[access]}buffer "
                                f"VgArray{slot} {{ {typename(kind.element)} v_{n}[]; }};\n")
-            decl = fields_decl
+            decl, push = fields_decl, [("v_" + n, t, params[n][0]) for n, t in members.items()]
             if program.fault and any(n == program.fault.name for n, _, _ in batch.arrays):
                 # One extra word identifies this invocation even if the same
                 # inlined access runs repeatedly before the next observation.
                 size = max(size, end + 4)
                 decl += f" layout(offset={end}) int vgTicket;"
+                push.append(("vgTicket", I32, end))
                 count = batch.loops[0].args[1]
                 place = emit(replace(count, op="index"), HOST) if count.op == "range" else ""
                 methods.append(f"vg.store<{end}, 4>(vg.ticket({place}));")
@@ -780,8 +795,8 @@ int vgCheckedCount(int n, int site) {{
                     methods.append(f"const int vgCount{batch_id} = {count};")
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))
-                plan.append(shader_code(loop, batch, header + "".join(buffers), index,
-                                        shaders, base + slots, program, access, abi))
+                plan.append(shader_code(loop, batch, header + "".join(buffers), push, index, shaders,
+                                        base, slots, program, access, abi))
                 index += 1
             # Bind only the active prefix for both launches, without changing
             # the shared scratch array. Schedule sees the actual storage used.
@@ -804,7 +819,7 @@ int vgCheckedCount(int n, int site) {{
             if batch.fast:
                 quick = batches[batch.fast]
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
-                variants.append((quick, header + "".join(buffers)))
+                variants.append((quick, header + "".join(buffers), push))
             refs = {n: n for n in program.initializers}
             refs.update((resource_name(p), p.name) for p in fn.params if p.type.resource)
             bindings = ", ".join(f'{{"{n}", v_{refs[n]}}}' for n in batch.resources if n in refs)
@@ -816,9 +831,9 @@ int vgCheckedCount(int n, int site) {{
             if finish:
                 methods.append("}}")
         methods.append("}")
-    for index, (batch, header) in enumerate(variants, index):
-        plan.append(shader_code(batch.loops[0], batch, header, index, shaders, base + slots,
-                                program, batch.accesses[0], abi))
+    for index, (batch, header, push) in enumerate(variants, index):
+        plan.append(shader_code(batch.loops[0], batch, header, push, index, shaders, base, slots, program,
+                                batch.accesses[0], abi))
     host = None
     if program.exports or "main" in program.functions or program.arrays or program.initializers:
         init.extend(emit(stmt, HOST) + ";" for stmt in program.startup)

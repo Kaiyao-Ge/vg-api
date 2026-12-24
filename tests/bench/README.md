@@ -1,6 +1,6 @@
 # 计算标尺
 
-[实测记录](results.md) 开头是 18.3 与手写 CUDA、`ca931ca` 的对照，其后是 18.1 五个 VG 目标的历史数据。复测全部旧目标请使用标签 `vg-18.1-last-cuda`（`e0d60b6`）中的脚本和说明。
+[实测记录](results.md) 开头是 18.4 两种生成着色器方式的对照，接着是 18.3 与手写 CUDA、`ca931ca` 的对照，其后是 18.1 五个 VG 目标的历史数据。复测全部旧目标请使用标签 `vg-18.1-last-cuda`（`e0d60b6`）中的脚本和说明。
 
 [手写 CUDA](hand.cu) 用 NVRTC 默认选项编译，由 [Python 标准库](hand.py) 调用 NVIDIA 驱动。指定 `VG_NVRTC` 为 NVRTC 动态库的绝对路径，确保同版本的 builtins 在旁边。可以在仓库根目录单独测量，无需 VG、LLVM 或 `nvcc`。Windows 下若尚未安装 NVRTC，可单独安装该组件。已有 NVRTC 时直接指定本机路径即可。
 

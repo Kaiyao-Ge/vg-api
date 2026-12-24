@@ -352,6 +352,7 @@ class Program:
     reserved: set[str] = field(default_factory=set)
     sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
     target: str = ""
+    direct: bool = False  # Compute shaders skip GLSL.
     sites: tuple[str, ...] = ()
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
     axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> length of one axis.
