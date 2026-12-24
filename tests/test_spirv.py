@@ -692,9 +692,9 @@ gpu void run() {{ parallel for (int i : range(2)) {{ vec4 v = vec4(0.0); {target
 cpu void main() {{ run(); }}""")
 
     def test_constant_expressions(self):
-        """They are rounded once. A driver may not reach the nearest float."""
-        for text, value in (("4.0/3.0", 4/3), ("-1/3.0", -1/3), ("float(2+5)/7.1-1.0", 7/7.1-1), ("1e40", math.inf),
-                            ("300.0*9.81", 2943), ("0.1+sqrt(2.0)*3.0", 0.1+math.sqrt(2)*3)):
+        """Every step is rounded once. A driver may not reach the nearest float."""
+        for text, value in (("4.0/3.0", 4/3), ("-1/3.0", -1/3), ("float(2+5)/7.1-1.0", -0.014084518), ("1e40", math.inf),
+                            ("300.0*9.81", 2943.00024), ("0.1+sqrt(2.0)*3.0", 4.3426404)):
             with self.subTest(text):
                 ir = demo.parse(f"""Array<float> a(2);
 gpu void run() {{ parallel for (int i : range(2)) a[i] = {text}; }}

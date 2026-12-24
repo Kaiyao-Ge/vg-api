@@ -11,6 +11,7 @@ from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import check_access
+from .layout import constant
 from .shapes import axes, shape
 from .versions import bind_values, borrow_error, location, share_values
 from .values import ZERO, order_values, single
@@ -252,10 +253,7 @@ class Parser:
             self.take("{")
             vertices = []
             while self.token != "}":
-                try:
-                    vertices.append(self.initializer(vertex))
-                except ValueError as error:
-                    self.fail(f"Mesh {name} vertex {len(vertices)}: {error}")
+                vertices.append(self.static(vertex, f"vertex {len(vertices)} of {name}"))
                 if not self.accept(","):
                     break
             self.take("}")
@@ -344,10 +342,7 @@ class Parser:
             if self.token not in ("cpu", "gpu", "extern"):
                 kind = self.kind()
                 name = self.declaration()
-                try:
-                    self.values[name] = self.initializer(kind) if self.accept("=") else zero(kind, self.records)
-                except ValueError as error:
-                    self.fail(f"Invalid initializer for {kind} {name}: {error}")
+                self.values[name] = self.static(kind, name) if self.accept("=") else zero(kind, self.records)
                 self.take(";")
                 continue
             external = self.accept("extern")
@@ -1054,6 +1049,14 @@ class Parser:
             self.take("}")
             return Op("construct", kind, tuple(args))
         return self.convert(self.expr(), kind)
+
+    def static(self, kind, name):
+        value = self.initializer(kind)
+        try:
+            constant(value)
+        except (ArithmeticError, ValueError) as error:
+            self.fail(f"Invalid initializer for {name}: {error}")
+        return value
 
     def expr(self, minimum=1):
         token = self.take()

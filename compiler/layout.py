@@ -1,11 +1,13 @@
 """Shared std430 layouts for records, array elements, Mesh data and value arguments."""
+from ctypes import c_float, c_int32
 from dataclasses import dataclass
-import math
+from math import atan2, cos, exp, floor, isfinite, log, pi, pow, sin, sqrt, tan
+from operator import add, and_, eq, ge, gt, invert, le, lt, mul, ne, neg, not_, or_, sub, truediv, xor
 from pathlib import Path
 import struct
 
-from .ir import Type, I32, F32, MAT4, VEC2, VEC3, VEC4
-from .vgtypes import LIMITS, WIDTH
+from .ir import BOOL, F32, I32, MAT4, VEC2, VEC3, VEC4, Type
+from .vgtypes import IVEC2, LIMITS, WIDTH
 
 PUSH_BYTES = 128  # Every device has this many bytes of push constants. runtime/pipelines.hpp uses the same limit.
 
@@ -34,40 +36,76 @@ def layouts(records):
     return result
 
 
+def truncated(x):
+    if not -2**31 <= (n := int(x)) < 2**31:
+        raise OverflowError("outside the range of int")
+    return n
+
+
+def power(n):
+    if not 0 <= n < 32:
+        raise ValueError("shift count outside 0 to 31")
+    return 2**n
+
+
+RULES = {
+    "+": add, "-": sub, "*": mul, "/": truediv, "%": lambda x, y: x - y*truncated(x/y), "neg": neg,
+    "==": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge, "!": not_,
+    "&": and_, "|": or_, "^": xor, "~": invert, "<<": lambda x, n: x*power(n), ">>": lambda x, n: x//power(n),
+    "cast": lambda x: x, "construct": lambda x: x,
+    "exp": exp, "sqrt": sqrt, "floor": floor, "sin": sin, "cos": cos, "tan": tan, "log": log, "pow": pow,
+    "atan": lambda y, x=1.0: atan2(y, x), "radians": lambda x: x*c_float(pi/180).value,
+    **{name: rule for name, (_, rule) in LIMITS.items()}}
+
+
+def step(kind, op, *args):
+    """One operation at run time: 32 bits for every result, and an error where the language defines none."""
+    value = RULES[op](*args)
+    if kind == I32:
+        return truncated(value) if op in ("/", "cast", "construct") else c_int32(value).value
+    if kind == F32 and not isfinite(value := c_float(value).value):
+        raise OverflowError("outside the range of float")
+    return value
+
+
 def constant(node):
-    if node.op == "literal":
-        return int(node.name) if node.type == I32 else float(node.name.rstrip("fF"))
-    if node.op == "neg":
-        return -constant(node.args[0])
-    if node.op == "builtin" and node.name in LIMITS:
-        return LIMITS[node.name][1](*map(constant, node.args))
-    if node.op in ("cast", "construct") and node.type in (I32, F32):
-        return (int if node.type == I32 else float)(constant(node.args[0]))
-    raise ValueError("Global and mesh initializers require numeric literals")
+    """The value of a constant expression. Vectors, matrices and records are tuples."""
+    op, kind, args = node.name if node.op == "builtin" else node.op, node.type, node.args
+    if op == "literal" and kind in (BOOL, I32, F32):
+        text = node.name.rstrip("fF")
+        return node.name == "true" if kind == BOOL else step(kind, "cast", int(text) if kind == I32 else float(text))
+    if op == "select":
+        test, yes, no = args
+        return constant(yes if constant(test) else no)
+    if op not in RULES and op != "mat4" or kind == IVEC2 or op == "*" and args[0].type == MAT4:
+        raise ValueError("expected a constant expression")
+    values = [constant(a) for a in args]
+    if kind in WIDTH:
+        if op == "construct":
+            lanes = sum((v if isinstance(v, tuple) else (v,) for v in values), ())
+            values = [lanes if lanes[1:] else lanes[0]]
+        rows = zip(*(v if isinstance(v, tuple) else (v,)*WIDTH[kind] for v in values))
+        return tuple(step(F32, op, *row) for row in rows)
+    return step(kind, op, *values) if kind in (BOOL, I32, F32) else tuple(values)
 
 
 def pack(node, abi):
     kind = node.type
-    try:
-        if kind in (I32, F32):
-            return struct.pack("<i" if kind == I32 else "<f", constant(node))
-        if kind in WIDTH:
-            values = [constant(arg) for arg in node.args]
-            if len(values) == 1:
-                values *= WIDTH[kind]
-            return struct.pack("<" + "f" * WIDTH[kind], *values)
-        if kind == MAT4 and node.name == "mat4":
-            return b"".join(pack(column, abi) for column in node.args)
-        if node.op != "construct":
-            raise ValueError("Global and mesh initializers require numeric literals")
-        layout = abi[kind]
-        data = bytearray(layout.size)
-        for offset, arg in zip(layout.offsets, node.args, strict=True):
-            field = pack(arg, abi)
-            data[offset:offset + len(field)] = field
-        return bytes(data)
-    except (OverflowError, struct.error) as error:
-        raise ValueError(f"Invalid {kind} initializer") from error
+    if node.op == "select":
+        test, yes, no = node.args
+        return pack(yes if constant(test) else no, abi)
+    if kind in (I32, F32):
+        return struct.pack("<i" if kind == I32 else "<f", constant(node))
+    if kind in WIDTH:
+        return struct.pack(f"<{WIDTH[kind]}f", *constant(node))
+    if kind == MAT4:
+        return b"".join(pack(column, abi) for column in node.args)
+    layout = abi[kind]
+    data = bytearray(layout.size)
+    for offset, arg in zip(layout.offsets, node.args, strict=True):
+        field = pack(arg, abi)
+        data[offset:offset + len(field)] = field
+    return bytes(data)
 
 
 @dataclass
@@ -92,7 +130,7 @@ def globals_data(program, abi, overrides):
         offsets[name] = (len(data), layout.size)
         if name in overrides:
             value = overrides.pop(name)
-            if init.type != F32 or not math.isfinite(value):
+            if init.type != F32 or not isfinite(value):
                 raise ValueError(f"{name} expects a finite float")
             data.extend(struct.pack("<f", value))
         else:

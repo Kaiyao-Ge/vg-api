@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import io
 from itertools import product
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -180,6 +181,45 @@ cpu void main() { run(); print(b[0]+sum(3)); print(square(b[0]) > 9 ? square(2) 
     "zero globals": ("struct S { int a; float b; }; S s; int n; cpu void main() { print(s.a+n); print(s.b); n = 4; print(n); }",
                      [0, 0.0, 4]),
 }
+# The value of a constant expression is the same wherever it is computed.
+CONSTANTS = {
+    "int(float(16777217)-float(16777216))": 0, "float(abs(-2147483647-1))": -2147483648.0,
+    "int(true)*2+int(false)": 2, "float(true)/4.0": 0.25, "int(!false)": 1,
+    "int(min(0.99999999,1.0))": 1, "int(max(16777217.0,1.0))": 16777216, "int(clamp(0.99999999,0.0,2.0))": 1,
+    "int(16777216.0+1.0+1.0)": 16777216, "0.1+0.2 == 0.3 ? 1 : 2": 1, "int(float(2147483647)/2.0)": 1073741824,
+    "-7/2": -3, "-7%3": -1, "7%(-3)": 1, "int(-2.9)": -2, "int(floor(-2.5))": -3, "sqrt(2.0)*3.0-0.5": 3.7426407,
+    "1<<31": -2147483648, "-17>>2": -5, "(6&3)|(8^1)": 11, "~5": -6,
+    "abs(-2147483647-1)": -2147483648, "min(3,-4)": -4, "max(3,-4)": 3, "clamp(9,0,abs(-5))": 5,
+    "3 > 2 && 1 != 1 ? 7 : 8": 8, "1 > 0 ? 7/2 : 1/0": 3,
+}
+# Portable programs do not rely on these.
+OVERFLOWS = {"2147483647+1": -2147483648, "65536*65537": 65536, "-(-2147483647-1)": -2147483648,
+             "float(2147483647+1)": -2147483648.0, "(2147483647+1)/2.0": -1073741824.0}
+
+
+def constants(table):
+    """Each expression as a global, a CPU local, in a shader, and in a shader on values from arrays."""
+    known, ints, reals = [], [], []
+
+    def read(match):
+        text = {"true": "1", "false": "0"}.get(match[0], match[0])
+        name, values = ("x", reals) if "." in text else ("n", ints)
+        values.append(text)
+        item = f"{name}[{len(values)-1}]"
+        return item if text == match[0] else f"({item} == 1)"
+
+    globals_, shader, main = [], [], []
+    for k, (text, value) in enumerate(table.items()):
+        kind = type(value).__name__
+        globals_.append(f"{kind} g{k} = {text}; Array<{kind}> a{k}(2);")
+        shader.append(f"a{k}[0] = {text}; a{k}[1] = {re.sub(r'true|false|[0-9.]+', read, text)};")
+        main.append(f"{kind} l{k} = {text}; print(g{k}); print(l{k}); print(a{k}[0]); print(a{k}[1]);")
+        known += [value]*4
+    return "\n".join([*globals_, f"Array<int> n = {{{','.join(ints)}}}; Array<float> x = {{{','.join(reals)}}};",
+                      "gpu void run() { parallel for (int i : range(1)) {", *shader, "} }",
+                      "cpu void main() { run();", *main, "}"]), known
+
+
 FAULTS = {
     "text end": ('cpu void main() { string s = "abc"; print(s[s.length()]); }', "E0201"),
     "text before": ('cpu void main() { string s = "abc"; print(s[-1]); }', "E0201"),
@@ -216,6 +256,19 @@ cpu void main() {
     float sum = 0; for (vec2 s = vec2(0); s.x < 3; s.xy += vec2(1,2)) sum += s.y;
     print(sum); print(swapped(vec4(1,2,3,4)));
 }""", [70, 6.0, 6.0, 5.0, 5.0, 6.0, 5.0, 6.0, 6.0, 2.0, 8.0, 9.0, 1.0, 2.0, 8.0, 7.0, 6.0, 21.0]
+ROW = "{0.1,-vec3(1,2,3)*0.1,mat4(vec4(vec3(1,2,3),4),vec4(vec2(5),vec2(6,true ? 7 : 8)),vec4(1),vec4(0)),7/2}"
+VECTORS["constant vectors"] = f"""struct R {{ float w; vec3 v; mat4 m; int k; }};
+R one = {ROW}; vec3 fill = vec3(1); vec4 nested = vec4(vec3(1,2,3),4); vec2 low = vec2(2,1)/2;
+R other = 1 > 2 ? R{ROW.replace('0.1', '9')} : R{ROW};
+Array<R> rows = {{ {ROW}, {ROW} }}; Array<vec4> out(2);
+gpu void run() {{ parallel for (int i : range(2)) {{
+    R r = {ROW}; if (i == 0) r = one; out[i] = r.m*vec4(1,1,0,0)+vec4(r.v,r.w)+vec4(r.k)+vec4(fill,0)+nested+vec4(low,-low);
+}} }}
+cpu void show(R r) {{ vec4 p = r.m*vec4(1,1,0,0); print(r.w); print(r.v.z); print(p.x); print(p.w); print(r.k); }}
+cpu void main() {{
+    R here = {ROW}; show(one); show(other); show(here); show(rows[1]); run();
+    for (int i=0; i<2; ++i) {{ print(out[i].x); print(out[i].y); print(out[i].z); print(out[i].w); }}
+}}""", [0.1, -0.3, 6.0, 11.0, 3]*4 + [11.9, 13.3, 14.7, 17.6]*2
 REJECTED = {
     "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "cannot call functions"),
     "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
@@ -232,6 +285,14 @@ gpu int same(int x) { return x; } gpu void run() { k = filter(a,odd); a = map(k,
     "helper continue": ("gpu int f(int x) { continue; return x; } cpu void main() { }", "continue requires a sequential loop"),
     "computed global": ("mat4 m = transpose(mat4(vec4(1),vec4(1),vec4(1),vec4(1))); cpu void main() { print(m*vec4(1) == m*vec4(1)); }",
                         "Invalid"),
+    **{f"constant {text}": (f"cpu int f() {{ return 1; }} {kind} a = {text}; cpu void main() {{ }}", message)
+       for kind, text, message in (
+           ("int", "1/0", "division by zero"), ("int", "1%0", "division by zero"), ("int", "int(3e9)", "range of int"),
+           ("int", "(-2147483647-1)/-1", "range of int"), ("int", "1<<32", "shift count"), ("float", "1e39", "range of float"),
+           ("float", "exp(99.0)", "range of float"), ("float", "sqrt(-1.0)", "Invalid initializer"),
+           ("int", "f()", "constant expression"), ("float", "seconds()", "constant expression"))},
+    "constant row": ("struct V { vec2 p; }; Mesh<V> m = { {vec2(1)}, {vec2(1)}, {vec2(1/0)} }; cpu void main() { }",
+                     "vertex 2 of m: division by zero"),
     "bool field": ("struct S { bool b; }; cpu void main() { }", "Unsupported field"),
     "sampler": ("""cpu void main() { Depth z(1); print(shadowTest(z,mat4(vec4(1),vec4(1),vec4(1),vec4(1)),vec3(1),vec3(1))); }""",
                 "shader helper from the CPU"),
@@ -247,6 +308,25 @@ class BasicsTest(unittest.TestCase):
                 for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
                     with self.subTest(name, target=target, options=options):
                         check("basics " + name, source, target, options)
+
+    def test_constants(self):
+        for table in (CONSTANTS, OVERFLOWS):
+            source, expected = constants(table)
+            if table is CONSTANTS:
+                self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
+            for target in APPLICATIONS:
+                if table is OVERFLOWS and target == "cpu-ref":
+                    continue  # C++ does not define them either.
+                with self.subTest(target=target, first=next(iter(table))):
+                    self.assertEqual(mismatch((expected, None), observe(source, target, {})), "")
+
+    def test_mesh_rows_are_packed_like_globals(self):
+        source = f"""struct R {{ float w; vec3 v; mat4 m; int k; }};
+R one = {ROW}; Mesh<R> rows = {{ {ROW}, {ROW}, {ROW} }};
+gpu void lift() {{ parallel for (auto r : rows.vertices) r.w += one.w; }}
+cpu void main() {{ lift(); }}"""
+        _, _, meshes, values, _ = lower(demo.parse(source, target="vulkan"))
+        self.assertEqual(meshes["rows"].data, bytes(values)*3)
 
     def test_faults(self):
         for name, (source, code) in FAULTS.items():

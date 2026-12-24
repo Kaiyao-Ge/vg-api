@@ -5,6 +5,9 @@ from functools import reduce
 from .ir import DEPTH, I32, Op
 
 
+LANE = Op("builtin_var", I32, name="vgIndex")
+
+
 def axes(x):
     return x.args if x.op in ("index", "range") else (x,)
 
@@ -18,7 +21,6 @@ def shape(a):
 
 def flatten(program, node, params=(), sources={}, queried=()):
     """Kernels receive extents as hidden integers and only compute flat addresses."""
-    lane = Op("builtin_var", I32, name="vgIndex")
     index = node.args[0]
 
     def hidden(value):
@@ -52,7 +54,7 @@ def flatten(program, node, params=(), sources={}, queried=()):
             sizes = [extent(n.args[0], k) for k in range(len(axes(n.args[1])))]
             address, *rest = axes(args[1])
             if n.args[1] == index and sizes == counts:
-                address = lane
+                address = LANE
             else:
                 for i, size in zip(rest, sizes[1:]):
                     address = Op("+", I32, (Op("*", I32, (address, size)), i))
@@ -63,7 +65,7 @@ def flatten(program, node, params=(), sources={}, queried=()):
         return visit(node)
     # The body may change an element that sets an axis.
     counts = [hidden(n) if any(x.op == "load" for x in n.walk()) else visit(n) for n in axes(node.args[1])]
-    prefix, rest = [], lane
+    prefix, rest = [], LANE
     for var, size in zip(axes(index)[:0:-1], counts[:0:-1]):
         outer = program.temporary("vgRow", None, I32)
         inner = Op("-", I32, (rest, Op("*", I32, (outer, size))))
@@ -71,4 +73,10 @@ def flatten(program, node, params=(), sources={}, queried=()):
         rest = outer
     prefix.append(Op("let", args=(axes(index)[0], rest)))
     node = visit(node)
-    return replace(node, args=(lane, replace(node.args[1], args=tuple(counts))), body=(*prefix, *node.body))
+    return replace(node, args=(replace(index, body=tuple(prefix)), replace(node.args[1], args=tuple(counts))))
+
+
+def unfold(loop):
+    """A loop over the flat index, which starts by computing the axes."""
+    index, *rest = loop.args
+    return replace(loop, args=(LANE, *rest), body=(*index.body, *loop.body)) if index.op == "index" else loop

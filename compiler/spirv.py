@@ -1,16 +1,15 @@
 """Write shaders as SPIR-V 1.5 modules, straight from the typed program."""
 from ctypes import c_float, c_int32
-from math import atan2, cos, exp, log, pow, radians, sin, sqrt, tan
-from operator import add, mul, neg, sub, truediv
 import struct
 
 from .access import counted_range
 from .collectives import GROUP_SIZE, TILE
 from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VOID, Op, Type, attachments, branches, colors, helpers,
                  inspect, resource_name, step_first)
-from .shapes import axes
+from .layout import constant
+from .shapes import axes, unfold
 from .streams import substitute
-from .vgtypes import IVEC2, LIMITS, WIDTH, member
+from .vgtypes import IVEC2, WIDTH, member
 
 CODES = {
     "Name": 5, "String": 7, "Line": 8, "ExtInstImport": 11, "ExtInst": 12, "MemoryModel": 14, "EntryPoint": 15,
@@ -42,9 +41,6 @@ BINARY = {
     "&": ("BitwiseAnd",), "|": ("BitwiseOr",), "^": ("BitwiseXor",), "<<": ("ShiftLeftLogical",),
     ">>": ("ShiftRightArithmetic",)}
 UNARY = {"!": "LogicalNot", "~": "Not"}
-FOLD = {"+": add, "-": sub, "*": mul, "/": truediv, "neg": neg, "cast": float, "construct": float,
-        "sqrt": sqrt, "sin": sin, "cos": cos, "exp": exp, "radians": radians,
-        "tan": tan, "log": log, "pow": pow, "atan": lambda y, x=1.0: atan2(y, x), **{name: fold for name, (_, fold) in LIMITS.items()}}
 BUILTINS = {"dot": "Dot", "mod": "FMod", "transpose": "Transpose", "mat4": "CompositeConstruct"}
 EXTENDED = {"abs": 4, "floor": 8, "fract": 10, "radians": 11, "sin": 13, "cos": 14, "tan": 15, "atan": 18,
             "pow": 26, "exp": 27, "log": 28, "sqrt": 31, "inverse": 34, "min": 37, "max": 40, "clamp": 43, "mix": 46,
@@ -115,15 +111,9 @@ def assign(target, value):
 
 
 def folded(node):
-    """The value of a constant float expression, rounded once. Drivers may round differently."""
-    if node.op == "literal" and node.type in (I32, F32):
-        return float(node.name.rstrip("fF"))
-    name = node.name if node.op == "builtin" else node.op
-    if name not in FOLD or node.type != F32 and name not in ("+", "-", "*", "neg", *LIMITS):
-        return None
-    values = [folded(a) for a in node.args]
+    """The value of a constant float expression. Drivers may round it differently."""
     try:
-        return None if None in values else FOLD[name](*values)
+        return constant(node)
     except (ArithmeticError, ValueError):
         return None
 
@@ -426,7 +416,7 @@ class Module:
         if op == "literal" and kind == BOOL:
             return self.declare("ConstantTrue" if node.name == "true" else "ConstantFalse", self.type(kind))
         if op == "literal":
-            return self.constant(kind, int(node.name))
+            return self.constant(kind, int(node.name) if kind == I32 else float(node.name.rstrip("fF")))
         if op == "length":
             return self.op("Bitcast", I32, self.op("ArrayLength", UINT, self.places[place_name(args[0])][0], 0))
         if op == "select":
@@ -816,7 +806,8 @@ def shader(program, model, rows, push, images, abi, origin=(ITERATION, number(-1
 
 def compute_shader(program, rows, loop, push, access, images, abi, tile):
     module = shader(program, COMPUTE, rows, push, images, abi)
-    var, source = loop.args[:2]
+    flat = unfold(loop)
+    var, source = flat.args[:2]
     lane = builtin("gl_GlobalInvocationID")
     if loop.op in ("reduce", "scan"):
         kind = loop.body[-1].args[2].type
@@ -833,17 +824,14 @@ def compute_shader(program, rows, loop, push, access, images, abi, tile):
             body=(let(var, element(vertices, index)), *loop.body, *write)))
     elif tile:
         module.group = TILE
-        height, width = source.args
-        # The loop starts by dividing its index. Here both parts are known.
-        _, column, line, *rest = loop.body
-        x, y = column.args[0], line.args[0]
+        (y, x), (height, width) = (a.args for a in loop.args)
         body = (let(x, lane), let(y, builtin("gl_GlobalInvocationID.y")),
                 *(Op("if", args=(binary(">=", i, n),), body=(Op("return"),)) for i, n in ((x, width), (y, height))),
-                let(var, binary("+", binary("*", y, width), x)), assign(ITERATION, var), *rest)
+                let(var, binary("+", binary("*", y, width), x)), assign(ITERATION, var), *loop.body)
     else:
         bound = number(1) if loop.name == "serial" else source
         body = (let(var, lane), Op("if", args=(binary(">=", var, bound),), body=(Op("return"),)),
-                assign(ITERATION, var), *loop.body)
+                assign(ITERATION, var), *flat.body)
 
     def main():
         module.site = loop.site

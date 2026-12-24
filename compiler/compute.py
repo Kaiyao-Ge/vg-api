@@ -10,6 +10,7 @@ from .collectives import serial
 from .host import array_uses
 from .ir import I32, helpers
 from .layout import layouts
+from .shapes import unfold
 
 
 def collective(program, loop):
@@ -67,7 +68,7 @@ def dispatch_shape(program, batch):
 
 
 def kernel(program, batch, number):
-    loop, = batch.loops
+    loop, = map(unfold, batch.loops)
     access, = batch.accesses
     index = loop.args[0]
     fn = program.functions[batch.function]

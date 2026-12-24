@@ -16,6 +16,7 @@ from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, DEPTH, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
                  step_first)
 from .layout import globals_data, layouts
+from .shapes import unfold
 from .vgtypes import LIMITS, WIDTH, surface
 
 i1, i8, i32, i64 = map(ir.IntType, (1, 8, 32, 64))
@@ -971,7 +972,7 @@ class Code:
 
     def dispatch(self, number, batch, fn):
         b = self.b
-        loop, = batch.loops
+        loop, = map(unfold, batch.loops)
         access, = batch.accesses
         site = self.origin(loop)
         count, direct, checks, out = dispatch_shape(self.p, batch)
