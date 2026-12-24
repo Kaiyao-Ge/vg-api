@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <bit>
 #include <chrono>
+#include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <fstream>
 #include <iostream>
@@ -186,17 +188,13 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   const bool live = options.mode == Mode::Window;
   const bool computeOnly = options.mode == Mode::Compute;
   const auto limit = options.frames;
-#ifndef _WIN32
-  if (live)
-    throw std::runtime_error("Window mode requires Windows. Use --headless.");
-#endif
   vk::ApplicationInfo app{.pApplicationName = "VG", .apiVersion = VK_API_VERSION_1_3};
-  const char* surfaceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, "VK_KHR_win32_surface"};
+  const char* surfaceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, AppWindow::extension};
   auto instance = vk::createInstanceUnique({.pApplicationInfo = &app,
                                             .enabledExtensionCount = live ? 2u : 0u,
                                             .ppEnabledExtensionNames = surfaceExtensions});
-  Window window;
-  auto surface = live ? window.open(*instance) : vk::UniqueSurfaceKHR{};
+  AppWindow window;
+  auto surface = live ? window.open(*instance, options.width, options.height) : vk::UniqueSurfaceKHR{};
   vk::PhysicalDevice gpu;
   for (auto choice : instance->enumeratePhysicalDevices()) {
     auto info = choice.getProperties();
@@ -459,7 +457,8 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     return img;
   };
   auto queue = dev.getQueue(family, 0);
-  GpuQueue jobs(dev, queue, family);
+  const bool profile = std::getenv("VG_PROFILE") && queues[family].timestampValidBits;
+  GpuQueue jobs(dev, queue, family, profile);
   ArrayStore arrays(dev, jobs, schedule, buffer, limits.maxStorageBufferRange, options.storage, deviceOnlyTypes != 0);
   for (size_t i = 0; i < loops.size(); ++i) {
     auto& loop = loops[i];
@@ -510,6 +509,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   bool active = false, presented = false;
   Ref implicit;
   std::string output;
+  vk::Extent2D shown{};
   Frames frames{.values = std::as_writable_bytes(std::span(globals)),
                 .batchCount = schedule.batches.size()};
   frames.lengthWords = sizeof(vk::DispatchIndirectCommand) / sizeof(int) + 1;
@@ -531,11 +531,14 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     output = ref->name;
     if (live) {
       jobs.flush();  // The swapchain submits directly to the same queue.
+      if (!swapchain->acquire())
+        return;
       dev.resetCommandPool(*commands);
       presentCmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
       auto& color = readable(presentCmd, target);
       use(presentCmd, color, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-      swapchain->present(dev, queue, presentCmd, *color.image, color.extent);
+      shown = color.extent;
+      swapchain->present(queue, presentCmd, *color.image, shown);
       queue.waitIdle();
       return;
     }
@@ -573,10 +576,23 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     finishFrame();
     if ((limit && frame >= limit) || (live && !window.poll()))
       return false;
-#ifdef _WIN32
-    if (live && options.input)
-      window.snapshot(*options.input, width, height);
-#endif
+    if (live) {
+      swapchain->resize();
+      if (options.input) {
+        auto& input = *options.input;
+        const auto [w, h] = swapchain->extent;
+        window.snapshot(input);
+        input.width = int(w);
+        input.height = int(h);
+        if (!frame) shown = swapchain->extent;
+        const auto [corner, area] = fit(shown, swapchain->extent);
+        const int x = input.x - corner.x, y = input.y - corner.y;
+        const bool inside = x >= 0 && y >= 0 && x < int(area.width) && y < int(area.height);
+        input.x = inside ? int(int64_t(x) * shown.width / area.width) : -1;
+        input.y = inside ? int(int64_t(y) * shown.height / area.height) : -1;
+      }
+    }
+    jobs.nextFrame();
     if (!frame)
       start = Clock::now();
     const auto elapsed =
@@ -783,7 +799,14 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   if (options.report) {
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-began).count();
     std::cout << "program_us=" << us << " queue_submits=" << jobs.submits
-              << " image_bytes=" << imageBytes << " readback_bytes=" << readback.bytes << '\n';
+              << " image_bytes=" << imageBytes << " readback_bytes=" << readback.bytes;
+    if (const auto ticks = jobs.frameTicks(); !ticks.empty()) {
+      auto time = [&](size_t percent) {
+        return std::llround(double(ticks[(ticks.size() - 1) * percent / 100]) * limits.timestampPeriod / 1000);
+      };
+      std::cout << " gpu_us=" << time(50) << " gpu_p95_us=" << time(95);
+    }
+    std::cout << '\n';
     arrays.report();
     std::cout << "targets=" << targets.size() << " | allocated_bytes=" << allocated << " | ";
   }

@@ -1,5 +1,8 @@
-// Snapshot at nextFrame(). Coordinates in render pixels, -1 outside the window.
+// Snapshot at nextFrame(). Positions in pixels of the last presented image, -1 outside it.
 extern cpu int keyDown(int code);
 extern cpu int mouseDown(int button);
 extern cpu int mouseX();
 extern cpu int mouseY();
+// Pixels of the window during this frame. Without a window 1440 x 1080, or --size WxH.
+extern cpu int windowWidth();
+extern cpu int windowHeight();

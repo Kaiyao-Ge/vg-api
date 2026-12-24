@@ -2,7 +2,7 @@
 
 本例移植了 Pavel Dobryakov 的 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3)，保留 [MIT 许可](LICENSE)。[首版](first/) 可以单独运行。[扩展版](application.vg) 复用原来的求解器，加入图片障碍物、可调黏性、输入回放和状态恢复。应用逻辑和数值计算都用 VG 编写。原生库处理 PNG、字节读写和系统输入。
 
-在仓库根目录执行下列命令。依赖和其他平台说明见[项目首页](../../README.md)。窗口仅支持 Windows Vulkan。除了窗口，Vulkan 还支持离屏绘制。计算入口 `main.vg` 可选 `vulkan`、`cpu-ref` 或 `native`。
+在仓库根目录执行下列命令。依赖和其他平台说明见[项目首页](../../README.md)。窗口仅支持 Vulkan。除了窗口，Vulkan 还支持离屏绘制。计算入口 `main.vg` 可选 `vulkan`、`cpu-ref` 或 `native`。
 
 ## 运行及回放
 

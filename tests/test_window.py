@@ -1,0 +1,110 @@
+"""Window size, time stamps and, with VG_TEST_WINDOW=1, a visible window that this test resizes."""
+import ctypes
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import demo
+from .test_app import APPLICATIONS, DEVICE, build, run
+
+SIZE = f"""
+import "{(demo.LIB / "input.vg").as_posix()}";
+cpu void main() {{ print(windowWidth()); print(windowHeight()); print(mouseX()); }}
+"""
+WINDOW = f"""
+import "{(demo.LIB / "input.vg").as_posix()}";
+struct Corner {{ vec2 p; }};
+Mesh<Corner> screen = {{ {{vec2(-1,-1)}}, {{vec2(3,-1)}}, {{vec2(-1,3)}} }};
+gpu vec4 place(Corner c) {{ return vec4(c.p, 0.5, 1); }}
+gpu void paint(Image<vec4> color, Depth z) {{
+    parallel for (auto f : rasterize(screen, place, target(color, z))) f.emit(vec3(1, 0, 0));
+}}
+cpu void main() {{
+    int w = 0;
+    int h = 0;
+    while (nextFrame()) {{
+        if (windowWidth() != w || windowHeight() != h) {{
+            w = windowWidth();
+            h = windowHeight();
+            print(w);
+            print(h);
+        }}
+        Image<vec4> color(vec4(0));
+        Depth z(1);
+        paint(color, z);
+        present(color);
+    }}
+}}
+"""
+
+
+def numbers(text):
+    return [int(x) for x in text.splitlines() if re.fullmatch(r"-?\d+", x)]
+
+
+class SizeTest(unittest.TestCase):
+    def program(self, folder, target, text):
+        source = Path(folder) / "app.vg"
+        source.write_text(text, encoding="utf8")
+        return build(Path(folder), source, target)
+
+    def test_size_without_a_window(self):
+        for target in APPLICATIONS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
+                exe = self.program(folder, target, SIZE)
+                self.assertEqual(numbers(run(exe, target).stdout), [1440, 1080, -1])
+                self.assertEqual(numbers(run(exe, target, "--size", "640x360").stdout), [640, 360, -1])
+                for bad in ("640", "0x5", "5x5x", "-1x4"):
+                    self.assertIn("Expected --size WIDTHxHEIGHT", run(exe, target, "--size", bad).stderr)
+
+    @unittest.skipUnless("vulkan" in APPLICATIONS, "requires a GPU")
+    def test_time_stamps(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = self.program(folder, "vulkan", WINDOW)
+            options = "--headless", "--frames", "100"
+            self.assertNotIn("gpu_us", run(exe, "vulkan", *options).stdout)
+            with patch.dict(os.environ, VG_PROFILE="1"):
+                text = run(exe, "vulkan", *options).stdout
+            median, late = map(int, re.search(r"gpu_us=(\d+) gpu_p95_us=(\d+)", text).groups())
+            self.assertTrue(0 < median <= late, text)
+
+    @unittest.skipUnless(os.name == "nt" and DEVICE and "VG_TEST_WINDOW" in os.environ, "opens a window")
+    def test_visible_window(self):
+        user = ctypes.windll.user32
+        with tempfile.TemporaryDirectory() as folder:
+            exe = self.program(folder, "vulkan", WINDOW)
+            app = subprocess.Popen([exe, "--device", DEVICE, "--size", "500x400"], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True)
+            handle, owner = None, ctypes.c_ulong()
+            for _ in range(100):
+                while handle := user.FindWindowExW(None, handle, "VGWindow", None):
+                    user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+                    if owner.value == app.pid and user.IsWindowVisible(handle):
+                        break
+                if handle:
+                    break
+                time.sleep(.1)
+            self.assertTrue(handle)
+            time.sleep(.5)
+            still = 0x0002 | 0x0004 | 0x0010  # Keep the position, the order and the focus.
+            for size in ((900, 300), (300, 700)):
+                user.SetWindowPos(handle, None, 0, 0, *size, still)
+                time.sleep(.3)
+            user.ShowWindow(handle, 7)  # Minimise, then show, both without focus.
+            time.sleep(.3)
+            user.ShowWindow(handle, 4)
+            time.sleep(.3)
+            user.PostMessageW(handle, 0x0010, 0, 0)  # WM_CLOSE
+            text, _ = app.communicate(timeout=20)
+            self.assertEqual(app.returncode, 0, text)
+            self.assertNotRegex(text, "VUID-|SYNC-HAZARD|Validation Error")
+            sizes = numbers(text)
+            self.assertEqual(sizes[:2], [500, 400])
+            self.assertEqual(len(sizes), 6, text)
+            self.assertGreater(sizes[2], sizes[3])
+            self.assertLess(sizes[4], sizes[5])

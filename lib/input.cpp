@@ -18,4 +18,12 @@ int32_t vg_ext_mouseY(vg_context* c, int32_t* result) {
   *result = c->input.y;
   return 0;
 }
+int32_t vg_ext_windowWidth(vg_context* c, int32_t* result) {
+  *result = c->input.width;
+  return 0;
+}
+int32_t vg_ext_windowHeight(vg_context* c, int32_t* result) {
+  *result = c->input.height;
+  return 0;
+}
 }

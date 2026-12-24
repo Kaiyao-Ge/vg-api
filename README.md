@@ -66,7 +66,7 @@ python3 demo.py arrays.vg
 python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
 ```
 
-窗口模式目前支持 Windows，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
+窗口模式支持 Windows 和 Linux 的 X11（含 XWayland），可以改变大小，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
 
 三个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。Vulkan 是唯一的 GPU 目标，支持计算与图形。两个 CPU 目标都支持标量、标量字段结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。遇到图形、向量或不支持的内建函数时会报告入口和原因。存储策略 `--storage` 只影响 Vulkan。
 
@@ -82,7 +82,7 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 
 `package.py` 把 Python、llvmlite、编译器、标准库和启动器放进一个目录，可以整体搬走。它不下载任何内容。Linux 的发布包使用系统的 Python。
 
-直接使用源码目录时，首次运行会编译缺少的启动器，保存在 `build/launchers/`。这一步需要 CMake 3.25+、Ninja、C++20 编译器和 libpng，`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境。修改运行时后，用 `python package.py` 或测试重新编译启动器。
+直接使用源码目录时，首次运行会编译缺少的启动器，保存在 `build/launchers/`。这一步需要 CMake 3.25+、Ninja、C++20 编译器和 libpng，`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境，Linux 上另需 X11 头文件。修改运行时后，用 `python package.py` 或测试重新编译启动器。
 
 `cpu-ref` 仍生成 C++ 代码并在本机编译，供对照使用。设置环境变量 `VG_VALIDATE=1` 会用 `spirv-val` 检查每个着色器，测试默认打开。
 
@@ -267,7 +267,7 @@ CPU 和 Vulkan 的数组池都可把较大的缓冲交给较短的数组，程�
 
 `vg.py build` 或 `run` 加 `--dump-plan` 可查看每次派发的读写、版本和写冲突检查。`overwrite` 表示完整覆盖，`preserve by copy` 表示复制旧值以保留未改动部分，`dynamic overwrite` 在运行时比较范围和长度。实际复制量还取决于是否有其他值共享存储。
 
-`cpu-ref` 和 `native` 程序在设置 `VG_PROFILE=1` 后会向标准错误输出 `program_us` 和 `peak_pool_bytes`。Vulkan 独立应用默认将这些数据和上表的运行统计写到标准输出。
+`cpu-ref` 和 `native` 程序在设置 `VG_PROFILE=1` 后会向标准错误输出 `program_us` 和 `peak_pool_bytes`。Vulkan 独立应用默认将这些数据和上表的运行统计写到标准输出。设置 `VG_PROFILE=1` 后还会输出 `gpu_us` 和 `gpu_p95_us`，即每帧 GPU 工作时间的中位数和第 95 百分位，单位为微秒。前四分之一的帧用于预热，不计入。GPU 等待 CPU 的时间和窗口的最后一次缩放复制也不计入。测量时每帧单独提交命令。
 
 ## 二维热扩散
 

@@ -41,7 +41,7 @@ jobs:
       - name: Install Vulkan and build tools
         run: |
           sudo apt-get install -y --no-install-recommends \
-            libglm-dev libvulkan-dev spirv-tools \
+            libglm-dev libvulkan-dev libx11-dev spirv-tools \
             mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Run compute and offscreen graphics on llvmpipe

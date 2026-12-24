@@ -1,8 +1,10 @@
 #pragma once
 #include <vulkan/vulkan.hpp>
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <stdexcept>
+#include <vector>
 
 // One serial per logical job, one timeline signal per submitted group. A job
 // keeps its own descriptor slot even when several share a command buffer.
@@ -10,7 +12,9 @@ class GpuQueue {
 public:
   static constexpr uint32_t capacity = 64;
 
-  GpuQueue(vk::Device device, vk::Queue queue, uint32_t family) : dev(device), queue_(queue) {
+  GpuQueue(vk::Device device, vk::Queue queue, uint32_t family, bool profile) : dev(device), queue_(queue) {
+    if (profile)
+      stamps = dev.createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp, .queryCount = 2 * capacity});
     vk::SemaphoreTypeCreateInfo type{.semaphoreType = vk::SemaphoreType::eTimeline};
     timeline = dev.createSemaphoreUnique({.pNext = &type});
     pool = dev.createCommandPoolUnique(
@@ -48,10 +52,17 @@ public:
         if (reuse > completed) wait(reuse);
       }
     }
-    auto cmd = slots[submitted % capacity];
+    const auto group = uint32_t(submitted % capacity);
+    auto cmd = slots[group];
     if (issued == submitted) {
       cmd.reset();
       cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
+      if (stamps) {
+        collect(group);
+        cmd.resetQueryPool(*stamps, 2 * group, 2);
+        cmd.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *stamps, 2 * group);
+        timed[group] = frames;
+      }
     }
     // All submissions share this queue. A barrier covers its entire preceding
     // prefix, including transfers and indirect commands. The timeline only
@@ -80,6 +91,8 @@ public:
         .dstAccessMask = vk::AccessFlagBits::eHostRead | vk::AccessFlagBits::eHostWrite};
     cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
                         vk::PipelineStageFlagBits::eHost, {}, host, {}, {});
+    if (stamps)
+      cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *stamps, 2 * uint32_t(submitted % capacity) + 1);
     cmd.end();
 
     vk::TimelineSemaphoreSubmitInfo values{.signalSemaphoreValueCount = 1,
@@ -96,9 +109,59 @@ public:
     ++submits;
   }
 
+  // While profiling, no command buffer spans two frames.
+  void nextFrame() {
+    if (!stamps) return;
+    flush();
+    ++frames;
+  }
+
+  // Ticks in which the GPU worked on each frame, sorted, without the first quarter of the frames.
+  // Command buffers may overlap. Idle time between them does not count.
+  std::vector<uint64_t> frameTicks() {
+    if (!stamps) return {};
+    wait(issued);
+    for (uint32_t i = 0; i < capacity; ++i) collect(i);
+    std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.begin < b.begin; });
+    std::vector<uint64_t> ticks(frames + 1);
+    uint64_t last = 0;
+    for (const auto& s : spans) {
+      if (s.end > last) ticks[s.frame] += s.end - std::max(s.begin, last);
+      last = std::max(last, s.end);
+    }
+    if (frames) ticks.erase(ticks.begin());  // Work before the first frame.
+    ticks.erase(ticks.begin(), ticks.begin() + ptrdiff_t(ticks.size() / 4));
+    std::sort(ticks.begin(), ticks.end());
+    return ticks;
+  }
+
   uint64_t issued = 0, waits = 0, submits = 0;
 
 private:
+  struct Span {
+    uint64_t begin, end;
+    size_t frame;
+  };
+  // The previous use of this command buffer is complete.
+  void collect(uint32_t group) {
+    if (timed[group] == SIZE_MAX) return;
+    Span span{0, 0, timed[group]};
+    using Flag = vk::QueryResultFlagBits;
+    if (dev.getQueryPoolResults(*stamps, 2 * group, 2, 2 * sizeof(uint64_t), &span, sizeof(uint64_t),
+                                Flag::e64 | Flag::eWait) != vk::Result::eSuccess)
+      throw std::runtime_error("Cannot read GPU time stamps");
+    spans.push_back(span);
+    timed[group] = SIZE_MAX;
+  }
+  vk::UniqueQueryPool stamps;
+  std::array<size_t, capacity> timed = [] {
+    std::array<size_t, capacity> none;
+    none.fill(SIZE_MAX);
+    return none;
+  }();
+  std::vector<Span> spans;
+  size_t frames = 0;
+
   vk::Device dev;
   vk::Queue queue_;
   vk::UniqueSemaphore timeline;

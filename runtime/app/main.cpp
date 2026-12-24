@@ -1,5 +1,6 @@
 #include "native.hpp"
 #include "host.hpp"
+#include <cstdio>
 #ifdef VG_AOT
 #include "loader.hpp"
 #include <cstring>
@@ -110,7 +111,14 @@ int main(int argc, char** argv) try {
     };
     if (arg == "--device") options.device = value();
     else if (arg == "--storage") options.storage = value();
-    else if (arg == "--headless") {
+    else if (!usesArguments && arg == "--size") {
+      int w = 0, h = 0, end = 0;
+      const auto size = value();
+      if (std::sscanf(size.c_str(), "%5dx%5d%n", &w, &h, &end) != 2 || size_t(end) != size.size() || w < 1 || h < 1)
+        throw std::invalid_argument("Expected --size WIDTHxHEIGHT");
+      options.width = context.input.width = w;
+      options.height = context.input.height = h;
+    } else if (arg == "--headless") {
       if (options.mode == vg::Mode::Window) options.mode = vg::Mode::Offscreen;
     } else if (!usesArguments && arg == "--frames") {
       auto frames = std::stoi(value());
