@@ -1,0 +1,145 @@
+#pragma once
+#ifdef _WIN32
+#define VK_USE_PLATFORM_WIN32_KHR
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#endif
+#define VULKAN_HPP_NO_STRUCT_CONSTRUCTORS
+#include <vulkan/vulkan.hpp>
+#include <cmath>
+#include <cstdlib>
+#include <map>
+#include <optional>
+#include "arrays.hpp"
+#include "backend.hpp"
+#include "window.hpp"
+
+constexpr uint32_t width = 1440, height = 1080, shadowSize = 2048;
+constexpr auto depthFormat = vk::Format::eD32Sfloat;
+constexpr auto colorFormat = vk::Format::eR8G8B8A8Srgb;
+using Stage = vk::PipelineStageFlagBits;
+using Access = vk::AccessFlagBits;
+using Layout = vk::ImageLayout;
+using Aspect = vk::ImageAspectFlagBits;
+using Shader = vk::ShaderStageFlagBits;
+using Samples = vk::SampleCountFlagBits;
+
+// The adapter with its one queue and its memory, and in window mode the window that this queue presents to.
+struct Device {
+  using Mem = vk::MemoryPropertyFlagBits;
+  const bool live, computeOnly;
+  vk::UniqueInstance instance;
+  AppWindow window;
+  vk::UniqueSurfaceKHR surface;
+  vk::PhysicalDevice gpu;
+  vk::PhysicalDeviceLimits limits;
+  uint32_t family = 0, deviceOnlyTypes = 0;
+  vk::PhysicalDeviceFeatures core;
+  vk::UniqueDevice device;
+  vk::Device dev;
+  std::optional<Swapchain> swapchain;
+  vk::PhysicalDeviceMemoryProperties memory;
+  uint64_t allocated = 0;
+  vk::Queue queue;
+  bool profile;
+
+  explicit Device(const vg::Options& options)
+      : live(options.mode == vg::Mode::Window), computeOnly(options.mode == vg::Mode::Compute) {
+    vk::ApplicationInfo app{.pApplicationName = "VG", .apiVersion = VK_API_VERSION_1_3};
+    const char* surfaceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, AppWindow::extension};
+    instance = vk::createInstanceUnique({.pApplicationInfo = &app,
+                                         .enabledExtensionCount = live ? 2u : 0u,
+                                         .ppEnabledExtensionNames = surfaceExtensions});
+    if (live) surface = window.open(*instance, options.width, options.height);
+    for (auto choice : instance->enumeratePhysicalDevices()) {
+      auto info = choice.getProperties();
+      if (std::string(info.deviceName.data()).find(options.device) != std::string::npos) {
+        gpu = choice;
+        if (options.report)
+          std::cout << "Vulkan: " << info.deviceName.data() << '\n';
+        break;
+      }
+    }
+    if (!gpu)
+      throw std::runtime_error("No matching GPU. Set --device to a Vulkan adapter name.");
+    auto queues = gpu.getQueueFamilyProperties();
+    vk::QueueFlags needed = vk::QueueFlagBits::eCompute;
+    if (!computeOnly)
+      needed |= vk::QueueFlagBits::eGraphics;
+    while (family < queues.size() && ((queues[family].queueFlags & needed) != needed ||
+                                      (live && !gpu.getSurfaceSupportKHR(family, *surface))))
+      ++family;
+    if (family == queues.size() || gpu.getProperties().apiVersion < VK_API_VERSION_1_3)
+      throw std::runtime_error("Need Vulkan 1.3 and a compatible queue");
+    auto formats =
+        vk::FormatFeatureFlagBits::eDepthStencilAttachment | vk::FormatFeatureFlagBits::eSampledImage;
+    if (!computeOnly &&
+        (gpu.getFormatProperties(depthFormat).optimalTilingFeatures & formats) != formats)
+      throw std::runtime_error("D32 sampling and attachment support required");
+    const float priority = 1;
+    vk::DeviceQueueCreateInfo qi{
+        .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
+    vk::PhysicalDeviceTimelineSemaphoreFeatures timeline{};
+    vk::PhysicalDeviceFeatures2 available{.pNext = &timeline};
+    gpu.getFeatures2(&available);
+    if (!timeline.timelineSemaphore)
+      throw std::runtime_error("VG requires timeline semaphores");
+    vk::PhysicalDeviceVulkan13Features features{
+        .pNext = &timeline, .dynamicRendering = !computeOnly, .maintenance4 = true};
+    core = vk::PhysicalDeviceFeatures{
+        .robustBufferAccess = available.features.robustBufferAccess,
+        .vertexPipelineStoresAndAtomics = available.features.vertexPipelineStoresAndAtomics,
+        .fragmentStoresAndAtomics = available.features.fragmentStoresAndAtomics,
+        .shaderStorageImageReadWithoutFormat = available.features.shaderStorageImageReadWithoutFormat,
+        .shaderStorageImageWriteWithoutFormat = available.features.shaderStorageImageWriteWithoutFormat};
+    const char* swapExtension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    device = gpu.createDeviceUnique({.pNext = &features,
+                                     .queueCreateInfoCount = 1,
+                                     .pQueueCreateInfos = &qi,
+                                     .enabledExtensionCount = live ? 1u : 0u,
+                                     .ppEnabledExtensionNames = &swapExtension,
+                                     .pEnabledFeatures = &core});
+    dev = *device;
+    if (live)
+      swapchain.emplace(gpu, dev, *surface, colorFormat);
+    memory = gpu.getMemoryProperties();
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i) {
+      auto flags = memory.memoryTypes[i].propertyFlags;
+      if ((flags & Mem::eDeviceLocal) && !(flags & Mem::eHostVisible))
+        deviceOnlyTypes |= 1u << i;
+    }
+    queue = dev.getQueue(family, 0);
+    profile = std::getenv("VG_PROFILE") && queues[family].timestampValidBits;
+    limits = gpu.getProperties().limits;
+  }
+
+  vk::UniqueDeviceMemory allocate(vk::MemoryRequirements req, vk::MemoryPropertyFlags flags, bool local = false) {
+    if (local) req.memoryTypeBits &= deviceOnlyTypes;
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+      if ((req.memoryTypeBits & (1u << i)) &&
+          (memory.memoryTypes[i].propertyFlags & flags) == flags) {
+        allocated += req.size;
+        return dev.allocateMemoryUnique({.allocationSize = req.size, .memoryTypeIndex = i});
+      }
+    if (local)
+      return vk::UniqueDeviceMemory{};  // ArrayStore can retry mapped storage in auto mode.
+    throw std::runtime_error("No compatible Vulkan memory type");
+  }
+
+  Buffer buffer(size_t size, vk::BufferUsageFlags usage, bool local = false) {
+    auto b = dev.createBufferUnique({.size = size, .usage = usage});
+    auto flags = local ? Mem::eDeviceLocal : Mem::eHostVisible | Mem::eHostCoherent;
+    auto req = dev.getBufferMemoryRequirements(*b);
+    auto mem = allocate(req, flags, local);
+    if (!mem)
+      return Buffer{};
+    dev.bindBufferMemory(*b, *mem, 0);
+    return Buffer{std::move(mem), std::move(b), size, size_t(req.size)};
+  }
+
+  int mostItems(int axis, uint32_t group) const {
+    return int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[axis]) * group));
+  }
+};
