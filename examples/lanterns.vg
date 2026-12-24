@@ -77,15 +77,15 @@ gpu vec3 dusk(vec2 p) {
 }
 gpu void compose(Image<vec4> lights, Image<vec4> picture, Depth z) {
     parallel for (auto f : rasterize(screen, project, target(picture,z))) {
-        vec2 uv = gl_FragCoord.xy / vec2(textureSize(lights, 0));
-        vec4 lamp = texture(lights, uv);
+        vec2 uv = f.pixel / vec2(lights.length(1), lights.length(0));
+        vec4 lamp = lights[int(f.pixel.y),int(f.pixel.x)];
         // Jitter the bloom samples per pixel to avoid repeating tiny silhouettes.
-        float angle = 6.28 * fract(sin(dot(gl_FragCoord.xy,vec2(14.7,31.3))) * 214.7);
+        float angle = 6.28 * fract(sin(dot(f.pixel,vec2(14.7,31.3))) * 214.7);
         vec3 halo = vec3(0);
         for (int i = 0; i < 40; ++i) {
             float a = angle + 2.4 * float(i);
             vec2 d = vec2(0.75 * sin(a), cos(a)) * (0.0016 * float(i));
-            halo += texture(lights, uv + d).rgb;
+            halo += sample(lights, uv + d).rgb;
         }
         float exposure = 1.35 / (1.0 + 0.0007 * float(totalWeight));
         f.emit(dusk(f.p) * (1.0 - lamp.a) + exposure * (lamp.rgb + 0.011 * halo));

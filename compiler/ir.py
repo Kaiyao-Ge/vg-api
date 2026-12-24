@@ -14,12 +14,12 @@ class Type:
 
     @property
     def array(self):
-        """A value with a shape. An image is one with two axes and its own storage."""
-        return self.name in ("Array", "Image", "Depth")
+        """A value with a shape. An image is one with two axes and its own storage. Images add a layer axis."""
+        return self.name in ("Array", "Image", "Images", "Depth")
 
     @property
     def image(self):
-        return self.name in ("Image", "Depth")
+        return self.name in ("Image", "Images", "Depth")
 
     @property
     def value(self):
@@ -128,7 +128,7 @@ class Mesh:
 
 
 def resource_name(value):
-    if value.op == "share":
+    if value.op in ("share", "layer"):
         return resource_name(value.args[0])
     return value.name + (".vertices" if value.type.name == "Mesh" else "")
 
@@ -203,7 +203,6 @@ class Access:
     samples: dict[str, Site | None] = field(default_factory=dict)
     lengths: dict = field(default_factory=dict)
     ordered: bool = False
-    vertex_sample: bool = False
     writes_each: set = field(default_factory=set)
     conflicts: dict = field(default_factory=dict)
 
@@ -222,11 +221,15 @@ def inspect(root, functions):
 
     def visit(node, bindings):
         args = node.args
+        if node.op in ("load", "axis", "length") and args[0].type == DEPTH:
+            node = replace(node, op="sample")  # A depth image is always bound whole.
         if node.op in ("instance", "load", "store", "length"):
             key = args[0].name
             access.lengths[bindings.get(key, key)] = None
         if node.op == "axis":
             return  # One axis reaches a kernel as an integer.
+        if node.op == "insert":
+            mark(bindings.get(args[0].name, args[0].name), "read_write")
         if node.op in ("clear", "present"):
             name = args[0].name
             mark(bindings.get(name, name), "write" if node.op == "clear" else "read")
@@ -285,7 +288,7 @@ def inspect(root, functions):
                 mark(bindings.get(target.name, target.name),
                      "read" if tested.op == "in" else "write" if node.name == "clear" else "read_write")
         elif node.op == "sample":
-            image = args[0].name
+            image = resource_name(args[0])
             sampled.setdefault(bindings.get(image, image), node.site)
             mark(bindings.get(image, image), "read")
         elif node.op == "call" and node.name in functions:
@@ -315,8 +318,6 @@ def inspect(root, functions):
             return
         for child in args:
             visit(child, bindings)
-        if node is root and node.op == "coverage":
-            access.vertex_sample = bool(sampled)
         for child in node.body:
             visit(child, bindings)
 
@@ -480,6 +481,7 @@ class Program:
             # Capture values by copy, but resolve array identities at the call site.
             params = self.functions[batch.function].params
             scope = {n: t for n, (t, _) in self.arrays.items()}
+            scope.update((n, v.type) for n, v in self.initializers.items() if v.type.array)
             scope.update((p.name, p.type) for p in params if p.type.array)
             scope.update((n, Type("Array", I32)) for n in self.domains.get(batch.function, {}))
             scope.update((n, dst.type) for n, dst in self.levels.items())
@@ -497,15 +499,12 @@ class Program:
                 batch.accesses.append(access)
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)
-            # Loops name the pixels of an image. Draws and samplers name the whole image.
-            pixels = {n for a in batch.accesses for n in a.lengths}
-            whole = {n for a in batch.accesses for n in a.samples}
-            whole.update(n.name for loop in batch.loops for n in attachments(loop))
+            drawn = {n.name for loop in batch.loops for n in attachments(loop)}
             for resource, mode in uses.items():
                 kind = scope.get(resource)
-                if kind and (not kind.image or resource in pixels and mode != "size"):
-                    batch.arrays.append((resource, kind, mode))
-                if kind and not (kind.image and resource in whole):
+                if kind and resource not in drawn:
+                    if not (kind.image and mode == "size"):
+                        batch.arrays.append((resource, kind, mode))
                     continue
                 if (resource.endswith(".vertices") or resource in self.images
                       or resource in self.initializers or resource in self.arrays
@@ -517,7 +516,7 @@ class Program:
                     batch.resources[target.name] = "write"
         for name, fn in self.functions.items():
             if fn.stage == "gpu" and not fn.entry:
-                self.functions[name] = replace(fn, body=tuple(flatten(self, s) for s in fn.body))
+                self.functions[name] = replace(fn, body=tuple(flatten(self, s, queried=fn.params) for s in fn.body))
         for batch in batches[:]:
             loop, tests = unchecked(batch.loops[0])
             if tests:

@@ -14,7 +14,7 @@ from .access import check_access
 from .shapes import axes, shape
 from .versions import bind_values, borrow_error, location, share_values
 from .values import ZERO, order_values, single
-from .vgtypes import CPU, FORMATS, IVEC2, SAMPLES, WIDTH, builtin, constructor, member, surface
+from .vgtypes import CPU, FORMATS, IVEC2, REPLACED, SAMPLES, WIDTH, builtin, constructor, member, surface
 
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
@@ -25,6 +25,7 @@ INTEGER = {"%", "&", "|", "^", "<<", ">>"}
 LIB = Path(__file__).resolve().parents[1] / "lib"
 PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
+SAMPLED = Type("sampled")
 
 
 def analyze(source, *, source_path=None, exports=(), library=None, fuse=True, reference=False):
@@ -162,7 +163,7 @@ class Parser:
             return STRING
         if self.accept("Depth"):
             return DEPTH
-        container = self.take() if self.token in ("Array", "Mesh", "Image") else None
+        container = self.take() if self.token in ("Array", "Mesh", "Image", "Images") else None
         if container:
             self.take("<")
         name = self.identifier()
@@ -172,18 +173,19 @@ class Parser:
             self.fail(f"Unknown type {name}")
         if container == "Array" and name == "mat4":
             self.fail("mat4 cannot be an array element", self.pos - 1)
-        rank = 2 if container == "Image" else 1
+        rank = {"Image": 2, "Images": 3}.get(container, 1)
+        image = container in ("Image", "Images")
         if container == "Array" and self.accept(","):
             if self.token not in ("1", "2", "3"):
                 self.fail("An Array has 1 to 3 dimensions")
             rank = int(self.take())
-        if container == "Image" and formats and self.accept(","):
+        if image and formats and self.accept(","):
             self.format = self.take()
         if container:
             self.take(">")
         kind = NUMERIC.get(name, Type(name))
-        if container == "Image" and kind not in (F32, VEC2, VEC4):
-            self.fail("An Image holds float, vec2 or vec4")
+        if image and kind not in (F32, VEC2, VEC4):
+            self.fail(f"An {container} holds float, vec2 or vec4")
         if self.format not in FORMATS or self.format == "srgb8" and kind != VEC4:
             self.fail(f"Cannot store {kind} as {self.format}")
         if container == "Mesh" and name not in self.records:
@@ -199,7 +201,7 @@ class Parser:
 
     def record(self):
         name = self.declaration()
-        if name in NUMERIC or name in ("Array", "Mesh", "Image", "Depth", "auto", "mat4", "i32", "f32",
+        if name in NUMERIC or name in ("Array", "Mesh", "Image", "Images", "Depth", "auto", "mat4", "i32", "f32",
                                       "void", "bool", "ivec2", "string"):
             self.fail(f"Duplicate type {name}")
         self.take("{")
@@ -295,7 +297,7 @@ class Parser:
             if self.accept("Mesh"):
                 self.mesh()
                 continue
-            if self.token in ("Array", "Image", "Depth"):
+            if self.token in ("Array", "Image", "Images", "Depth"):
                 kind = self.kind(formats=True)
                 name = self.declaration()
                 first, after = (self.tokens[self.pos + i][0] for i in (1, 2))
@@ -534,8 +536,6 @@ class Parser:
                         self.fail(f"{n.args[0].name} feedback in the same draw", site=n.site or loop.site)
                 for resource, site in access.samples.items():
                     site = site or loop.site
-                    if loop.op != "coverage" or access.vertex_sample:
-                        self.fail("Image sampling requires a fragment", site=site)
                     if resource in targets:
                         self.fail(f"{resource} feedback in the same draw", site=site)
                     elif resource in self.images and len(entries) == 1 and resource not in written:
@@ -887,14 +887,17 @@ class Parser:
 
     def variable(self, name):
         start = self.pos - 1
-        if name == "gl_FragCoord" and self.fragment:
-            return Op("builtin_var", VEC4, name=name)
+        if (self.fragment and name == self.fragment.name and self.tokens[self.pos + 1][0] == "pixel"
+                and "pixel" not in self.records.get(self.fragment.type.name, ())):
+            self.pos += 2
+            return member(Op("builtin_var", VEC4, name="gl_FragCoord"), "xy", self.records, self.fail)
         if name not in self.vars:
             if self.pos >= self.library_end and name in self.meshes:
                 self.global_uses.setdefault(self.function, set()).add(name)
                 return Op("mesh", Type("Mesh", self.meshes[name].vertex), name=name)
             if self.signature(name):
                 return Op("function", Type("Function"), name=name)
+            self.renamed(name, start)
             self.fail(f"Unknown variable {name}", start)
         value = self.vars[name]
         if (value is self.globals.get(name) and name in self.arrays
@@ -910,33 +913,43 @@ class Parser:
             return value if item == src else item
         return self.array_suffix(value, start)
 
+    def renamed(self, name, pos):
+        if name in REPLACED:
+            self.fail(f"{name} is now {REPLACED[name]}", pos)
+
     def array_suffix(self, value, start):
         kind = value.type
+        if kind.name == "Images" and self.accept("["):
+            value = Op("layer", Type("Image", kind.element, 2), (value, self.convert(self.expr(), I32)),
+                       site=self.site(start))
+            self.take("]")
+            return value if self.stage == "cpu" else self.array_suffix(value, start)
         if kind.image and self.token in ("[", "."):
             if self.stage == "cpu" and self.token == "[":
                 self.fail("CPU code cannot index an image, copy the pixels to an array first")
-            if value.name in self.initializers and value is self.globals[value.name]:
-                self.fail(f"{value.name} needs two lengths to access its pixels")
-            if self.stage == "gpu" and self.result != VOID and value in self.signatures[self.function][1]:
-                self.fail("Pass pixels or lengths to a GPU helper, not the image")
         if self.accept("["):
             items = [self.expr()]
             while self.accept(","):
                 items.append(self.expr())
-            if not kind.array or any(i.type != I32 for i in items):
+            if not (kind.array or kind.image) or any(i.type != I32 for i in items):
                 self.fail(f"Invalid array index for {value.name}")
             if len(items) != kind.rank:
                 self.fail(f"{value.name} expects {kind.rank} subscripts, got {len(items)}")
             self.take("]")
-            index = items[0] if kind.rank == 1 else Op("index", Type("@index", None, kind.rank), tuple(items))
+            if value.op == "layer":
+                value, items = value.args[0], [value.args[1], *items]
+            index = items[0] if len(items) == 1 else Op("index", Type("@index", None, len(items)), tuple(items))
             return Op("load", kind.element, (value, index), site=self.site(start))
-        if kind.array and self.accept("."):
+        if (kind.array or kind.image) and self.accept("."):
             self.take("length")
             self.take("(")
             axis = "" if self.token == ")" else self.take()
             if axis and axis not in tuple("012"[:kind.rank]):
                 self.fail(f"{value.name} has no axis {axis}", self.pos - 1)
             self.take(")")
+            if value.op == "layer":
+                sides = (Op("axis", I32, value.args[:1], str(k)) for k in (1, 2))
+                return Op("axis", I32, value.args[:1], str(int(axis) + 1)) if axis else Op("*", I32, tuple(sides))
             return Op("axis", I32, (value,), axis) if axis and kind.rank > 1 else Op("length", I32, (value,))
         return value
 
@@ -1006,6 +1019,8 @@ class Parser:
                 self.fail(f"{token} has no return value")
         else:
             value = self.variable(token)
+            if value.op == "layer":
+                self.fail(f"Sample {value.args[0].name}[i] or read its pixels")
         value = self.fields(value)
         while PREC.get(self.token, 0) >= minimum:
             op = self.take()
@@ -1023,9 +1038,11 @@ class Parser:
         name = self.identifier()
         if name in self.vars or not kind:
             value = self.variable(name)
-            if not value.type.image or value.op == "load":
-                self.fail(f"Expected an image, got {value.type}")
+            if not value.type.image or value.op == "layer" and kind != SAMPLED or not kind and value.type.rank > 2:
+                self.fail(f"Expected an image, got {'a layer' if value.op == 'layer' else value.type}")
             return value
+        if kind == SAMPLED:
+            kind = DEPTH if self.images.get(name) == "depth" else COLOR
         return Op("image", kind, name=name)
 
     def stream_inputs(self, args):
@@ -1063,12 +1080,14 @@ class Parser:
         if name in self.vars and self.vars[name].op == "function":
             name = self.vars[name].name
             sig = self.signatures[name]
+        if not sig:
+            self.renamed(name, self.pos - 2)
         params = sig[1] if sig else ()
         args = []
         if name in SAMPLES:
             if self.stage != "gpu":
-                self.fail("Image sampling requires a fragment")
-            image = self.image_argument(Type("sampled"))
+                self.fail(f"{name} requires GPU code")
+            image = self.image_argument(SAMPLED)
             self.take(",")
         while self.token != ")":
             borrow = self.accept("&")
@@ -1192,10 +1211,16 @@ class Parser:
             return self.coverage(args)
         if name in CPU:
             self.fail(f"{name} requires CPU")
-        result = builtin(name, args, self.fail)
         if name in SAMPLES:
-            return Op("sample", result, (image, *args), name)
-        return Op("builtin", result, args, name)
+            if image.type.rank > 2 or not 1 <= len(args) <= 2 or name == "tile" and image.type == DEPTH:
+                self.fail(f"{name} expects an image, a position and an optional level")
+            args = tuple(map(self.convert, args, (VEC2, F32)))
+            return Op("sample", image.type.element, (image, *args), name)
+        if name == "mipmaps" and self.stage == "cpu":
+            if len(args) != 1 or not args[0].type.image or args[0].type == DEPTH:
+                self.fail("mipmaps expects an image")
+            return Op("mipmaps", args[0].type, args)
+        return Op("builtin", builtin(name, args, self.fail), args, name)
 
     def invoke(self, name, args, output=None, site=None):
         if name not in self.signatures:
@@ -1386,6 +1411,9 @@ class Parser:
             return self.emission()
         self.check_writable(name)
         base = self.variable(name)
+        if base.op == "layer" and self.stage == "cpu":
+            self.take("=")
+            return Op("insert", args=(*base.args, self.convert(self.expr(), base.type)), site=base.site)
         target = self.fields(base)
         if self.stage == "cpu" and target.type.value and self.accept("="):
             return Op("assign", args=(target, self.initializer(target.type)))
@@ -1412,6 +1440,10 @@ class Parser:
             location = replace(base, args=(array, saved))
             target = substitute(target, {base: location})
             base = location
+        if base.op == "load" and base.args[0].type.image and (
+                base.args[0].type.rank != 2 or base.args[0].name in self.initializers
+                and base.args[0] is self.globals[base.args[0].name]):
+            self.fail(f"A loop writes images created with two lengths, not {base.args[0].name}")
         if op in ("++", "--"):
             value = self.binary(op[0], target, Op("literal", I32, name="1"))
         elif op in ("=", "+=", "-=", "*=", "/="):
@@ -1472,7 +1504,7 @@ class Parser:
             if op == "if" and self.accept("else") and (other := self.region()):
                 body += Op("else", body=other),
             return Op(op, args=(test,), body=body)
-        if self.token in ("Array", "Image", "Depth", "Mesh"):
+        if self.token in ("Array", "Image", "Images", "Depth", "Mesh"):
             if self.stage != "cpu":
                 self.fail("Local storage requires CPU scope")
             kind = self.kind(formats=True)

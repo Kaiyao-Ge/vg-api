@@ -85,15 +85,15 @@ rank       = "," ("1" | "2" | "3") ;
 numeric    = "int" | "float" | "vec2" | "vec3" | "vec4" ;
 valueType  = numeric | recordName | "mat4" ;
 resource   = array | "Mesh" "<" recordName ">"
-           | "Image" "<" pixel ">" | "Depth" ;
+           | ( "Image" | "Images" ) "<" pixel ">" | "Depth" ;
 element    = numeric | recordName ;
 type       = valueType | resource ;
 global     = valueType id "=" initializer ";"
            | array id [ "(" positiveInteger { "," positiveInteger } ")" ] ";"
            | imageType id "(" [ sizeName "," ] expr ")" ";"
-           | sized id "(" positiveInteger "," positiveInteger ")" ";" ;
+           | sized id "(" positiveInteger { "," positiveInteger } ")" ";" ;
 imageType  = "Image" "<" "vec4" ">" | "Depth" ;
-sized      = "Image" "<" pixel [ "," ( "f32" | "unorm8" | "srgb8" ) ] ">" | "Depth" ;
+sized      = ( "Image" | "Images" ) "<" pixel [ "," ( "f32" | "unorm8" | "srgb8" ) ] ">" | "Depth" ;
 pixel      = "float" | "vec2" | "vec4" ;
 sizeName   = "size" | "shadowSize" ;
 mesh       = "Mesh" "<" recordName ">" id "="
@@ -109,7 +109,7 @@ statement  = local ";" | update ";" | call ";" | "return" initializer ";"
            | "for" "(" local ";" expr ";" update ")" body
            | parallel | "discard" ";" | id "." ( "emit" | "over" | "add" ) "(" [expr] ")" ";" ;
 local      = type id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
-           | sized id "(" expr "," expr ")" | "string" id "=" expr ;
+           | sized id "(" exprs ")" | "string" id "=" expr ;
 update     = lvalue ("=" | "+=" | "-=" | "*=" | "/=") initializer
            | ("++" | "--") lvalue ;
 parallel   = "parallel" "for" "(" ( "int" id { "," "int" id } ":" "range" "(" exprs ")"
@@ -119,7 +119,7 @@ expr       = primary | ("-" | "!" | "~") expr | expr binary expr | expr "?" expr
 primary    = number | stringLiteral | lvalue | call | "(" expr ")" | recordName "{" expr { "," expr } "}"
            | id { "." id } "." "length" "(" [ number ] ")" | id "." "vertices"
            | primary "." id [ "[" exprs "]" | "." "length" "(" [ number ] ")" ] ;
-lvalue     = id { "." id } [ "[" exprs "]" ] { "." id } ;
+lvalue     = id { "." id } { "[" exprs "]" } { "." id } ;
 exprs      = expr { "," expr } ;
 call       = id "(" [ arguments ] ")" ;
 arguments  = argument { "," argument } ;
@@ -291,8 +291,23 @@ cpu void main() {
 - `Depth z(h,w);` 创建 32 位深度图像，初始为 1。它也是二维值，循环用 `z[y,x]` 读取，只有绘制能写。
 - `clear(a, value);` 把全部像素设为同一个值，类型与像素相同。它只改变 `a`，之前赋值得到的图像不变。
 - CPU 代码只能查询长度，不能访问像素。需要时在 GPU 循环中写入数组，再读取数组。
-- GPU 元素函数接收像素，不接收整张图像。GPU 入口内不能创建图像或给整张图像赋值。
+- GPU 元素函数可以读图像形参的像素和长度，也可以采样。GPU 入口内不能创建图像或给整张图像赋值。
 - 任一维超过设备上限时为 `E0202`。
+
+**采样。** `sample(a,uv)` 在四个相邻像素之间线性插值。`uv` 是 `vec2`，`(0,0)` 为左上角，`(1,1)` 为右下角，先横后纵。第 `x` 列像素的中心在 `(x+0.5)/a.length(1)`。超出边缘时取边缘像素。`tile(a,uv)` 相同，但图像向四周重复。结果的类型是像素类型。两者用于片元、顶点代码和并行循环，不能用于 CPU 代码。
+
+- 片元中按相邻片元的 `uv` 之差选择级别，因此写在条件分支里的结果不确定，除非给出级别。顶点代码和循环取第 0 级。最后可加一个 `float` 指定级别，小数在两级之间插值，超出范围时取最近的一级。
+- 采样读循环入口的版本，不能观察本次迭代的写入。
+- 深度图像的 `sample` 取最近的像素，返回 `float`，不能 `tile`。像素也可直接读取，写 `z[y,x]`。
+- 插值的精度由设备决定。需要准确的像素时用 `a[y,x]`。`f32` 图像的线性插值是 Vulkan 的可选能力。
+
+**级别。** CPU 函数 `mipmaps(a)` 返回带有全部较小级别的同一图像，每级边长减半，像素取上一级的平均。边长为奇数时取平均的方式由设备决定。级别属于值。写入这类图像后，新的值只有第 0 级，写入前保存的值不变。
+
+**多层图像。** `Images<vec4> m(n,h,w);` 是 `n` 张尺寸和格式都相同的图像，格式写法与 `Image` 相同，全局声明要写出三个长度。它是一个值，规则与 `Image` 相同。
+
+- GPU 代码写 `sample(m[i],uv)`、`m[i][y,x]` 和 `m[i].length(k)`。每个片元的 `i` 可以不同，越界为 `E0201`。`m.length(0)` 是层数。
+- CPU 代码写 `m[i] = a;` 复制一层，像素转为 `m` 的格式。这是把循环算出的图像存为 `srgb8` 的方法。尺寸不同为 `E0202`，下标越界为 `E0201`。
+- `m[i]` 不能赋给变量或作为实参，循环也不能写它的像素。`mipmaps(m)` 逐层计算。
 
 <a id="s6"></a>
 ## 6　并行访问与依赖
@@ -395,7 +410,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 
 `present` 接受任意尺寸的图像。窗口按原比例缩放并居中，其余部分为黑色，离屏按图像自身的尺寸输出。第 5.4 节的图像保存线性颜色，显示时转为 sRGB，超出 0 至 1 的部分截断，不做色调映射。
 
-用颜色创建的图像为 1440 × 1080 的 RGBA8 sRGB，深度为 D32 浮点，阴影深度为 2048 × 2048。视口 Y 轴朝下，深度和深度清除值的范围均为 0 到 1。颜色与相机深度都支持时使用四倍多重采样，否则使用单采样。阴影深度单采样。采样前将多采样颜色解析为单采样图像。可采样对象为颜色图、阴影深度图和写出高和宽的 `Depth`。用数值创建的相机深度只作为附件。纹理采样用于片元，边缘使用夹取。采样覆盖、浮点插值与颜色量化受适配器影响。图像验证应指定设备、输入、帧号与比较方法，不要求不同设备的所有像素逐字节相等。
+用颜色创建的图像为 1440 × 1080 的 RGBA8 sRGB，深度为 D32 浮点，阴影深度为 2048 × 2048。视口 Y 轴朝下，深度和深度清除值的范围均为 0 到 1。颜色与相机深度都支持时使用四倍多重采样，否则使用单采样。阴影深度单采样。采样前将多采样颜色解析为单采样图像。可采样对象为颜色图、阴影深度图和写出高和宽的 `Depth`。用数值创建的相机深度只作为附件。采样规则见第 5.4 节。采样覆盖、浮点插值与颜色量化受适配器影响。图像验证应指定设备、输入、帧号与比较方法，不要求不同设备的所有像素逐字节相等。
 
 ### 8.2　当前内建接口
 
@@ -404,7 +419,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | CPU 时间与输出 | `nextFrame()`、`seconds()`、`deltaTime()`、`print(x)`、`clear(image,value)`、`present(image)` |
 | 数值与向量 | `sin`、`cos`、`tan`、`atan`、`log`、`pow`、`fract`、`floor`、`exp`、`abs`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`。遵循目标提供的浮点或分量形式，例如 `mix(a,b,t)` 按 `(1-t)a+tb` 插值 |
 | 几何 | `dot`、`length`、`normalize`、`cross`、`reflect`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
-| 采样 | `texture`、`textureLod`、`textureSize`、`texelFetch`，显式坐标与层级须在相应接口的定义域内。`gl_FragCoord` 只在片元上下文可见 |
+| 采样 | `sample`、`tile`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
 以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。内建调用按参数类型匹配，要求 `float` 的位置请写 `0.0` 或显式转换。
 
@@ -420,8 +435,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
 | `transpose(mat4)`、`inverse(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵、逆矩阵和绕 Y 轴旋转指定度数的向量。求逆要求矩阵可逆 |
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
-| `texture(image,vec2)`、`textureLod(image,vec2,float)`、`texelFetch(image,ivec2,int)` | 返回 `vec4`。前两种使用归一化坐标，后一种使用有效整数像素。当前图像只有第 0 级。读取阴影深度使用 `.r` |
-| `textureSize(image,int)` | 返回 `ivec2`，依次为宽、高 |
+| `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 
 `vulkan`、`cpu-ref` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。图形内建不保证能在 CPU 上调用。接口的参数类型和构造规则见 [vgtypes.py](compiler/vgtypes.py)。
 
@@ -486,7 +500,7 @@ C 返回值是状态码。零表示成功，成功时必须填写声明的结果
 独立应用从程序所在目录定位编译好的资源。传给应用的相对路径按进程工作目录解析。启动器处理 `--device`、`--storage`、`--headless`。没有调用参数库的应用还可使用 `--size 宽x高`，它指定窗口的初始大小，默认 960 × 720。没有窗口时它指定 `windowWidth()` 和 `windowHeight()` 的值，默认 1440 × 1080。调用参数库的应用获得其余参数，索引从 0 开始，不包含可执行文件名。没有调用参数库的程序沿用运行器的 `--frames` 上限。一次独立运行创建一个会话。
 
 - [system.vg](lib/system.vg) 提供参数、整数与字符串转换、路径、目录和文本文件操作。`parseInt` 要求整个字符串为范围内的十进制整数，可带前导负号。`readText`、`writeText` 和 `appendText` 使用宿主的文本换行约定。越界参数、无效文本、文件错误和显式 `fail` 终止本次调用。
-- [image.vg](lib/image.vg) 用两个整数返回 PNG 的宽、高。`readPng` 再次检查尺寸，按从上到下、从左到右的顺序写入恰好 `4*w*h` 个 0 至 255 的整数，每像素依次为红、绿、蓝、透明度。`writePgm` 接收恰好 `w*h` 个 0 至 65535 的整数，输出高字节在前的 16 位 P5 文件。`previewPath` 指定成功结束时离屏图像的输出路径。
+- [image.vg](lib/image.vg) 用两个整数返回 PNG 的宽、高。`readPng` 再次检查尺寸，按从上到下、从左到右的顺序写入恰好 `4*w*h` 个 0 至 255 的整数，每像素依次为红、绿、蓝、透明度。`writePgm` 接收恰好 `w*h` 个 0 至 65535 的整数，输出高字节在前的 16 位 P5 文件。`readImage(path)` 返回线性颜色的 `Image<vec4>`，`writePng(path,image)` 转回 sRGB 并截到 0 至 1。透明度不参与转换，也不与颜色相乘。`previewPath` 指定成功结束时离屏图像的输出路径。
 - [input.vg](lib/input.vg) 按成功开始的窗口帧采集一次输入。按键采用 Windows 虚拟键码，鼠标 1、2 表示左、右键，按下返回 1。坐标是最近一次呈现的图像中的像素，以左上为原点，向右、向下增加。首次呈现前按窗口像素计。指针在图像外时坐标为 -1，无窗口或窗口失去焦点时按键均为 0、坐标为 -1。`windowWidth()` 和 `windowHeight()` 返回本帧开始时窗口内容区的像素数。窗口变化后程序自行决定重建哪些图像。时间见第 8.3 节。
 
 `system.vg` 还支持无文件头的小端 binary32 数组。每个元素占 4 字节，读写只接受有限值。`floatCount(path)` 检查字节数可以被 4 整除且元素数可用 `int` 表示。`loadFloats(path, limit)` 先确认数量在 1 到 `limit` 之间，再创建数组。`readFloats(path, dst)` 要求文件恰好包含目标有效长度的元素，多余、截断或非法数值会导致调用失败且不写回。`writeFloats` 覆盖文件，`appendFloats` 追加，两者只读取有效区间。磁盘写入失败时已经产生的文件副作用无法回滚。应用自行定义记录结构、版本和内容校验。

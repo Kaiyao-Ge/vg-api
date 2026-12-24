@@ -27,7 +27,7 @@ def check_compute(program):
                 types.add(kind.name)
                 if n.op == "call" and n.name in program.functions:
                     visit(n.name)
-                if n.op in ("coverage", "vertices", "sample", "present", "clear") or n.type.image:
+                if n.op in ("coverage", "vertices", "sample", "present", "clear", "insert") or n.type.image:
                     message = f"{program.target}: {entry} requires graphics ({name})"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 if n.op == "builtin" and n.name not in (

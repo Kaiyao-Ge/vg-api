@@ -271,7 +271,7 @@ cpu void main() {
     }
 }"""
         for vertex, pixel, line, place in (("a[int(v.id)*k]", "0.0", 5, "vertex 2"),
-                                           ("0.0", "a[2*k*here(gl_FragCoord.xy)]", 10, r"pixel \(700, 500\)")):
+                                           ("0.0", "a[2*k*here(f.pixel)]", 10, r"pixel \(700, 500\)")):
             with self.subTest(place), tempfile.TemporaryDirectory() as folder:
                 path = Path(folder) / "scene.vg"
                 path.write_text(src.replace("VERTEX", vertex).replace("PIXEL", pixel))

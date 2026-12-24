@@ -1,0 +1,40 @@
+// A photo on a tiled floor. A compute loop softens the distance.
+import "../lib/image.vg";
+
+struct Corner { vec3 at; };
+Mesh<Corner> ground = {
+    { vec3(-40, 0, 3) }, { vec3(40, 0, 3) }, { vec3(40, 0, -60) },
+    { vec3(-40, 0, 3) }, { vec3(40, 0, -60) }, { vec3(-40, 0, -60) },
+};
+
+gpu vec4 eye(Corner v) {
+    return perspective(vec3(0, 1.6, 3), vec3(0, 0.7, 0), 0.9, 4.0 / 3.0, 0.1, 100.0) * vec4(v.at, 1);
+}
+gpu void draw(Image<vec4> photo, Image<vec4> scene, Depth z) {
+    // One tile is 3 x 2 units, like the photo. Distant tiles come from its smaller levels.
+    parallel for (auto f : rasterize(ground, eye, target(scene, z))) {
+        f.emit(tile(photo, f.at.xz / vec2(3, 2)).rgb);
+    }
+}
+gpu void soften(Image<vec4> scene, Image<vec4>& result) {
+    parallel for (int y, int x : range(result.length(0), result.length(1))) {
+        vec2 size = vec2(result.length(1), result.length(0));
+        float far = 1.0 - smoothstep(0.3, 0.7, float(y) / size.y);
+        vec4 sum = vec4(0);
+        for (int j = -2; j <= 2; ++j) {
+            for (int i = -2; i <= 2; ++i) {
+                sum += sample(scene, (vec2(x, y) + 0.5 + 1.5 * far * vec2(i, j)) / size);
+            }
+        }
+        result[y,x] = sum / 25.0;
+    }
+}
+cpu void main() {
+    Image<vec4> photo = mipmaps(readImage("assets/coffee.png"));
+    Image<vec4> scene(vec4(0.55, 0.62, 0.72, 1));
+    Depth z(1);
+    draw(photo, scene, z);
+    Image<vec4> result(1080, 1440);
+    soften(scene, &result);
+    present(result);
+}

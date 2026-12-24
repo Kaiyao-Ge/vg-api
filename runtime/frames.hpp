@@ -158,6 +158,8 @@ struct Frames {
   std::function<ArrayView(const std::string&)> lookup{};
   std::function<ArrayView(const std::string&, Surface, Index, int)> surface{};
   std::function<ArrayView(const ArrayView&, bool)> nextImage{};
+  std::function<void(const ArrayView&, int, const ArrayView&)> setLayer{};
+  std::function<ArrayView(const ArrayView&)> levels{};
   std::function<void(const Ref&, Color)> reset{};
   std::function<void(const Ref&)> present{};
   std::function<void(size_t, DispatchSize, Arrays, Bindings, std::string_view)> launch{};
@@ -212,6 +214,19 @@ struct Frames {
     detach(a.view);
     return a;
   }
+
+  void insert(ArrayView& a, int i, const ArrayView& image, const char* site) const {
+    index(i, a.shape.at[0], site);
+    const Index size{a.shape.at[1], a.shape.at[2]};
+    if (size.at != image.shape.at)
+      fail("VG E0202  The layers are " + size.show() + ", the image is " + image.shape.show(), site);
+    detach(a);
+    setLayer(a, i, image);
+  }
+  template <typename T> void insert(Array<T>& a, int i, const Array<T>& image, const char* site) const {
+    insert(a.view, i, image.view, site);
+  }
+  template <typename T> Array<T> mipmaps(const Array<T>& a) const { return {levels(a.view)}; }
 
   // A draw or a clear changes a value, so an earlier copy must keep its own pixels.
   template <typename View> void own(View& a, bool borrowed, bool discard = false) const {

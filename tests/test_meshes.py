@@ -171,7 +171,7 @@ class MeshTest(GpuTest):
 }
 gpu void look(Depth s, Image<vec4> dst, Depth z) {
     parallel for (auto f : rasterize(clockwise, project, target(dst,z)))
-        f.emit(texture(s, vec2(0.5)).r < 0.75 ? vec3(1,0,0) : vec3(0,1,0));
+        f.emit(sample(s, vec2(0.5)) < 0.75 ? vec3(1,0,0) : vec3(0,1,0));
 }"""
         for mesh, colors in (("clockwise", "GGGG"), ("counter", "RRRR")):
             self.assertEqual(self.pixels(f"Depth s(shadowSize,1); cast({mesh}, s); look(s, dst, z);", code)[0], colors)

@@ -89,13 +89,17 @@ gpu void ramp(Image<float>& p) {
     parallel for (int y, int x : range(p.length(0),p.length(1))) p[y,x] = 10*y+x;
 }
 gpu void look(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[1,2]; }
+gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][1,2]; }
 cpu float corner(int n) {
     Image<float> p(n,n+1);
     Image<float> q = p;
     ramp(&q);
     look(p);
     float before = seen[0];
-    look(q);
+    Images<float> m(2,n,n+1);
+    m[1] = q;
+    m = mipmaps(m);
+    lookLayer(m);
     return 100*before+seen[0];
 }
 gpu void scatter(Array<int>& x, int k) {

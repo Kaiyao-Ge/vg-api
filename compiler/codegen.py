@@ -99,9 +99,10 @@ def emit(node, language):
     if op == "slot":
         return "{}"
     if op in ("allocate", "shadow"):
-        if node.type.image and len(args) == 3:
-            h, w, form = args
-            return f'vg.image<{typename(node.type.element)}>("{node.name}", {form}, {{{h}, {w}}}, {origin(node)})'
+        if node.type.image and len(args) > 1:
+            *shape, form = args
+            return (f'vg.image<{typename(node.type.element)}>("{node.name}", {form}, {{{", ".join(shape)}}}, '
+                    f"{origin(node)})")
         if node.type.name == "Array":
             t = typename(node.type.element)
             stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
@@ -153,9 +154,9 @@ def emit(node, language):
         return f"vg.bounded({args[0]})"
     if op == "packet":
         return f"vg.domain({args[0]})"
-    if op == "snapshot" and len(args) == 2:
+    if op == "insert" or op == "snapshot" and len(args) == 2:
         args.append(origin(node))
-    if op in ("pack", "snapshot", "share"):
+    if op in ("pack", "snapshot", "share", "insert", "mipmaps"):
         return f"vg.{op}({', '.join(args)})"
     if op == "unshare":
         return f"{args[0]}.view.version.reset()"
@@ -419,6 +420,11 @@ def fetched(batch):
     return [n for n, kind, mode in batch.arrays if kind.image and mode == "read"]
 
 
+def named(batch, access):
+    """Undeclared targets, and a depth that the same draw tests, are found by name."""
+    return [n for n in access.samples if n in batch.resources]
+
+
 def loaded(loop):
     """A smooth draw first loads its samples from the pixels of its targets."""
     return attachments(loop) if loop.op == "coverage" and loop.args[3].op == "smooth" else ()
@@ -427,7 +433,7 @@ def loaded(loop):
 def places(program, base):
     """Number the bindings of each batch: storage buffers, then sampled images, then storage images."""
     slots = max((sum(not kind.image for _, kind, _ in b.arrays) for b in program.plan), default=0)
-    samplers = max((len(fetched(b)) + max(len(a.samples) for a in b.accesses) + len(loaded(b.loops[0]))
+    samplers = max((len(fetched(b)) + max(len(named(b, a)) for a in b.accesses) + len(loaded(b.loops[0]))
                     for b in program.plan), default=0)
     images = max(base + slots, 1)  # The runtime always has one storage buffer.
     result = []
@@ -458,9 +464,11 @@ def draw_row(loop, reads):
 
 def shader_code(program, batch, loop, push, index, shaders, images, rows, access, abi):
     source = loop.args[1]
+    sampled = {name: i for i, name in enumerate(named(batch, access), images + len(fetched(batch)))}
     if loop.op != "coverage":
-        shaders[f"{index}.comp"] = compute_shader(program, rows, loop, push, access, abi)
-        return "compute " + source.name if loop.op == "vertices" else "kernel " + (batch.function or "<static>")
+        shaders[f"{index}.comp"] = compute_shader(program, rows, loop, push, access, sampled, abi)
+        place = "compute " + source.name if loop.op == "vertices" else "kernel " + (batch.function or "<static>")
+        return " ".join([place, *sampled])
     instances = next((n.args[0] for n in loop.args[2].walk() if n.op == "instance"), None)
     domain = ""
     if instances:
@@ -469,8 +477,7 @@ def shader_code(program, batch, loop, push, index, shaders, images, rows, access
     _, *payload = loop.args[2].args
     if loop.args[2].name:
         domain += " !" + loop.args[2].name
-    sampled = {name: i for i, name in enumerate(access.samples, images + len(fetched(batch)))}
-    shaders[f"{index}.vert"] = vertex_shader(program, rows, loop, push, abi)
+    shaders[f"{index}.vert"] = vertex_shader(program, rows, loop, push, sampled, abi)
     if payload:
         shaders[f"{index}.frag"] = fragment_shader(program, rows, loop, push, sampled, abi)
     if loaded(loop) and loop is batch.loops[0]:

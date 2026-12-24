@@ -283,6 +283,12 @@ gpu void draw(float t) {
 cpu void main() { while (nextFrame()) { draw(seconds()); present(color); } }
 ```
 
+`sample(a,uv)` 在像素之间插值，`tile(a,uv)` 让图像重复，都可用于绘制和并行循环。`a = mipmaps(a);` 生成较小的级别，供远处的表面使用。`Images<vec4> m(n,h,w);` 保存 `n` 张同样大小的图像，用 `sample(m[i],uv)` 按编号选取。[floor.vg](examples/floor.vg) 读取 PNG，把它铺在地面上，再用循环柔化远处：
+
+```cpp
+Image<vec4> photo = mipmaps(readImage("assets/coffee.png"));
+```
+
 像素默认存为 16 位浮点。`Image<vec4,unorm8>`、`Image<vec4,f32>` 可改用 8 位或 32 位。窗口会缩放图像，离屏按原尺寸写出 PNG。图像目前只能在 Vulkan 上使用，规则见[规格第 5.4 节](spec.md)。
 
 也可以向这些图像绘制。`Depth z(h,w);` 是同样大小的深度，`&` 表示函数会改变图像：
@@ -360,7 +366,7 @@ totalWeight = sum(weights);
 
 `Array<Lamp> lamps;` 的容量从 `seeds` 推导，`lamps.length()` 只计算这一帧的可见项。没有灯笼入选时，`sum` 写出 0，背景照常绘制。默认编译时，`light` 可以在筛选写出时执行，`emissionWeight` 可以在求和时执行。这样只需要保留供绘制和求和共用的 `lamps`。
 
-图像可以在函数内创建、传参和返回。下面的函数来自灯笼示例。调用者拿到 `layer` 后就可以用它做纹理采样。
+图像可以在函数内创建、传参和返回。下面的函数来自灯笼示例。调用者拿到 `layer` 后就可以对它采样。
 
 ```cpp
 cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
@@ -431,6 +437,7 @@ Image<vec4> left = render(a, west, prevA, history[0]);
 | 从光源和相机分别绘制，生成动态阴影 | [courtyard.vg](examples/courtyard.vg) · [live.vg](examples/live.vg) |
 | 将多个物体画进同一张图，独立重置深度 | [sail.vg](examples/sail.vg) · [split.vg](examples/split.vg) |
 | 筛选实例、绘制、采样和呈现 | [lanterns.vg](examples/lanterns.vg) |
+| 读取 PNG 作为纹理，再用循环处理画面 | [floor.vg](examples/floor.vg) |
 | 保存跨帧历史，分别调节两路曝光 | [views.vg](examples/views.vg) |
 
 ## 查看编译器做了什么

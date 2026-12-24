@@ -1,6 +1,6 @@
 // Everything generated code may call. The launcher and the compiler both read this list.
 // Raise the version whenever a signature or its meaning changes.
-#define VG_ABI 5
+#define VG_ABI 6
 VG(vg_mark)
 VG(vg_release)
 VG(vg_enter)
@@ -43,6 +43,8 @@ VG(vg_target)
 VG(vg_image)
 VG(vg_storage)
 VG(vg_own)
+VG(vg_insert)
+VG(vg_mipmaps)
 VG(vg_clear)
 VG(vg_present)
 VG(vg_check_size)
@@ -99,6 +101,7 @@ VG(vg_ext_windowWidth)
 VG(vg_ext_windowHeight)
 VG(vg_ext_pngSize)
 VG(vg_ext_readPng)
+VG(vg_ext_storePng)
 VG(vg_ext_writePgm)
 VG(vg_ext_previewPath)
 // LLVM adds calls of its own, such as sincosf for a sine beside a cosine.

@@ -55,9 +55,10 @@ class Parser:
             rank = int(self.take()) if self.eat(",") else 1
             self.take(">")
             t += "[" + ","*(rank-1) + "]"
-        elif t == "Image":
+        elif t in ("Image", "Images"):
+            axes = "[,]" if t == "Image" else "[,,]"
             self.take("<")
-            t = self.kind() + ":" + (self.take() if self.eat(",") else "half") + "[,]"
+            t = self.kind() + ":" + (self.take() if self.eat(",") else "half") + axes
             self.take(">")
         elif t == "Depth":
             t = "float:depth[,]"
@@ -199,7 +200,7 @@ class Parser:
             step = self.update()
             self.take(")")
             return "for", init, test, step, self.block()
-        if (self.peek() in ("int", "float", "Array", "Image", "Depth", "Mesh", "vec2", "vec4")
+        if (self.peek() in ("int", "float", "Array", "Image", "Images", "Depth", "Mesh", "vec2", "vec4")
                 or self.peek() in self.records):
             kind, name = self.kind(), self.take()
             if self.eat("="):
@@ -290,6 +291,48 @@ class Array:
     kind: str
     items: list
     shape: tuple
+    levels: tuple = ()  # Smaller images after mipmaps().
+
+
+def layer(a, i):
+    if not 0 <= i < a.shape[0]:
+        raise Fault("E0201")
+    n = math.prod(a.shape[1:])
+    return Array(a.kind, a.items[i*n:(i+1)*n], a.shape[1:], tuple(layer(b, i) for b in a.levels))
+
+
+def lerp(a, b, t):
+    return binary("+", binary("*", a, 1-t), binary("*", b, t))
+
+
+def sample(image, uv, level, edge):
+    """Weigh the four nearest pixels of the two nearest levels."""
+    def bilinear(a):
+        h, w = a.shape
+        x, y = uv[0]*w - 0.5, uv[1]*h - 0.5
+        col, row = math.floor(x), math.floor(y)
+        rows = [[a.items[edge(row+j, h)*w + edge(col+i, w)] for i in (0, 1)] for j in (0, 1)]
+        return lerp(*(lerp(*r, x-col) for r in rows), y-row)
+
+    levels = [image, *image.levels]
+    at = min(max(level, 0), len(levels)-1)
+    low = math.floor(at)
+    return lerp(bilinear(levels[low]), bilinear(levels[min(low+1, len(levels)-1)]), at-low)
+
+
+def halve(a):
+    """Average blocks of 2 x 2 pixels. Sides must be even or 1."""
+    if len(a.shape) == 3:
+        parts = [halve(layer(a, i)) for i in range(a.shape[0])]
+        return Array(a.kind, [x for p in parts for x in p.items], (a.shape[0], *parts[0].shape))
+    h, w = a.shape
+    if any(n % 2 and n > 1 for n in (h, w)):
+        raise NotImplementedError("odd size")
+    items = []
+    for y, x in product(range(max(h//2, 1)), range(max(w//2, 1))):
+        block = [a.items[min(2*y+j, h-1)*w + min(2*x+i, w-1)] for j in (0, 1) for i in (0, 1)]
+        items.append(cast(a.kind, lerp(lerp(*block[:2], 0.5), lerp(*block[2:], 0.5), 0.5)))
+    return Array(a.kind, items, (max(h//2, 1), max(w//2, 1)))
 
 
 @dataclass(eq=False)
@@ -416,7 +459,10 @@ class Machine:
             base = get(args[0])
             return base.vertices if isinstance(base, Mesh) else member(base, args[1])
         if op == "item":
-            a, _, i = self.address(node, env)
+            a, at = get(args[0]), list(map(get, args[1]))
+            if len(at) < len(a.shape):
+                return layer(a, *at)
+            i = self.check(a, at, False)
             return self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
         if op == "new":
             kind, sizes = args
@@ -509,6 +555,15 @@ class Machine:
             self.modified.append(id(a))
             a.items = [cast(a.kind, value)] * len(a.items)
             return None
+        if name in ("sample", "tile"):
+            image, uv, *level = args
+            edge = (lambda i, n: i % n) if name == "tile" else (lambda i, n: min(max(i, 0), n-1))
+            return sample(image, uv, float(level[0]) if level else 0.0, edge)
+        if name == "mipmaps":
+            levels = [args[0]]
+            while max(levels[-1].shape[-2:]) > 1:
+                levels.append(halve(levels[-1]))
+            return Array(args[0].kind, args[0].items, args[0].shape, tuple(levels[1:]))
         if name == "print":
             self.out.append(args[0])
             return None
@@ -582,7 +637,16 @@ class Machine:
                 get(args[0])
             elif op == "write":
                 dst, update, expr = args
-                if dst[0] == "item" or dst[0] == "field" and dst[1][0] == "item":
+                if dst[0] == "item" and len(dst[2]) == 1 and len((a := get(dst[1])).shape) == 3 and ":" in a.kind:
+                    if id(a) in self.readonly:
+                        raise Fault("E0103")
+                    i, image = get(dst[2][0]), get(expr)
+                    if image.shape != layer(a, i).shape:
+                        raise Fault("E0202")
+                    self.modified.append(id(a))
+                    n = len(image.items)
+                    a.items[i*n:(i+1)*n], a.levels = [cast(a.kind, x) for x in image.items], ()
+                elif dst[0] == "item" or dst[0] == "field" and dst[1][0] == "item":
                     field = dst[2] if dst[0] == "field" else None
                     a, at, i = self.address(dst[1] if field else dst, env, True)
                     old = self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
@@ -613,7 +677,7 @@ class Machine:
                         old.vertices = deepcopy(rhs.vertices)
                     elif isinstance(old, Array):
                         self.modified.append(id(old))
-                        old.kind, old.items, old.shape = rhs.kind, deepcopy(rhs.items), rhs.shape
+                        old.kind, old.items, old.shape, old.levels = rhs.kind, deepcopy(rhs.items), rhs.shape, rhs.levels
                     elif isinstance(old, dict):
                         old.update(deepcopy(rhs))
                     elif dst[0] == "field":
@@ -635,7 +699,7 @@ class Machine:
                     self.run(statements, env | {k: ("int", i) for k,i in zip(keys, lane, strict=True)})
                     pending.update(self.changes)
                 for (a,i), x in pending.items():
-                    a.items[i] = x
+                    a.items[i], a.levels = x, ()
                 self.accesses = None
             elif op == "vertices":
                 name, source, statements = args

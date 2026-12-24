@@ -25,7 +25,8 @@ zero, one = i32(0), i32(1)
 INTEGER = {"%": "srem", "&": "and_", "|": "or_", "^": "xor", "<<": "shl", ">>": "ashr"}
 
 VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.ArrayType(fp, 4), 4)}
-HANDLES = {"allocate", "bounded", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet", "build"}
+HANDLES = {"allocate", "bounded", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
+           "mipmaps"}
 
 # Values of the enumerations in frames.hpp.
 SURFACE = {name: k for k, name in enumerate(
@@ -267,6 +268,11 @@ class Code:
                                  use=hint[0].name.split("::")[1] if hint else "Host")
         if op == "clear":
             return self.rt("clear", void, self.expr(a[0]), self.color(a[1]), i32(int(not node.name)))
+        if op == "insert":
+            array, i, image = map(self.expr, a)
+            return self.rt("insert", void, array, i, image, self.origin(node))
+        if op == "mipmaps":
+            return self.rt("mipmaps", ptr, self.expr(a[0]))
         if op == "present":
             return self.rt("present", void, self.storage(a[0]))
         if op == "snapshot":
@@ -361,14 +367,14 @@ class Code:
 
     # Images. A program holds handles, as for arrays.
     def image(self, node):
-        if len(node.args) == 3:
-            h, w, form = node.args
-            return self.sized(node.type, node.name, [self.expr(h), self.expr(w)], form.name, self.origin(node))
+        if len(node.args) > 1:
+            *shape, form = node.args
+            return self.sized(node.type, node.name, list(map(self.expr, shape)), form.name, self.origin(node))
         kind = SURFACE["Shadow" if node.op == "shadow" else "Depth" if node.type == DEPTH else "Color"]
         return self.rt("target", ptr, self.string(node.name), i32(kind), self.color(node.args[0]))
 
     def sized(self, kind, name, shape, form, site=null):
-        return self.rt("image", ptr, self.string(name), i32(SURFACE[form[9:]]), *shape,
+        return self.rt("image", ptr, self.string(name), i32(SURFACE[form[9:]]), *pack(shape),
                        i32(WIDTH.get(kind.element, 1)), site)
 
     def storage(self, node):

@@ -60,11 +60,13 @@ vk::Format pixelFormat(Surface kind, int channels) {
 struct Image {
   vk::UniqueDeviceMemory memory;
   vk::UniqueImage image;
-  vk::UniqueImageView view;
+  vk::UniqueImageView view, first;  // All levels, and level 0 alone.
   vk::ImageSubresourceRange range;
   vk::Extent2D extent;
   vk::Format format;
   size_t bytes;
+  uint32_t layers;  // Zero without a layer axis.
+  bool filtered = false;  // The other levels match level 0.
   Layout layout = Layout::eUndefined;
   vk::PipelineStageFlags stage = Stage::eTopOfPipe;
   vk::AccessFlags access{};
@@ -166,8 +168,6 @@ std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& ar
         op.cull = name == "!front" ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eFront;
         continue;
       }
-      if (!shaded)
-        throw std::runtime_error("Unexpected image: " + line);
       op.reads.push_back(name);
     }
     loops.push_back(std::move(op));
@@ -350,12 +350,12 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     return Buffer{std::move(mem), std::move(b), size, size_t(req.size)};
   };
   auto image = [&](uint32_t w, uint32_t h, vk::Format fmt, vk::ImageUsageFlags usage,
-                   Samples samples = Samples::e1) {
+                   Samples samples = Samples::e1, uint32_t layers = 0, uint32_t levels = 1) {
     auto img = dev.createImageUnique({.imageType = vk::ImageType::e2D,
                                       .format = fmt,
                                       .extent = {w, h, 1},
-                                      .mipLevels = 1,
-                                      .arrayLayers = 1,
+                                      .mipLevels = levels,
+                                      .arrayLayers = std::max(layers, 1u),
                                       .samples = samples,
                                       .usage = usage});
     auto req = dev.getImageMemoryRequirements(*img);
@@ -363,12 +363,18 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     imageBytes += req.size;
     dev.bindImageMemory(*img, *mem, 0);
     vk::ImageSubresourceRange range{fmt == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, 1, 0,
-                                    1};
-    auto view = dev.createImageViewUnique({.image = *img,
-                                           .viewType = vk::ImageViewType::e2D,
-                                           .format = fmt,
-                                           .subresourceRange = range});
-    return Image{std::move(mem), std::move(img), std::move(view), range, {w, h}, fmt, size_t(req.size)};
+                                    std::max(layers, 1u)};
+    auto view = [&] {
+      return dev.createImageViewUnique({.image = *img,
+                                        .viewType = layers ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
+                                        .format = fmt,
+                                        .subresourceRange = range});
+    };
+    auto first = view();
+    range.levelCount = levels;
+    auto all = view();
+    return Image{std::move(mem), std::move(img), std::move(all), std::move(first), range, {w, h}, fmt,
+                 size_t(req.size), layers};
   };
 
   const auto limits = gpu.getProperties().limits;
@@ -417,12 +423,13 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       }
   };
   auto acquire = [&](const std::string& name, Surface kind, vk::Extent2D extent = {},
-                     vk::Format format = {}) {
+                     vk::Format format = {}, uint32_t layers = 0, uint32_t levels = 1) {
     const bool sized = kind > Surface::Shadow;
     // The next GPU use is ordered after this slot's previous users by Schedule.
     for (auto& target : targets) {
       if (target.ref.use_count() == 1 && target.kind == kind &&
-          (!sized || (target.resolved.extent == extent && target.resolved.format == format))) {
+          (!sized || (target.resolved.extent == extent && target.resolved.format == format &&
+                      target.resolved.layers == layers && target.resolved.range.levelCount == levels))) {
         target.ref->name = name;
         return target.ref;
       }
@@ -440,6 +447,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       if (std::max(extent.width, extent.height) > limits.maxImageDimension2D)
         throw std::runtime_error("VG E0202  Image exceeds the device limit of " +
                                  std::to_string(limits.maxImageDimension2D) + " pixels per axis");
+      if (layers > limits.maxImageArrayLayers)
+        throw std::runtime_error("VG E0202  Images exceeds the device limit of " +
+                                 std::to_string(limits.maxImageArrayLayers) + " layers");
       vk::ImageUsageFlags usage{};
       if (format == depthFormat)
         usage |= Usage::eDepthStencilAttachment;
@@ -450,7 +460,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       if (kind != Surface::Samples && kind != Surface::Srgb8 && kind != Surface::Depth32)
         usage |= Usage::eStorage;
       t.resolved = image(extent.width, extent.height, format, usage,
-                         kind == Surface::Samples ? Samples::e4 : Samples::e1);
+                         kind == Surface::Samples ? Samples::e4 : Samples::e1, layers, levels);
     } else if (kind == Surface::Shadow)
       t.resolved = image(shadowSize, shadowSize, depthFormat,
                          Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst);
@@ -476,8 +486,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   const auto storageSlots = std::max(arrayBase + arraySlots, 1u);
   for (const auto& loop : loops)
     maxReads = std::max(maxReads, uint32_t(loop.reads.size()));
-  if (maxReads >
-      std::min(limits.maxPerStageDescriptorSampledImages, limits.maxPerStageDescriptorSamplers))
+  if (maxReads > limits.maxPerStageDescriptorSampledImages)
     throw std::runtime_error("Too many images sampled in one loop");
   if (storageImages > limits.maxPerStageDescriptorStorageImages)
     throw std::runtime_error("Too many images written in one loop");
@@ -490,29 +499,48 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     bindings.push_back(
         {i, Type::eStorageBuffer, 1, Shader::eCompute | Shader::eVertex | Shader::eFragment});
   for (uint32_t i = 0; i < maxReads; ++i)
-    bindings.push_back({storageSlots + i, Type::eCombinedImageSampler, 1,
+    bindings.push_back({storageSlots + i, Type::eSampledImage, 1,
                         Shader::eCompute | Shader::eVertex | Shader::eFragment});
   for (uint32_t i = 0; i < storageImages; ++i)
     bindings.push_back({storageSlots + maxReads + i, Type::eStorageImage, 1, Shader::eCompute});
   auto descriptors = dev.createDescriptorSetLayoutUnique(
       {.bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()});
-  std::vector<vk::DescriptorPoolSize> sizes{{Type::eStorageBuffer, setCount * storageSlots}};
+  // Set 1 holds one fixed sampler for each of sample, tile and depth images. See SAMPLERS in compiler/spirv.py.
+  auto newSampler = [&](vk::Filter filter, vk::SamplerAddressMode edge) {
+    return dev.createSamplerUnique({.magFilter = filter,
+                                    .minFilter = filter,
+                                    .mipmapMode = vk::SamplerMipmapMode::eLinear,
+                                    .addressModeU = edge,
+                                    .addressModeV = edge,
+                                    .maxLod = VK_LOD_CLAMP_NONE});
+  };
+  const auto clamp = vk::SamplerAddressMode::eClampToEdge;
+  const vk::UniqueSampler samplers[] = {newSampler(vk::Filter::eLinear, clamp),
+                                        newSampler(vk::Filter::eLinear, vk::SamplerAddressMode::eRepeat),
+                                        newSampler(vk::Filter::eNearest, clamp)};
+  std::vector<vk::DescriptorSetLayoutBinding> fixed;
+  for (const auto& s : samplers)
+    fixed.push_back({uint32_t(fixed.size()), Type::eSampler, 1,
+                     Shader::eCompute | Shader::eVertex | Shader::eFragment, &*s});
+  auto samplerLayout = dev.createDescriptorSetLayoutUnique(
+      {.bindingCount = uint32_t(fixed.size()), .pBindings = fixed.data()});
+  const vk::DescriptorSetLayout setLayouts[] = {*descriptors, *samplerLayout};
+  std::vector<vk::DescriptorPoolSize> sizes{{Type::eStorageBuffer, setCount * storageSlots},
+                                            {Type::eSampler, uint32_t(fixed.size())}};
   if (maxReads)
-    sizes.push_back({Type::eCombinedImageSampler, setCount * maxReads});
+    sizes.push_back({Type::eSampledImage, setCount * maxReads});
   if (storageImages)
     sizes.push_back({Type::eStorageImage, setCount * storageImages});
   auto pool = dev.createDescriptorPoolUnique(
-      {.maxSets = setCount, .poolSizeCount = uint32_t(sizes.size()), .pPoolSizes = sizes.data()});
-  auto newSet = [&] {
-    return dev.allocateDescriptorSets(
-        {.descriptorPool = *pool, .descriptorSetCount = 1, .pSetLayouts = &*descriptors})[0];
+      {.maxSets = setCount + 1, .poolSizeCount = uint32_t(sizes.size()), .pPoolSizes = sizes.data()});
+  auto newSet = [&](vk::DescriptorSetLayout kind) {
+    return dev.allocateDescriptorSets({.descriptorPool = *pool, .descriptorSetCount = 1, .pSetLayouts = &kind})[0];
   };
-  auto sampler = dev.createSamplerUnique({.addressModeU = vk::SamplerAddressMode::eClampToEdge,
-                                          .addressModeV = vk::SamplerAddressMode::eClampToEdge});
+  const auto samplerSet = newSet(*samplerLayout);
   vk::PushConstantRange range{Shader::eVertex | Shader::eFragment | Shader::eCompute, 0,
                               uint32_t(globals.size() * 4)};
-  auto layout = dev.createPipelineLayoutUnique({.setLayoutCount = 1,
-                                                .pSetLayouts = &*descriptors,
+  auto layout = dev.createPipelineLayoutUnique({.setLayoutCount = 2,
+                                                .pSetLayouts = setLayouts,
                                                 .pushConstantRangeCount = globals.empty() ? 0u : 1u,
                                                 .pPushConstantRanges = &range});
   auto commands = dev.createCommandPoolUnique({.queueFamilyIndex = family});
@@ -593,7 +621,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   auto bindingsFor = [&](Loop& loop, size_t slot, Arrays args, auto&& resolved, auto&& mesh) {
     auto& set = loop.sets[slot];
     if (!set)
-      set = newSet();
+      set = newSet(*descriptors);
     if (loop.kind != "kernel") {
       const auto& vertices = mesh(loop);
       bindStorage(set, 0, arrays.buffer(vertices.storage->slot), vertices.count * vertices.stride);
@@ -602,11 +630,12 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     uint32_t index = arrayBase, fetched = storageSlots, stored = storageSlots + maxReads;
     auto bindImage = [&](const Ref& ref, bool read) {
       const auto& img = targets.at(ref->slot).resolved;
-      vk::DescriptorImageInfo info{*sampler, *img.view, read ? sampledLayout(img) : Layout::eGeneral};
+      vk::DescriptorImageInfo info{{}, img.filtered ? *img.view : *img.first,
+                                   read ? sampledLayout(img) : Layout::eGeneral};
       vk::WriteDescriptorSet write{.dstSet = set,
                                    .dstBinding = read ? fetched++ : stored++,
                                    .descriptorCount = 1,
-                                   .descriptorType = read ? Type::eCombinedImageSampler : Type::eStorageImage,
+                                   .descriptorType = read ? Type::eSampledImage : Type::eStorageImage,
                                    .pImageInfo = &info};
       dev.updateDescriptorSets(write, {});
     };
@@ -624,7 +653,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       if (!loop.depth.empty())
         bindImage(resolved(loop.depth), true);
     }
-    return set;
+    return std::array{set, samplerSet};
   };
 
   using Clock = std::chrono::steady_clock;
@@ -655,19 +684,19 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   frames.surface = [&](const std::string& name, Surface kind, Index shape, int channels) {
     if (kind <= Surface::Shadow)
       return ArrayView{acquire(name, kind), int(width * height), 4, ArrayRole::Target, {}, {}, {height, width}};
-    vk::Extent2D extent{uint32_t(shape.at[1]), uint32_t(shape.at[0])};
-    auto ref = acquire(name, kind, extent, pixelFormat(kind, channels));
+    const auto [layers, h, w] = shape.rank > 2 ? shape.at : std::array{0, shape.at[0], shape.at[1]};
+    auto ref = acquire(name, kind, {uint32_t(w), uint32_t(h)}, pixelFormat(kind, channels), uint32_t(layers));
     auto& t = targets.at(ref->slot);
     t.initial = Color{kind == Surface::Depth32 ? 1.0f : 0.0f};
     t.readable = false;
     const bool full = kind == Surface::Float || kind == Surface::Depth32;
     const size_t texel = channels * (full ? 4 : kind == Surface::Half ? 2 : 1);
-    return ArrayView{ref, shape.at[0] * shape.at[1], texel, ArrayRole::Image, {}, {}, shape};
+    return ArrayView{ref, std::max(layers, 1) * h * w, texel, ArrayRole::Image, {}, {}, shape};
   };
   frames.nextImage = [&](const ArrayView& src, bool preserve) {
     const auto& from = targets.at(src.storage->slot);
     const auto initial = from.readable ? std::nullopt : from.initial;
-    ArrayView dst{acquire(src.storage->name, from.kind, from.resolved.extent, from.resolved.format),
+    ArrayView dst{acquire(src.storage->name, from.kind, from.resolved.extent, from.resolved.format, from.resolved.layers),
                   src.count, src.stride, src.role, {}, {}, src.shape};
     auto& to = targets.at(dst.storage->slot);
     to.initial = initial;
@@ -680,10 +709,80 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
         auto& b = targets.at(dst.storage->slot).resolved;
         use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
         use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-        vk::ImageCopy copy{.srcSubresource = {a.range.aspectMask, 0, 0, 1},
-                           .dstSubresource = {a.range.aspectMask, 0, 0, 1},
+        vk::ImageCopy copy{.srcSubresource = {a.range.aspectMask, 0, 0, a.range.layerCount},
+                           .dstSubresource = {a.range.aspectMask, 0, 0, a.range.layerCount},
                            .extent = {a.extent.width, a.extent.height, 1}};
         cmd.copyImage(*a.image, a.layout, *b.image, b.layout, copy);
+        arrays.imageCopy(size_t(src.count) * src.stride);
+      });
+    });
+    return dst;
+  };
+  frames.setLayer = [&](const ArrayView& dst, int i, const ArrayView& src) {
+    schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::ReadWrite}}, {}, [&](uint64_t dependency, auto&&) {
+      return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
+        auto& a = readable(cmd, targets.at(src.storage->slot));
+        auto& b = readable(cmd, targets.at(dst.storage->slot));
+        use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
+        use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
+        const vk::Offset3D end{int(a.extent.width), int(a.extent.height), 1};
+        // A blit also converts between formats.
+        vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, 0, 0, 1},
+                           .srcOffsets = {{vk::Offset3D{}, end}},
+                           .dstSubresource = {Aspect::eColor, 0, uint32_t(i), 1},
+                           .dstOffsets = {{vk::Offset3D{}, end}}};
+        cmd.blitImage(*a.image, a.layout, *b.image, b.layout, blit, vk::Filter::eNearest);
+        b.filtered = false;
+        arrays.imageCopy(size_t(src.count) * dst.stride);
+      });
+    });
+  };
+  frames.levels = [&](const ArrayView& src) {
+    auto& from = targets.at(src.storage->slot);
+    const auto size = from.resolved.extent;
+    const auto levels = uint32_t(std::bit_width(std::max(size.width, size.height)));
+    const auto kind = from.kind == Surface::Color ? Surface::Srgb8 : from.kind;
+    auto dst = src;
+    dst.role = ArrayRole::Image;
+    dst.version.reset();
+    dst.storage = acquire(src.storage->name, kind, size, from.resolved.format, from.resolved.layers, levels);
+    targets.at(dst.storage->slot).define();
+    schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {}, [&](uint64_t dependency, auto&&) {
+      return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
+        auto& a = readable(cmd, targets.at(src.storage->slot));
+        auto& b = targets.at(dst.storage->slot).resolved;
+        const auto layers = b.range.layerCount;
+        use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
+        use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
+        vk::ImageCopy copy{.srcSubresource = {Aspect::eColor, 0, 0, layers},
+                           .dstSubresource = {Aspect::eColor, 0, 0, layers},
+                           .extent = {size.width, size.height, 1}};
+        cmd.copyImage(*a.image, a.layout, *b.image, b.layout, copy);
+        auto side = [&](uint32_t k) {
+          return vk::Offset3D{int(std::max(size.width >> k, 1u)), int(std::max(size.height >> k, 1u)), 1};
+        };
+        for (uint32_t k = 1; k <= levels; ++k) {
+          vk::ImageMemoryBarrier done{.srcAccessMask = Access::eTransferWrite,
+                                      .dstAccessMask = Access::eTransferRead,
+                                      .oldLayout = Layout::eTransferDstOptimal,
+                                      .newLayout = Layout::eTransferSrcOptimal,
+                                      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                      .image = *b.image,
+                                      .subresourceRange = {Aspect::eColor, k - 1, 1, 0, layers}};
+          cmd.pipelineBarrier(Stage::eTransfer, Stage::eTransfer, {}, {}, {}, done);
+          if (k == levels)
+            break;
+          vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, k - 1, 0, layers},
+                             .srcOffsets = {{vk::Offset3D{}, side(k - 1)}},
+                             .dstSubresource = {Aspect::eColor, k, 0, layers},
+                             .dstOffsets = {{vk::Offset3D{}, side(k)}}};
+          cmd.blitImage(*b.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal, blit,
+                        vk::Filter::eLinear);
+        }
+        b.layout = Layout::eTransferSrcOptimal;
+        b.access = Access::eTransferRead;
+        b.filtered = true;
         arrays.imageCopy(size_t(src.count) * src.stride);
       });
     });
@@ -913,12 +1012,19 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           if (arg.writesEach && arg.access == AccessMode::Write && count && *count == arg.view.count)
             t.define();  // Every pixel gets a new value.
           auto& img = readable(cmd, t);
-          if (arg.access == AccessMode::Read)
+          if (arg.access == AccessMode::Read) {
             read(cmd, img);
-          else
-            use(cmd, img, Layout::eGeneral, shaders, Access::eShaderRead | Access::eShaderWrite);
+            continue;
+          }
+          img.filtered = false;
+          use(cmd, img, Layout::eGeneral, shaders, Access::eShaderRead | Access::eShaderWrite);
         }
+        auto fetch = [&](const Loop& op) {
+          for (const auto& name : op.reads)
+            read(cmd, readable(cmd, targets.at(resolved(name)->slot)));
+        };
         if (!drawing) {
+          fetch(loop);
           cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0,
                                  bindingsFor(loop, slot, args, resolved, mesh), {});
           cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *loop.pipelines.at({}));
@@ -986,13 +1092,13 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           for (const auto& name : draw.reads) {
             const auto& ref = resolved(name);
             checkFeedback(ref);
-            read(cmd, readable(cmd, targets.at(ref->slot)));
           }
+          fetch(draw);
         }
         for (const auto& arg : args)
           checkFeedback(arg.view.storage);
         auto attachment = [](Target& t, Image& img) {
-          vk::RenderingAttachmentInfo result{.imageView = *img.view,
+          vk::RenderingAttachmentInfo result{.imageView = *img.first,
                                              .imageLayout = img.layout,
                                              .loadOp = t.initial ? vk::AttachmentLoadOp::eClear
                                                                  : vk::AttachmentLoadOp::eLoad,
@@ -1013,7 +1119,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
             pipeline = graphics(dev, *layout, module, id, op, formats, rate);
           return *pipeline;
         };
-        std::vector<vk::DescriptorSet> sets;
+        std::vector<std::array<vk::DescriptorSet, 2>> sets;
         for (auto j = batch.begin; j < batch.end; ++j)
           sets.push_back(bindingsFor(loops[j], slot, args, resolved, mesh));
         auto render = [&](const auto& outputs, const auto& zOut, auto&& body) {
@@ -1029,6 +1135,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           cmd.endRendering();
         };
         auto write = [&](Image& img) {
+          img.filtered = false;
           // Resolving a depth image is a color output for synchronization.
           const auto output = Stage::eColorAttachmentOutput;
           const auto color = Access::eColorAttachmentRead | Access::eColorAttachmentWrite;
@@ -1086,7 +1193,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           if (samples && (color || !loop.tested)) {
             write(t.resolved);
             result.resolveMode = color ? vk::ResolveModeFlagBits::eAverage : vk::ResolveModeFlagBits::eSampleZero;
-            result.resolveImageView = *t.resolved.view;
+            result.resolveImageView = *t.resolved.first;
             result.resolveImageLayout = t.resolved.layout;
           }
           if (loop.smooth)

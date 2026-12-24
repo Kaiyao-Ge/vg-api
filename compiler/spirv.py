@@ -15,14 +15,14 @@ from .vgtypes import IVEC2, WIDTH, member
 CODES = {
     "Name": 5, "String": 7, "Line": 8, "ExtInstImport": 11, "ExtInst": 12, "MemoryModel": 14, "EntryPoint": 15,
     "ExecutionMode": 16, "Capability": 17, "TypeVoid": 19, "TypeBool": 20, "TypeInt": 21, "TypeFloat": 22,
-    "TypeVector": 23, "TypeMatrix": 24, "TypeImage": 25, "TypeSampledImage": 27, "TypeArray": 28,
+    "TypeVector": 23, "TypeMatrix": 24, "TypeImage": 25, "TypeSampler": 26, "TypeSampledImage": 27, "TypeArray": 28,
     "TypeRuntimeArray": 29, "TypeStruct": 30, "TypePointer": 32, "TypeFunction": 33,
     "ConstantTrue": 41, "ConstantFalse": 42, "Constant": 43,
     "Function": 54, "FunctionParameter": 55, "FunctionEnd": 56, "FunctionCall": 57, "Variable": 59, "Load": 61,
     "Store": 62, "AccessChain": 65, "ArrayLength": 68, "Decorate": 71, "MemberDecorate": 72, "VectorShuffle": 79,
-    "CompositeConstruct": 80, "CompositeExtract": 81, "Transpose": 84, "ImageSampleImplicitLod": 87,
+    "CompositeConstruct": 80, "CompositeExtract": 81, "Transpose": 84, "SampledImage": 86, "ImageSampleImplicitLod": 87,
     "ImageSampleExplicitLod": 88, "ImageFetch": 95, "ImageRead": 98,
-    "ImageWrite": 99, "Image": 100, "ImageQuerySizeLod": 103, "ConvertFToS": 110, "ConvertSToF": 111,
+    "ImageWrite": 99, "ImageQuerySizeLod": 103, "ConvertFToS": 110, "ConvertSToF": 111,
     "Bitcast": 124, "SNegate": 126, "FNegate": 127, "IAdd": 128, "FAdd": 129, "ISub": 130, "FSub": 131,
     "IMul": 132, "FMul": 133, "SDiv": 135, "FDiv": 136, "SMod": 139, "FMod": 141, "MatrixTimesVector": 145,
     "Dot": 148, "LogicalOr": 166, "LogicalAnd": 167, "LogicalNot": 168, "Select": 169, "IEqual": 170, "INotEqual": 171,
@@ -51,12 +51,14 @@ EXTENDED = {"abs": 4, "floor": 8, "fract": 10, "radians": 11, "sin": 13, "cos": 
             "step": 48, "smoothstep": 49, "length": 66, "cross": 68, "normalize": 69, "reflect": 71}
 ATAN2, SMAX = 25, 42
 LOD = 2  # The image operand of an explicit level.
+SAMPLERS = {"sample": 0, "tile": 1, "nearest": 2}  # Bindings of set 1 in runtime/render.cpp.
 INPUTS = {"gl_NumWorkGroups": 24, "gl_WorkGroupID": 26, "gl_LocalInvocationID": 27, "gl_GlobalInvocationID": 28}
 UNIFORM, INPUT, OUTPUT, WORKGROUP, PRIVATE, FUNCTION, PUSH, BUFFER = 0, 1, 3, 4, 6, 7, 9, 12  # Storage classes
 BLOCK, STRIDE, BUILTIN, FLAT, READONLY, WRITEONLY, LOCATION, BINDING, SET, OFFSET = 2, 6, 11, 14, 24, 25, 30, 33, 34, 35
 VERTEX, FRAGMENT, COMPUTE = 0, 4, 5  # Execution models
 UINT = Type("unsigned int")  # Not a name a record can have.
-LANES = WIDTH | {IVEC2: 2}
+IVEC3 = Type("ivec3")
+LANES = WIDTH | {IVEC2: 2, IVEC3: 3}
 SCALARS = {I32: ("TypeInt", 32, 1), UINT: ("TypeInt", 32, 0), F32: ("TypeFloat", 32), BOOL: ("TypeBool",),
            VOID: ("TypeVoid",)}
 FRAGCOORD = Op("builtin_var", VEC4, name="gl_FragCoord")
@@ -128,13 +130,13 @@ def simple(node):
 class Module:
     """One shader. Types and constants exist once, in the order of first use."""
 
-    def __init__(self, program, abi, row):
-        self.records, self.abi, self.row = program.records, abi, row
+    def __init__(self, program, abi, row, model):
+        self.records, self.abi, self.row, self.model = program.records, abi, row, model
         self.bound = 1
         self.known, self.strings, self.names, self.marks, self.globals = {}, [], [], {}, []
         self.functions, self.calls, self.interface = [], {}, []
         self.shared, self.places, self.exits = {}, {}, {}
-        self.stored, self.capabilities = set(), {1}
+        self.stored, self.samplers, self.capabilities = set(), {}, {1}
         self.code, self.locals = [], []
         self.block = self.site = self.line = self.reporter = None
         self.extended = self.new()
@@ -180,11 +182,11 @@ class Module:
         if kind in SCALARS:
             return self.declare(*SCALARS[kind])
         if kind in LANES:
-            return self.declare("TypeVector", self.type(I32 if kind == IVEC2 else F32), LANES[kind])
+            return self.declare("TypeVector", self.type(I32 if kind in (IVEC2, IVEC3) else F32), LANES[kind])
         if kind == MAT4:
             return self.declare("TypeMatrix", self.type(VEC4), 4)
         if kind.image:
-            return self.declare("TypeSampledImage", self.image())
+            return self.image(kind.rank)
         fields = [self.type(t, stored) for t in self.records[kind.name].values()]
         return self.struct(fields, self.abi[kind].offsets if stored else ())
 
@@ -204,9 +206,9 @@ class Module:
                 self.mark("MemberDecorate", name, i, FLAT)
         return name
 
-    def image(self, use=1):
-        """Two dimensions, without depth comparison, layers or multisampling. For sampling (1) or storage (2)."""
-        return self.declare("TypeImage", self.type(F32), 1, 0, 0, 0, use, 0)
+    def image(self, rank, use=1):
+        """Two dimensions, perhaps layers. For sampling (1) or storage (2)."""
+        return self.declare("TypeImage", self.type(F32), 1, 0, rank > 2, 0, use, 0)
 
     def constant(self, kind, value):
         word = c_float(value) if kind == F32 else c_int32(value)
@@ -234,11 +236,11 @@ class Module:
         name = self.variable(self.struct((array,), (0,), True), BUFFER, label, (SET, 0), (BINDING, binding), *access)
         self.shared[label] = name, BUFFER, (self.constant(I32, 0),)
 
-    def picture(self, label, binding, mode="read"):
-        """An image that is only read comes with a sampler. The shader does not know the format of a stored one."""
-        kind, access = self.type(DEPTH), ()
+    def picture(self, label, binding, kind=DEPTH, mode="read"):
+        """The shader does not know the format of an image that it writes."""
+        kind, access = self.type(kind), ()
         if mode != "read":
-            kind, access = self.image(2), ((WRITEONLY,),) if mode == "write" else ()
+            kind, access = self.image(2, 2), ((WRITEONLY,),) if mode == "write" else ()
             self.stored.add(label)
             self.capabilities.update((56,) if access else (55, 56))
         self.share(label, kind, UNIFORM, (SET, 0), (BINDING, binding), *access)
@@ -351,10 +353,10 @@ class Module:
         """Read a pixel, or write one. Every format holds four components in the shader."""
         name = place_name(array)
         stored = name in self.stored
-        kind = self.image(2) if stored else self.type(DEPTH)
+        kind = self.image(2, 2) if stored else self.type(array.type)
         source = self.op("Load", kind, self.places[name][0])
         width = WIDTH.get(array.type.element, 1)
-        at = self.op("CompositeConstruct", IVEC2, *map(self.value, axes(index)[::-1]))
+        at = self.op("CompositeConstruct", IVEC3 if array.type.rank > 2 else IVEC2, *map(self.value, axes(index)[::-1]))
         if texel:
             value = self.value(texel)
             if width < 4:
@@ -363,10 +365,13 @@ class Module:
         if stored:
             value = self.op("ImageRead", VEC4, source, at)
         else:
-            value = self.op("ImageFetch", VEC4, self.op("Image", self.image(), source), at, LOD, self.constant(I32, 0))
-        if width == 1:
+            value = self.op("ImageFetch", VEC4, source, at, LOD, self.constant(I32, 0))
+        return self.shorten(value, array.type.element)
+
+    def shorten(self, value, kind):
+        if kind == F32:
             return self.op("CompositeExtract", F32, value, 0)
-        return value if width == 4 else self.op("VectorShuffle", VEC2, value, value, 0, 1)
+        return value if kind == VEC4 else self.op("VectorShuffle", VEC2, value, value, 0, 1)
 
     # Expressions
 
@@ -380,6 +385,14 @@ class Module:
             return self.input(node.name)
         if op == "load" and args[0].type.image:
             return self.pixel(*args)
+        if op == "sample":
+            return self.sample(node, *args)
+        if op == "axis":
+            image, = args
+            self.capabilities.add(50)
+            source = self.op("Load", image.type, self.places[place_name(image)][0])
+            lanes = self.op("ImageQuerySizeLod", IVEC3 if image.type.rank > 2 else IVEC2, source, self.constant(I32, 0))
+            return self.op("CompositeExtract", I32, lanes, image.type.rank - 1 - int(node.name))
         if place := self.locate(node):
             return self.read(kind, place)
         if kind == F32 and (known := folded(node)) is not None:
@@ -411,8 +424,6 @@ class Module:
             return self.value(total)
         values = [self.locate(a)[0] if a.type.image or a.op == "image" else self.value(a) for a in args]
         first = args[0].type if args else None
-        if op == "sample":
-            return self.sample(node, *values)
         if op == "neg":
             return self.op("SNegate" if kind == I32 else "FNegate", kind, *values)
         if op in UNARY:
@@ -444,16 +455,24 @@ class Module:
         raise ValueError(f"No SPIR-V for {node.dump()}")
 
     def sample(self, node, image, at, *level):
-        source = self.op("Load", DEPTH, image)  # Color images have the same type.
-        if node.name == "texture":
-            return self.op("ImageSampleImplicitLod", node.type, source, at)
-        if node.name == "textureLod":
-            return self.op("ImageSampleExplicitLod", node.type, source, at, LOD, *level)
-        image = self.op("Image", self.image(), source)
-        if node.name == "textureSize":
-            self.capabilities.add(50)
-            return self.op("ImageQuerySizeLod", node.type, image, at)
-        return self.op("ImageFetch", node.type, image, at, LOD, *level)
+        """Only fragments have derivatives. Elsewhere the first level is meant."""
+        at = self.value(at)
+        if image.op == "layer":
+            image, layer = image.args
+            at = self.op("CompositeConstruct", VEC3, at, self.op("ConvertSToF", F32, self.value(layer)))
+        name = "nearest" if image.type == DEPTH else node.name
+        level = [self.value(x) for x in level] or ([] if self.model == FRAGMENT else [self.constant(F32, 0)])
+        if name not in self.samplers:
+            self.samplers[name] = self.variable(self.declare("TypeSampler"), UNIFORM, name, (SET, 1),
+                                                (BINDING, SAMPLERS[name]))
+        texels = self.op("Load", image.type, self.places[place_name(image)][0])
+        sampler = self.op("Load", self.declare("TypeSampler"), self.samplers[name])
+        source = self.op("SampledImage", self.declare("TypeSampledImage", self.type(image.type)), texels, sampler)
+        if level:
+            value = self.op("ImageSampleExplicitLod", VEC4, source, at, LOD, *level)
+        else:
+            value = self.op("ImageSampleImplicitLod", VEC4, source, at)
+        return self.shorten(value, image.type.element)
 
     def outputs(self, value):
         """A struct has one field for each image. A single color without alpha is opaque."""
@@ -636,7 +655,7 @@ class Module:
         self.label(end)
         self.places, self.exits = outer, outside
 
-    def finish(self, program, model, roots, body):
+    def finish(self, program, roots, body):
         """Add the entry point, after the helpers that its statements call."""
         for name, fn in helpers(program, *roots).items():
             self.calls[name] = self.function(name, fn.result, fn.params, lambda: self.region(fn.body))
@@ -646,8 +665,8 @@ class Module:
             modes[FRAGMENT] += (12,),  # The shader replaces the depth.
         head = [*(("Capability", n) for n in sorted(self.capabilities)),
                 ("ExtInstImport", self.extended, *text("GLSL.std.450")), ("MemoryModel", 0, 1),
-                ("EntryPoint", model, main, *text("main"), *self.interface),
-                *(("ExecutionMode", main, *mode) for mode in modes[model])]
+                ("EntryPoint", self.model, main, *text("main"), *self.interface),
+                *(("ExecutionMode", main, *mode) for mode in modes[self.model])]
         words = [0x07230203, 0x00010500, 0, self.bound, 0]
         for op, *rest in (*head, *self.strings, *self.names, *self.marks, *self.globals, *self.functions):
             words.extend((len(rest) + 1 << 16 | CODES[op], *map(int, rest)))
@@ -741,22 +760,24 @@ def prefetch(module, loop, bounds):
            body=loop.body)))
 
 
-def shader(program, rows, push, abi, row=number(-1)):
+def shader(program, model, rows, push, images, abi, row=number(-1)):
     """Bindings and push constant offsets come from the plan that the host code uses."""
-    module = Module(program, abi, row)
+    module = Module(program, abi, row, model)
     for name, kind, mode, binding in rows:
         if kind.image:
-            module.picture("v_" + name, binding, mode)
+            module.picture("v_" + name, binding, kind, mode)
         else:
             module.buffer("v_" + name, kind.element, binding, mode)
+    for name, binding in images.items():
+        module.picture("v_" + name, binding)
     if push:
         module.push(push)
     module.share("vgIteration", module.type(I32), PRIVATE)
     return module
 
 
-def compute_shader(program, rows, loop, push, access, abi):
-    module = shader(program, rows, push, abi)
+def compute_shader(program, rows, loop, push, access, images, abi):
+    module = shader(program, COMPUTE, rows, push, images, abi)
     var, source = loop.args[:2]
     lane = builtin("gl_GlobalInvocationID")
     if loop.op in ("reduce", "scan"):
@@ -783,12 +804,12 @@ def compute_shader(program, rows, loop, push, access, abi):
             bounds = loop.op == "parallel" and prefetch_bounds(stmt, access, program.records, abi)
             module.statement(prefetch(module, stmt, bounds) if bounds else stmt)
 
-    return module.finish(program, COMPUTE, loop.body, main)
+    return module.finish(program, loop.body, main)
 
 
-def vertex_shader(program, rows, loop, push, abi):
+def vertex_shader(program, rows, loop, push, images, abi):
     """A fault names the vertex, and row -2 says so. Without a payload only depth is drawn."""
-    module = shader(program, rows, push, abi, number(-2))
+    module = shader(program, VERTEX, rows, push, images, abi, number(-2))
     export = loop.args[2]
     clip, *payload = export.args
     kind = loop.args[1].type.element
@@ -808,7 +829,7 @@ def vertex_shader(program, rows, loop, push, abi):
         module.site = loop.site
         module.region(body)
 
-    return module.finish(program, VERTEX, (export,), main)
+    return module.finish(program, (export,), main)
 
 
 def output(i, kind):
@@ -816,12 +837,10 @@ def output(i, kind):
 
 
 def fragment_shader(program, rows, loop, push, images, abi):
-    """A fault names the pixel. `images` gives the binding of each sampled image."""
+    """A fault names the pixel."""
     x, y = (Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "xy")
-    module = shader(program, rows, push, abi, y)
+    module = shader(program, FRAGMENT, rows, push, images, abi, y)
     var = loop.args[0]
-    for name, binding in images.items():
-        module.picture("v_" + name, binding)
     module.share("gl_FragCoord", module.type(VEC4), INPUT, (BUILTIN, 15))
     for i, target in enumerate(colors(loop)):
         kind = target.type.element or VEC4  # An implicit target has no element type.
@@ -843,19 +862,19 @@ def fragment_shader(program, rows, loop, push, images, abi):
         module.site = loop.site
         module.region(body)
 
-    return module.finish(program, FRAGMENT, loop.body, main)
+    return module.finish(program, loop.body, main)
 
 
 def load_shaders(program, loop, first, abi):
     """Fill every sample of the targets from their pixels, bound from `first` on."""
-    vertex, index = shader(program, (), (), abi), builtin("gl_VertexIndex")
+    vertex, index = shader(program, VERTEX, (), (), {}, abi), builtin("gl_VertexIndex")
     vertex.share("gl_VertexIndex", vertex.type(I32), INPUT, (BUILTIN, 42))
     vertex.share("gl_Position", vertex.type(VEC4), OUTPUT, (BUILTIN, 0))
     # One triangle covers the image: (-1,-1), (3,-1), (-1,3).
     x, y = (Op("select", F32, (binary("==", index, number(i)), real(3), real(-1))) for i in (1, 2))
     corner = assign(builtin("gl_Position", VEC4), Op("construct", VEC4, (x, y, real(0), real(1))))
 
-    fragment = shader(program, (), (), abi)
+    fragment = shader(program, FRAGMENT, (), (), {}, abi)
     fragment.share("gl_FragCoord", fragment.type(VEC4), INPUT, (BUILTIN, 15))
     at = Op("index", args=tuple(Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "yx"))
     body = []
@@ -869,5 +888,5 @@ def load_shaders(program, loop, first, abi):
             place = output(i, kind)
             fragment.share(place.name, fragment.type(kind), OUTPUT, (LOCATION, i))
         body.append(assign(place, Op("load", kind, (image, at))))
-    return (vertex.finish(program, VERTEX, (), lambda: vertex.region((corner,))),
-            fragment.finish(program, FRAGMENT, (), lambda: fragment.region(body)))
+    return (vertex.finish(program, (), lambda: vertex.region((corner,))),
+            fragment.finish(program, (), lambda: fragment.region(body)))

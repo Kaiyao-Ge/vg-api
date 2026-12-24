@@ -196,10 +196,16 @@ ArrayView* vg_target(State* s, const char* name, int kind, const Color* value) {
   s->f.reset(view.storage, *value);
   return &view;
 }
-ArrayView* vg_image(State* s, const char* name, int kind, int h, int w, int channels, const char* site) {
-  s->f.capacity({h, w}, site);
-  return &s->save(s->f.surface(name, Surface(kind), {h, w}, channels));
+ArrayView* vg_image(State* s, const char* name, int kind, int rank, int n0, int n1, int n2, int channels,
+                    const char* site) {
+  const auto shape = subscript(rank, n0, n1, n2);
+  s->f.capacity(shape, site);
+  return &s->save(s->f.surface(name, Surface(kind), shape, channels));
 }
+void vg_insert(State* s, ArrayView* v, int i, ArrayView* image, const char* site) {
+  s->f.insert(*v, i, *image, site);
+}
+ArrayView* vg_mipmaps(State* s, ArrayView* v) { return &s->save(s->f.levels(*v)); }
 Ref* vg_storage(ArrayView* v) { return &v->storage; }
 void vg_own(State* s, ArrayView* v, int borrowed) { s->f.own(*v, borrowed); }
 void vg_clear(State* s, ArrayView* v, const Color* value, int borrowed) {

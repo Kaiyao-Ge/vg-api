@@ -48,8 +48,8 @@ gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
     float sum = 0;
     for (int y = -2; y <= 2; ++y)
         for (int x = -2; x <= 2; ++x) {
-            vec2 offset = vec2(x, y) / vec2(textureSize(shadow, 0));
-            sum += step(q.z - 0.00035, textureLod(shadow, uv + offset, 0.0).r);
+            vec2 offset = vec2(x, y) / vec2(shadow.length(1), shadow.length(0));
+            sum += step(q.z - 0.00035, sample(shadow, uv + offset, 0));
         }
     return sum / 25.0;
 }

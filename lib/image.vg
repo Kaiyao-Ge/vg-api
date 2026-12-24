@@ -1,5 +1,48 @@
 // Shape is [width, height]. Channels are consecutive R, G, B, A values in 0..255.
 extern cpu void pngSize(string path, out Array<int> shape);
 extern cpu void readPng(string path, int w, int h, out Array<int> rgba);
+extern cpu void storePng(string path, int w, int h, in Array<int> rgba);
 extern cpu void writePgm(string path, int w, int h, in Array<int> pixels);
 extern cpu void previewPath(string path);
+
+gpu vec4 vgLinear(vec4 c) {
+    vec3 low = c.rgb / 12.92;
+    vec3 high = pow((c.rgb + 0.055) / 1.055, vec3(2.4));
+    return vec4(c.r > 0.04045 ? high.r : low.r, c.g > 0.04045 ? high.g : low.g, c.b > 0.04045 ? high.b : low.b, c.a);
+}
+gpu float vgEncode(float x) {
+    float c = clamp(x, 0.0, 1.0);
+    return c > 0.0031308 ? 1.055 * pow(c, 1.0 / 2.4) - 0.055 : 12.92 * c;
+}
+gpu void vgUnpack(Array<int> rgba, Image<vec4>& img) {
+    parallel for (int y, int x : range(img.length(0), img.length(1))) {
+        int i = 4 * (y * img.length(1) + x);
+        img[y,x] = vgLinear(vec4(rgba[i], rgba[i+1], rgba[i+2], rgba[i+3]) / 255.0);
+    }
+}
+gpu void vgPack(Image<vec4> img, Array<int>& rgba) {
+    parallel for (int y, int x : range(img.length(0), img.length(1))) {
+        int i = 4 * (y * img.length(1) + x);
+        vec4 c = img[y,x];
+        rgba[i] = int(255.0 * vgEncode(c.r) + 0.5);
+        rgba[i+1] = int(255.0 * vgEncode(c.g) + 0.5);
+        rgba[i+2] = int(255.0 * vgEncode(c.b) + 0.5);
+        rgba[i+3] = int(255.0 * clamp(c.a, 0.0, 1.0) + 0.5);
+    }
+}
+
+// PNG files hold sRGB colors. Images hold linear ones. Alpha is the same in both.
+cpu Image<vec4> readImage(string path) {
+    Array<int> shape(2);
+    pngSize(path, shape);
+    Array<int> rgba(4 * shape[0] * shape[1]);
+    readPng(path, shape[0], shape[1], rgba);
+    Image<vec4> img(shape[1], shape[0]);
+    vgUnpack(rgba, &img);
+    return img;
+}
+cpu void writePng(string path, Image<vec4> img) {
+    Array<int> rgba(4 * img.length());
+    vgPack(img, &rgba);
+    storePng(path, img.length(1), img.length(0), rgba);
+}

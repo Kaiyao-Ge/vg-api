@@ -17,7 +17,7 @@ gpu vec4 project(V v) { return vec4(v.p, 0.5, 1); }
 gpu void paint(Mesh<V> m, Image<vec4> dst, Depth z, vec3 ink) {
     parallel for (auto f : rasterize(m, project, target(dst,z))) { f.emit(ink); }
 }
-gpu vec3 pixel(Image<vec4> src) { return texture(src, vec2(0.5)).rgb; }
+gpu vec3 pixel(Image<vec4> src) { return sample(src, vec2(0.5)).rgb; }
 gpu void copy(Image<vec4> src, Image<vec4> dst, Depth z) {
     parallel for (auto f : rasterize(screen, project, target(dst,z))) { f.emit(pixel(src)); }
 }
@@ -87,7 +87,7 @@ cpu void main() { update(&a,a); change(&a); print(a[1]); }
 
     def test_image_helper_requires_the_right_kind(self):
         src = SCREEN.split("gpu void paint")[0] + """
-gpu vec3 readColor(Image<vec4> src) { return texture(src, vec2(0.5)).rgb; }
+gpu vec3 readColor(Image<vec4> src) { return sample(src, vec2(0.5)).rgb; }
 parallel for (auto f : rasterize(screen, project, depthOnly(shadow))) { f.emit(); }
 parallel for (auto f : rasterize(screen, project, target(pic,z))) { f.emit(readColor(shadow)); }
 """
@@ -140,7 +140,7 @@ gpu void fill(Depth mask) {
 }
 gpu void inspect(Depth mask) {
     parallel for (auto f : rasterize(screen,project,target(picture,z))) {
-        float depth = texture(mask, vec2(0.5)).r;
+        float depth = sample(mask, vec2(0.5));
         f.emit(depth < 0.75 ? vec3(0,1,0) : vec3(1,0,0));
     }
 }

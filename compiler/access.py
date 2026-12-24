@@ -249,7 +249,8 @@ def comparison(form):
 
 def check_access(program, reference=False):
     def fixed(a):
-        if a not in fn.params and a.name not in program.dynamic and a.name not in program.rebound:
+        if (a not in fn.params and a.name not in program.dynamic and a.name not in program.rebound
+                and a.name in program.arrays):
             return program.arrays[a.name][1]
 
     def extent(length):
@@ -331,6 +332,14 @@ def check_access(program, reference=False):
             yes = assume(facts, *bounds)
         body = tuple(visit(s, no if s.op == "else" else yes, nested or node.op == "if") for s in node.body)
         node = replace(node, args=args, body=body)
+        if node.op == "layer":
+            a, i = args
+            layers = Op("axis", I32, (a,), "0")
+            if required(i, layers, facts) == () and not reference:
+                return node
+            # Choose another layer instead of branching, so that derivatives stay defined.
+            valid = Op("valid", BOOL, (i, layers), site=node.site)
+            return replace(node, args=(a, Op("select", I32, (valid, i, Op("literal", I32, name="0")))))
         if node.op not in ("load", "store", "merge"):
             return node
         a, subscript = args[:2]

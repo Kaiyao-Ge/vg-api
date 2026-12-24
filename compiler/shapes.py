@@ -1,7 +1,8 @@
 """Axes stay explicit until every check and version is settled, then become one address."""
 from dataclasses import replace
+from functools import reduce
 
-from .ir import I32, Op
+from .ir import DEPTH, I32, Op
 
 
 def axes(x):
@@ -15,7 +16,7 @@ def shape(a):
     return Op("range", I32, tuple(Op("axis", I32, (a,), str(k)) for k in range(a.type.rank)))
 
 
-def flatten(program, node, params=(), sources={}):
+def flatten(program, node, params=(), sources={}, queried=()):
     """Kernels receive extents as hidden integers and only compute flat addresses."""
     lane = Op("builtin_var", I32, name="vgIndex")
     index = node.args[0]
@@ -31,6 +32,8 @@ def flatten(program, node, params=(), sources={}):
 
     def extent(a, k):
         a = sources.get(a.name, a)
+        if a.type == DEPTH or a in queried:
+            return Op("axis", I32, (a,), str(k))  # The shader asks the image itself.
         if a not in params and a.name in program.shapes and a.name not in program.rebound:
             return Op("literal", I32, name=str(program.shapes[a.name][k]))
         return hidden(Op("axis", I32, (a,), str(k)))
@@ -39,7 +42,7 @@ def flatten(program, node, params=(), sources={}):
         if n.op == "axis":
             return extent(*n.args, int(n.name))
         if n.op == "length" and n.args[0].type.image:
-            return Op("*", I32, (extent(*n.args, 0), extent(*n.args, 1)))
+            return reduce(lambda x, y: Op("*", I32, (x, y)), (extent(*n.args, k) for k in range(n.args[0].type.rank)))
         if not (n.args or n.body):
             return n
         if n.op == "valid" and program.target != "vulkan":

@@ -185,7 +185,7 @@ def bind_values(parser, functions):
             continue
         for stmt in fn.body:
             for x in stmt.walk():
-                if x.op in ("store", "merge", "map", "scan", "filter", "assign"):
+                if x.op in ("store", "insert", "merge", "map", "scan", "filter", "assign"):
                     written = [x.args[0]]
                 elif x.op == "vertices" and updates(x):
                     written = [x.args[1]]
@@ -361,7 +361,7 @@ def reserve_writer(program, owner, index, sparse):
 def version_loop(program, batch, loop, access, scope):
     """Read the entry version. Only cross-lane reads require a second buffer."""
     lane, count = loop.args[:2]
-    if count.op == "literal" and int(count.name) <= 1:
+    if count.op == "literal" and int(count.name) <= 1 and not access.samples:
         return loop, access
     nodes = [x for s in loop.body for x in s.walk()]
     writes = {}
@@ -375,7 +375,7 @@ def version_loop(program, batch, loop, access, scope):
     for a, stores in writes.items():
         direct = all(affine(n.args[1],lane) == (1,0) for n in stores)
         loads = [n for n in nodes if n.op == "load" and n.args[0] == a]
-        captured = any(a.name in names for names in reads.values())
+        captured = a.name in access.samples or any(a.name in names for names in reads.values())
         separate = direct or disjoint(loop, stores)
         inplace = not captured and (not loads or guarded_updates(stores, loads)
                                     or separate and disjoint(loop, stores + loads))

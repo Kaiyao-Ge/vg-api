@@ -8,6 +8,7 @@ from pathlib import Path
 
 import demo
 from compiler.collectives import GROUP_SIZE
+from compiler.ir import COLOR
 from compiler.spirv import BINDING, LOCATION, READONLY, WRITEONLY
 from .gpu import GpuTest
 from .shaders import calls, instructions, marked, names, operand
@@ -26,7 +27,7 @@ BLACK = "parallel for (auto v : scene.vertices) { v.albedo = vec3(0.0); }\n"
 RED = "parallel for (auto v : scene.vertices) { v.albedo.r = 1.0; }\n"
 DRAW = "parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(f.albedo); }\n"
 COPY = """parallel for (auto f : rasterize(scene, eye, target(result,z))) {
-    f.emit(texture(pic, gl_FragCoord.xy / vec2(textureSize(pic, 0))).rgb);
+    f.emit(sample(pic, f.pixel / vec2(1440, 1080)).rgb);
 }
 """
 
@@ -460,7 +461,7 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
 
     def test_depth_forwarding(self):
         source = EYE + """
-gpu float value(Depth d) { return texture(d, vec2(0.5)).r; }
+gpu float value(Depth d) { return sample(d, vec2(0.5)); }
 gpu float indirect(Depth s) { return value(s); }
 parallel for (auto f : rasterize(scene, eye, depthOnly(zmap))) { f.emit(); }
 parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(indirect(zmap))); }
@@ -471,7 +472,7 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(indir
         constant = source.replace("return value(s);", "return 1.0;")
         fragment = demo.lower(constant)[1]["1.frag"]
         self.assertIn("v_zmap", marked(fragment, BINDING))
-        self.assertIn(("v_zmap", "TypeSampledImage"), list(zip(operand(fragment, "Variable", 1),
+        self.assertIn(("v_zmap", "TypeImage"), list(zip(operand(fragment, "Variable", 1),
                                                                operand(fragment, "Variable", 0))))
         with self.assertRaisesRegex(ValueError, "cannot use pic"):
             demo.parse(source.replace("indirect(zmap)", "indirect(pic)"))
@@ -515,12 +516,12 @@ parallel for (auto f : draw(scene.vertices, target(pic,z))) { f.emit(vec3(f)); }
         self.assertEqual(shadow.resources["occlusion"], "write")
         self.assertEqual(day.resources["occlusion"], "read")
         self.assertEqual(edit.resources["scene.vertices"], "read_write")
-        self.assertEqual(final.resources["day"], "read")
+        self.assertIn(("day", COLOR, "read"), final.arrays)
         self.assertEqual(final.resources["occlusion"], "read")
 
     def test_indirect_sample_gpu(self):
         code = EYE + """
-gpu vec3 previous() { return texture(pic, vec2(0.5)).rgb; }
+gpu vec3 previous() { return sample(pic, vec2(0.5)).rgb; }
 gpu vec3 readPrevious() { return previous(); }
 parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(1,0,0)); }
 parallel for (auto f : rasterize(scene, eye, target(outColor,z))) { f.emit(readPrevious()); }
@@ -533,7 +534,7 @@ parallel for (auto f : rasterize(scene, eye, target(outColor,z))) { f.emit(readP
             self.assertIn("host_waits=1", log.getvalue())
         with self.assertRaisesRegex(ValueError, "feedback"):
             demo.parse(code.replace("outColor", "pic"))
-        with self.assertRaisesRegex(ValueError, "fragment"):
+        with self.assertRaisesRegex(ValueError, "feedback"):  # The first draw uses eye too.
             demo.parse(code.replace("return view *", "vec3 c = previous(); return view *"))
 
     def test_static_array_in_fragment_helper_gpu(self):
@@ -859,7 +860,7 @@ Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
 gpu vec4 eye(Corner v) { return vec4(v.xy, 0.5, 1); }
 gpu void compose(Array<vec3> tint, Light extra) {
     parallel for (auto f : rasterize(screen, eye, target(pic,z))) {
-        f.emit(texture(base, vec2(0.5)).rgb + tint[0] + extra.rgb * extra.intensity);
+        f.emit(sample(base, vec2(0.5)).rgb + tint[0] + extra.rgb * extra.intensity);
     }
 }
 gpu void paint() {
@@ -956,8 +957,8 @@ gpu void paint() {
     def test_two_inputs(self):
         split = (demo.EXAMPLES / "split.vg").read_text(encoding="utf-8")
         plan, *_ = demo.lower(split)
-        self.assertEqual(plan, ["depth scene occlusion", "color scene day z occlusion",
-                                "compute scene", "color scene split z day occlusion"])
+        self.assertEqual(plan, ["arrays 1", "images 2 0", "depth scene occlusion", "color scene day z occlusion",
+                                "compute scene", "color scene split z occlusion"])
 
     def test_missing_emit(self):
         with self.assertRaisesRegex(ValueError, "emit"):
@@ -1067,7 +1068,7 @@ gpu vec4 farEye(Back v) { return vec4(v.point, 0.8, 1); }
 parallel for (auto f : rasterize(small, nearEye, depthOnly(shadow))) { f.emit(); }
 parallel for (auto f : rasterize(large, farEye, depthOnly(shadow))) { f.emit(); }
 parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
-    float d = texture(shadow, 0.5 * f.point + 0.5).r;
+    float d = sample(shadow, 0.5 * f.point + 0.5);
     f.emit(d < 0.5 ? vec3(1,0,0) : d < 0.9 ? vec3(0,0,1) : vec3(1));
 }
 """)

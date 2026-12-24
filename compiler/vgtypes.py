@@ -11,8 +11,6 @@ SIGNATURES = CPU | {
     "mat4": (MAT4, VEC4, VEC4, VEC4, VEC4), "transpose": (MAT4, MAT4),
     "cross": (VEC3, VEC3, VEC3), "radians": (F32, F32),
     "inverse": (MAT4, MAT4), "mod": (F32, F32, F32), "step": (F32, F32, F32),
-    "textureLod": (VEC4, VEC2, F32),
-    "texture": (VEC4, VEC2), "textureSize": (IVEC2, I32), "texelFetch": (VEC4, IVEC2, I32),
 }
 FORMATS = {"": "Half", "f32": "Float", "unorm8": "Unorm8", "srgb8": "Srgb8"}  # Names in runtime/frames.hpp.
 
@@ -21,7 +19,9 @@ def surface(kind, form):
     return "Surface::" + ("Depth32" if kind == DEPTH else FORMATS[form])
 
 
-SAMPLES = {"textureLod", "texture", "textureSize", "texelFetch"}
+SAMPLES = {"sample", "tile"}
+REPLACED = {"texture": "sample(img,uv) or img[y,x]", "textureLod": "sample(img,uv,level)",
+            "textureSize": "img.length(0) and img.length(1)", "texelFetch": "img[y,x]", "gl_FragCoord": "f.pixel"}
 
 
 def member(base, field, records, fail):

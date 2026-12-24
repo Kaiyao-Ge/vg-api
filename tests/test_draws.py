@@ -70,6 +70,17 @@ PROGRAMS = {
     "add keeps alpha": (draws(
         draw("left", "middle", "a", "add(vec3(0.5))")*2, "clear(a, vec4(1,0,0,0.25)); draw();"
         "reds(a); show(4); alphas(a); show(4);"), [2, 2, 1, 1, 0.25, 0.25, 0.25, 0.25]),
+    # A draw changes level 0 only, so the smaller levels no longer belong to the image.
+    "drops levels": (draws(
+        draw("left", "middle", "a", "emit(vec3(2))"),
+        "clear(a, vec4(4)); a = mipmaps(a); Image<vec4> b = a; draw(); far(a); show(4); far(b); show(4);",
+        "gpu void far(Image<vec4> c) { parallel for (int x : range(4)) out[x] = sample(c,vec2(0.25*x+0.125,0.5),1).x; }"),
+        [2, 2, 4, 4, 4, 4, 4, 4]),
+    "clears layers": (draws(
+        draw("left", "middle", "a", "emit(vec3(2))"),
+        "clear(m, vec4(3)); draw(); m[0] = a; mixed(); show(4); clear(m, vec4(5)); mixed(); show(4);",
+        "Images<vec4> m(2,1,4); gpu void mixed() { parallel for (int x : range(4)) out[x] = m[x%2][0,x].x; }"),
+        [2, 3, 0, 3, 5, 5, 5, 5]),
     "blend several": (draws(
         draw("left", "middle", "a,b", "over(Two{vec4(1,0,0,0.5),vec4(3,0,0,0)})"),
         "clear(a, vec4(4)); draw(); reds(a); show(4); reds(b); show(4);",
@@ -116,7 +127,7 @@ gpu void paint(Image<vec4>& c, Depth& d) {
         "struct Two { vec3 a; vec3 b; }; Image<vec4,f32> b(1,4);"), [1, 1, 0.25, 0, 3, 3, 1.5, 1]),
 }
 
-ANY = "Image<vec4> b(1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"
+ANY = "Image<vec4> b(1,4); Images<vec4> m(2,1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"
 FAULTS = {
     "sizes": (draws(draw("left", "middle", "a,b", "emit(Two{vec4(1),vec4(1)})"), "draw();",
                     "struct Two { vec4 a; vec4 b; }; Image<vec4> b(4,1);"), "E0202"),
@@ -139,10 +150,11 @@ REJECTED = {
     "depth first": (draw("left", "middle", "z,a", "emit(vec3(1))"), "at most one depth"),
     "nothing to write": (draw("left", "middle", "in z", "emit()"), "needs an image to write"),
     "in color": (draw("left", "middle", "in a,z", "emit(vec3(1))"), "which can be marked in"),
+    "layers": (draw("left", "middle", "m", "emit(vec3(1))"), "Expected an image, got Images.vec4."),
     "twice": (draw("left", "middle", "a,a", "emit(vec3(1))"), "named twice"),
     "half smooth": (draw("left", "middle", "smooth(a),b", "emit(vec3(1))"), "all colors smooth or none"),
     "reads its target": (draw("left", "middle", "a", "emit(a[0,0].rgb)"), "a feedback in the same draw"),
-    "samples its target": (draw("left", "middle", "a", "emit(texture(a,f.p).rgb)"), "a feedback in the same draw"),
+    "samples its target": (draw("left", "middle", "a", "emit(sample(a,f.p).rgb)"), "a feedback in the same draw"),
     "reads its depth": (draw("left", "middle", "a,z", "emit(vec3(z[0,0]))"), "z feedback in the same draw"),
 }
 
@@ -164,6 +176,8 @@ class DrawsTest(GpuTest):
         for name, (body, message) in REJECTED.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "E0101.*" + message):
                 demo.parse(draws(body, "draw();", ANY))
+        with self.assertRaisesRegex(ValueError, "E0101.*mipmaps expects an image"):
+            demo.parse(draws(draw("left", "middle", "a", "emit(vec3(1))"), "z = mipmaps(z);"))
 
     def test_copies(self):
         source = draws(draw("left", "middle", "a", "emit(vec3(1))"), "clear(a, vec4(2)); BODY reds(a); print(1);")
@@ -199,7 +213,7 @@ Image<vec4,srgb8> shown(2,3);
 gpu void draw() {
     parallel for (auto f : rasterize(left, middle, target(z))) f.emit();
     parallel for (auto f : rasterize(screen, middle, target(smooth(shown))))
-        f.emit(vec3(texture(z, vec2(0.2,0.5)).r, texture(z, vec2(0.9,0.5)).r, 0));
+        f.emit(vec3(sample(z, vec2(0.2,0.5)), sample(z, vec2(0.9,0.5)), 0));
 }
 cpu void main() { while (nextFrame()) { draw(); present(shown); } }
 """

@@ -36,7 +36,7 @@ gpu void draw(Mesh<Corner> mesh, Array<Tile> items, Image<vec4> picture, Depth z
 gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
 gpu void post(Image<vec4> src, Image<vec4> dst, Depth z) {
     parallel for (auto f : rasterize(screen, project, target(dst,z))) {
-        f.emit(texelFetch(src, ivec2(gl_FragCoord.xy), 0).gbr);
+        f.emit(src[int(f.pixel.y),int(f.pixel.x)].gbr);
     }
 }
 cpu void main() {
