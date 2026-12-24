@@ -21,7 +21,6 @@ struct Presenter {
       dev.allocateCommandBuffers({.commandPool = *commands, .commandBufferCount = 1})[0];
   Clock::time_point start{};
   size_t frame = 0, imageCopies = 0, imageCopyBytes = 0;
-  uint64_t frameStart = 0;
   vk::Extent2D shown{width, height};
   bool active = false, presented = false, finished = false;
   Ref implicit{};
@@ -52,7 +51,7 @@ struct Presenter {
       std::swap(readback, next);
     }
     // A blit encodes linear pixels as sRGB.
-    const bool encode = target.kind != Surface::Color;
+    const bool encode = target.resolved.format != colorFormat;
     const auto ref = encode ? images.acquire("shown", Surface::Srgb8, shown, colorFormat) : source;
     auto serial = jobs.submit(jobs.issued, [&](vk::CommandBuffer cmd, size_t) {
       auto& result = images.targets.at(ref->slot);
@@ -85,8 +84,8 @@ struct Presenter {
     if (!active)
       return;
     arrays.trim();
-    images.dropImages(frameStart);
-    frameStart = jobs.issued;
+    images.dropImages(images.frameStart);
+    images.frameStart = jobs.issued;
     active = false;
     ++frame;
     if (live && !presented && implicit)

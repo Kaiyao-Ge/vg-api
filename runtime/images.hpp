@@ -61,7 +61,8 @@ struct ImagePool {
   const vk::PhysicalDeviceLimits& limits = device.limits;
   const bool computeOnly = device.computeOnly;
   const Samples samples = colorSamples();
-  uint64_t imageBytes = 0;
+  uint64_t imageBytes = 0, allocations = 0;
+  uint64_t frameStart = 0;  // The last job of the previous frame.
   std::vector<Target> targets{};
   // Reads may follow in any shader stage without another barrier.
   const vk::PipelineStageFlags shaders =
@@ -95,6 +96,7 @@ struct ImagePool {
     auto req = dev.getImageMemoryRequirements(*img);
     auto mem = device.allocate(req, vk::MemoryPropertyFlagBits::eDeviceLocal);
     imageBytes += req.size;
+    ++allocations;
     dev.bindImageMemory(*img, *mem, 0);
     vk::ImageSubresourceRange range{fmt == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, 1, 0,
                                     std::max(layers, 1u)};
@@ -134,7 +136,8 @@ struct ImagePool {
         return target.ref;
       }
     }
-    dropImages(jobs.issued);
+    // This frame's images stay for the next one. A miss that dropped them would lead to the next miss.
+    dropImages(frameStart);
     size_t waiting = 0;
     for (const auto& t : targets)
       if (t.kind > Surface::Shadow && t.ref.use_count() == 1)

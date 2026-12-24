@@ -6,31 +6,23 @@ static void report(const vg::Options& options, const Device& device, const Plan&
                    const Presenter& presenter, const Counts& counts, Clock::time_point began) {
   const auto& [dispatches, triangles, passes, draws, indirectDispatches, indirectDraws] = counts;
   const bool live = device.live, computeOnly = device.computeOnly;
-  const auto dev = device.dev;
-  const auto& limits = device.limits;
-  const auto allocated = device.allocated, imageBytes = images.imageBytes;
-  const auto& targets = images.targets;
-  const auto& meshes = plan.meshes;
   const auto& readback = presenter.readback;
-  const auto& output = presenter.output;
   const auto shown = presenter.shown;
-  const auto samples = images.samples;
-  const auto globalBytes = pipelines.globalBytes;
-  const size_t uploaded = plan.uploaded, frame = presenter.frame;
-  const size_t imageCopies = presenter.imageCopies, imageCopyBytes = presenter.imageCopyBytes;
   if (options.report) {
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-began).count();
     std::cout << "program_us=" << us << " queue_submits=" << jobs.submits
-              << " image_bytes=" << imageBytes << " readback_bytes=" << readback.bytes;
-    if (const auto ticks = jobs.frameTicks(); !ticks.empty()) {
-      auto time = [&](size_t percent) {
-        return std::llround(double(ticks[(ticks.size() - 1) * percent / 100]) * limits.timestampPeriod / 1000);
+              << " image_allocations=" << images.allocations << " image_bytes=" << images.imageBytes
+              << " readback_bytes=" << readback.bytes;
+    if (const auto [work, whole] = jobs.frameTicks(); !work.empty()) {
+      auto time = [&](const std::vector<uint64_t>& ticks, size_t percent) {
+        return std::llround(double(ticks[(ticks.size() - 1) * percent / 100]) * device.limits.timestampPeriod / 1000);
       };
-      std::cout << " gpu_us=" << time(50) << " gpu_p95_us=" << time(95);
+      std::cout << " gpu_us=" << time(work, 50) << " gpu_p95_us=" << time(work, 95)
+                << " frame_us=" << time(whole, 50) << " frame_p95_us=" << time(whole, 95);
     }
     std::cout << '\n';
     arrays.report();
-    std::cout << "targets=" << targets.size() << " | allocated_bytes=" << allocated << " | ";
+    std::cout << "targets=" << images.targets.size() << " | allocated_bytes=" << device.allocated << " | ";
   }
   if (computeOnly) {
     if (!options.report)
@@ -41,25 +33,25 @@ static void report(const vg::Options& options, const Device& device, const Plan&
     return;
   }
   if (!live && options.onImage) {
-    auto pixels = static_cast<const unsigned char*>(dev.mapMemory(*readback.memory, 0, VK_WHOLE_SIZE));
+    auto pixels = static_cast<const unsigned char*>(device.dev.mapMemory(*readback.memory, 0, VK_WHOLE_SIZE));
     try {
       options.onImage(shown.width, shown.height, {pixels, size_t(shown.width) * shown.height * 4});
     } catch (...) {
-      dev.unmapMemory(*readback.memory);
+      device.dev.unmapMemory(*readback.memory);
       throw;
     }
-    dev.unmapMemory(*readback.memory);
+    device.dev.unmapMemory(*readback.memory);
   }
   if (!options.report)
     return;
   std::cout << "arrays=" << arrays.size() << " | indirect_draws=" << indirectDraws
             << " | indirect=" << indirectDispatches << " | host_reads=" << arrays.hostReads << " | MSAA "
-            << unsigned(samples) << "x | globals=" << globalBytes << " B | meshes=" << meshes.size()
-            << ", upload " << uploaded << " B | dispatches=" << dispatches << ", draws=" << draws
+            << unsigned(images.samples) << "x | globals=" << pipelines.globalBytes << " B | meshes="
+            << plan.meshes.size() << ", upload " << plan.uploaded << " B | dispatches=" << dispatches << ", draws=" << draws
             << ", passes=" << passes << (indirectDraws ? ", direct_triangles=" : ", triangles=")
-            << triangles << " | output " << output << " | frames=" << frame
-            << ", presented=" << (live ? frame : 0) << ", host_waits=" << jobs.waits
-            << ", image_copies=" << imageCopies << ", image_copy_bytes=" << imageCopyBytes
+            << triangles << " | output " << presenter.output << " | frames=" << presenter.frame
+            << ", presented=" << (live ? presenter.frame : 0) << ", host_waits=" << jobs.waits
+            << ", image_copies=" << presenter.imageCopies << ", image_copy_bytes=" << presenter.imageCopyBytes
             << ", readback=" << (live ? 0 : shown.width * shown.height * 4) << " B\n";
 }
 

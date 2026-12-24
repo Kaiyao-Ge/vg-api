@@ -76,8 +76,9 @@ class SizeTest(unittest.TestCase):
             self.assertNotIn("gpu_us", run(exe, "vulkan", *options).stdout)
             with patch.dict(os.environ, VG_PROFILE="1"):
                 text = run(exe, "vulkan", *options).stdout
-            median, late = map(int, re.search(r"gpu_us=(\d+) gpu_p95_us=(\d+)", text).groups())
-            self.assertTrue(0 < median <= late, text)
+            work, late, whole, last = (int(re.search(rf"\b{name}=(\d+)", text)[1])
+                                       for name in ("gpu_us", "gpu_p95_us", "frame_us", "frame_p95_us"))
+            self.assertTrue(0 < work <= late <= last and work <= whole <= last, text)
 
     @unittest.skipUnless(os.name == "nt" and DEVICE and "VG_TEST_WINDOW" in os.environ, "opens a window")
     def test_visible_window(self):

@@ -60,7 +60,8 @@ gpu vec3 sky(vec3 d) {
     return mix(vec3(0.30,0.16,0.16), vec3(0.015,0.03,0.09), sqrt(max(d.y,0.0))) + moon*vec3(9,8,6.5);
 }
 gpu void drawWater(Mesh<Point> water, Image<vec4>& scene, Depth& z) {
-    parallel for (auto f : coverage(map(water.vertices, afloat), map(water.vertices, lifted), target(scene, z))) {
+    parallel for (auto f : coverage(map(front(water).vertices, afloat), map(front(water).vertices, lifted),
+                                    target(scene, z))) {
         vec2 c = change(f.xz);
         vec3 n = normalize(vec3(-c.x, 32.0/2048.0, -c.y));
         vec3 v = normalize(eye - f);
@@ -77,7 +78,7 @@ gpu Glow shine(Corner c, Mote m) {
     float t = min(0.5*length(m.speed), 1.0);
     return Glow{ c.at, 0.35*mix(vec3(0.05,0.25,0.6), vec3(1,0.45,0.1), t*t) };
 }
-gpu void drawMotes(Array<Mote> motes, Image<vec4>& scene, Depth z) {
+gpu void drawMotes(Mesh<Corner> quad, Array<Mote> motes, Image<vec4>& scene, Depth z) {
     parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z))) {
         float w = max(1.0 - dot(f.at,f.at), 0);
         f.add(f.light*w*w);
@@ -116,6 +117,7 @@ cpu void main() {
     Mesh<Point> water = mesh(flatten(points), flatten(order));
     Array<Mote> motes(1024*1024);
     line(&motes);
+    Mesh<Corner> spot = quad();
     Image<vec4> history(720,1280);
 
     for (int frame = 0; nextFrame(); ++frame) {
@@ -126,7 +128,7 @@ cpu void main() {
         Depth z(720,1280);
         clear(scene, vec4(0.012,0.014,0.03,1));
         drawWater(water, &scene, &z);
-        drawMotes(motes, &scene, z);
+        drawMotes(spot, motes, &scene, z);
 
         Image<vec4> next(720,1280);
         Image<vec4,srgb8> picture(720,1280);

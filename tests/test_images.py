@@ -596,6 +596,15 @@ cpu void main() {
         _, _, stats = self.execute(source)
         self.assertLess(stats["image_bytes"], 800 << 20)
 
+    def test_images_wait_for_the_next_frame(self):
+        """Each print waits for the GPU, so the image before it is idle when the next one is needed."""
+        source = SHOW + """
+cpu void once(int h, int w) { Image<vec4> a(h,w); fill(&a); read(a); show(1); }
+cpu void main() { while (nextFrame()) { once(4,4); once(2,8); once(8,2); } }
+"""
+        counts = [self.execute(source, frames=n)[2]["image_allocations"] for n in (2, 6)]
+        self.assertEqual(*counts)
+
     def test_present(self):
         source = """
 Image<vec4> color(3,5);

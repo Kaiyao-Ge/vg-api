@@ -57,7 +57,7 @@ gpu Puff smoke(Corner c, Seed seed) {
     vec3 cold = mix(vec3(0.22,0.25,0.32), vec3(0.42,0.40,0.40), s.w);
     return Puff{ c.at, alpha*vec4(mix(vec3(1.8,0.55,0.12), cold, min(4.0*age,1.0)), 1) };
 }
-gpu void drawSmoke(Array<Seed> seeds, Image<vec4>& picture, Depth z) {
+gpu void drawSmoke(Mesh<Corner> quad, Array<Seed> seeds, Image<vec4>& picture, Depth z) {
     parallel for (auto f : instances(quad, seeds, rise, smoke, target(picture, in z))) {
         float w = max(1.0 - dot(f.at,f.at), 0);
         f.over(f.color*w*w);
@@ -75,7 +75,7 @@ gpu Puff spark(Corner c, Seed seed) {
     float age = fract(seed.random.y + 0.5*time);
     return Puff{ c.at, vec4((1.0 - age)*mix(vec3(1,0.75,0.35), vec3(0.9,0.15,0.02), age), 0) };
 }
-gpu void drawSparks(Array<Seed> seeds, Image<vec4>& picture, Depth z) {
+gpu void drawSparks(Mesh<Corner> quad, Array<Seed> seeds, Image<vec4>& picture, Depth z) {
     parallel for (auto f : instances(quad, seeds, fly, spark, target(picture, in z))) {
         float w = max(1.0 - dot(f.at,f.at), 0);
         f.add(f.color.rgb*w*w);
@@ -92,6 +92,7 @@ cpu Array<Block> stones() {
 
 cpu void main() {
     Mesh<Solid> shape = cube();
+    Mesh<Corner> flat = quad();
     Array<Block> blocks = stones();
     Array<Seed> puffs(102400);
     Array<Seed> sparks(40960);
@@ -113,9 +114,9 @@ cpu void main() {
         Depth z(720,1280);
         clear(picture, vec4(0.01,0.013,0.03,1));
         drawBlocks(shape, blocks, &picture, &z);
-        drawSmoke(puffs, &picture, z);
-        drawSparks(sparks, &picture, z);
-        drawText(text, glyphs, &picture);
+        drawSmoke(flat, puffs, &picture, z);
+        drawSparks(flat, sparks, &picture, z);
+        drawText(flat, text, glyphs, &picture);
         present(picture);
     }
 }

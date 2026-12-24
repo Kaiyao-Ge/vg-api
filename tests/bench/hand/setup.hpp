@@ -28,13 +28,14 @@ constexpr uint32_t width = 1280, height = 720;
 struct Options {
   std::string device = "RTX", out;
   uint32_t frames = 300;
-  bool passes = false, validate = false;
+  bool passes = false, validate = false, wait = false;
 
   Options(int argc, char** argv) : out(std::filesystem::path(argv[0]).stem().string() + ".png") {
     for (int i = 1; i < argc; ++i) {
       std::string arg = argv[i];
       if (arg == "--passes") passes = true;
       else if (arg == "--validate") validate = true;
+      else if (arg == "--wait") wait = true;
       else if (i + 1 == argc) throw std::runtime_error("Unknown option or missing value: " + arg);
       else if (arg == "--device") device = argv[++i];
       else if (arg == "--frames") frames = std::max(1, std::stoi(argv[++i]));
@@ -222,7 +223,7 @@ struct Gpu {
     return {std::move(memory), std::move(handle), std::move(view), range};
   }
 
-  // Fill level 0 of every layer with 8-bit RGBA texels, then average 2x2 texels in linear space per level.
+  // Fill level 0 of every layer with 8-bit texels, then average 2x2 texels in linear space per level.
   Image texture(uint32_t size, uint32_t layers, Format format, const std::vector<uint8_t>& texels) {
     uint32_t mips = 1;
     while (size >> mips) ++mips;
@@ -392,33 +393,40 @@ struct Gpu {
     device->freeCommandBuffers(*pool, cmd);
   }
 
-  // Record a frame, calling mark(name) after each pass. Frames overlap on the CPU only: the start time
-  // is taken once the previous frame has left the GPU.
+  // Record a frame, calling mark(name) after each pass. It ends with the output, 8-bit RGBA and last written as a
+  // color attachment, which is copied to the host and saved after the last frame.
   using Mark = std::function<void(const char*)>;
-  void run(const std::function<void(vk::CommandBuffer, uint32_t, const Mark&)>& record) {
-    constexpr uint32_t flight = 2, warmup = 30, slots = 32;
+  void run(const Image& output, const std::function<void(vk::CommandBuffer, uint32_t, const Mark&)>& record) {
+    constexpr uint32_t most = 2, slots = 32;
+    const uint32_t flight = options.wait ? 1 : most;
+    using Memory = vk::MemoryPropertyFlagBits;
+    auto pixels = buffer(width * height * 4, {}, Memory::eHostVisible | Memory::eHostCoherent);
     auto queries = device->createQueryPoolUnique({.queryType = vk::QueryType::eTimestamp,
         .queryCount = flight * slots});
-    vk::CommandBuffer cmds[flight];
-    vk::UniqueFence fences[flight];
+    vk::CommandBuffer cmds[most];
+    vk::UniqueFence fences[most];
     for (uint32_t i = 0; i < flight; ++i) {
       cmds[i] = commands();
       fences[i] = device->createFenceUnique({.flags = vk::FenceCreateFlagBits::eSignaled});
     }
     const double unit = physical.getProperties().limits.timestampPeriod * 1e-6;
     std::vector<const char*> names;
-    std::vector<std::vector<double>> times(1);
+    std::vector<std::vector<double>> times;
+    uint64_t last = 0;
     auto collect = [&](uint32_t frame) {
       const uint32_t slot = frame % flight;
       check(device->waitForFences(*fences[slot], true, UINT64_MAX));
-      if (frame < flight || frame - flight < warmup) return;
+      if (frame < flight) return;
       const uint32_t count = options.passes ? uint32_t(names.size()) + 1 : 2;
       std::vector<uint64_t> stamps(count);
       check(device->getQueryPoolResults(*queries, slot * slots, count, count * 8, stamps.data(), 8,
                                         vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait));
-      times[0].push_back(double(stamps.back() - stamps[0]) * unit);
-      times.resize(count > 2 ? count : 1);
-      for (uint32_t i = 1; i < times.size(); ++i) times[i].push_back(double(stamps[i] - stamps[i - 1]) * unit);
+      if (!last) last = stamps[0];
+      times.resize(count > 2 ? count + 1 : 2);
+      times[0].push_back(double(stamps.back() - std::max(stamps[0], last)) * unit);
+      times[1].push_back(double(stamps.back() - last) * unit);
+      for (uint32_t i = 2; i < times.size(); ++i) times[i].push_back(double(stamps[i - 1] - stamps[i - 2]) * unit);
+      last = stamps.back();
     };
     for (uint32_t frame = 0; frame < options.frames; ++frame) {
       const uint32_t slot = frame % flight;
@@ -428,47 +436,51 @@ struct Gpu {
       auto cmd = cmds[slot];
       uint32_t next = slot * slots;
       auto stamp = [&] { cmd.writeTimestamp2(Stage::eAllCommands, *queries, next++); };
+      auto mark = [&](const char* name) {
+        names.push_back(name);
+        if (options.passes) stamp();
+      };
       names.clear();
       cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
       stamp();
-      record(cmd, frame, [&](const char* name) {
-        names.push_back(name);
-        if (options.passes) stamp();
-      });
+      record(cmd, frame, mark);
+      sync(cmd, {barrier(output, Layout::eColorAttachmentOptimal, Layout::eTransferSrcOptimal,
+                         Stage::eColorAttachmentOutput, Access::eColorAttachmentWrite, Stage::eTransfer,
+                         Access::eTransferRead)});
+      cmd.copyImageToBuffer(*output.handle, Layout::eTransferSrcOptimal, *pixels.handle,
+                            vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                                                .imageExtent = {width, height, 1}});
+      // The next frame writes the image and the buffer again.
+      sync(cmd, {}, {{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
+                      .dstStageMask = Stage::eAllCommands | Stage::eHost,
+                      .dstAccessMask = Access::eTransferWrite | Access::eHostRead}});
+      mark("copy");
       if (!options.passes) stamp();
       cmd.end();
       queue.submit(vk::SubmitInfo{.commandBufferCount = 1, .pCommandBuffers = &cmd}, *fences[slot]);
     }
     for (uint32_t frame = options.frames; frame < options.frames + flight; ++frame) collect(frame);
-    if (times[0].empty()) return;
     for (uint32_t i = 0; i < times.size(); ++i) {
       auto& t = times[i];
+      t.erase(t.begin(), t.begin() + ptrdiff_t(t.size() / 4));
       std::sort(t.begin(), t.end());
-      std::printf("%-10s %.3f ms, p95 %.3f\n", i ? names[i - 1] : "frame", t[t.size() / 2],
-          t[(t.size() * 95 + 99) / 100 - 1]);
+      auto at = [&](size_t percent) { return t[(t.size() - 1) * percent / 100]; };
+      std::printf("%-10s %.3f ms, p95 %.3f\n", i > 1 ? names[i - 2] : i ? "frame" : "gpu", at(50), at(95));
     }
+    save(device->mapMemory(*pixels.memory, 0, VK_WHOLE_SIZE));
   }
 
-  // The image holds 8-bit RGBA and was last written as a color attachment or by a compute shader.
-  void save(const Image& image, Layout layout) {
-    using Memory = vk::MemoryPropertyFlagBits;
-    auto pixels = buffer(width * height * 4, {}, Memory::eHostVisible | Memory::eHostCoherent);
-    once([&](vk::CommandBuffer cmd) {
-      sync(cmd, {barrier(image, layout, Layout::eTransferSrcOptimal, Stage::eAllCommands, Access::eMemoryWrite,
-                         Stage::eTransfer, Access::eTransferRead)});
-      cmd.copyImageToBuffer(*image.handle, Layout::eTransferSrcOptimal, *pixels.handle,
-                            vk::BufferImageCopy{.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
-                                                .imageExtent = {width, height, 1}});
-      sync(cmd, {}, {{.srcStageMask = Stage::eTransfer, .srcAccessMask = Access::eTransferWrite,
-                      .dstStageMask = Stage::eHost, .dstAccessMask = Access::eHostRead}});
-    });
+  void save(const void* pixels) {
+    if (options.out.ends_with(".rgba")) {
+      std::ofstream(options.out, std::ios::binary).write(static_cast<const char*>(pixels), width * height * 4);
+      return;
+    }
     png_image info{};
     info.version = PNG_IMAGE_VERSION;
     info.width = width;
     info.height = height;
     info.format = PNG_FORMAT_RGBA;
-    auto data = device->mapMemory(*pixels.memory, 0, VK_WHOLE_SIZE);
-    if (!png_image_write_to_file(&info, options.out.c_str(), 0, data, 0,
+    if (!png_image_write_to_file(&info, options.out.c_str(), 0, pixels, 0,
         nullptr)) throw std::runtime_error(info.message);
   }
 

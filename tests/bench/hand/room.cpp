@@ -246,7 +246,7 @@ void room(Gpu& gpu) {
                              .attributes = attributes, .colors = {colorFormat}, .depth = depthFormat,
                              .samples = Samples::e4}, bindings, sizeof(Push));
 
-  gpu.run([&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
+  gpu.run(color, [&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
     const float time = frame / 60.0f, turn = 0.4f + 0.1f * time;
     const vec3 eye(14.5f * std::cos(turn), 5, 14.5f * std::sin(turn));
     auto lens = glm::perspectiveRH_ZO(glm::radians(55.0f), float(width) / height, 0.1f, 60.0f);
@@ -291,7 +291,6 @@ void room(Gpu& gpu) {
     cmd.endRendering();
     mark("shade");
   });
-  gpu.save(color, Layout::eColorAttachmentOptimal);
 }
 
 int main(int argc, char** argv) {

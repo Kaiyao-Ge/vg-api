@@ -975,7 +975,7 @@ gpu void paint() {
             (SCENE.replace("vec3 normal", "mat3 normal"), "mat3"),
             (SCENE + 'Mesh<Vertex> scene = load("duplicate.bin");', "scene"),
             ("struct V { vec2 xy; }; Mesh<V> m = { {vec2(0, 0)} };", "triangle"),
-            ("struct V { vec2 xy; }; Mesh<V> m = { {vec3(0, 0, 0)} };", "m.*vertex"),
+            ("struct V { vec2 xy; }; Mesh<V> m = { {vec3(0, 0, 0)} };", "1:52.*Expected vec2, got vec3"),
             ("struct V { float x; }; Mesh<V> m = { {1e999}, {0}, {0} };", "finite"),
             (EYE + DRAW.replace("scene,", "other,"), "other"),
             (EYE + BLACK.replace("scene.", "other."), "other"),

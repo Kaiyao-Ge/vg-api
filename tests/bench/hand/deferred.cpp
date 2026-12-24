@@ -121,7 +121,7 @@ void deferred(Gpu& gpu) {
                                          .dstAlphaBlendFactor = Factor::eOneMinusSrcAlpha,
                                          .colorWriteMask = allChannels}}}, showing, sizeof(Push));
 
-  gpu.run([&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
+  gpu.run(result, [&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
     using Point = vk::PipelineBindPoint;
     using Load = vk::AttachmentLoadOp;
     using Store = vk::AttachmentStoreOp;
@@ -160,10 +160,9 @@ void deferred(Gpu& gpu) {
                                   .loadOp = Load::eClear, .storeOp = Store::eStore,
                                   .clearValue = vk::ClearDepthStencilValue{1, 0}};
     auto whole = [&](const Image& image) {
-      return vk::RenderingAttachmentInfo{.imageView = *image.view, .imageLayout = target, .loadOp = Load::eDontCare,
+      return vk::RenderingAttachmentInfo{.imageView = *image.view, .imageLayout = target, .loadOp = Load::eClear,
                                          .storeOp = Store::eStore};
     };
-    // Pixels without geometry are recognized by their depth, so the colors need no clear.
     Gpu::begin(cmd, width, height, {whole(surface), whole(normal), whole(glow)}, &z);
     Gpu::use(cmd, Point::eGraphics, fill, filling, push);
     cmd.bindVertexBuffers(0, *cube.handle, {0});
@@ -221,7 +220,6 @@ void deferred(Gpu& gpu) {
     cmd.endRendering();
     mark("marks");
   });
-  gpu.save(result, Layout::eColorAttachmentOptimal);
 }
 
 int main(int argc, char** argv) {

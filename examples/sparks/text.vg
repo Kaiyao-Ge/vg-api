@@ -59,7 +59,7 @@ gpu vec4 spot(Corner c, Letter l) {
     return vec4((l.at + l.size*(0.5*c.at + 0.5))/vec2(640,360) - 1.0, 0, 1);
 }
 gpu vec2 cell(Corner c, Letter l) { return (vec2(l.glyph % 8, l.glyph/8) + 0.5*c.at + 0.5)/8.0; }
-gpu void drawText(Array<Letter> text, Image<float> glyphs, Image<vec4>& picture) {
+gpu void drawText(Mesh<Corner> quad, Array<Letter> text, Image<float> glyphs, Image<vec4>& picture) {
     parallel for (auto uv : instances(quad, text, spot, cell, target(picture)))
         uv.over(vec4(1,0.93,0.8,1)*sample(glyphs, uv));
 }

@@ -64,7 +64,10 @@ class InstanceTest(unittest.TestCase):
     def test_formal_can_have_the_same_name_as_a_dynamic_global(self):
         src = SCENE.replace("items", "tiles")
         ir = demo.parse(src)
-        self.assertIn("tiles", ir.effects(ir.functions["draw"].body[0]))
+        fn = ir.functions["draw"]
+        own = next(p.name for p in fn.params if p.name.startswith("tiles"))
+        self.assertNotEqual(own, "tiles")
+        self.assertIn(own, ir.effects(fn.body[0]))
 
     def test_instance_is_a_vertex_input(self):
         bad = SCENE.replace("rgb.emit(rgb)", "rgb.emit(instance(items).rgb)")

@@ -10,6 +10,19 @@ $env:VG_NVRTC = (Resolve-Path build/bench-tools/nvidia/cuda_nvrtc/bin/nvrtc64_12
 python -B tests/bench/measure.py hand
 ```
 
+## 四个画面程序
+
+[scenes.py](scenes.py) 交替运行 `examples` 中的 `room`、`flow`、`deferred`、`sparks` 和[手写 Vulkan 版本](hand/README.md)。先按那里的说明构建手写版，参数是它的目录。需要 NumPy。
+
+```powershell
+python -B tests/bench/scenes.py build/hand
+python -B tests/bench/scenes.py build/hand --device AMD --scenes room flow --frames 60
+```
+
+每个场景先跑三组，每次 300 帧，`--rounds` 和 `--frames` 可修改。输出 VG、手写版、手写版 `--wait` 的 `gpu` 和 `frame` 时间的中位数和 P95，以及 VG 与后两者之比，单位毫秒，含义见手写版的说明。各组结果再取中位数。然后比较第 1、2、10、30、60、120 帧的画面，给出最大差值，以及相差超过 1 级和 8 级（共 256 级）的像素数。RTX 5070 上约需两分钟。
+
+`--references` 用手写版重新生成 `tests/scenes` 中的参考图，供 `tests/test_scenes.py` 使用。
+
 ## 与 VG 交替测量
 
 每个目标各构建三个程序。只测 VG 时可省去 `hand`，无需 NVRTC。只测 Vulkan 时，构建和测量均只保留 Vulkan 一项。VG 编译依赖见[项目首页](../../README.md)。Vulkan 默认选择设备名含 RTX 的设备，可用 `VG_TEST_VULKAN` 指定。手写标尺选择 NVIDIA 设备 0。计时前关闭验证层和其他 GPU 任务。

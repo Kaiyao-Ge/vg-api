@@ -13,23 +13,25 @@ gpu void bend(Array<Vertex,2>& v, int kind) {
         v[j,i] = { kind == 0 ? 0.32*side + 0.13*n : 0.42*n, n, vec3(-sin(a),0,cos(a)), vec2(4,2)*at, 0 };
     }
 }
-gpu void weave(Array<int,3>& order) {
+// At the poles of a sphere one side of a quad is a point. The first row holds the triangles that remain of both.
+gpu void weave(Array<int,3>& order, int kind) {
     parallel for (int j, int i : range(order.length(0), order.length(1))) {
-        int a = j*(order.length(1) + 1) + i;
-        int above = a + order.length(1) + 1;
-        order[j,i,0] = a;
-        order[j,i,1] = above + 1;
-        order[j,i,2] = a + 1;
+        int row = order.length(1) + 1;
+        int a = j*row + i;
+        int b = kind == 1 && j == 0 ? a + order.length(0)*row : a;
+        order[j,i,0] = b;
+        order[j,i,1] = b + row + 1;
+        order[j,i,2] = b + 1;
         order[j,i,3] = a;
-        order[j,i,4] = above;
-        order[j,i,5] = above + 1;
+        order[j,i,4] = a + row;
+        order[j,i,5] = a + row + 1;
     }
 }
 cpu Mesh<Vertex> grid(int kind) {
     Array<Vertex,2> v(25,49);
-    Array<int,3> order(24,48,6);
+    Array<int,3> order(24 - kind,48,6);
     bend(&v, kind);
-    weave(&order);
+    weave(&order, kind);
     return mesh(flatten(v), flatten(order));
 }
 

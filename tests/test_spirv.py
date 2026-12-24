@@ -702,6 +702,17 @@ cpu void main() {{ run(); }}""")
                 module, = codegen.lower(ir)[1].values()
                 self.assertIn(struct.pack("<f", value), module)
 
+    def test_constant_divisors(self):
+        """They become factors, except where a device could flush the factor to zero."""
+        for text, slow in (("x/3.0", 0), ("(vec2(x)/vec2(3,7)).y", 0), ("(vec2(x)/3.0).y", 0), ("x/3e38", 1), ("x/0.0", 1),
+                           ("(vec2(x)/vec2(3,3e38)).y", 1), ("x/a[i]", 1), ("float(i/3)", 0)):
+            with self.subTest(text):
+                ir = demo.parse(f"""Array<float> a(2);
+gpu void run() {{ parallel for (int i : range(2)) {{ float x = a[i]; a[i] = {text}; }} }}
+cpu void main() {{ run(); }}""")
+                module, = codegen.lower(ir)[1].values()
+                self.assertEqual(opcodes(module).count("FDiv"), slow)
+
     def test_conditional_division_stays_in_its_arm(self):
         ir = demo.parse("""Array<int> a(2);
 gpu void run() { parallel for (int i : range(2)) a[i] = i == 0 ? 0 : 1/i; }

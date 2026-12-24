@@ -116,23 +116,27 @@ public:
     ++frames;
   }
 
-  // Ticks in which the GPU worked on each frame, sorted, without the first quarter of the frames.
-  // Command buffers may overlap. Idle time between them does not count.
-  std::vector<uint64_t> frameTicks() {
+  // Ticks per frame, sorted, without the first quarter of the frames: first the work of the GPU, where
+  // command buffers may overlap, then the time since the end of the previous frame, idle time included.
+  std::array<std::vector<uint64_t>, 2> frameTicks() {
     if (!stamps) return {};
     wait(issued);
     for (uint32_t i = 0; i < capacity; ++i) collect(i);
     std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) { return a.begin < b.begin; });
-    std::vector<uint64_t> ticks(frames + 1);
-    uint64_t last = 0;
+    std::vector<uint64_t> work(frames + 1), whole(frames + 1);
+    uint64_t last = spans.empty() ? 0 : spans[0].begin;
     for (const auto& s : spans) {
-      if (s.end > last) ticks[s.frame] += s.end - std::max(s.begin, last);
-      last = std::max(last, s.end);
+      if (s.end <= last) continue;
+      work[s.frame] += s.end - std::max(s.begin, last);
+      whole[s.frame] += s.end - last;
+      last = s.end;
     }
-    if (frames) ticks.erase(ticks.begin());  // Work before the first frame.
-    ticks.erase(ticks.begin(), ticks.begin() + ptrdiff_t(ticks.size() / 4));
-    std::sort(ticks.begin(), ticks.end());
-    return ticks;
+    for (auto* ticks : {&work, &whole}) {
+      if (frames) ticks->erase(ticks->begin());  // Work before the first frame.
+      ticks->erase(ticks->begin(), ticks->begin() + ptrdiff_t(ticks->size() / 4));
+      std::sort(ticks->begin(), ticks->end());
+    }
+    return {work, whole};
   }
 
   uint64_t issued = 0, waits = 0, submits = 0;

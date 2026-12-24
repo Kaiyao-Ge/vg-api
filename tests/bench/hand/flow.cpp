@@ -90,7 +90,7 @@ void flow(Gpu& gpu) {
   lens[1][1] = -lens[1][1];
   Push push{lens * glm::lookAtRH(eye, vec3(0, -0.6f, 0), vec3(0, 1, 0)), vec4(eye, 0), 0, 1};
 
-  gpu.run([&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
+  gpu.run(color, [&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
     using Point = vk::PipelineBindPoint;
     constexpr auto tests = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
     constexpr auto depthUse = Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite;
@@ -154,7 +154,7 @@ void flow(Gpu& gpu) {
                barrier(color, Layout::eUndefined, Layout::eColorAttachmentOptimal, Stage::eColorAttachmentOutput, wrote,
                        Stage::eColorAttachmentOutput, wrote)});
     vk::RenderingAttachmentInfo whole{.imageView = *histories[now].view, .imageLayout = Layout::eColorAttachmentOptimal,
-                                      .loadOp = vk::AttachmentLoadOp::eDontCare,
+                                      .loadOp = vk::AttachmentLoadOp::eClear,
                                       .storeOp = vk::AttachmentStoreOp::eStore};
     auto shown = whole;
     shown.imageView = *color.view;
@@ -166,7 +166,6 @@ void flow(Gpu& gpu) {
                        Stage::eColorAttachmentOutput, wrote, Stage::eFragmentShader, Access::eShaderSampledRead)});
     mark("show");
   });
-  gpu.save(color, Layout::eColorAttachmentOptimal);
 }
 
 int main(int argc, char** argv) {

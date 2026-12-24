@@ -16,7 +16,7 @@ CODES = {
     "ExecutionMode": 16, "Capability": 17, "TypeVoid": 19, "TypeBool": 20, "TypeInt": 21, "TypeFloat": 22,
     "TypeVector": 23, "TypeMatrix": 24, "TypeImage": 25, "TypeSampler": 26, "TypeSampledImage": 27, "TypeArray": 28,
     "TypeRuntimeArray": 29, "TypeStruct": 30, "TypePointer": 32, "TypeFunction": 33,
-    "ConstantTrue": 41, "ConstantFalse": 42, "Constant": 43,
+    "ConstantTrue": 41, "ConstantFalse": 42, "Constant": 43, "ConstantComposite": 44,
     "Function": 54, "FunctionParameter": 55, "FunctionEnd": 56, "FunctionCall": 57, "Variable": 59, "Load": 61,
     "Store": 62, "AccessChain": 65, "ArrayLength": 68, "Decorate": 71, "MemberDecorate": 72, "VectorShuffle": 79,
     "CompositeConstruct": 80, "CompositeExtract": 81, "Transpose": 84, "SampledImage": 86, "ImageSampleImplicitLod": 87,
@@ -111,11 +111,18 @@ def assign(target, value):
 
 
 def folded(node):
-    """The value of a constant float expression. Drivers may round it differently."""
+    """The value of a constant float or vector expression. Drivers may round it differently."""
     try:
         return constant(node)
     except (ArithmeticError, ValueError):
         return None
+
+
+def reciprocal(divisor):
+    """The factor that replaces a constant divisor. A device may flush a very small one to zero."""
+    value = folded(Op("/", divisor.type, (real(1), divisor)))
+    lanes = value if divisor.type in WIDTH else (value,)
+    return value if value and all(abs(x) >= 2**-126 for x in lanes) else None
 
 
 def simple(node):
@@ -206,8 +213,11 @@ class Module:
                 self.mark("MemberDecorate", name, i, COLUMN_STRIDE, 16)
         return name
 
-    def varying(self, kinds):
-        """The inputs of a fragment. Integers keep the value of the first vertex."""
+    def varying(self, kind):
+        """What a vertex hands to the fragments. Integers keep the value of the first vertex."""
+        kinds = self.records.get(kind.name, {}).values()
+        if I32 not in kinds:
+            return self.type(kind)
         name = self.declare("TypeStruct", *map(self.type, kinds), tag=FLAT)
         self.mark("Decorate", name, BLOCK)  # Mesa reads the marks of members only in a block.
         for i, kind in enumerate(kinds):
@@ -220,6 +230,8 @@ class Module:
         return self.declare("TypeImage", self.type(F32), 1, 0, rank > 2, 0, use, 0)
 
     def constant(self, kind, value):
+        if kind in WIDTH:
+            return self.declare("ConstantComposite", self.type(kind), *(self.constant(F32, x) for x in value))
         word = c_float(value) if kind == F32 else c_int32(value)
         return self.declare("Constant", self.type(kind), int.from_bytes(bytes(word), "little"))
 
@@ -359,9 +371,10 @@ class Module:
                 slot = *place[:2], (*place[2], self.constant(I32, lane))
                 self.do("Store", self.pointer(self.type(F32), slot), part)
             return
-        if stored and kind.name in self.records:
-            value = self.op("CopyLogical", self.type(kind, True), value)
-        self.do("Store", self.pointer(self.type(kind, stored), place), value)
+        form = self.varying(kind) if place[1] == OUTPUT else self.type(kind, stored)
+        if form != self.type(kind) and kind.name in self.records:
+            value = self.op("CopyLogical", form, value)
+        self.do("Store", self.pointer(form, place), value)
 
     def pixel(self, array, index, texel=None):
         """Read a pixel, or write one. Every format holds four components in the shader."""
@@ -409,7 +422,7 @@ class Module:
             return self.op("CompositeExtract", I32, lanes, image.type.rank - 1 - int(node.name))
         if place := self.locate(node):
             return self.read(kind, place)
-        if kind == F32 and (known := folded(node)) is not None:
+        if (kind == F32 or kind in WIDTH) and (known := folded(node)) is not None:
             return self.constant(kind, known)
         if op == "literal" and kind == BOOL:
             return self.declare("ConstantTrue" if node.name == "true" else "ConstantFalse", self.type(kind))
@@ -436,6 +449,10 @@ class Module:
             for n in args[1:]:
                 total = binary("*", total, n)
             return self.value(total)
+        if op in BINARY and kind in WIDTH and args[0].type != MAT4:
+            args = [a if a.type == kind else Op("construct", kind, (a,)) for a in args]
+        if op == "/" and kind != I32 and (factor := reciprocal(args[1])):
+            return self.op("FMul", kind, self.value(args[0]), self.constant(kind, factor))
         values = [self.locate(a)[0] if a.type.image or a.op == "image" else self.value(a) for a in args]
         first = args[0].type if args else None
         if op == "neg":
@@ -453,8 +470,6 @@ class Module:
         if op in BINARY:
             if first == MAT4:
                 return self.op("MatrixTimesVector", kind, *values)
-            if kind in WIDTH:
-                values = [self.splat(v, a.type, kind) for v, a in zip(values, args)]
             return self.op(BINARY[op][first != I32], kind, *values)
         if op in ("cast", "construct"):
             return self.construct(kind, values, [a.type for a in args])
@@ -854,7 +869,7 @@ def vertex_shader(program, rows, loop, push, images, abi):
     outputs = [(builtin("gl_Position", VEC4), clip, (BUILTIN, 0))]
     outputs.extend((builtin("vgSurface", value.type), value, (LOCATION, 0)) for value in payload)
     for target, _, mark in outputs:
-        module.share(target.name, module.type(target.type), OUTPUT, mark)
+        module.share(target.name, module.varying(target.type), OUTPUT, mark)
     body = (assign(ITERATION, index), let(Op("input", kind), element(vertices, index)),
             *(assign(target, value) for target, value, _ in outputs))
 
@@ -885,7 +900,7 @@ def fragment_shader(program, rows, loop, push, images, abi):
     elif fields:
         # Only this record may say which members are not interpolated.
         surface = builtin("vgSurface", var.type)
-        module.share("vgSurface", module.varying(fields.values()), INPUT, (LOCATION, 0))
+        module.share("vgSurface", module.varying(var.type), INPUT, (LOCATION, 0))
         parts = tuple(member(surface, name, module.records, None) for name in fields)
         body = (let(var, Op("construct", var.type, parts)), *body)
     else:

@@ -54,7 +54,7 @@ std::vector<uint8_t> drawGlyphs() {
       const int i = int(base.x), j = int(base.y);
       const float ink = glm::mix(glm::mix(dot(i, j), dot(i + 1, j), f.x),
                                  glm::mix(dot(i, j + 1), dot(i + 1, j + 1), f.x), f.y);
-      texels.insert(texels.end(), 4, uint8_t(glm::smoothstep(0.3f, 0.6f, ink) * 255 + 0.5f));
+      texels.push_back(uint8_t(glm::smoothstep(0.3f, 0.6f, ink) * 255 + 0.5f));
     }
   return texels;
 }
@@ -97,7 +97,7 @@ void sparks(Gpu& gpu) {
   auto seeds = gpu.upload(random, Usage::eStorageBuffer);
   auto blocks = gpu.upload(placed, Usage::eStorageBuffer);
   auto letters = gpu.upload(text, Usage::eStorageBuffer);
-  auto glyphs = gpu.texture(512, 1, Format::eR8G8B8A8Unorm, drawGlyphs());
+  auto glyphs = gpu.texture(512, 1, Format::eR8Unorm, drawGlyphs());
   constexpr auto depthFormat = Format::eD32Sfloat, output = Format::eR8G8B8A8Srgb;
   auto depth = gpu.image({width, height, depthFormat, ImageUsage::eDepthStencilAttachment});
   auto color = gpu.image({width, height, output, ImageUsage::eColorAttachment | ImageUsage::eTransferSrc});
@@ -124,7 +124,7 @@ void sparks(Gpu& gpu) {
   auto spark = quads("sparks.spark.vert", "sparks.round.frag", Factor::eOne, true);
   auto letter = quads("sparks.text.vert", "sparks.text.frag", Factor::eOneMinusSrcAlpha, false);
 
-  gpu.run([&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
+  gpu.run(color, [&](vk::CommandBuffer cmd, uint32_t frame, const Gpu::Mark& mark) {
     constexpr auto tests = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
     constexpr auto wrote = Access::eColorAttachmentWrite;
     const float time = frame / 60.0f, turn = 0.25f * std::sin(0.3f * time);
@@ -164,7 +164,6 @@ void sparks(Gpu& gpu) {
     cmd.endRendering();
     mark("text");
   });
-  gpu.save(color, Layout::eColorAttachmentOptimal);
 }
 
 int main(int argc, char** argv) {

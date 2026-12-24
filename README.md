@@ -262,7 +262,7 @@ int main() {
 | `control_*`、`diagnostic_*` | 单列的长度、派发与绘制参数，以及错误状态的传输 |
 | `zero_bytes`、`staging_bytes` | 设备数组的清零字节数、回读暂存缓冲请求的容量 |
 | `transfer_submits`、`host_waits` | 单独提交的数组传输批次、主机等待队列时间线的次数 |
-| `image_bytes` | 报告时图像占用的设备内存字节数 |
+| `image_allocations`、`image_bytes` | 运行期间创建图像的次数，以及报告时图像占用的设备内存字节数 |
 | `image_copy_bytes`、`readback` | 离屏图像复制的累计字节数、最终输出的图像字节数 |
 
 这些计数描述程序调用和 Vulkan 命令。映射访问没有显式复制命令，仍然可能发生硬件数据传输或等待。存储策略目前只影响数组，包括由数组承载的标量、有效长度和网格。图像沿用自己的分配方式。
@@ -271,7 +271,7 @@ CPU 和 Vulkan 的数组池都可把较大的缓冲交给较短的数组，程�
 
 `vg.py build` 或 `run` 加 `--dump-plan` 可查看每次派发的读写、版本和写冲突检查。`overwrite` 表示完整覆盖，`preserve by copy` 表示复制旧值以保留未改动部分，`dynamic overwrite` 在运行时比较范围和长度。实际复制量还取决于是否有其他值共享存储。
 
-`cpu-ref` 和 `native` 程序在设置 `VG_PROFILE=1` 后会向标准错误输出 `program_us` 和 `peak_pool_bytes`。Vulkan 独立应用默认将这些数据和上表的运行统计写到标准输出。设置 `VG_PROFILE=1` 后还会输出 `gpu_us` 和 `gpu_p95_us`，即每帧 GPU 工作时间的中位数和第 95 百分位，单位为微秒。前四分之一的帧用于预热，不计入。GPU 等待 CPU 的时间和窗口的最后一次缩放复制也不计入。测量时每帧单独提交命令。
+`cpu-ref` 和 `native` 程序在设置 `VG_PROFILE=1` 后会向标准错误输出 `program_us` 和 `peak_pool_bytes`。Vulkan 独立应用默认将这些数据和上表的运行统计写到标准输出。设置 `VG_PROFILE=1` 后还会输出 `gpu_us` 和 `gpu_p95_us`，即每帧 GPU 工作时间的中位数和第 95 百分位，单位为微秒，不含 GPU 等待 CPU 的时间。`frame_us` 和 `frame_p95_us` 是相邻两帧在 GPU 上结束的间隔，包含等待。前四分之一的帧用于预热，不计入。窗口的最后一次缩放复制也不计入。测量时每帧单独提交命令。
 
 ## 计算图像
 
@@ -447,7 +447,7 @@ Image<vec4> left = render(a, west, prevA, history[0]);
 | 按顺序混合的烟、叠加的火星和文字 | [sparks](examples/sparks/main.vg) |
 | 保存跨帧历史，分别调节两路曝光 | [views.vg](examples/views.vg) |
 
-`room`、`flow`、`deferred` 和 `sparks` 各有一份[手写的 C++ Vulkan 版本](tests/bench/hand/README.md)画同样的场景。VG 版的代码少三到五成，GPU 时间为手写版的 0.84 至 1.16 倍，见[实测记录](tests/bench/results.md)。
+`room`、`flow`、`deferred` 和 `sparks` 各有一份[手写的 C++ Vulkan 版本](tests/bench/hand/README.md)画同样的场景。VG 版的代码少三到五成。GPU 时间为手写版的 0.87 至 1.10 倍。RTX 上的帧间隔为 0.92 至 1.19 倍，因为 VG 显示每一帧前要确认没有下标越界。见[实测记录](tests/bench/results.md)。
 
 ## 查看编译器做了什么
 
