@@ -57,8 +57,9 @@ class AccessTest(unittest.TestCase):
         for fuse in (True, False):
             for index in ("i", "i+0"):
                 demo.lower(CROP.replace("dst[i]", f"dst[{index}]"), fuse=fuse)
-            with self.assertRaisesRegex(ValueError, "exceeds dst"):
-                demo.lower(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse)
+            for target in ("vulkan", "cpu-ref"):  # Before any emitter runs.
+                with self.assertRaisesRegex(ValueError, "exceeds dst"):
+                    demo.parse(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse, target=target)
 
     def test_snapshot_of_cross_lane_reads(self):
         for expr in ("data[3-i]", "data[data.length()-1-i]", "data[0]", "i>0 ? data[i-1] : 0",

@@ -430,6 +430,7 @@ class Program:
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
     formats: dict[str, str] = field(default_factory=dict)  # What the pixels of a global image are stored as.
     axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> axis at entry.
+    layout: object = None  # See codegen.Layout.
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)

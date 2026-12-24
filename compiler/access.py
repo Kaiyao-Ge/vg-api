@@ -121,6 +121,9 @@ def check_parallel(loop, access, name, arrays):
             return arrays[expr.args[0].name][1]
 
     size = fixed(count)
+    for a in sorted({n.args[0].name for n in direct_accesses(loop)}) if size and not loop.name and not loop.args[2:] else ():
+        if a in arrays and size > arrays[a][1]:
+            raise ValueError(diagnostic("E0202", f"range({size}) exceeds {a} length {arrays[a][1]}", loop.site))
 
     def trim(expr):
         """If the upper bound equals count - k, return k."""

@@ -23,7 +23,7 @@ def compile_scene(name):
     path, folder = demo.EXAMPLES / name / "main.vg", OUT / name
     folder.mkdir(parents=True, exist_ok=True)
     ir = demo.parse(path.read_text(encoding="utf8"), source_path=path)
-    demo.compile_program(ir, folder, path)
+    demo.write_assets(ir, folder, path)
     (folder / "app.o").write_bytes(demo.compile_object(ir))
 
 

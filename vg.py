@@ -53,7 +53,8 @@ def package(ir, source, out, target, sources):
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "app.o").write_bytes(demo.compile_object(ir))
-        demo.compile_program(ir, folder, source)
+        if target == "vulkan":
+            demo.write_assets(ir, folder, source)
         files = {exe: launcher, **{dll.name: dll for dll in launcher.parent.glob("*.dll")}}
         files.update(("resources/" + path.name, path) for path in folder.iterdir())
         if sources:
@@ -103,7 +104,7 @@ def build(source, target, out, native, dump_plan=False):
     png = LIB / "image.cpp" in sources
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         assets = Path(tmp)
-        host = demo.compile_program(ir, assets, source)
+        host = demo.codegen.host_code(ir)
         update(cache / "app.hpp", f"""constexpr auto defaultMode = vg::Mode::Compute;
 constexpr bool usesArguments = {str(uses_args).lower()};
 struct Program : Host {{

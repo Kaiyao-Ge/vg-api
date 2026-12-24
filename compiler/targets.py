@@ -2,6 +2,7 @@
 from dataclasses import replace
 
 from .access import fault_buffer
+from .codegen import Layout
 from .collectives import serial, split_collectives
 from .domains import bind_lengths, bind_scalars
 from .values import forward_values
@@ -107,4 +108,5 @@ def specialize(ir, target="vulkan", reference=False):
             program.functions[name] = replace(fn, body=tuple(map(locate, fn.body)))
     program.sites = tuple(sites)
     program.finalize()
+    program.layout = Layout(program)
     return program

@@ -167,10 +167,9 @@ def save_png(path, w, h, rgba, depth=8):
                      + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
 
 
-def compile_program(ir, out, source_path, overrides=None):
-    plan, shaders, meshes, values, host = codegen.lower(ir, overrides)
-    if ir.target != "vulkan":
-        return host
+def write_assets(ir, out, source_path, overrides=None):
+    """The files that a Vulkan program loads."""
+    plan, shaders, meshes, values = codegen.assets(ir, overrides)
     (out / "globals.bin").write_bytes(values)
     headers = [f"workgroup {codegen.GROUP_SIZE}"]
     with (out / "meshes.bin").open("wb") as blob:
@@ -192,14 +191,14 @@ def compile_program(ir, out, source_path, overrides=None):
         if "VG_VALIDATE" in os.environ:
             subprocess.run(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out, check=True)
     (out / "plan.txt").write_text("\n".join(headers + plan + [b.row() for b in ir.plan]) + "\n", encoding="utf-8")
-    return host
 
 
 def emit_module(ir, out, source_path):
-    host = compile_program(ir, out, source_path)
+    if ir.target == "vulkan":
+        write_assets(ir, out, source_path)
     (out / "vg_native.h").write_text(header(ir), encoding="utf8")
     module = out / "vg_module.hpp"
-    module.write_text(host, encoding="utf8")
+    module.write_text(codegen.host_code(ir), encoding="utf8")
     def escape(p):
         return p.as_posix().replace("$", "$$").replace(" ", "\\ ").replace("#", "\\#")
     deps = " ".join(escape(p) for p in sorted(ir.files))
@@ -218,13 +217,13 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         raise ValueError("Multiple frames require cpu void main()")
     compute = not ir.graphics
     window = interactive and not headless and not compute
-    host = compile_program(ir, out, source_path, overrides)
     if target == "vulkan":
+        write_assets(ir, out, source_path, overrides)
         (out / "app.o").write_bytes(compile_object(ir))
         command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage]
         command += (["--frames", str(frames)] if frames else []) + ["--headless"] * (not window)
     else:
-        command = [host_executable(host, target), device, str(frames or 1), storage]
+        command = [host_executable(codegen.host_code(ir, overrides), target), device, str(frames or 1), storage]
     run = subprocess.run(command, cwd=out, text=True,
                          errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode and "VG E0" in run.stdout:

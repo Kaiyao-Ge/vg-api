@@ -9,7 +9,6 @@ from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, module
 from .collectives import serial
 from .host import array_uses
 from .ir import I32, helpers
-from .layout import layouts
 from .shapes import unfold
 
 
@@ -80,7 +79,7 @@ def kernel(program, batch, number):
                 if preserve is None:
                     call.append(f"const int vgLength_{key} = {lengths[key]};")
                     lengths[key] = f"vgLength_{key}"
-        extent = range_size(count, direct, program.fixed(batch.function), lambda n: lengths.get(n, f"vg.length(v_{n})"), loop)
+        extent = range_size(count, [lengths.get(n, f"vg.length(v_{n})") for n in direct], loop)
     else:
         extent = emit(count, HOST)
     for size in checks:
@@ -135,14 +134,10 @@ def kernel(program, batch, number):
     return source, "{\n" + "\n".join(call) + "\n}"
 
 
-def lower_compute(program, overrides):
-    if program.target != "cpu-ref":
-        raise ValueError("CPU code generation requires a cpu-ref program")
+def host_code(program, overrides):
     if overrides:
         raise ValueError("Graphics overrides require Vulkan")
-    abi = layouts(program.records)
-    structs = records(program, abi)
-    host, init, kernels = [structs], [], []
+    host, init, kernels = [records(program, program.layout.types)], [], []
     site_table(program, host, init)
     for n, value in program.values.items():
         host.append(f"{typename(value.type)} v_{n} = {emit(value, HOST)};")
@@ -173,4 +168,4 @@ def lower_compute(program, overrides):
     text = "\n".join(host) + "\n"
     if program.exports:
         text = module_header(program, text, array_uses(program)[1])
-    return [], {}, {}, b"", text
+    return text

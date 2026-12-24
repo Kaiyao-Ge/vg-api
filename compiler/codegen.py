@@ -323,7 +323,7 @@ def extent(program, batch, loop):
         for length in loop.args[2:]:
             size = same_size(loop, size, length, fixed_length(length))
     else:
-        return range_size(count, sizes, program.fixed(batch.function), sizes.get, loop)
+        return range_size(count, sizes.values(), loop)
     return size if most is None else f"std::min({size}, {most})"
 
 
@@ -334,18 +334,10 @@ def same_size(loop, size, length, value):
     return f"(vg.sameShape({emit(a, HOST)}.view, {emit(b, HOST)}.view, {origin(loop)}), {size})"
 
 
-def range_size(count, indexed, arrays, checked_size, loop):
+def range_size(count, sizes, loop):
     if count.op == "range":
         return emit(count, HOST)
-    fixed = {name: length for name, (_, length) in arrays.items()}
-    n = int(count.name) if count.op == "literal" else None
-    if count.op == "length":
-        n = fixed.get(count.args[0].name)
-    for name in indexed:
-        if n is not None and name in fixed and n > fixed[name]:
-            raise ValueError(diagnostic("E0202", f"range({n}) exceeds {name} length {fixed[name]}", loop.site))
-    sizes = ", ".join(checked_size(name) for name in indexed)
-    return f"vg.range({emit(count, HOST)}, {{{sizes}}}, {origin(loop)})"
+    return f"vg.range({emit(count, HOST)}, {{{', '.join(sizes)}}}, {origin(loop)})"
 
 
 def conflict_checks(access, count):
@@ -515,49 +507,74 @@ def control_arrays(program):
             for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
 
 
-def value_places(program, name, abi, offsets, end):
-    """Values of one entry: globals, scalar parameters, then hidden axes."""
-    hidden = hidden_axes(program, [loop for b in program.plan if b.function == name for loop in b.loops])
-    places = offsets.copy()
-    for param in (*program.functions[name].params, *(Op("var", I32, name=n) for n in hidden)):
-        if param.type.resource:
-            continue
-        layout = abi[param.type]
-        end = layout.align(end)
-        places[param.name] = (end, layout.size, param.type)
-        end += layout.size
-    return hidden, places, end
+class Layout:
+    """Where a launch finds its values: globals, then the scalar parameters and hidden axes of its entry, then a ticket."""
+    def __init__(self, program):
+        self.types = layouts(program.records)
+        data, offsets = globals_data(program, self.types, None)
+        self.globals = {n: (*offsets[n], v.type) for n, v in program.values.items()}
+        self.hidden, self.entries, ends = {}, {}, {}
+        for name, fn in program.functions.items():
+            if not fn.entry:
+                continue
+            hidden = hidden_axes(program, [loop for b in program.plan if b.function == name for loop in b.loops])
+            places, end = self.globals.copy(), len(data)
+            for param in (*fn.params, *(Op("var", I32, name=n) for n in hidden)):
+                if param.type.resource:
+                    continue
+                layout = self.types[param.type]
+                end = layout.align(end)
+                places[param.name] = (end, layout.size, param.type)
+                end += layout.size
+            self.hidden[name], self.entries[name], ends[name] = hidden, places, end
+        # One extra word identifies this launch, even if the same inlined access runs repeatedly before the next observation.
+        self.tickets = [ends[b.function] if program.fault and any(n == program.fault.name for n, _, _ in b.arrays) else None
+                        for b in program.plan]
+        self.size = max([len(data), *ends.values(), *(at + 4 for at in self.tickets if at is not None)])
 
 
-def reports(program, batch):
-    """Such a batch has one more word for the ticket of its launch."""
-    return bool(program.fault) and any(n == program.fault.name for n, _, _ in batch.arrays)
-
-
-def block_size(program, abi, offsets, end):
-    """Bytes of the values that the largest entry needs."""
-    sizes = [end]
-    for name, fn in program.functions.items():
-        if fn.entry:
-            ticket = any(reports(program, batch) for batch in program.plan if batch.function == name)
-            sizes.append(value_places(program, name, abi, offsets, end)[2] + 4*ticket)
-    return max(sizes)
+def assets(program, overrides=None):
+    """The plan, shaders, meshes and first values that the runtime loads."""
+    layout, abi = program.layout, program.layout.types
+    base = int(any(batch.loops[0].op in ("vertices", "coverage") for batch in program.plan))
+    bindings, slots, images, samplers, stores = places(program, base)
+    plan, shaders, index = [], {}, itertools.count()
+    if slots:
+        plan.append(f"arrays {slots}")
+    if any(kind.image for rows in bindings for _, kind, *_ in rows) or any(loaded(b.loops[0]) for b in program.plan):
+        plan.append(f"images {samplers} {stores}")
+    storage = PUSH if layout.size <= PUSH_BYTES else BUFFER
+    for batch, rows, ticket in zip(program.plan, bindings, layout.tickets):
+        push = [("v_" + n, t, at) for n, (at, _, t) in layout.entries[batch.function].items()]
+        if ticket is not None:
+            push.append(("vgTicket", I32, ticket))
+        for loop, access in zip(batch.loops, batch.accesses):
+            plan.append(shader_code(program, batch, loop, (storage, push), next(index), shaders, images, rows, access, abi))
+    meshes = {n: mesh_data(program.meshes[n], abi) for n in used_meshes(program)}
+    data, _ = globals_data(program, abi, overrides)
+    return plan, shaders, meshes, bytes(data).ljust(layout.size, b"\0")
 
 
 def lower(program, overrides=None):
-    if program.target == "cpu-ref":
-        from .compute import lower_compute
-        return lower_compute(program, overrides)
-    if program.target != "vulkan":
+    """All output of a program: its assets, then its host code."""
+    if not program.target:
         raise ValueError("Select a target before generating code")
-    abi = layouts(program.records)
-    data, offsets = globals_data(program, abi, overrides)
+    files = assets(program, overrides) if program.target == "vulkan" else ([], {}, {}, b"")
+    return (*files, host_code(program, overrides))
+
+
+def host_code(program, overrides=None):
+    """C++ for cpu-ref and for modules that a C++ program includes. VG applications use aot.py."""
+    if program.target == "cpu-ref":
+        from .compute import host_code
+        return host_code(program, overrides)
+    layout, abi = program.layout, program.layout.types
     fields, init, methods = [records(program, abi)], [], []
     site_table(program, fields, init)
     use, written = array_uses(program)
     controls = control_arrays(program)
     for name, (kind, length) in program.arrays.items():
-        layout = abi[kind.element]
+        element = abi[kind.element]
         fields.append(f"{typename(kind)} v_{name}{{}};")
         if kind.image:
             init.append(f'v_{name} = vg.image<{typename(kind.element)}>("{name}", '
@@ -569,36 +586,24 @@ def lower(program, overrides=None):
         role = "Control" if name in controls else "Data"
         if program.fault and name == program.fault.name:
             role = "Diagnostic"
-        init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, {layout.align(layout.size)}>"
+        init.append(f"v_{name} = vg.array<{typename(kind.element)}, {element.size}, {element.align(element.size)}>"
                     f"({extents(program, name)}, ArrayRole::{role}, ArrayUse::{use(None, name)});")
     if program.fault:
         init.append(f"vg.fault = v_{program.fault.name};")
         init.append("vg.write(vg.fault, 1, vg.maxItems);")
     for name, value in program.values.items():
-        offset, size = offsets[name]
+        offset, size, _ = layout.globals[name]
         fields.append(f"{typename(value.type)} v_{name}{{}};")
         init.append(f"vg.load<{offset}, {size}>(v_{name});")
 
     batches = program.plan
-    base = int(any(batch.loops[0].op in ("vertices", "coverage") for batch in batches))
-    bindings, slots, images, samplers, stores = places(program, base)
-    plan, shaders = [], {}
-    meshes = {n: mesh_data(program.meshes[n], abi) for n in used_meshes(program)}
-    for n in meshes:
+    for n in used_meshes(program):
         fields.append(f"ArrayView v_{n}{{}};")
         init.append(f'v_{n} = vg.lookup("{n}");')
     for n, value in program.initializers.items():
         fields.append(f"{typename(value.type)} v_{n}{{}};")
         init.append(f"v_{n} = {emit(value, HOST)};")
     one_frame = program.graphics and not program.interactive
-    if slots:
-        plan.append(f"arrays {slots}")
-    if any(kind.image for rows in bindings for _, kind, *_ in rows) or any(loaded(b.loops[0]) for b in batches):
-        plan.append(f"images {samplers} {stores}")
-    captured = {n: (*offsets[n], v.type) for n, v in program.values.items()}
-    size, index = block_size(program, abi, captured, len(data)), 0
-    storage = PUSH if size <= PUSH_BYTES else BUFFER
-    variants = []
     for name, fn in program.functions.items():
         if not fn.entry:
             if fn.external is not None:
@@ -609,27 +614,22 @@ def lower(program, overrides=None):
                 methods.append(f"{signature(name, fn)} {{\n{start}{block(body, HOST)}\n}}")
             continue
         methods.append(signature(name, fn) + " {")
-        hidden, params, end = value_places(program, name, abi, captured, len(data))
-        for n, length in hidden.items():
+        for n, length in layout.hidden[name].items():
             methods.append(f"const int v_{n} = {emit(length, HOST)};")
-        for n, (off, length, _) in params.items():
+        for n, (off, length, _) in layout.entries[name].items():
             methods.append(f"vg.store<{off}, {length}>(v_{n});")
         methods.append(block(program.entering.get(name, ()), HOST))
         for batch_id, batch in enumerate(batches):
             if batch.function != name or batch.tests:
                 continue
             args = []
-            for n, _, access, _ in bindings[batch_id]:
+            for n, _, access in batch.arrays:
                 whole = ", true" if n in batch.accesses[0].writes_each else ""
                 args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
-            push = [("v_" + n, t, off) for n, (off, _, t) in params.items()]
-            if reports(program, batch):
-                # One extra word identifies this invocation even if the same
-                # inlined access runs repeatedly before the next observation.
-                push.append(("vgTicket", I32, end))
+            if layout.tickets[batch_id] is not None:
                 count = batch.loops[0].args[1]
                 place = emit(replace(count, op="index"), HOST) if count.op == "range" else ""
-                methods.append(f"vg.store<{end}, 4>(vg.ticket({place}));")
+                methods.append(f"vg.store<{layout.tickets[batch_id]}, 4>(vg.ticket({place}));")
             count = "0"
             for loop, access in zip(batch.loops, batch.accesses):
                 if loop.op in ("parallel", "reduce", "scan"):
@@ -639,9 +639,6 @@ def lower(program, overrides=None):
                     methods.append(f"const int vgCount{batch_id} = {count};")
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))
-                plan.append(shader_code(program, batch, loop, (storage, push), index, shaders, images,
-                                        bindings[batch_id], access, abi))
-                index += 1
             # Bind only the active prefix for both launches, without changing
             # the shared scratch array. Schedule sees the actual storage used.
             finish = loop.op == "reduce" and loop.args[1].args[0].op == "partials"
@@ -663,7 +660,6 @@ def lower(program, overrides=None):
             if batch.fast:
                 quick = batches[batch.fast]
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
-                variants.append((quick, push, bindings[batch_id]))
             refs = {n: handle(Op("var", v.type, name=n)) for n, v in program.initializers.items()}
             refs.update((n, handle(Op("var", kind, name=n))) for n, (kind, _) in program.arrays.items() if kind.image)
             refs.update((p.name, handle(p)) for p in fn.params if p.type.image)
@@ -682,19 +678,16 @@ def lower(program, overrides=None):
             if finish:
                 methods.append("}}")
         methods.append("}")
-    for index, (batch, push, rows) in enumerate(variants, index):
-        plan.append(shader_code(program, batch, batch.loops[0], (storage, push), index, shaders, images, rows,
-                                batch.accesses[0], abi))
     host = None
     if program.exports or "main" in program.functions or program.arrays or program.initializers:
         init.extend(emit(stmt, HOST) + ";" for stmt in program.startup)
         if "" in program.functions:
             methods.append("void main() { if (nextFrame()) fn_(); }")
-        host = "\n".join([*fields, "void vgInit() {", f"vg.checkSize({size});",
+        host = "\n".join([*fields, "void vgInit() {", f"vg.checkSize({layout.size});",
                           *init, "}", *methods]) + "\n"
     if program.exports:
         host = module_header(program, host, written)
-    return plan, shaders, meshes, bytes(data).ljust(size, b"\0"), host
+    return host
 
 
 def module_header(program, host, written):

@@ -8,14 +8,12 @@ import struct
 
 from llvmlite import binding as llvm, ir
 
-from .codegen import (block_size, complete, control_arrays, drawn_targets, hidden_axes, launch_size, reports,
-                      used_meshes, value_places)
+from .codegen import complete, control_arrays, drawn_targets, hidden_axes, launch_size, used_meshes
 from .collectives import GROUP_SIZE
 from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, DEPTH, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
                  step_first)
-from .layout import globals_data, layouts
 from .shapes import unfold
 from .vgtypes import LIMITS, WIDTH, surface
 
@@ -70,7 +68,7 @@ class Code:
         self.strings = {}
         self.globals = {}
         self.exits, self.marks, self.returning = {}, [], None
-        self.layout = layouts(program.records)
+        self.layout = program.layout.types
         self.types = {I32: i32, F32: fp, BOOL: i1, VOID: void, STRING: ptr, I64: i64}
         self.types.update((kind, ir.ArrayType(fp, n)) for kind, n in WIDTH.items())
         self.types[MAT4] = ir.ArrayType(self.types[VEC4], 4)
@@ -727,10 +725,6 @@ class Code:
                       else self.type(q.type) for q in fn.params]
             ty = ir.FunctionType(self.type(fn.result), [ptr, *params])
             ir.Function(self.module, ty, "fn."+name).linkage = "internal"
-        if vulkan:
-            data, places = globals_data(p, self.layout, None)
-            self.places = {n: (*places[n], value.type) for n, value in p.values.items()}
-            self.globals_end = len(data)
         for name, fn in functions.items():
             func = self.module.globals["fn."+name]
             self.start(func)
@@ -763,8 +757,8 @@ class Code:
         self.start(ir.Function(self.module, ir.FunctionType(void,[ptr]), "vg_entry"))
         b = self.b
         if vulkan:
-            self.rt("check_size", void, i32(block_size(p, self.layout, self.places, self.globals_end)))
-            for name, (at, length, _) in self.places.items():
+            self.rt("check_size", void, i32(p.layout.size))
+            for name, (at, length, _) in p.layout.globals.items():
                 self.rt("load", void, i32(at), i32(length), b.bitcast(self.globals[name], ptr))
             for name in used_meshes(p):
                 b.store(self.rt("lookup", ptr, self.string(name)), self.globals[name])
@@ -852,16 +846,14 @@ class Code:
     # Vulkan: the runtime gets the number of a shader, its arrays, its images and its push constants.
     def launches(self, name, fn):
         p = self.p
-        hidden, places, end = value_places(p, name, self.layout, self.places, self.globals_end)
-        for key, length in hidden.items():
+        for key, length in p.layout.hidden[name].items():
             self.local(key, self.expr(length))
-        for key, (at, size, _) in places.items():
+        for key, (at, size, _) in p.layout.entries[name].items():
             self.rt("store", void, i32(at), i32(size), self.spill(self.var(key)))
         for i, batch in enumerate(p.plan):
             if batch.function != name or batch.tests:
                 continue
-            ticket = end if reports(p, batch) else None
-            self.levels(batch, lambda: self.launch(i, batch, fn, ticket))
+            self.levels(batch, lambda: self.launch(i, batch, fn, p.layout.tickets[i]))
 
     def levels(self, batch, launch):
         """Climb until one block remains, or descend adding the carries of each level."""
