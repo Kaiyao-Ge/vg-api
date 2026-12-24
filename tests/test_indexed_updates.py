@@ -5,7 +5,10 @@ import tempfile
 import unittest
 
 from compiler.frontend import LIB, parse
+from compiler.host import array_uses
+from .differential import check
 from .reference import evaluate
+from .test_app import APPLICATIONS, build, run
 
 
 SOURCE = """
@@ -68,6 +71,129 @@ cpu void main() {
 EXPECTED = [1, 102, 3, 22, 37, 50, 40, 12, 1, 2, 3, 2, 43]
 
 
+# DECL and BODY see eight keys 2 0 2 5 0 2 7 2, their values 1..8, and eight bins 100..107.
+SCATTER = """
+Array<int> keys(8);
+Array<int> values(8);
+Array<int> bins(8);
+gpu int half(int x) { return x/2; }
+gpu int zero(int x) { return 0; }
+gpu int less(int x, int k) { return x-k; }
+gpu bool above(int x, int k) { return x > k; }
+gpu void add(Array<int> k, Array<int> v, Array<int>& b) { scatterAdd(k,v,&b); }
+gpu void count(Array<int> k, int w, Array<int>& b) { scatterAdd(k,w,&b); }
+DECL
+gpu void run() { BODY }
+cpu void main() {
+    keys[0] = 2; keys[2] = 2; keys[3] = 5; keys[5] = 2; keys[6] = 7; keys[7] = 2;
+    for (int i=0; i<8; ++i) { values[i] = i+1; bins[i] = 100+i; }
+    CALL
+    for (int i=0; i<bins.length(); ++i) print(bins[i]);
+}
+"""
+
+
+def scatter(body, decl="", call="run();"):
+    return SCATTER.replace("DECL", decl).replace("BODY", body or "bins = map(bins,half);").replace("CALL", call)
+
+
+MERGED = [107, 101, 120, 103, 104, 109, 106, 114]
+COUNTED = [102, 101, 106, 103, 104, 106, 106, 108]
+KEPT = "Array<int> kept;"
+SCATTERS = {
+    "values": (scatter("scatterAdd(keys,values,&bins);"), MERGED),
+    "count": (scatter("scatterAdd(keys,1,&bins);"), COUNTED),
+    "negative": (scatter("scatterAdd(keys,-1,&bins);"), [98, 101, 98, 103, 104, 104, 106, 106]),
+    "twice": (scatter("scatterAdd(keys,1,&bins); scatterAdd(keys,1,&bins);"), [104, 101, 110, 103, 104, 107, 106, 109]),
+    "one bin": (scatter("scatterAdd(map(keys,zero),values,&bins);"), [136, 101, 102, 103, 104, 105, 106, 107]),
+    "mapped": (scatter("scatterAdd(map(values,half),map(keys,less,1),&bins);"),
+               [101, 101, 105, 110, 105, 105, 106, 107]),
+    "parameters": (scatter("", call="add(keys,values,&bins);"), MERGED),
+    "weight": (scatter("", call="int w = 3; count(keys,w,&bins);"), [106, 101, 114, 103, 104, 108, 106, 110]),
+    "copy": (scatter("", call="Array<int> old = bins; count(keys,1,&bins); print(old[2]);"), [102, *COUNTED]),
+    "bin weight": (scatter("scatterAdd(keys,bins[1],&bins);"), [302, 101, 506, 103, 104, 206, 106, 208]),
+    "values are bins": (scatter("scatterAdd(keys,bins,&bins);"), [305, 101, 516, 103, 104, 208, 106, 213]),
+    "values from bins": (scatter("scatterAdd(keys,map(bins,less,100),&bins);"),
+                         [105, 101, 116, 103, 104, 108, 106, 113]),
+    "keys are bins": (scatter("bins = map(keys,half); scatterAdd(bins,1,&bins);"), [3, 4, 2, 3, 0, 1, 3, 1]),
+    "keys from bins": (scatter("scatterAdd(map(bins,less,100),values,&bins);"), [101 + 2*i for i in range(8)]),
+    "keys are both": (scatter("bins = map(keys,half); scatterAdd(bins,bins,&bins);"), [1, 4, 3, 5, 0, 1, 3, 1]),
+    "alias": (scatter("bins = map(keys,half);", call="run(); add(bins,bins,&bins);"), [1, 4, 3, 5, 0, 1, 3, 1]),
+    "helper reads bins": (scatter("scatterAdd(keys,map(keys,old),&bins);", "gpu int old(int k) { return bins[k]; }"),
+                          [300, 101, 510, 103, 104, 210, 106, 214]),
+    "filtered": (scatter("kept = filter(keys,above,2); scatterAdd(kept,1,&bins);", KEPT),
+                 [100, 101, 102, 103, 104, 106, 106, 108]),
+    "filtered pair": (scatter("kept = filter(keys,above,2); other = map(kept,half); scatterAdd(kept,other,&bins);",
+                              KEPT + " Array<int> other;"), [100, 101, 102, 103, 104, 107, 106, 110]),
+    "empty": (scatter("kept = filter(keys,above,9); scatterAdd(kept,1,&bins);", KEPT), list(range(100, 108))),
+    "filtered bins": (scatter("kept = filter(values,above,5); scatterAdd(map(values,zero),1,&kept);", KEPT,
+                              "run(); print(kept.length()); print(kept[0]);"), [3, 14, *range(100, 108)]),
+    "many": (scatter("many = map(many,zero); scatterAdd(many,1,&bins); scatterAdd(many,many,&bins);",
+                     "Array<int> many(70001);"), [70101, *range(101, 108)]),
+}
+SHORT = "Array<int> few(7);"
+SCATTER_FAULTS = {
+    "low": (scatter("scatterAdd(map(keys,less,1),1,&bins);"), "E0201"),
+    "high": (scatter("scatterAdd(map(keys,less,-1),values,&bins);"), "E0201"),
+    "parameter": (scatter("", call="keys[4] = 8; add(keys,values,&bins);"), "E0201"),
+    "filtered bins": (scatter("kept = filter(values,above,5); scatterAdd(keys,1,&kept);", KEPT), "E0201"),
+    "few values": (scatter("scatterAdd(keys,few,&bins);", SHORT), "E0202"),
+    "few keys": (scatter("scatterAdd(few,values,&bins);", SHORT), "E0202"),
+    "few mapped": (scatter("scatterAdd(map(few,half),map(values,half),&bins);", SHORT), "E0202"),
+    "few parameters": (scatter("", SHORT, "add(keys,few,&bins);"), "E0202"),
+    "few arguments": (scatter("", SHORT, "add(few,values,&bins);"), "E0202"),
+    "filtered few": (scatter("kept = filter(keys,above,2); scatterAdd(kept,values,&bins);", KEPT), "E0202"),
+    "not borrowed": (scatter("scatterAdd(keys,1,bins);"), "E0103"),
+    "plain update": (scatter("parallel for (int i : range(8)) bins[keys[i]] += 1;"), "E0203"),
+}
+
+
+class ScatterAddTest(unittest.TestCase):
+    def compare(self, programs):
+        for target in APPLICATIONS:
+            vulkan = {}, {"reference": True}, {"glsl": True}
+            for options in vulkan if target == "vulkan" else vulkan[:1]:
+                for name, (source, *_) in programs.items():
+                    with self.subTest(name, target=target, options=options):
+                        check("scatter " + name, source, target, options)
+
+    def test_values(self):
+        for name, (source, expected) in SCATTERS.items():
+            with self.subTest(name):
+                self.assertEqual(evaluate(source), (expected, None))
+        self.compare(SCATTERS)
+
+    def test_faults(self):
+        for name, (source, code) in SCATTER_FAULTS.items():
+            with self.subTest(name):
+                self.assertEqual(evaluate(source), ([], code))
+        self.compare(SCATTER_FAULTS)
+
+    def test_position(self):
+        source = scatter("scatterAdd(map(keys,less,1),1,&bins);").replace("gpu void run() { ", "gpu void run() {\n")
+        line = source.split("scatterAdd(map(")[0].count("\n") + 1
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"case.vg"
+            path.write_text(source)
+            for target in APPLICATIONS:
+                with self.subTest(target):
+                    result = run(build(Path(folder), path, target), target)
+                    self.assertIn("E0201", result.stderr)
+                    self.assertIn(f"case.vg:{line}:1 in run()", result.stderr)
+                    self.assertRegex(result.stderr, "iteration [14]")
+
+    def test_merged_bins_stay_on_the_device(self):
+        use = array_uses(parse(SCATTERS["count"][0]))[0]
+        self.assertEqual((use(None, "bins"), use(None, "values")), ("Gpu", "Host"))
+
+    def test_invalid(self):
+        for body in ("scatterAdd(keys,1.5,&bins);", "scatterAdd(1,keys,&bins);", "scatterAdd(keys,values);",
+                     "scatterAdd(filter(keys,above,2),1,&bins);", "scatterAdd(keys,map(keys,values,less),&bins);",
+                     "scatterAdd(keys,scan(keys),&bins);"):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, "E0101.*scatterAdd expects"):
+                parse(scatter(body))
+
+
 class IndexedUpdatesTest(unittest.TestCase):
     def test_plan(self):
         for target in ("cpu-ref", "vulkan"):
@@ -103,7 +229,6 @@ class IndexedUpdatesTest(unittest.TestCase):
         self.assertTrue(scatter.versions and scatter.owners)
 
     def test_execution(self):
-        from .test_app import APPLICATIONS, build, run
         self.assertEqual(evaluate(SOURCE), (EXPECTED, None))
         errors = ("E0201", "E0203", "E0203", "E0203")
         for mode, error in enumerate(errors, 1):

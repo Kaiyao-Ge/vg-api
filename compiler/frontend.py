@@ -1049,12 +1049,15 @@ class Parser:
                     self.fail("clear expects an image")
                 args = args[0], self.convert(args[1], F32 if args[0].type == DEPTH else VEC4)
             return Op(name, args=args)
-        if name in ("vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan") and self.pos >= self.library_end:
+        if (name in ("vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne")
+                and self.pos >= self.library_end):
             self.fail(f"{name} is private to the stream library")
         if name == "publish" and self.pos < self.library_end:
             if len(args) != 2 or not args[0].type.array or args[1].type != I32:
                 self.fail("publish expects an output and an integer length")
             return Op("publish", args=args)
+        if name == "merge" and self.pos < self.library_end:
+            return Op("merge", args=args)
         if name == "print":
             if len(args) != 1 or args[0].type not in (I32, F32, BOOL, STRING) or self.stage != "cpu":
                 self.fail("print expects a CPU scalar")
@@ -1063,7 +1066,7 @@ class Parser:
             return Op("builtin", builtin(name, args, self.fail), args, name)
         if sig:
             self.calls.append((self.function, name, args, site))
-            return self.invoke(name, args, output, site)
+            return self.scatter(args, site) if name == "scatterAdd" else self.invoke(name, args, output, site)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
             if (self.stage != "gpu" or self.result != VOID or len(args) != 1
                     or not (args[0].type.array or args[0].op in ("stream", "filter"))):
@@ -1230,6 +1233,21 @@ class Parser:
         self.function, self.context = caller, context
         self.expanding.remove(name)
         return value
+
+    def scatter(self, args, site):
+        ints = Type("Array", I32)
+        single_value = len(args) == 3 and args[1].type == I32
+        sources = args[:1] if single_value else args[:2]
+        origins = [a.args[0] if a.op == "stream" and len(a.args) == 2 else a for a in sources]
+        if (len(args) != 3 or args[2].type != ints
+                or any(a.type not in (ints, Type("Stream", I32)) for a in sources)
+                or any(not a.type.array or a.type.rank > 1 for a in origins)):
+            self.fail("scatterAdd expects int keys, int values and int bins, each from one Array", site=site)
+        *before, loop = self.invoke("vgScatterOne" if single_value else "scatterAdd", args, site=site)
+        lengths = (Op("length", I32, (a,)) for a in origins[1:] if a != origins[0])
+        # The library loop runs over the keys. Report its errors at the call.
+        body = tuple(replace(s, site=site) for s in loop.body)
+        return (*before, replace(loop, args=(*loop.args, *lengths), body=body, site=site))
 
     def coverage(self, args):
         if (len(args) != 3 or args[0].op != "stream" or args[1].op != "stream"

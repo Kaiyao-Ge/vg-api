@@ -511,6 +511,9 @@ class Module:
             for field in filter(None, node.name.split(".")):
                 target = member(target, field, self.records, None)
             self.write(target, args[2])
+        elif op == "merge":
+            slot = self.pointer(self.type(I32), self.locate(element(*args[:2])))
+            self.op("AtomicIAdd", I32, slot, self.constant(UINT, 1), self.constant(UINT, 0), self.value(args[2]))
         elif op == "publish":
             *packets, n = args
             groups = Op("select", I32, (binary("==", n, number(0)), number(0), binary(

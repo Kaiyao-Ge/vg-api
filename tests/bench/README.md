@@ -24,7 +24,7 @@ python -B tests/bench/measure.py hand build/bench/vulkan build/bench/cpu-ref bui
 python -B tests/bench/measure.py build/bench/vulkan --delta --cases small psum psum2
 ```
 
-与旧版对照时，两棵源树各自构建自己的 `kernels.vg`，再用新版脚本交替测量。18.2 及更早的版本没有多维数组，二维项只在新树上测。例如把 `ca931ca` 放到 `build/old`：
+与旧版对照时，两棵源树各自构建自己的 `kernels.vg`，再用新版脚本交替测量。18.2 及更早的版本没有多维数组，18.4 及更早的版本没有 `scatterAdd`，`stencil2`、`matmul2` 和 `hist2` 只在新树上测。例如把 `ca931ca` 放到 `build/old`：
 
 ```powershell
 git worktree add build/old ca931ca
@@ -34,7 +34,7 @@ git worktree add build/old ca931ca
 
 ```powershell
 python -B tests/bench/measure.py build/bench/vulkan build/old/build/bench/vulkan --cases small axpy stencil matmul psum psum2 gsum scan hist nbody temps fluid
-python -B tests/bench/measure.py build/bench/vulkan --cases stencil2 matmul2
+python -B tests/bench/measure.py build/bench/vulkan --cases stencil2 matmul2 hist2
 ```
 
 [参数归约和筛选后扫描](reductions.vg) 单独构建，默认不测。它只用一维数组，复制到旧树的 `tests/bench/` 后可照样构建和对照。
@@ -48,6 +48,6 @@ python -B tests/bench/measure.py build/bench/vulkan --cases isum idot imax fsum 
 
 脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写标尺中的 Python 调用开销对短任务影响较大。`--delta` 改用 `VG_PROFILE=1` 的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
 
-`stencil2` 和 `matmul2` 是四邻域和矩阵乘的二维写法，与同一个手写 CUDA 内核比较。逐项更新与四邻域连续更新，其他内核重复读取同一输入。矩阵 A、B 分别用 `(i%13)/4`、`(i%11)/4`。n-body 从同一组 8192 个七浮点数的粒子出发，每轮算一步。整数求和与包含当前位置的扫描用 `i%7`，直方图用 `i%256`。手写求和每块处理 1024 项，递归归约到一个标量。扫描递归计算块偏移。手写直方图每轮清零后用原子加，VG 每桶扫描所有键。
+`stencil2` 和 `matmul2` 是四邻域和矩阵乘的二维写法，与同一个手写 CUDA 内核比较。逐项更新与四邻域连续更新，其他内核重复读取同一输入。矩阵 A、B 分别用 `(i%13)/4`、`(i%11)/4`。n-body 从同一组 8192 个七浮点数的粒子出发，每轮算一步。整数求和与包含当前位置的扫描用 `i%7`，直方图用 `i%256`。手写求和每块处理 1024 项，递归归约到一个标量。扫描递归计算块偏移。手写直方图每轮清零后用原子加，VG 的 `hist` 每桶扫描所有键，`hist2` 清零后调用 `scatterAdd`。
 
 逐项更新、四邻域、矩阵乘及扫描核对六个位置，n-body 核对六个粒子的三轴速度。整数按公式精确核对，包括直方图的 256 个桶。浮点与首个同输入结果比较，相对容差 10⁻⁵、绝对容差 10⁻⁸。流体默认网格运行 120 步，以 `program_us/120` 计时，另存档比较同目标的新旧字节。临时数组用例报告全部 400 轮的 `program_us`，核对结果 796 并记录池峰值与 Vulkan 分配次数。

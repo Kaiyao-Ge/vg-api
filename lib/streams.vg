@@ -32,6 +32,21 @@ gpu void exclusive(auto src, auto& dst) {
     }
 }
 
+// Repeated keys merge. The old value of a bin counts once.
+gpu void scatterAdd(auto keys, auto values, auto& bins) {
+    parallel for (int i : range(keys.length())) {
+        int key = keys[i];
+        merge(bins, key, values[i]);
+    }
+}
+
+gpu void vgScatterOne(auto keys, int value, auto& bins) {
+    parallel for (int i : range(keys.length())) {
+        int key = keys[i];
+        merge(bins, key, value);
+    }
+}
+
 // flags and values are lazy projections of the same input.
 // An inclusive rank increases exactly once for each retained item. Only
 // the last invocation publishes the result length, including zero.

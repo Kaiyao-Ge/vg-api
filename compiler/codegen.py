@@ -223,6 +223,9 @@ def emit(node, language):
         return "return " + args[0] if args else "return"
     if op == "emit":
         return f"vgOutput = vec4({args[0]}, 1.0)"
+    if op == "merge":
+        element = f"{args[0]}[{args[1]}]"
+        return f"{element} += {args[2]}" if language == KERNEL else f"atomicAdd({element}, {args[2]})"
     if op in ("load", "store"):
         kind = node.args[0].type.element
         field = ("" if kind in WIDTH else "m_") + node.name if node.name else ""
@@ -315,6 +318,11 @@ def helper_code(program, *roots):
     return "\n".join(code)
 
 
+def complete(loop):
+    """The loop runs over complete arrays, which must have equal lengths."""
+    return loop.name in ("map", "serial") or loop.op in ("reduce", "scan") or len(loop.args) > 2
+
+
 def launch_size(program, batch, loop):
     """The count of a launch, the arrays that must hold it (True asks for a fixed length) and its upper limit."""
     count = loop.args[1]
@@ -339,7 +347,7 @@ def launch_size(program, batch, loop):
         # A captured variable-length source may only address a parameter
         # if its full capacity fits. The actual count stays on the device.
         return count, [(n, n in formals) for n in indexed if (n != source if source else n in formals)], None
-    if loop.name in ("map", "serial") or loop.op in ("reduce", "scan"):
+    if complete(loop):
         if loop.name == "serial":
             return count, (), 1
         if loop.op != "reduce":
@@ -361,7 +369,7 @@ def extent(program, batch, loop):
             return command
         source = program.domains.get(batch.function, {}).get(count.args[0].name, count.name)
         return f"(vg.range(v_{source}.length(), {{{', '.join(sizes.values())}}}, {origin(loop)}), {command})"
-    elif loop.name in ("map", "serial") or loop.op in ("reduce", "scan"):
+    elif complete(loop):
         def fixed_length(node):
             if node.op == "length":
                 return f"vg.fixedLength({emit(node.args[0], HOST)})"

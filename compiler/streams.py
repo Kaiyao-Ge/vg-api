@@ -39,7 +39,7 @@ def infer_map(loop, arrays, program, bindings):
     """Lift only whole-array loops where all reads and the store use this index."""
     if loop.op != "parallel" or not loop.body:
         return None
-    index, count = loop.args
+    index, count = loop.args[:2]
     store = loop.body[-1]
     if store.op != "store" or store.name or store.args[1] != index:
         return None

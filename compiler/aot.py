@@ -8,7 +8,7 @@ import struct
 
 from llvmlite import binding as llvm, ir
 
-from .codegen import control_arrays, hidden_axes, launch_size, used_meshes, value_places
+from .codegen import complete, control_arrays, hidden_axes, launch_size, used_meshes, value_places
 from .collectives import GROUP_SIZE
 from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
@@ -637,6 +637,10 @@ class Code:
             n = self.expr(args[-1])
             for arr in args[:-1]:
                 b.store(n, b.bitcast(self.slices[arr.name][1], i32.as_pointer()))
+        elif op == "merge":
+            base = b.bitcast(self.slices[args[0].name][0], i32.as_pointer())
+            dest = b.gep(base, [self.expr(args[1])])
+            b.store(b.add(b.load(dest), self.expr(args[2])), dest)
         else:
             self.expr(s)
 
@@ -836,7 +840,7 @@ class Code:
             command = [self.expr(x) for x in count.args]
             source = self.p.domains.get(batch.function, {}).get(count.args[0].name, count.name)
             n = self.capacity(source) if limits else zero
-        elif loop.name in ("map", "serial") or loop.op in ("reduce", "scan"):
+        elif complete(loop):
             n = fixed(count.args[0].name) if count.op == "length" else self.expr(count)
             for length in loop.args[2:]:
                 self.match(count, length, n, fixed(length.args[0].name), site)

@@ -357,7 +357,7 @@ struct Frames {
   }
   int mapSize(int src, int dst, const char* site) const {
     if (src != dst)
-      fail("VG E0202  map requires equal array lengths (" + std::to_string(src) + " vs "
+      fail("VG E0202  Expected equal array lengths (" + std::to_string(src) + " vs "
            + std::to_string(dst) + ")", site);
     return src;
   }

@@ -57,7 +57,8 @@ def dispatch_shape(program, batch):
         if loop.name == "compact" and count.args[0].name in program.rebound:
             # The current source may exceed the declared capacity that the output covers.
             out = next(n.args[0] for s in loop.body for n in s.walk() if n.op == "store")
-        return count, dispatch_arrays(program, batch, loop), (), out
+        # Equal lengths already cover every array that the index addresses.
+        return count, () if checks else dispatch_arrays(program, batch, loop), checks, out
     dst = loop.body[-1].args[0] if loop.op != "reduce" else None
     # A bounded output acquires a new length, independent of its previous value.
     if dst and (dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
@@ -86,8 +87,8 @@ def kernel(program, batch, number):
         extent = range_size(count, direct, fn.params, fixed, lambda n: lengths.get(n, f"vg.length(v_{n})"), loop)
     else:
         extent = emit(count, HOST)
-        for size in checks:
-            extent = same_size(loop, extent, size, emit(size, HOST))
+    for size in checks:
+        extent = same_size(loop, extent, size, emit(size, HOST))
 
     # Kernel arguments include globals captured by helpers. Reference identity
     # is checked on the host before converting any arrays into raw slices.

@@ -331,7 +331,7 @@ def check_access(program, reference=False):
             yes = assume(facts, *bounds)
         body = tuple(visit(s, no if s.op == "else" else yes, nested or node.op == "if") for s in node.body)
         node = replace(node, args=args, body=body)
-        if node.op not in ("load", "store"):
+        if node.op not in ("load", "store", "merge"):
             return node
         a, subscript = args[:2]
         if not guarded and subscript == direct and (
@@ -351,7 +351,7 @@ def check_access(program, reference=False):
         if conditions == () and not reference:
             return node
         valid = Op("valid", BOOL, (subscript, length, *(conditions or ())), site=node.site)
-        if node.op == "store":
+        if node.op != "load":
             return Op("if", args=(valid,), body=(node,))
         return Op("select", node.type, (valid, node, zero(node.type)))
 
@@ -365,7 +365,7 @@ def check_access(program, reference=False):
             facts = ()
             linear, resolve, _ = linear_forms(step if fn.entry else Op("block", body=fn.body), extent)
             if step.op == "parallel":
-                index, count = step.args
+                index, count = step.args[:2]
                 for v, n in zip(axes(index), axes(count)):
                     facts = assume(facts, v, n)
                 if count.op in ("literal", "length"):

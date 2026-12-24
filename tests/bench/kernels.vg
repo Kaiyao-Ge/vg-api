@@ -60,6 +60,11 @@ gpu void histogram(Array<int> a, Array<int>& bins) {
     }
 }
 
+gpu void mergeKeys(Array<int> a, Array<int>& bins) {
+    parallel for (int i : range(bins.length())) bins[i]=0;
+    scatterAdd(a,1,&bins);
+}
+
 struct Body {
     float x;
     float y;
@@ -190,9 +195,9 @@ cpu void main() {
         print(tick(float(fixedScan[0])));
         for (int i=0; i<6; ++i) print(fixedScan[sample(i,n)]);
     }
-    if (op=="psum" || op=="hist") {
+    if (op=="psum" || op=="hist" || op=="hist2") {
         Array<int> a(n);
-        keys(&a,op=="hist" ? 256 : 7);
+        keys(&a,op=="psum" ? 7 : 256);
         if (op=="psum") {
             int r=paramSum(a);
             tick(float(r));
@@ -205,6 +210,14 @@ cpu void main() {
             histogram(a,&bins);
             tick(float(bins[0]));
             for (int i=0; i<k; ++i) histogram(a,&bins);
+            print(tick(float(bins[0])));
+            for (int i=0; i<256; ++i) print(bins[i]);
+        }
+        if (op=="hist2") {
+            Array<int> bins(256);
+            mergeKeys(a,&bins);
+            tick(float(bins[0]));
+            for (int i=0; i<k; ++i) mergeKeys(a,&bins);
             print(tick(float(bins[0])));
             for (int i=0; i<256; ++i) print(bins[i]);
         }

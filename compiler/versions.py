@@ -185,7 +185,7 @@ def bind_values(parser, functions):
             continue
         for stmt in fn.body:
             for x in stmt.walk():
-                if x.op in ("store", "map", "scan", "filter", "assign"):
+                if x.op in ("store", "merge", "map", "scan", "filter", "assign"):
                     written = [x.args[0]]
                 elif x.op == "call" and x.name in functions:
                     callee = functions[x.name]
@@ -362,7 +362,7 @@ def version_loop(program, batch, loop, access, scope):
     writes = {}
     reads = {}
     for x in nodes:
-        if x.op == "store":
+        if x.op in ("store", "merge"):
             writes.setdefault(x.args[0], []).append(x)
         elif x.op == "call":
             reads[x] = captured_reads(program, x)
@@ -374,7 +374,7 @@ def version_loop(program, batch, loop, access, scope):
         separate = direct or disjoint(loop, stores)
         inplace = not captured and (not loads or guarded_updates(stores, loads)
                                     or separate and disjoint(loop, stores + loads))
-        if not direct:
+        if not direct and stores[0].op == "store":
             # A single final store cannot be read back in the same lane.
             readback = not inplace and not (len(stores) == 1 and stores[0] is loop.body[-1])
             checked = len(stores) == 1 and (a.name, a.name) in access.conflicts
@@ -442,7 +442,7 @@ def version_loop(program, batch, loop, access, scope):
             return n
         args = tuple(map(transform, n.args))
         n = replace(n, args=args, body=tuple(map(transform, n.body)))
-        if n.op not in ("load", "store"):
+        if n.op not in ("load", "store", "merge"):
             return n
         a, index = args[:2]
         if n.op == "load":

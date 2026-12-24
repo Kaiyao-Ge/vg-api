@@ -24,6 +24,7 @@ CASES = {
     "gsum": ("gsum", 1048576, 200),
     "scan": ("scan", 1048576, 100),
     "hist": ("hist", 65536, 20),
+    "hist2": ("hist2", 65536, 2000),
     "nbody": ("nbody", 8192, 20),
     "temps": ("temps", 4096, 400),
     "fluid": ("fluid", 96, 120),
@@ -51,7 +52,7 @@ def measure(folder, op, n, k, delta=False):
     if folder == "hand":
         # Each reference run must release its driver context before VG starts.
         script = Path(__file__).with_name("hand.py")
-        op = op.removesuffix("2")  # Shapes do not change the hand-written kernel.
+        op = op.removesuffix("2")  # Another VG version of the same hand-written kernel.
         return json.loads(subprocess.check_output([sys.executable, "-B", script, op, str(n), str(k)]))
     if op == "fluid":
         stats, _ = run(folder, "main", "--frames", k)
@@ -80,7 +81,7 @@ def verify(folder, op, n, k, samples, expected):
     def total(count, m=7, power=1):
         q, r = divmod(count, m)
         return q*sum(i**power for i in range(m))+sum(i**power for i in range(r))
-    if op == "hist":
+    if op in ("hist", "hist2"):
         ref = [n//256]*256
     elif op.endswith("scan"):
         m = 3 if op == "hscan" else 7  # The filter keeps the values below m.
@@ -131,7 +132,7 @@ def benchmark(folders, rounds, cases, delta):
                     row.setdefault("pool_bytes_allocations", []).append(samples)
                 elif name != "fluid":
                     verify(folder, op, n, row["k"], samples, expected)
-                    row["samples"] = samples if name != "hist" else [min(samples), max(samples)]
+                    row["samples"] = samples if len(samples) != 256 else [min(samples), max(samples)]
                 row["us"].append(round(us, 4))
         for folder, row in rows.items():
             times = row["us"]

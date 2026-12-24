@@ -63,13 +63,16 @@ def array_uses(program):
     def keys(fn, name):
         return actuals.get((fn, name), {name})
 
-    gpu, host, traversed, written = set(), set(), set(), set()
+    gpu, host, traversed, written, merged = (set() for _ in range(5))
     for batch in program.plan:
         for name, _, mode in batch.arrays:
             if mode != "size":
                 gpu.update(keys(batch.function, name))
             if "write" in mode:
                 written.update(keys(batch.function, name))
+        for node in batch.loops[0].walk():
+            if node.op == "merge":
+                merged.update(keys(batch.function, node.args[0].name))
     for fn, function in program.functions.items():
         if function.stage != "cpu":
             continue
@@ -98,6 +101,8 @@ def array_uses(program):
 
     def use(fn, name):
         objects = keys(fn, name)
+        if objects & merged:
+            return "Gpu"  # Every atomic on mapped memory would cross the bus.
         if not objects <= gpu or objects & traversed:
             return "Host"
         return "Shared" if objects & host else "Gpu"

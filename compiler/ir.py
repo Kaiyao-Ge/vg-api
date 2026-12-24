@@ -208,7 +208,7 @@ def inspect(root, functions):
             mark(bindings.get(name, name), "size")
         elif node.op == "checked_count" or (node.op == "valid" and args[0].type.array):
             mark(args[0].name, "read_write")
-        elif node.op in ("reserve", "owned") or (node.op == "claim" and len(args) == 3):
+        elif node.op in ("reserve", "owned", "merge") or (node.op == "claim" and len(args) == 3):
             mark(args[0].name, "read_write")
         elif node.op == "publish":
             for dst in args[:-1]:

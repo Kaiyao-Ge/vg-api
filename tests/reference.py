@@ -387,6 +387,11 @@ class Machine:
             name, actual = args
             if name in self.records:
                 return {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)}
+            if name == "scatterAdd":
+                keys, values, bins = actual
+                if bins[0] != "borrow" or id(get(bins[1])) in self.readonly:
+                    raise Fault("E0103")
+                return self.scatter(get(keys), get(values), get(bins[1]))
             if name not in self.functions:
                 return self.call(name, [get(a) for a in actual])
             values, saved, active = [], set(), set()
@@ -415,6 +420,16 @@ class Machine:
             self.borrowed = outer
             return result
         return binary(op, get(args[0]), get(args[1]))
+
+    def scatter(self, keys, values, bins):
+        self.modified.append(id(bins))
+        merged = bins.items.copy()
+        if isinstance(values, Array):
+            same([keys, values])
+        for i, key in enumerate(keys.items):
+            self.check(bins, [key], False)
+            merged[key] = binary("+", merged[key], values.items[i] if isinstance(values, Array) else values)
+        bins.items = merged
 
     def call(self, name, args):
         if name in self.functions:

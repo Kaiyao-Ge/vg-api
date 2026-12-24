@@ -47,6 +47,7 @@ def generate(seed):
     project = r.choice(["x*2 + 1", "x > 0 ? x : -x", "x - 7"])
     trials = [(0, -100000), (7, 100000), (r.randrange(20), r.randint(-4, size))]
     trials += [(r.randrange(24), r.randrange(size+1)) for _ in range(3)]
+    keys, weight = r.choice([("c", "b"), ("c", "k"), ("a", "map(c,project)"), ("chosen", "mapped"), ("mapped", "-1")])
     calls = "\n".join(f"    trial({offset},{limit});" for offset, limit in trials)
     walk = f"int s = c[i]%1000; int n = 0; {statements(r)}"
     return f"""Array<int> a({size});
@@ -56,8 +57,10 @@ Array<int> c({size});
 Array<int> chosen;
 Array<int> mapped;
 Array<int> prefix;
+Array<int> bins(7);
 int total = 0;
 gpu int project(int x) {{ return {project}; }}
+gpu int digit(int x) {{ return x > 0 ? x - x/7*7 : 0; }}
 gpu bool keep(int x, int k) {{ return x < k; }}
 gpu void run(int k) {{
     parallel for (int i : range(a.length())) {{ middle[i] = {term}; }}
@@ -66,6 +69,7 @@ gpu void run(int k) {{
     mapped = map(chosen,project);
     prefix = scan(mapped);
     total = sum(mapped);
+    scatterAdd(map({keys},digit),{weight},&bins);
 }}
 gpu void walk(int k) {{ parallel for (int i : range(c.length())) {{ {walk} middle[i] = s; }} }}
 cpu int visit(int i, int k) {{ {walk} return s; }}
@@ -79,6 +83,7 @@ cpu void trial(int offset, int limit) {{
     print(prefix.length());
     for (int i=0; i<prefix.length(); ++i) print(prefix[i]);
     for (int i=0; i<c.length(); ++i) print(c[i]);
+    for (int i=0; i<bins.length(); ++i) print(bins[i]);
     walk(limit);
     for (int i=0; i<c.length(); i += 1+i/8) {{ print(middle[i]); print(visit(i,limit)); }}
 }}

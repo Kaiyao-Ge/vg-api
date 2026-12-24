@@ -134,7 +134,13 @@ def infer_lengths(program, pending, declarations):
                 return ("fixed", capacity(obj))
             return lengths.get(obj, obj)
 
+        def equal(sources):
+            if any(map(variable, sources)) and any(token(a) != token(sources[0]) for a in sources[1:]):
+                raise ValueError(diagnostic("E0202", "Cannot prove equal lengths for " + ", ".join(a.name for a in sources), step.site))
+
         for step in fn.body:
+            if step.op == "parallel" and len(step.args) > 2:
+                equal([n.args[0] for n in step.args[1:]])
             if step.op not in ("map", "filter", "scan", "reduce"):
                 continue
             dst, *sources, _ = step.args
@@ -154,8 +160,7 @@ def infer_lengths(program, pending, declarations):
             if step.op == "filter":
                 lengths[key(dst)] = object()
             elif any(map(variable, sources)):
-                if any(token(a) != token(sources[0]) for a in sources[1:]):
-                    raise ValueError(diagnostic("E0202", "Cannot prove equal lengths for " + ", ".join(a.name for a in sources), step.site))
+                equal(sources)
                 if step.op == "reduce" and step.name != "sum":
                     raise ValueError(diagnostic("E0202", f"{step.name} requires fixed-length arrays", step.site))
                 if step.op != "reduce":
@@ -256,9 +261,8 @@ def bind_storage(program, temporary):
         index, count, *checks = loop.args
         src = count.args[0] if count.op == "length" else None
         dst = src
-        is_stream = loop.name == "map" or loop.op in ("scan", "reduce")
-        if is_stream:
-            if loop.op != "reduce":
+        if checks or loop.name == "map" or loop.op in ("scan", "reduce"):
+            if loop.name == "map" or loop.op == "scan":
                 dst = loop.body[-1].args[0]
             # Equal lengths are proven only for filter results. Otherwise the host requires fixed shapes.
             operands = {src, dst, *(n.args[0] for n in checks)} - ({dst} if dst.name in proven else set())
