@@ -3,12 +3,12 @@ from dataclasses import replace
 
 from .access import dispatch_arrays
 from .native import wrapper
-from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
+from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, module_header, range_size,
                       prepare_versions, commit_versions, extents, hidden_axes, same_size,
                       origin, records, signature, site_table, typename)
 from .collectives import serial
 from .host import array_uses
-from .ir import I32
+from .ir import I32, helpers
 from .layout import layouts
 
 
@@ -145,7 +145,7 @@ def lower_compute(program, overrides):
     if overrides:
         raise ValueError("Graphics overrides require Vulkan")
     abi = layouts(program.records)
-    structs = records(program, abi, True)
+    structs = records(program, abi)
     host, init, kernels = [structs], [], []
     site_table(program, host, init)
     for n, value in program.values.items():

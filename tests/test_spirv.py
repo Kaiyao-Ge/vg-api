@@ -1,4 +1,4 @@
-"""Every operation a shader can use, through each shader back end."""
+"""Every operation a shader can use."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import math
@@ -11,15 +11,11 @@ import tempfile
 import unittest
 
 import demo
-import vg
 from compiler import codegen
 from .differential import mismatch, observe
 from .reference import evaluate
-from .shaders import names, opcodes, written_by_vg
-from .test_instances import SCENE
+from .shaders import names, opcodes
 from .test_shapes import PROGRAMS as SHAPES
-
-PATHS = ({}, {"glsl": True})
 
 INTEGERS = """
 Array<int> a(6); Array<int> b(6);
@@ -654,15 +650,14 @@ class SpirvTest(unittest.TestCase):
         for name, (source, expected) in PROGRAMS.items():
             values, code = (expected, None) if expected else evaluate(source)
             self.assertTrue(values)
-            for options in PATHS:
-                with self.subTest(name, options=options):
-                    self.assertEqual(mismatch((values, code), observe(source, "vulkan", options)), "")
+            with self.subTest(name):
+                self.assertEqual(mismatch((values, code), observe(source, "vulkan", {})), "")
 
     def test_prefetch(self):
         self.assertTrue(any("vgChunk" in names(s) for s in demo.lower(PREFETCH)[1].values()))
 
     def report(self, source, options):
-        """The complete diagnostic, or nothing. The file name must not depend on the path."""
+        """The complete diagnostic, or nothing. The file name must not depend on the folder."""
         device = os.environ.get("VG_TEST_VULKAN", "RTX")
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
             path = Path(tmp)/"case.vg"
@@ -676,20 +671,18 @@ class SpirvTest(unittest.TestCase):
 
     def test_faults(self):
         for name, (source, code, text) in FAULTS.items():
-            for options in PATHS:
-                with self.subTest(name, options=options):
-                    report = self.report(source, options)
-                    self.assertIn(text, report)
-                    self.assertEqual(report[:8], f"VG {code}")
+            with self.subTest(name):
+                report = self.report(source, {})
+                self.assertIn(text, report)
+                self.assertEqual(report[:8], f"VG {code}")
 
     def test_same_reports(self):
         for name, (source, _, _) in FAULTS.items():
             with self.subTest(name):
                 # Either lane of a conflict may report the other. The words stay the same.
-                first, *others = (sorted(self.report(source, options).split())
-                                  for options in (*PATHS, {"reference": True}))
-                for other in others:
-                    self.assertEqual(first, other)
+                default, reference = (sorted(self.report(source, options).split())
+                                      for options in ({}, {"reference": True}))
+                self.assertEqual(default, reference)
 
     def test_repeated_component(self):
         for target in ("v.xx", "v.xyz.zz", "a[i].yxy"):
@@ -699,7 +692,7 @@ gpu void run() {{ parallel for (int i : range(2)) {{ vec4 v = vec4(0.0); {target
 cpu void main() {{ run(); }}""")
 
     def test_constant_expressions(self):
-        """They are rounded once, as in glslc. A driver may not reach the nearest float."""
+        """They are rounded once. A driver may not reach the nearest float."""
         for text, value in (("4.0/3.0", 4/3), ("-1/3.0", -1/3), ("float(2+5)/7.1-1.0", 7/7.1-1), ("1e40", math.inf),
                             ("300.0*9.81", 2943), ("0.1+sqrt(2.0)*3.0", 0.1+math.sqrt(2)*3)):
             with self.subTest(text):
@@ -728,44 +721,6 @@ sys.stdout.buffer.write(b"".join(codegen.lower(ir)[1].values()))"""
                              for seed in "12")
             self.assertEqual(first, second)
             self.assertIn(name, first)
-
-    def generators(self, folder):
-        """The stages that VG wrote, and the stages from glslc."""
-        stages = {(p.name.split(".")[1], written_by_vg(p.read_bytes())) for p in folder.glob("*.spv")}
-        return [{stage for stage, ours in stages if ours == vg} for vg in (True, False)]
-
-    def test_images(self):
-        """Each path writes its own stages, and all of them draw the same pixels."""
-        def draw(source, path, frames, glsl):
-            with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
-                image = demo.render(source, Path(tmp), os.environ.get("VG_TEST_VULKAN", "RTX"), source_path=path,
-                                    frames=frames, headless=True, glsl=glsl)
-                return image, self.generators(Path(tmp))
-
-        compute, graphics = {"comp"}, {"vert", "frag"}
-        for name, frames in (("texelFetch", 1), ("split", None), ("views", 2)):
-            path = demo.EXAMPLES / (name + ".vg")
-            source = SCENE if name == "texelFetch" else path.read_text(encoding="utf8")
-            expected, stages = draw(source, path, frames, False)
-            self.assertEqual(stages, [compute | graphics, set()])
-            for glsl, theirs in (("compute", compute), ("graphics", graphics), (True, compute | graphics)):
-                with self.subTest(name, glsl=glsl):
-                    image, stages = draw(source, path, frames, glsl)
-                    self.assertEqual(stages, [(compute | graphics) - theirs, theirs])
-                    self.assertTrue(image == expected)
-
-    def test_paths_do_not_share_shaders(self):
-        """A repeated build into the same folder never keeps a module of the other path."""
-        path, stages = demo.EXAMPLES / "sail.vg", {"comp", "vert", "frag"}
-        source = path.read_text(encoding="utf8")
-        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
-            for glsl in (False, True, False):
-                expected = [set(), stages] if glsl else [stages, set()]
-                with self.subTest(glsl=glsl):
-                    demo.render(source, Path(tmp), os.environ.get("VG_TEST_VULKAN", "RTX"), source_path=path, glsl=glsl)
-                    self.assertEqual(self.generators(Path(tmp)), expected)
-                    exe = vg.build(path, "vulkan", Path(tmp)/"app", [], glsl=glsl)
-                    self.assertEqual(self.generators(exe.parent/"resources"), expected)
 
 
 if __name__ == "__main__":

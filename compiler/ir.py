@@ -139,6 +139,29 @@ def arguments(params, args, scope):
             for p, a in zip(params, args) if p.type.resource}
 
 
+def helpers(program, *roots):
+    """Every helper that these statements call, callees first."""
+    result, active = {}, set()
+
+    def visit(stmt):
+        for node in stmt.walk():
+            name = node.name
+            if node.op != "call" or name in result:
+                continue
+            if name in active:
+                raise ValueError(f"Recursive GPU helper {name}")
+            active.add(name)
+            fn = program.functions[name]
+            for child in fn.body:
+                visit(child)
+            active.remove(name)
+            result[name] = fn
+
+    for root in roots:
+        visit(root)
+    return result
+
+
 def branches(node):
     """Both bodies of an if. An else is its last statement."""
     if node.body and node.body[-1].op == "else":
@@ -390,7 +413,6 @@ class Program:
     reserved: set[str] = field(default_factory=set)
     sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
     target: str = ""
-    glsl: bool | str = False  # Shaders go through glslc: all of them, or only "compute" or "graphics".
     sites: tuple[str, ...] = ()
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
     formats: dict[str, str] = field(default_factory=dict)  # What the pixels of a global image are stored as.

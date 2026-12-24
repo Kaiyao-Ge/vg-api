@@ -272,16 +272,15 @@ cpu void main() {
 }"""
         for vertex, pixel, line, place in (("a[int(v.id)*k]", "0.0", 5, "vertex 2"),
                                            ("0.0", "a[2*k*here(gl_FragCoord.xy)]", 10, r"pixel \(700, 500\)")):
-            for option in ((), ("--glsl",)):
-                with self.subTest(place, option=option), tempfile.TemporaryDirectory() as folder:
-                    path = Path(folder) / "scene.vg"
-                    path.write_text(src.replace("VERTEX", vertex).replace("PIXEL", pixel))
-                    p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--frames", "3",
-                                        "--out", folder, "--device", os.environ["VG_TEST_VULKAN"], *option],
-                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    self.assertNotEqual(p.returncode, 0, p.stdout)
-                    self.assertNotRegex(p.stdout, r"VUID-|SYNC-HAZARD|Validation Error")
-                    self.assertEqual(re.findall(r"(?m)^\d+$", p.stdout), ["0", "91", "1"], p.stdout)
-                    self.assertRegex(p.stdout, r"(?s)VG E0201.*index 2, length 2"
-                                               rf".*scene\.vg:{line}:.*frame 2\n  {place}\n")
-                    self.assertFalse(path.with_suffix(".png").exists())
+            with self.subTest(place), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "scene.vg"
+                path.write_text(src.replace("VERTEX", vertex).replace("PIXEL", pixel))
+                p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--frames", "3",
+                                    "--out", folder, "--device", os.environ["VG_TEST_VULKAN"]],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertNotRegex(p.stdout, r"VUID-|SYNC-HAZARD|Validation Error")
+                self.assertEqual(re.findall(r"(?m)^\d+$", p.stdout), ["0", "91", "1"], p.stdout)
+                self.assertRegex(p.stdout, r"(?s)VG E0201.*index 2, length 2"
+                                           rf".*scene\.vg:{line}:.*frame 2\n  {place}\n")
+                self.assertFalse(path.with_suffix(".png").exists())

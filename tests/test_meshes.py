@@ -184,9 +184,6 @@ gpu void look(Depth s, Image<vec4> dst, Depth z) {
         # The two triangles of the box start at its first vertex.
         self.assertEqual(self.pixels("ids(box(-1,1), dst, z);", code)[0], "RRBB")
 
-        with self.assertRaisesRegex(ValueError, "E0102.*integer attributes"):
-            self.pixels("ids(clockwise, dst, z);", code, glsl=True)
-
     def test_gpu_indices(self):
         """Indices and vertices from the GPU, replaced while earlier frames still draw."""
         code = """gpu void bend(Array<V> v, Array<int> at, float x, Array<V>& a, Array<int>& b) {

@@ -151,7 +151,7 @@ SCATTER_FAULTS = {
 class ScatterAddTest(unittest.TestCase):
     def compare(self, programs):
         for target in APPLICATIONS:
-            vulkan = {}, {"reference": True}, {"glsl": True}
+            vulkan = {}, {"reference": True}
             for options in vulkan if target == "vulkan" else vulkan[:1]:
                 for name, (source, *_) in programs.items():
                     with self.subTest(name, target=target, options=options):

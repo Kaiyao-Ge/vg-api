@@ -6,11 +6,6 @@ from compiler.spirv import CODES
 NAMES = {code: name for name, code in CODES.items()}
 
 
-def written_by_vg(module):
-    """The header names the generator. Zero is ours."""
-    return module[8:12] == bytes(4)
-
-
 def instructions(module):
     words = struct.unpack(f"<{len(module)//4}I", module)
     at, result = 5, []

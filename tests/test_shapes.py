@@ -754,7 +754,7 @@ class ShapesTest(unittest.TestCase):
             demo.parse(source, target="vulkan")
 
     def test_maths(self):
-        self.compare([("maths", SAME.replace("BODY", MATHS).replace("Array<int>", "Array<float>"))], {"glsl": True})
+        self.compare([("maths", SAME.replace("BODY", MATHS).replace("Array<int>", "Array<float>"))])
 
     def test_generated_programs(self):
         self.compare([(f"seed{seed}", generate_shapes(seed)) for seed in range(8)], {"reference": True})

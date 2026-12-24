@@ -4,9 +4,10 @@ from math import atan2, cos, exp, log, pow, radians, sin, sqrt, tan
 from operator import add, mul, neg, sub, truediv
 import struct
 
-from .codegen import GLSL, emit, helpers, prefetch_bounds
+from .access import counted_range
 from .collectives import GROUP_SIZE
-from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type, branches, resource_name, step_first
+from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC4, VOID, Op, Type, branches, helpers, resource_name,
+                 step_first)
 from .shapes import axes
 from .streams import substitute
 from .vgtypes import IVEC2, WIDTH, member
@@ -70,6 +71,13 @@ def text(value):
 
 def number(n):
     return Op("literal", I32, name=str(n))
+
+
+def place_name(node):
+    """A stable name for the storage that a node stands for."""
+    if node.op == "input":
+        return "vgVertex"
+    return node.name if node.op == "builtin_var" else "v_" + node.name
 
 
 def builtin(name, kind=I32):
@@ -255,7 +263,7 @@ class Module:
         return name
 
     def let(self, target, value):
-        self.do("Store", self.local(emit(target, GLSL), self.type(target.type)), value)
+        self.do("Store", self.local(place_name(target), self.type(target.type)), value)
 
     def function(self, label, result, params, body):
         """Build one function while its caller is suspended."""
@@ -271,7 +279,7 @@ class Module:
         self.label(self.new())
         for param, value in zip(params, values):
             if param.type.image:
-                self.places[emit(param, GLSL)] = value, UNIFORM, ()
+                self.places[place_name(param)] = value, UNIFORM, ()
             else:
                 self.let(param, value)
         body()
@@ -289,13 +297,13 @@ class Module:
         if node.op == "instance":
             node = element(*node.args, builtin("gl_InstanceIndex"))
         if node.op == "load" and not node.args[0].type.image:
-            variable, storage, path = self.places[emit(node.args[0], GLSL)]
+            variable, storage, path = self.places[place_name(node.args[0])]
             return variable, storage, (*path, self.value(node.args[1]))
         if node.op == "member" and (node.args[0].type not in WIDTH or len(node.name) == 1):
             place = self.locate(node.args[0])
             return place and (*place[:2], (*place[2], self.constant(I32, self.field(node))))
         named = node.op in ("var", "global", "builtin_var", "image", "input")
-        return self.places.get(emit(node, GLSL)) if named else None
+        return self.places.get(place_name(node)) if named else None
 
     def field(self, node):
         kind = node.args[0].type
@@ -337,7 +345,7 @@ class Module:
 
     def pixel(self, array, index, texel=None):
         """Read a pixel, or write one. Every format holds four components in the shader."""
-        name = emit(array, GLSL)
+        name = place_name(array)
         stored = name in self.stored
         kind = self.image(2) if stored else self.type(DEPTH)
         source = self.op("Load", kind, self.places[name][0])
@@ -377,7 +385,7 @@ class Module:
         if op == "literal":
             return self.constant(kind, int(node.name))
         if op == "length":
-            return self.op("Bitcast", I32, self.op("ArrayLength", UINT, self.places[emit(args[0], GLSL)][0], 0))
+            return self.op("Bitcast", I32, self.op("ArrayLength", UINT, self.places[place_name(args[0])][0], 0))
         if op == "select":
             test = self.value(args[0])
             if simple(args[1]) and simple(args[2]):
@@ -492,7 +500,7 @@ class Module:
         return self.op("Select", I32, fits, n, self.constant(I32, 0))
 
     def report(self, test, fault, kind, site, i, n):
-        """Only the first failure fills the record, in the order of vgReport in codegen."""
+        """Only the first failure fills the record, in the order that Frames::check reads."""
         params = [Op("var", I32, name=name) for name in
                   ("kind", "site", "i0", "n0", "i1", "i2", "n1", "n2", "rank")]
 
@@ -671,8 +679,27 @@ def scan(loop, shared):
             Op("if", args=(live,), body=(Op("store", args=(dst, index, element(shared, lane))),)))
 
 
+def prefetch_bounds(loop, access, records, abi):
+    """The index, bound and chunk width of a loop that only reads small records."""
+    if loop.op != "for" or loop.args[0].op != "let" or not (bounds := counted_range(loop)):
+        return
+    index, bound = bounds
+    if bound.op != "length" or int(loop.args[0].args[1].name) != 0:
+        return
+    array, = bound.args
+    kind = array.type.element
+    if kind.name not in records or abi[kind].size > 32 or access.uses.get(array.name) != "read":
+        return
+    item = Op("load", kind, (array, index))
+    nodes = [n for s in loop.body for n in s.walk()]
+    if (nodes.count(item) < 2 or any(s.op not in ("let", "assign") for s in loop.body)
+            or any(n.op in ("call", "valid", "select", "store") for n in nodes)):
+        return
+    return index, bound, 8  # At most 256 bytes per invocation.
+
+
 def prefetch(module, loop, bounds):
-    """The same split as codegen.prefetch_records: whole chunks first, then the tail."""
+    """Overlap independent record loads: whole chunks first, then the original loop for the tail."""
     index, bound, width = bounds
     array, = bound.args
     kind = array.type.element
@@ -776,7 +803,7 @@ def fragment_shader(program, rows, loop, push, images, abi):
     body = (assign(ITERATION, x), *loop.body)
     fields = module.records.get(var.type.name, {})
     if I32 not in (var.type, *fields.values()):
-        module.share(emit(var, GLSL), module.type(var.type), INPUT, (LOCATION, 0))
+        module.share(place_name(var), module.type(var.type), INPUT, (LOCATION, 0))
     elif fields:
         # Only this record may say which members are not interpolated.
         surface = builtin("vgSurface", var.type)
@@ -784,7 +811,7 @@ def fragment_shader(program, rows, loop, push, images, abi):
         parts = tuple(member(surface, name, module.records, None) for name in fields)
         body = (let(var, Op("construct", var.type, parts)), *body)
     else:
-        module.share(emit(var, GLSL), module.type(I32), INPUT, (LOCATION, 0), (FLAT,))
+        module.share(place_name(var), module.type(I32), INPUT, (LOCATION, 0), (FLAT,))
 
     def main():
         module.site = loop.site

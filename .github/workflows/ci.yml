@@ -80,10 +80,9 @@ jobs:
           VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_fluid tests.test_differential.DifferentialTest.test_generated_program
           VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m unittest tests.test_shapes
 
-      - name: Compare with the shaders that glslc compiles
+      - name: Check every shader operation and fault report
         env:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_LAYER_VALIDATE_SYNC: "1"
         run: |
-          sudo apt-get install -y --no-install-recommends glslc
           VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_spirv tests.test_diagnostics

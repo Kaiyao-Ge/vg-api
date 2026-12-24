@@ -150,13 +150,7 @@ def compile_program(ir, out, source_path, overrides=None):
             blob.write(data)
     for name, code in shaders.items():
         spv = name + ".spv"
-        if isinstance(code, bytes):
-            (out / spv).write_bytes(code)
-        else:
-            (out / name).write_text(code, encoding="utf-8")
-            # SPIR-V 1.5 keeps GLSL discard as OpKill without requiring shaderDemoteToHelperInvocation.
-            subprocess.run(["glslc", "--target-env=vulkan1.3", "--target-spv=spv1.5", name,
-                            "-o", spv], cwd=out, check=True)
+        (out / spv).write_bytes(code)
         if "VG_VALIDATE" in os.environ:
             subprocess.run(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out, check=True)
     (out / "plan.txt").write_text("\n".join(headers + plan + [b.row() for b in ir.plan]) + "\n", encoding="utf-8")
@@ -175,9 +169,8 @@ def emit_module(ir, out, source_path):
 
 
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
-           fuse=True, reference=False, storage="mapped", target="vulkan", glsl=False):
+           fuse=True, reference=False, storage="mapped", target="vulkan"):
     ir = parse(source, source_path=source_path, fuse=fuse, reference=reference, target=target)
-    ir.glsl = glsl
     if frames is not None and not 1 <= frames <= 2**31 - 1:
         raise ValueError("--frames expects a positive frame count")
     if any(f.external is not None for f in ir.functions.values()):
@@ -232,7 +225,6 @@ def main():
     cli.add_argument("--dump-logical", action="store_true", help="Print shared IR before target selection")
     cli.add_argument("--no-fuse", action="store_true", help="Disable loop inference, fusion and draw grouping")
     cli.add_argument("--reference", action="store_true", help="Use sequential VG definitions for integer sums and scans")
-    cli.add_argument("--glsl", action="store_true", help="Compile shaders with glslc, for comparison")
     opts = cli.parse_args()
     if opts.out is None:
         opts.out = build_dir(opts.target) / "output"
@@ -250,7 +242,6 @@ def main():
     if opts.dump_ir or opts.exports:
         ir = parse(source, source_path=opts.source, exports=opts.exports, target=opts.target,
                    fuse=not opts.no_fuse, reference=opts.reference)
-        ir.glsl = opts.glsl
         if opts.dump_ir:
             print(ir.dump(locations=True))
         else:
@@ -263,7 +254,7 @@ def main():
     opts.out.mkdir(parents=True, exist_ok=True)
     pixels = render(source, opts.out, opts.device, overrides, opts.source,
                     frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
-                    reference=opts.reference, storage=opts.storage, target=opts.target, glsl=opts.glsl)
+                    reference=opts.reference, storage=opts.storage, target=opts.target)
     if pixels is not None:
         print(opts.out.resolve() / (opts.source.stem + ".png"))
 
