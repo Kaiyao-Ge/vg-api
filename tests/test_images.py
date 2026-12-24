@@ -10,9 +10,11 @@ import tempfile
 import zlib
 
 import demo
+from compiler.codegen import lower
 from .differential import observe
 from .gpu import GpuTest
 from .reference import evaluate
+from .shaders import instructions
 
 # Loops read an image back into an array, because CPU code has no pixels to index.
 SHOW = """
@@ -423,8 +425,68 @@ cpu void main() { see(); show(2); }
 
     def test_limits(self):
         # Both counts fit an int. No device has an image axis this long.
-        for source in (step("", size="50000,50000"), step("a[y,x] = 1.0;", ramp=False, size="1,2000000")):
+        for source in (step("", size="50000,50000"), step("a[y,x] = 1.0;", ramp=False, size="1,2000000"),
+                       step("if (x+y == 0) a[0,0] = 1.0;", span="600000,1")):
             self.assertEqual(observe(source, "vulkan", {}), ([], "E0202"))
+
+    def test_tiles(self):
+        """Two-dimensional loops that use an image run in tiles, all others in rows."""
+        rows, tiles = (128, 1, 1), (16, 8, 1)
+        for text, expected in {
+                "parallel for (int y, int x : range(h,w)) a[y,x] = 1.0;": tiles,
+                "parallel for (int y, int x : range(h,w)) g[y,x] = a[y,x];": tiles,
+                "parallel for (int y, int x : range(h,w)) g[y,x] = sample(a,vec2(x,y));": tiles,
+                "parallel for (int y, int x : range(h,w)) g[y,x] = pick(m,y);": tiles,
+                "parallel for (int y, int x : range(h,w)) g[y,x] = z[y,x];": tiles,
+                "parallel for (int y, int x : range(h,w)) g[y,x] = sample(z,vec2(0.5));": tiles,
+                "parallel for (int y, int x : range(h,w)) g[y,x] = x;": rows,
+                "parallel for (int y, int x : range(a.length(0),w)) g[y,x] = x;": rows,
+                "parallel for (int x : range(w)) a[0,x] = 1.0;": rows,
+                "parallel for (int y, int x : range(h,w)) g[y,x] = m[0].length(1);": rows,
+                "parallel for (int k, int y, int x : range(2,h,w)) g[k*h+y,x] = m[k][y,x];": rows}.items():
+            source = """Array<float,2> g(9,9); Depth z(4,4);
+gpu float pick(Images<float> m, int y) { return m[1][y,0]; }
+gpu void run(Image<float>& a, Images<float> m, int h, int w) { BODY }
+cpu void main() { Image<float> a(4,4); Images<float> m(2,4,4); run(&a,m,4,4); }""".replace("BODY", text)
+            with self.subTest(text):
+                shaders = lower(demo.parse(source, target="vulkan"))[1].values()  # Also without index checks.
+                self.assertEqual({args[2:] for code in shaders for op, args in instructions(code)
+                                  if op == "ExecutionMode"}, {expected})
+
+    def test_tile_sizes(self):
+        """Every pixel runs once, whether the image, a smaller part or nothing of it is covered."""
+        source = SHOW + """
+gpu void add(Image<float>& a, int h, int w) { parallel for (int y, int x : range(h,w)) a[y,x] += float(1000*y+x+1); }
+gpu void copy(Image<float> a, Array<float,2>& b) {
+    parallel for (int y, int x : range(b.length(0),b.length(1))) b[y,x] = a[y,x];
+}
+cpu void main() {
+    Image<float,f32> a(HEIGHT,WIDTH); Array<float,2> b(HEIGHT,WIDTH);
+    add(&a,HEIGHT,WIDTH); add(&a,ROWS,COLUMNS); copy(a,&b);
+    int bad = 0;
+    for (int y=0; y<HEIGHT; ++y) for (int x=0; x<WIDTH; ++x)
+        if (b[y,x] != float((y < ROWS && x < COLUMNS ? 2 : 1)*(1000*y+x+1))) ++bad;
+    print(bad);
+}"""
+        for size in ((1, 1, 1, 1), (1, 40, 1, 17), (40, 1, 9, 1), (8, 16, 7, 15), (9, 17, 8, 16), (37, 53, 0, 5),
+                     (37, 53, 36, 33), (24, 130, 17, 129)):
+            text = source
+            for name, n in zip(("HEIGHT", "WIDTH", "ROWS", "COLUMNS"), size):
+                text = text.replace(name, str(n))
+            with self.subTest(size):
+                self.assertEqual(self.compute(text), ["0"])
+
+    def test_tile_iterations(self):
+        """The lane numbers in a report still count along the rows."""
+        for body, code, texts in (
+                ("a[y,x+int(y == 9 && x == 18)] = 1.0;", "E0201", [r"\[9, 19\], shape \[10, 19\], axis 1", r"iteration \(9, 18\)"]),
+                ("if (x+y == 27 || x+y == 26 && y == 9) a[9,y*0] = 1.0;", "E0203",
+                 [r"\[9, 0\]", r"iterations? \(9, 1[78]\)", r"iteration \(9, 1[78]\)"])):
+            with self.subTest(body), redirect_stderr(io.StringIO()) as log:
+                with self.assertRaises(subprocess.CalledProcessError):
+                    self.compute(step(body, size="10,19", ramp=False))
+                for text in (code, *texts):
+                    self.assertRegex(log.getvalue(), text)
 
     def test_copies(self):
         source = SHOW + """

@@ -5,7 +5,7 @@ from operator import add, mul, neg, sub, truediv
 import struct
 
 from .access import counted_range
-from .collectives import GROUP_SIZE
+from .collectives import GROUP_SIZE, TILE
 from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VOID, Op, Type, attachments, branches, colors, helpers,
                  inspect, resource_name, step_first)
 from .shapes import axes
@@ -150,6 +150,7 @@ class Module:
         self.code, self.locals = [], []
         self.block = self.site = self.line = self.reporter = None
         self.extended = self.new()
+        self.group = GROUP_SIZE, 1
 
     def new(self):
         self.bound += 1
@@ -276,11 +277,12 @@ class Module:
         return self.declare("TypeArray", self.type(kind), self.constant(UINT, size))
 
     def input(self, name):
+        name, _, axis = name.partition(".")
         kind = self.declare("TypeVector", self.type(UINT), 3)
         if name not in self.shared:
             self.share(name, kind, INPUT, (BUILTIN, INPUTS[name]))
         lanes = self.op("Load", kind, self.shared[name][0])
-        return self.op("Bitcast", I32, self.op("CompositeExtract", UINT, lanes, 0))
+        return self.op("Bitcast", I32, self.op("CompositeExtract", UINT, lanes, int(axis == "y")))
 
     def local(self, label, kind):
         name = self.new()
@@ -404,7 +406,7 @@ class Module:
             return self.value(element(args[0], binary("-", Op("length", I32, args), number(1))))
         if op in ("device_length", "indirect"):
             return self.value(element(args[0], number(3)))
-        if op == "builtin_var" and node.name in INPUTS:
+        if op == "builtin_var" and node.name.removesuffix(".y") in INPUTS:
             return self.input(node.name)
         if op == "load" and args[0].type.image:
             return self.pixel(*args)
@@ -689,7 +691,7 @@ class Module:
             params = (*fn.params, *(faces(fn.params[i]) for i in self.cubes[name]))
             self.calls[name] = self.function(name, fn.result, params, lambda: self.region(fn.body))
         main = self.function("main", VOID, (), body)
-        modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, GROUP_SIZE, 1, 1),)}  # Upper left origin, local size.
+        modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, *self.group, 1),)}  # Upper left origin, local size.
         if "gl_FragDepth" in self.shared:
             modes[FRAGMENT] += (12,),  # The shader replaces the depth.
         elif not any(n.op == "discard" for s in roots for n in s.walk()):
@@ -810,7 +812,7 @@ def shader(program, model, rows, push, images, abi, row=number(-1)):
     return module
 
 
-def compute_shader(program, rows, loop, push, access, images, abi):
+def compute_shader(program, rows, loop, push, access, images, abi, tile):
     module = shader(program, COMPUTE, rows, push, images, abi)
     var, source = loop.args[:2]
     lane = builtin("gl_GlobalInvocationID")
@@ -827,6 +829,15 @@ def compute_shader(program, rows, loop, push, access, images, abi):
         body = (let(index, lane), assign(ITERATION, index), Op("if", args=(
             binary("<", index, Op("length", I32, (vertices,))),),
             body=(let(var, element(vertices, index)), *loop.body, *write)))
+    elif tile:
+        module.group = TILE
+        height, width = source.args
+        # The loop starts by dividing its index. Here both parts are known.
+        _, column, line, *rest = loop.body
+        x, y = column.args[0], line.args[0]
+        body = (let(x, lane), let(y, builtin("gl_GlobalInvocationID.y")),
+                *(Op("if", args=(binary(">=", i, n),), body=(Op("return"),)) for i, n in ((x, width), (y, height))),
+                let(var, binary("+", binary("*", y, width), x)), assign(ITERATION, var), *rest)
     else:
         bound = number(1) if loop.name == "serial" else source
         body = (let(var, lane), Op("if", args=(binary(">=", var, bound),), body=(Op("return"),)),

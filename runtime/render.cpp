@@ -95,6 +95,7 @@ struct Target {
 struct Loop {
   std::string kind, source, depth;
   std::vector<std::string> colors, reads;
+  vk::Extent2D tile;  // The pixels of one group, if it is not a row.
   std::vector<size_t> cubes;
   bool tested = false;  // The depth is only compared, not written.
   bool smooth = false;
@@ -168,6 +169,12 @@ std::vector<Loop> read_plan(std::ifstream file, Schedule& schedule, uint32_t& ar
       }
       if (name.starts_with('!')) {
         op.cull = name == "!front" ? vk::CullModeFlagBits::eBack : vk::CullModeFlagBits::eFront;
+        continue;
+      }
+      if (name.starts_with('/')) {
+        std::istringstream size(name.substr(1));
+        char x;
+        size >> op.tile.width >> x >> op.tile.height;
         continue;
       }
       if (name.starts_with('#')) {
@@ -707,7 +714,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
                 .batchCount = schedule.batches.size()};
   frames.lengthWords = sizeof(vk::DispatchIndirectCommand) / sizeof(int) + 1;
   frames.workgroupSize = int(workgroupSize);
-  frames.maxItems = int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[0]) * workgroupSize));
+  auto mostItems = [&](int axis, uint32_t group) {
+    return int(std::min<uint64_t>(INT32_MAX, uint64_t(limits.maxComputeWorkGroupCount[axis]) * group));
+  };
+  frames.maxItems = mostItems(0, workgroupSize);
   arrays.bind(frames);
   std::map<std::string, ArrayView> models;
   for (const auto& [name, count, bytes] : meshes) {
@@ -947,9 +957,12 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
       throw std::runtime_error("Invalid binding count");
     if (loop.kind == "kernel" && count && !*count)
       return;
-    if (loop.kind == "kernel" && count && *count > frames.maxItems)
-      frames.fail("VG E0202  Too many iterations for one dispatch (count " + std::to_string(*count) + ", limit " +
-                  std::to_string(frames.maxItems) + ")", nullptr);
+    const auto [across, down] = loop.tile;
+    const auto shape = across ? frames.diag.current.range : Index(count ? *count : 0);
+    const auto most = across ? Index(mostItems(1, down), mostItems(0, across)) : Index(frames.maxItems);
+    if (loop.kind == "kernel" && (shape.at[0] > most.at[0] || shape.at[1] > most.at[1]))
+      frames.fail("VG E0202  Too many iterations for one dispatch (" + std::string(across ? "shape " : "count ") +
+                  shape.show() + ", limit " + most.show() + ")", nullptr);
     for (const auto& arg : args)
       if (arg.view.image() && arg.access != AccessMode::Read &&
           targets.at(arg.view.storage->slot).resolved.format == colorFormat)
@@ -1067,7 +1080,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0,
                                  bindingsFor(loop, slot, args, resolved, mesh), offsets);
           cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *loop.pipelines.at({}));
-          if (count) {
+          if (across) {
+            cmd.dispatch(1 + (shape.at[1] - 1) / across, 1 + (shape.at[0] - 1) / down, 1);
+          } else if (count) {
             const uint32_t items = loop.kind == "kernel" ? uint32_t(*count) : uint32_t(mesh(loop).count);
             const uint32_t groups = 1 + (items - 1) / workgroupSize;
             if (groups > limits.maxComputeWorkGroupCount[0])

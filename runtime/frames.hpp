@@ -442,7 +442,9 @@ struct Frames {
     if (n[0] != 6 || n[1] != n[2])
       fail("VG E0202  cube expects six square images, got " + a.shape.show(), site);
   }
+  // Runs before a dispatch, so faults know how to print an iteration.
   int range(Index n, const char* site) const {
+    diag.current.range = n;
     if (n.least() < 0)
       fail("VG E0202  Negative range length (" + std::string(n.rank > 1 ? "shape " : "count ")
            + n.show() + ")", site);

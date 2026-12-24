@@ -5,6 +5,7 @@ from .ir import BOOL, I32, Op, Type
 from .streams import substitute
 
 GROUP_SIZE = 128
+TILE = 16, 8  # Width and height of a group in a loop over pixels. Images are stored in blocks.
 GROUP = Op("builtin_var", I32, name="vgGroup")
 
 

@@ -90,7 +90,7 @@ gpu void ramp(Image<float>& p) {
 }
 gpu void look(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[1,2]; }
 gpu void lookUp(Images<float> m) { parallel for (int i : range(1)) seen[i] = cube(m,vec3(0,1,0)); }
-gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][1,2]; }
+gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][9,18]; }
 Array<int> table = {4,-5,6};
 mat4 camera;
 gpu float shade(vec3 v) { return mix(1,3,fract(v.x))+smoothstep(0,1,v.y)+step(0.5,v.z)+max(v.x,0); }
@@ -103,12 +103,12 @@ cpu float basics(int k) {
     return late ? shade(vec3(p.x,p.y,p.z))+float(list[1]*10+list[2]) : 0;
 }
 cpu float corner(int n) {
-    Image<float> p(n,n+1);
+    Image<float> p(n+8,n+17);
     Image<float> q = p;
     ramp(&q);
     look(p);
     float before = seen[0];
-    Images<float> m(2,n,n+1);
+    Images<float> m(2,n+8,n+17);
     m[1] = q;
     m = mipmaps(m);
     lookLayer(m);
@@ -172,7 +172,7 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\ncorner=3012\nbasics=68.75\n", log)
+                self.assertIn("sum=32\ncorner=3108\nbasics=68.75\n", log)
                 self.assertIn("dispatches=11 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)

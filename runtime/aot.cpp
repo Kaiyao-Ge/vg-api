@@ -159,10 +159,8 @@ void* vg_window(State* s, int* first, int* count) {
   s->f.readBytes(*w.view, w.at, w.data);
   return w.data.data();
 }
-// Runs before every dispatch, so later faults know how to print an iteration.
 int vg_extent(State* s, int rank, int n0, int n1, int n2, const char* site) {
-  s->f.diag.current.range = subscript(rank, n0, n1, n2);
-  return s->f.range(s->f.diag.current.range, site);
+  return s->f.range(subscript(rank, n0, n1, n2), site);
 }
 void vg_same_shape(State* s, ArrayView* a, ArrayView* b, const char* site) { s->f.sameShape(*a, *b, site); }
 void vg_cube(State* s, ArrayView* v, const char* site) { s->f.cube(*v, site); }

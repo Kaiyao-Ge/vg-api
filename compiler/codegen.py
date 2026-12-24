@@ -8,7 +8,7 @@ from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, DEPTH, F32, I32, I64, NUMERIC, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
                  helpers, resource_name, step_first)
 from .layout import PUSH_BYTES, globals_data, layouts, mesh_data
-from .collectives import GROUP_SIZE
+from .collectives import GROUP_SIZE, TILE
 from .native import wrapper
 from .spirv import BUFFER, PUSH, compute_shader, fragment_shader, load_shaders, vertex_shader
 from .vgtypes import WIDTH, surface
@@ -439,6 +439,14 @@ def loaded(loop):
     return attachments(loop) if loop.op == "coverage" and loop.args[3].op == "smooth" else ()
 
 
+def tiled(batch, sampled):
+    """Neighbouring pixels are close in memory along both axes, neighbouring array elements only along rows."""
+    loop = batch.loops[0]
+    count = loop.args[1]
+    return (loop.op == "parallel" and not complete(loop) and count.op == "range" and len(count.args) == 2
+            and (bool(sampled) or any(kind.image for _, kind, _ in batch.arrays)))
+
+
 def places(program, base):
     """Number the bindings of each batch: storage buffers, then sampled images, then storage images."""
     slots = max((sum(not kind.image for _, kind, _ in b.arrays) for b in program.plan), default=0)
@@ -475,9 +483,10 @@ def shader_code(program, batch, loop, push, index, shaders, images, rows, access
     source = loop.args[1]
     sampled = {name: i for i, name in enumerate(named(batch, access), images + len(fetched(batch)))}
     if loop.op != "coverage":
-        shaders[f"{index}.comp"] = compute_shader(program, rows, loop, push, access, sampled, abi)
+        tile = tiled(batch, sampled)
+        shaders[f"{index}.comp"] = compute_shader(program, rows, loop, push, access, sampled, abi, tile)
         place = "compute " + source.name if loop.op == "vertices" else "kernel " + (batch.function or "<static>")
-        return " ".join([place, *sampled])
+        return " ".join([place, *["/{}x{}".format(*TILE)]*tile, *sampled])
     instances = next((n.args[0] for n in loop.args[2].walk() if n.op == "instance"), None)
     domain = ""
     if instances:
