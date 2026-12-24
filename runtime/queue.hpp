@@ -1,7 +1,6 @@
 #pragma once
 #include <vulkan/vulkan.hpp>
 #include <array>
-#include <chrono>
 #include <cstdint>
 #include <stdexcept>
 
@@ -26,23 +25,13 @@ public:
     return value <= completed || (value <= submitted && dev.getSemaphoreCounterValue(*timeline) >= value);
   }
 
-  void wait(uint64_t value, [[maybe_unused]] bool scalarRead = false) {
+  void wait(uint64_t value) {
     if (value <= completed)
       return;
-    const bool pending = value > submitted;
-    if (pending)
+    if (value > submitted)
       flush();
     // A group signals only its final job, never an intermediate serial.
     value = signal[(value - 1) % capacity];
-#ifdef _WIN32
-    // An immediate scalar read often completes before a sleeping thread would
-    // resume. Spend at most 64 us of CPU polling, then always do the host wait.
-    if (scalarRead && pending) {
-      using Clock = std::chrono::steady_clock;
-      const auto deadline = Clock::now() + std::chrono::microseconds(64);
-      while (dev.getSemaphoreCounterValue(*timeline) < value && Clock::now() < deadline) {}
-    }
-#endif
     vk::SemaphoreWaitInfo info{.semaphoreCount = 1, .pSemaphores = &*timeline, .pValues = &value};
     if (dev.waitSemaphores(info, UINT64_MAX) != vk::Result::eSuccess)
       throw std::runtime_error("Compute wait timed out");

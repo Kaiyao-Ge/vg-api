@@ -1,11 +1,11 @@
 import "diffusion.vg";
 
-gpu void sampleRow(Array<int> field, Array<int>& row, int y) {
-    parallel for (int i : range(row.length())) { row[i] = field[y*row.length()+i]; }
+gpu void sampleRow(Array<int,2> field, Array<int>& row, int y) {
+    parallel for (int x : range(row.length())) { row[x] = field[y,x]; }
 }
 cpu int measure(Array<int> field, int width, int y) {
     Array<int> row(width);
-    sampleRow(field,&row,y);
+    sampleRow(reshape(field,field.length()/width,width),&row,y);
     int sum = 0;
     for (int i=0; i<width; ++i) sum += row[i];
     return sum/width;
@@ -15,20 +15,22 @@ gpu int heater(int dx, int dy, int r, int t) {
     int d = dx*dx + dy*dy;
     return d < r*r ? t*(r*r-d)/(r*r) : 0;
 }
-gpu void heat(Array<int>& grid, int w, int x, int y, int r, int power) {
-    parallel for (int i : range(grid.length())) {
-        int v = i/w;
-        int u = i-v*w;
+gpu void heat(Array<int,2>& grid, int x, int y, int r, int power) {
+    parallel for (int v, int u : range(grid.length(0), grid.length(1))) {
         int a = heater(u-x,v-y,r,power);
-        int b = heater(w-1-u-x,grid.length()/w-1-v-y,r,3*power/4);
+        int b = heater(grid.length(1)-1-u-x,grid.length(0)-1-v-y,r,3*power/4);
         int hot = a > b ? a : b;
-        grid[i] = grid[i] > hot ? grid[i] : hot;
+        grid[v,u] = grid[v,u] > hot ? grid[v,u] : hot;
     }
 }
 cpu void advance(Array<int>& field, Array<int>& temp, int w, int x, int y, int r, int power) {
-    diffuse(field,&temp,w);
-    heat(&temp,w,x,y,r,power);
-    diffuse(temp,&field,w);
+    Array<int,2> now = reshape(field,field.length()/w,w);
+    Array<int,2> next = reshape(temp,now.length(0),w);
+    diffuse(now,&next);
+    heat(&next,x,y,r,power);
+    diffuse(next,&now);
+    field = flatten(now);
+    temp = flatten(next);
 }
 
 struct Corner { vec2 p; };
@@ -43,18 +45,20 @@ gpu vec3 palette(float t) {
     return mix(c,vec3(1,1,0.89),smoothstep(0.73,1.0,t));
 }
 
-gpu void draw(Array<int> field, int w, int x, int y, int r, Image<vec4> image, Depth z) {
+gpu void draw(Array<int,2> field, int x, int y, int r, Image<vec4> image, Depth z) {
     parallel for (auto f : rasterize(screen,project,target(image,z))) {
-        int h = field.length()/w;
+        int h = field.length(0);
+        int w = field.length(1);
         vec2 size = vec2(w,h);
         float zoom = min(1440.0/float(w),1080.0/float(h));
         vec2 p = f.p*vec2(720,540)/zoom + 0.5*size;
         vec2 q = max(vec2(0),min(size-1.0,p-0.5));
-        int i = int(q.x) + int(q.y)*w;
-        int dx = int(q.x) < w-1 ? 1 : 0;
-        int dy = int(q.y) < h-1 ? w : 0;
-        vec2 top = vec2(field[i],field[i+dx])/65535.0;
-        vec2 bottom = vec2(field[i+dy],field[i+dy+dx])/65535.0;
+        int v = int(q.y);
+        int u = int(q.x);
+        int right = u < w-1 ? u+1 : u;
+        int down = v < h-1 ? v+1 : v;
+        vec2 top = vec2(field[v,u],field[v,right])/65535.0;
+        vec2 bottom = vec2(field[down,u],field[down,right])/65535.0;
         vec2 pair = mix(top,bottom,fract(q.y));
         float t = mix(pair.x,pair.y,fract(q.x));
         // Scale contour width by the slope so steep regions stay legible.
@@ -79,6 +83,6 @@ gpu void draw(Array<int> field, int w, int x, int y, int r, Image<vec4> image, D
 cpu void display(Array<int> field, int w, int x, int y, int r) {
     Image<vec4> image(vec4(0));
     Depth z(1);
-    draw(field,w,x,y,r,image,z);
+    draw(reshape(field,field.length()/w,w),x,y,r,image,z);
     present(image);
 }

@@ -11,6 +11,15 @@ gpu void partials(Array<int> x, Array<int>& scratch) {
     }
 }
 
+// The same product as matrixMul with the shapes kept in the arrays.
+gpu void multiply(Array<float,2> a, Array<float,2> b, Array<float,2>& c) {
+    parallel for (int row, int col : range(c.length(0), c.length(1))) {
+        float value = 0.0;
+        for (int k=0; k<a.length(1); ++k) value += a[row,k]*b[k,col];
+        c[row,col] = value;
+    }
+}
+
 // Reuse a value of A for two columns, including the odd-width tail.
 gpu void matrixPair(Array<float> a, Array<float> b, Array<float>& c, int k, int n) {
     int pairs = (n+1)/2;

@@ -11,6 +11,7 @@ from .streams import element, lower_streams, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import check_access
+from .shapes import axes, shape
 from .versions import bind_values, borrow_error, location, share_values
 from .values import ZERO, order_values, single
 from .vgtypes import CPU, IVEC2, SAMPLES, WIDTH, builtin, constructor, member
@@ -97,6 +98,7 @@ class Parser:
         self.reserved = {token for token, _ in self.tokens}
         self.pos = 0
         self.arrays = {}
+        self.shapes = {}
         self.array_sites = {}
         self.pending = {}
         self.values = {}
@@ -159,6 +161,11 @@ class Parser:
             self.fail("Records containing arrays require CPU scope")
         if name not in NUMERIC and name not in self.records and name != "mat4":
             self.fail(f"Unknown type {name}")
+        rank = 1
+        if container == "Array" and self.accept(","):
+            if self.token not in ("1", "2", "3"):
+                self.fail("An Array has 1 to 3 dimensions")
+            rank = int(self.take())
         if container:
             self.take(">")
         kind = NUMERIC.get(name, Type(name))
@@ -166,7 +173,7 @@ class Parser:
             self.fail("Only Image<vec4> is supported")
         if container == "Mesh" and name not in self.records:
             self.fail("Expected a vertex struct")
-        return Type(container, kind) if container else kind
+        return Type(container, kind, rank) if container else kind
 
     def declaration(self):
         name = self.identifier()
@@ -238,12 +245,17 @@ class Parser:
         if not self.accept("("):
             self.fail(f"{name} requires an initializer")
         if kind.array:
-            site = self.site()
-            count = self.expr()
-            if count.type != I32 or count.op == "neg" or (count.op == "literal" and int(count.name) == 0):
-                self.fail(f"Invalid array length for {name}", site=site)
+            first, sizes = self.site(), []
+            while len(sizes) < kind.rank:
+                if sizes:
+                    self.take(",")
+                site = self.site()
+                size = self.expr()
+                if size.type != I32 or size.op == "neg" or (size.op == "literal" and int(size.name) == 0):
+                    self.fail(f"Invalid array length for {name}", site=site)
+                sizes.append(size)
             self.take(")")
-            return Op("allocate", kind, (count,), name, site=site)
+            return Op("allocate", kind, tuple(sizes), name, site=first)
         shadow = kind == DEPTH and self.accept("shadowSize")
         if shadow or self.accept("size"):
             self.take(",")
@@ -270,13 +282,20 @@ class Parser:
                 kind = self.kind()
                 name = self.declaration()
                 self.array_sites[name] = self.site(self.pos - 1)
-                if self.accept(";"):
+                if kind.rank == 1 and self.accept(";"):
                     self.arrays[name] = (kind, None)  # Infer capacity from the defining stream.
                     continue
                 self.take("(")
-                if not self.token.isdecimal() or not 0 < int(self.token) < 2**31:
-                    self.fail(f"Array {name}: invalid length")
-                self.arrays[name] = (kind, int(self.take()))
+                sizes = []
+                while len(sizes) < kind.rank:
+                    if sizes:
+                        self.take(",")
+                    if not self.token.isdecimal() or not 0 < math.prod(sizes) * int(self.token) < 2**31:
+                        self.fail(f"Array {name}: invalid length")
+                    sizes.append(int(self.take()))
+                self.arrays[name] = (kind, math.prod(sizes))
+                if kind.rank > 1:
+                    self.shapes[name] = tuple(sizes)
                 self.take(")")
                 self.take(";")
                 continue
@@ -364,7 +383,7 @@ class Parser:
                 if (start < self.library_end or result not in (VOID, I32, F32)
                         or (stage == "gpu" and result != VOID)
                         or any(p.type not in (I32, F32) and not
-                               (p.type.array and p.type.element in (I32, F32)) for p in params)):
+                               (p.type.array and p.type.rank == 1 and p.type.element in (I32, F32)) for p in params)):
                     self.fail(f"Unsupported export signature for {name}", start - 1)
                 path, line, *_ = self.tokens[start - 1][1]
                 public[name] = f"{path.name}:{line}"
@@ -433,7 +452,7 @@ class Parser:
         self.arrays = {n: info for n, info in self.arrays.items() if n in used}
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
-                          exports=public, files=self.files)
+                          exports=public, files=self.files, shapes=self.shapes)
         infer_lengths(program, self.pending, self.array_sites)
         inline_scalars(program)
         check_access(program)
@@ -520,11 +539,12 @@ class Parser:
                     origin = step.args[1]
             if origin not in params and origin.name not in self.globals:
                 self.fail("Cannot infer GPU result capacity")
-            size, value = Op("capacity", I32, (origin,)), dst
+            size = axes(shape(origin)) if kind.rank > 1 else (Op("capacity", I32, (origin,)),)
+            value = dst
         else:
-            size = one
+            size = one,
             value = Op("load", result, (dst, Op("literal", I32, name="0")))
-        alloc = Op("let", args=(dst, Op("allocate", kind, (size,), dst.name)))
+        alloc = Op("let", args=(dst, Op("allocate", kind, size, dst.name)))
         call = Op("call", args=(*params, dst), name=entry)
         wrapper = Function("cpu", params, (alloc, call, Op("return", args=(value,))), result,
                            writable=self.writable[name])
@@ -554,6 +574,8 @@ class Parser:
                 site = self.site(self.pos - 1)
                 if local in self.vars:
                     self.fail(f"Duplicate variable {local}")
+                if kind.rank > 1:
+                    self.fail("A temporary with several dimensions requires CPU scope")
                 if self.accept("="):
                     var = self.temporary("vg_" + local, None, kind)
                     self.arrays[var.name] = kind, None
@@ -654,6 +676,8 @@ class Parser:
             return single(write, name="scalar")
         if value.type.array and value.type == dst.type:
             value = stream(value)
+        if dst.type.array and not scalar and any(a.type.rank != dst.type.rank for a in value.args[:-1]):
+            self.fail(f"Expected {dst.type.rank}-dimensional inputs")
         if value.op == "aggregate":
             *origins, expr = value.args
             if value.name == "scan" and dst.type.array and not scalar:
@@ -681,15 +705,23 @@ class Parser:
         auto = self.accept("auto")
         if not auto:
             self.take("int")
-        index = self.identifier()
+        names = [self.identifier()]
+        while not auto and self.accept(","):
+            self.take("int")
+            names.append(self.identifier())
         self.take(":")
-        targets = ()
+        site, targets = self.site(), ()
         if self.accept("range"):
             self.take("(")
-            count = self.expr()
-            if count.type != I32 or count.op not in ("literal", "var", "global", "load", "length"):
+            sizes = [self.expr()]
+            while self.accept(","):
+                sizes.append(self.expr())
+            if any(n.type != I32 or n.op not in ("literal", "var", "global", "load", "length", "axis") for n in sizes):
                 self.fail("range expects an integer value or array.length()")
+            if len(sizes) != len(set(names)) or len(sizes) > 3:
+                self.fail("range expects one length for each of 1 to 3 loop variables")
             self.take(")")
+            count = sizes[0] if len(sizes) == 1 else Op("range", I32, tuple(sizes), site=site)
             op, kind, args = "parallel", I32, (count,)
         else:
             if not auto:
@@ -704,13 +736,17 @@ class Parser:
                 self.fail("Expected writable mesh vertices or fragments")
         self.take(")")
         # A caller's array can have the same name as a library loop index.
-        var = (Op("builtin_var", I32, name="vgIndex") if self.expanding and op == "parallel"
-               else Op("var", kind, name=index))
+        if len(names) > 1:
+            var = Op("index", Type("index", None, len(names)), tuple(
+                self.temporary("vg_" + n, None, I32) if self.expanding else Op("var", I32, name=n) for n in names))
+        else:
+            var = (Op("builtin_var", I32, name="vgIndex") if self.expanding and op == "parallel"
+                   else Op("var", kind, name=names[0]))
         self.fragment = var if targets else None
         self.readonly = {n for n, v in self.vars.items() if not v.type.array}
         if op != "vertices":
-            self.readonly.add(index)
-        body = self.region(var, index)
+            self.readonly.update(names)
+        body = self.region(dict(zip(names, axes(var))))
         if targets:
             emits = [node for stmt in body for node in stmt.walk() if node.op == "emit"]
             if len(emits) != 1 or len(emits[0].args) != len(targets) - 1:
@@ -719,13 +755,12 @@ class Parser:
                 self.fail("depthOnly only supports emit()")
         return Op(op, args=(var, *args), body=body)
 
-    def region(self, var=None, index=None):
+    def region(self, bindings={}):
         outer = self.vars
-        self.vars = outer.copy()
-        if var:
+        self.vars = outer | bindings
+        for index in bindings:
             if index in outer:
                 self.fail(f"Index {index} hides another variable")
-            self.vars[index] = var
         body = []
         if self.accept("{"):
             while not self.accept("}"):
@@ -789,33 +824,33 @@ class Parser:
             value = member(value, self.identifier(), self.records, self.fail)
         if value.op == "stream" and len(value.args) == 2 and value.args[0].type.array:
             src, expr = value.args
-            if self.accept("["):
-                index = self.expr()
-                self.take("]")
-                if index.type != I32:
-                    self.fail("Expected integer stream index")
-                load = Op("load", src.type.element, (src, index))
-                return substitute(expr, {element(src): load})
-            if self.accept("."):
-                self.take("length")
-                self.take("(")
-                self.take(")")
-                return Op("length", I32, (src,))
+            item = self.array_suffix(src, start)
+            if item.op == "load":
+                return substitute(expr, {element(src): item})
+            return value if item == src else item
         return self.array_suffix(value, start)
 
     def array_suffix(self, value, start):
+        kind = value.type
         if self.accept("["):
-            index = self.expr()
-            if not value.type.array or index.type != I32:
+            items = [self.expr()]
+            while self.accept(","):
+                items.append(self.expr())
+            if not kind.array or any(i.type != I32 for i in items):
                 self.fail(f"Invalid array index for {value.name}")
+            if len(items) != kind.rank:
+                self.fail(f"{value.name} expects {kind.rank} subscripts, got {len(items)}")
             self.take("]")
-            return Op("load", value.type.element, (value, index), site=self.site(start))
-        if value.type.array:
-            if self.accept("."):
-                self.take("length")
-                self.take("(")
-                self.take(")")
-                return Op("length", I32, (value,))
+            index = items[0] if kind.rank == 1 else Op("index", Type("index", None, kind.rank), tuple(items))
+            return Op("load", kind.element, (value, index), site=self.site(start))
+        if kind.array and self.accept("."):
+            self.take("length")
+            self.take("(")
+            axis = "" if self.token == ")" else self.take()
+            if axis and axis not in tuple("012"[:kind.rank]):
+                self.fail(f"{value.name} has no axis {axis}", self.pos - 1)
+            self.take(")")
+            return Op("axis", I32, (value,), axis) if axis and kind.rank > 1 else Op("length", I32, (value,))
         return value
 
     def fields(self, base):
@@ -910,6 +945,8 @@ class Parser:
             self.fail("A variable-length map needs a single input stream")
         if len(origins) > 1 and not all(a.type.array for a in origins):
             self.fail("Cannot combine different mesh origins or mix a mesh and an Array")
+        if len({a.type.rank for a in origins}) > 1:
+            self.fail("Expected inputs with the same number of dimensions")
         return origins, tuple(s.args[-1] for s in sources)
 
     def call(self, name, output=None):
@@ -999,6 +1036,8 @@ class Parser:
             origins, (value,) = self.stream_inputs(args)
             if origins[0].op == "mesh" or value.type not in (I32, F32):
                 self.fail(f"{name} requires int or float elements")
+            if name == "scan" and origins[0].type.rank > 1:
+                self.fail("scan expects a one-dimensional Array")
             return Op("aggregate", Type("Aggregate", value.type), (*origins, value), name)
         if name == "dot" and args:
             if args[0].type.array or args[0].op == "stream":
@@ -1010,14 +1049,16 @@ class Parser:
         if name == "instance":
             if self.fragment or self.stage != "gpu" or self.result != VOID:
                 self.fail("instance requires a vertex expression")
-            if len(args) != 1 or not args[0].type.array:
-                self.fail("instance expects an Array")
+            if len(args) != 1 or not args[0].type.array or args[0].type.rank > 1:
+                self.fail("instance expects a one-dimensional Array")
             return Op("instance", args[0].type.element, args)
         if name == "filter":
             if (self.stage != "gpu" or len(args) < 2 or not args[0].type.array
                     or args[1].op != "function" or any(a.type.element for a in args[2:])):
                 self.fail("filter expects an Array, a GPU predicate and optional values")
             src = args[0]
+            if src.type.rank > 1:
+                self.fail("filter expects a one-dimensional Array")
             predicate = self.invoke(args[1].name, (stream(src).args[-1], *args[2:]), site=site)
             if predicate.type != BOOL:
                 self.fail("filter predicate must return bool")
@@ -1034,6 +1075,15 @@ class Parser:
             if mapped.type not in NUMERIC.values() and mapped.type.name not in self.records:
                 self.fail(f"Invalid map result {mapped.type}")
             return Op("stream", Type("Stream", mapped.type), (*origins, mapped))
+        if name in ("reshape", "flatten") and self.stage == "cpu":
+            sizes = args[1:]
+            if (not args or not args[0].type.array or any(n.type != I32 for n in sizes)
+                    or (args[0].type.rank == 1 or sizes if name == "flatten" else len(sizes) not in (2, 3))):
+                self.fail(f"Invalid {name} arguments")
+            kind = replace(args[0].type, rank=len(sizes) or 1)
+            var = self.temporary("vgShaped", None, kind)
+            view = Op("let", args=(var, Op("reshape", kind, args, site=site)))
+            return Op("sequence", kind, (var,), body=(view,))
         if name == "coverage":
             return self.coverage(args)
         if name in CPU:
@@ -1084,6 +1134,8 @@ class Parser:
             writable = {a for p,a in zip(params, actual) if p.name in self.writable[name]}
             for p, arg in zip(params, actual):
                 if arg.type.array and arg in writable and p.name not in self.writable[name]:
+                    if arg.type.rank > 1:
+                        borrow_error(f"{name}: save the input of {p.name} in CPU scope first", site)
                     # Inlining must preserve an input across all loops of the callee.
                     if arg not in copies:
                         tmp = self.temporary("vgInput_" + p.name, None, arg.type)
@@ -1091,7 +1143,7 @@ class Parser:
                         self.array_sites[tmp.name] = site
                         copies[arg] = tmp
                     self.vars[p.name] = copies[arg]
-                read = p.type in (I32, F32) and arg.op in ("load", "length")
+                read = p.type in (I32, F32) and arg.op in ("load", "length", "axis")
                 if not read and arg.op != "stream" and any(
                         n.op not in ("var", "global", "literal", "mesh", "function", "cast", "neg")
                         for n in arg.walk()):
@@ -1123,7 +1175,7 @@ class Parser:
                 writes.update(s.body[-1].args[0] for s in value if s.name == "scalar")
                 prefix = []
                 for var, arg in bindings.items():
-                    if arg.op in ("load", "length") or any(n in writes for n in arg.walk()):
+                    if arg.op in ("load", "length", "axis") or any(n in writes for n in arg.walk()):
                         slot = self.temporary("vgSaved", 1, Type("Array", arg.type))
                         prefix.append(single(Op("store", args=(slot, ZERO, arg))))
                         bindings[var] = Op("load", arg.type, (slot, ZERO))
@@ -1195,7 +1247,7 @@ class Parser:
         if (self.stage == "cpu" and base.op == "load" and op != "="
                 and base.args[1].op != "literal"):
             array, index = base.args
-            saved = self.temporary("vgIndex", None, I32)
+            saved = self.temporary("vgIndex", None, index.type)
             binding = Op("let", args=(saved, index))
             location = replace(base, args=(array, saved))
             target = substitute(target, {base: location})

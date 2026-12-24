@@ -64,7 +64,7 @@ class ArrayStore {
 
   ArrayView allocate(int n, size_t stride, ArrayRole role, ArrayUse use) {
     if (n <= 0 || size_t(n) > limit / stride)
-      throw std::runtime_error("Array exceeds device storage buffer limit");
+      throw std::runtime_error("VG E0202  Array exceeds device storage buffer limit");
     // Mixed policies alternate by logical allocation, never by use or pool slot.
     // Dense CPU traversals favor mapping. Keep large GPU workspaces local even
     // when the CPU occasionally patches an element. Forced policies override this.
@@ -207,7 +207,7 @@ class ArrayStore {
     if (v.role != ArrayRole::Diagnostic)
       hostReads += std::max(size_t(1), dst.size() / v.stride);
     if (a.mapped) {
-      jobs.wait(v.storage->access.writer, v.role == ArrayRole::Data && dst.size() == sizeof(uint32_t));
+      jobs.wait(v.storage->access.writer);
       std::memcpy(dst.data(), a.mapped + at, dst.size());
       return;
     }

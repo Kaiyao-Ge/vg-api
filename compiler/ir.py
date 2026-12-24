@@ -1,14 +1,16 @@
 """Typed VG computation. No target language, resource slots or device handles."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 
 @dataclass(frozen=True)
 class Type:
     name: str
     element: "Type | None" = None
+    rank: int = 1
 
     def __str__(self):
-        return f"{self.name}<{self.element}>" if self.element else self.name
+        rank = f",{self.rank}" if self.rank > 1 else ""
+        return f"{self.name}<{self.element}{rank}>" if self.element else self.name
 
     @property
     def array(self):
@@ -24,6 +26,7 @@ class Type:
 
 
 I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
+I64 = Type("i64")  # Host comparisons only.
 STRING = Type("string")
 DEPTH = Type("depth")
 VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
@@ -165,6 +168,8 @@ def inspect(root, functions):
         if node.op in ("instance", "load", "store", "length"):
             key = args[0].name
             access.lengths[bindings.get(key, key)] = None
+        if node.op == "axis":
+            return  # One axis reaches a kernel as an integer.
         if node.op in ("clear", "present"):
             name = args[0].name
             mark(bindings.get(name, name), "write" if node.op == "clear" else "read")
@@ -179,22 +184,22 @@ def inspect(root, functions):
                     mark(bindings.get(src.name, src.name), "read")
                     access.lengths[bindings.get(src.name, src.name)] = None
             args = tuple(src for src in sources if src.op == "filter") + (expr,)
-        elif node.op in ("instance", "word"):
+        elif node.op in ("instance", "word", "reshape"):
             name = args[0].name
             mark(bindings.get(name, name), "read")
         elif node.op == "length":
             name = args[0].name
             mark(bindings.get(name, name), "size")
-        elif node.op == "checked_count" or (node.op == "valid" and len(args) == 3):
+        elif node.op == "checked_count" or (node.op == "valid" and args[0].type.array):
             mark(args[0].name, "read_write")
         elif node.op in ("reserve", "owned") or (node.op == "claim" and len(args) == 3):
             mark(args[0].name, "read_write")
         elif node.op == "publish":
             for dst in args[:-1]:
                 mark(dst.name, "write")
-        elif node.op == "device_length" and len(args) == 1:
+        elif node.op == "device_length":
             mark(args[0].name, "read")
-        elif node.op in ("indirect", "device_length"):
+        elif node.op == "indirect":
             src, dst = args
             mark(src.name, "read")
             if src != dst:
@@ -260,7 +265,6 @@ def inspect(root, functions):
 
 def legacy_targets(body):
     """Expand undeclared targets using only the original, adjacent-draw convention."""
-    from dataclasses import replace
     previous = ()
     for step in body:
         targets = step.args[3:] if step.op == "coverage" else ()
@@ -282,6 +286,8 @@ class Batch:
     versions: dict[str, tuple[str, bool | None]] = field(default_factory=dict)
     owners: dict = field(default_factory=dict)    # per-dispatch write ownership
     sparse_keys: dict[str, str] = field(default_factory=dict)  # owner -> immutable keys
+    fast: int | None = None       # The variant to launch when all of its tests hold.
+    tests: tuple[Op, ...] = ()
 
     def storage_plan(self):
         for dst, (src, preserve) in self.versions.items():
@@ -341,11 +347,14 @@ class Program:
     exports: dict[str, str] = field(default_factory=dict)
     files: set = field(default_factory=set)
     startup: tuple[Op, ...] = ()
+    levels: dict[str, Op] = field(default_factory=dict)  # scan level -> scanned array
     count_only: set[str] = field(default_factory=set)
     reserved: set[str] = field(default_factory=set)
     sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
     target: str = ""
     sites: tuple[str, ...] = ()
+    shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
+    axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> length of one axis.
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
@@ -378,7 +387,8 @@ class Program:
 
     def finalize(self):
         """Plan once, after all rewrites. Draws may share identical attachments."""
-        from .access import check_parallel
+        from .access import check_parallel, unchecked
+        from .shapes import flatten
         from .versions import version_loop
         batches = []
         for name, fn in self.functions.items():
@@ -400,13 +410,18 @@ class Program:
             scope = {n: t for n, (t, _) in self.arrays.items()}
             scope.update((p.name, p.type) for p in params if p.type.array)
             scope.update((n, Type("Array", I32)) for n in self.domains.get(batch.function, {}))
+            scope.update((n, dst.type) for n, dst in self.levels.items())
             uses = {}
             for j, loop in enumerate(batch.loops):
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
-                    check_parallel(loop, access, batch.function, params, self.arrays, self.dynamic | self.rebound)
+                    check_parallel(loop, access, batch.function, params, self.arrays,
+                                   self.dynamic | self.rebound | self.levels.keys())
                     if not loop.name:
-                        batch.loops[j], access = version_loop(self, batch, loop, access, scope)
+                        loop, access = version_loop(self, batch, loop, access, scope)
+                sources = {n: a for n, (a, _) in batch.versions.items()} | batch.owners
+                sources = {n: Op("var", scope[a], name=a) for n, a in sources.items()}
+                batch.loops[j] = flatten(self, loop, params, sources)
                 batch.accesses.append(access)
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)
@@ -421,6 +436,14 @@ class Program:
             if first.name == "clear":
                 for target in first.args[3:]:
                     batch.resources[target.name] = "write"
+        for name, fn in self.functions.items():
+            if fn.stage == "gpu" and not fn.entry:
+                self.functions[name] = replace(fn, body=tuple(flatten(self, s) for s in fn.body))
+        for batch in batches[:]:
+            loop, tests = unchecked(batch.loops[0])
+            if tests:
+                batch.fast = len(batches)
+                batches.append(replace(batch, loops=[loop], fast=None, tests=tests))
         self.plan = batches
 
     def dump(self, *, locations=False):

@@ -1,9 +1,11 @@
 """Shared expression and host emission, plus the Vulkan shader and plan writer."""
+from dataclasses import replace
 import json
 
 from .access import counted_range, dispatch_arrays
+from .shapes import axes
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, COLOR, F32, I32, NUMERIC, STRING, VEC3, Op, diagnostic, resource_name
+from .ir import BOOL, COLOR, F32, I32, I64, NUMERIC, STRING, VEC3, Op, diagnostic, resource_name
 from .layout import globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
 from .native import wrapper
@@ -13,7 +15,7 @@ from .vgtypes import WIDTH
 HOST, KERNEL, GLSL = "host", "kernel", "glsl"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
     "bool": "bool", "string": "std::string",
-    "mat4": "mat4", "void": "void", "ivec2": "ivec2", "depth": "sampler2D"}
+    "mat4": "mat4", "void": "void", "ivec2": "ivec2", "depth": "sampler2D", "index": "Index"}
 ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "Size"}
 QUALIFIER = {"read": "readonly ", "write": "writeonly ", "read_write": "", "size": "readonly "}
 
@@ -69,6 +71,12 @@ def host_access(node):
     return f"vg.{method}({', '.join(args)})"
 
 
+def vector(node, fill=0):
+    """The device reports every subscript and extent through one three-axis signature."""
+    items = [emit(a, GLSL) for a in axes(node)]
+    return f"ivec3({', '.join(items + [str(fill)] * (3 - len(items)))})"
+
+
 def emit(node, language):
     op = node.op
     if language == HOST and op == "for" and (span := continuous(node)):
@@ -91,10 +99,13 @@ def emit(node, language):
         if node.type.array:
             t = typename(node.type.element)
             stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
-            hint = f", ArrayRole::Data, {args[1]}" if len(args) > 1 else ""
-            if node.site and node.args[0].op != "literal":
-                args[0] = f"vg.capacity({args[0]}, {origin(node)})"
-            return f"vg.array<{t}, sizeof({t}), {stride}>({args[0]}{hint})"
+            rank = node.type.rank
+            size, hint = args[0], f", ArrayRole::Data, {args[rank]}" if len(args) > rank else ""
+            if rank > 1:
+                size = f"Index{{{', '.join(args[:rank])}}}, {origin(node)}"
+            elif node.site and node.args[0].op != "literal":
+                size = f"vg.capacity({size}, {origin(node)})"
+            return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
         surface = "Shadow" if op == "shadow" else "Color" if node.type == COLOR else "Depth"
         return f'vg.makeImage("{node.name}", Surface::{surface}, {args[0]})'
     if op in ("clear", "present"):
@@ -114,12 +125,23 @@ def emit(node, language):
             # Encode the actual UTF-8 bytes regardless of the C++ execution charset.
             text = "".join(f"\\{b:03o}" for b in node.name.encode())
             return f'std::string("{text}")'
-        if node.type == I32:
-            return str(int(node.name))
+        if node.type in (I32, I64):
+            return str(int(node.name)) + ("LL" if node.type == I64 else "")
         value = node.name.rstrip("fF")
         return (value if any(c in value for c in ".eE") else value + ".0") + "f"
+    if op == "index":
+        return f"Index{{{', '.join(args)}}}"
+    if op == "range":
+        if language == HOST:
+            return f"vg.range(Index{{{', '.join(args)}}}, {origin(node)})"
+        return "(" + " * ".join(args) + ")"
+    if op == "reshape":
+        view = f", Index{{{', '.join(args[1:])}}}, {origin(node)}" if args[1:] else ""
+        return f"vg.reshape({args[0]}{view})"
     if op == "length":
         return f"vg.length({args[0]})" if language == HOST else args[0] + ".length()"
+    if op == "axis":
+        return f"{args[0]}.length({node.name})"
     if op == "capacity":
         return args[0] + ".length()"
     if op == "bounded":
@@ -130,12 +152,19 @@ def emit(node, language):
         args.append(origin(node))
     if op in ("pack", "snapshot", "share"):
         return f"vg.{op}({', '.join(args)})"
+    if op == "unshare":
+        return f"{args[0]}.view.version.reset()"
     if op == "word":
         return f"vg.word({args[0]})" if language == HOST else f"{args[0]}[{args[0]}.length() - 1]"
     if op == "valid":
         if language == KERNEL:
-            return f"vgValid({', '.join(args)}, {node.name}, vgIteration, vgFrames)"
-        return f"vgValid({args[1]}, {args[2]}, {node.name})"
+            sub, size = node.args
+            extent = args[1] if size.op != "range" else emit(replace(size, op="index"), KERNEL)
+            return f"vgValid({args[0]}, {extent}, {node.name}, vgIteration, vgFrames)"
+        _, sub, size, *_ = node.args
+        if size.op != "range":
+            return f"vgValid({args[1]}, {args[2]}, {node.name})"
+        return f"vgValid({vector(sub)}, {vector(size, 1)}, {len(sub.args)}, {node.name})"
     if op == "reserve":
         if language == KERNEL:
             return f"vgReserve({args[0]}, {args[1]}, vgIteration)"
@@ -143,8 +172,8 @@ def emit(node, language):
     if op == "claim":
         if language == KERNEL:
             return f"vgClaim({', '.join(args)}, {node.name}, vgIteration, vgFrames)"
-        _, old, i = args
-        return f"vgClaim({old}, {i}, {node.name})"
+        sub = node.args[2]
+        return f"vgClaim({args[1]}, {vector(sub)}, {len(axes(sub))}, {node.name})"
     if op == "owned":
         if language == KERNEL:
             return f"vgOwned({args[0]}, {args[1]}, vgIteration)"
@@ -161,9 +190,7 @@ def emit(node, language):
                          for i, v in enumerate((groups, 1, 1, n)))
     if op in ("device_length", "indirect"):
         if language == HOST:
-            launch = "Indirect" if op == "indirect" else "SingleGroup"
-            return (f"DeviceRange{{DeviceRange::{launch}, {args[0]}.view.storage->slot, "
-                    f"{args[1]}.view.storage->slot}}")
+            return f"DeviceRange{{{args[0]}.view.storage->slot, {args[1]}.view.storage->slot}}"
         return args[0] + "[3]"
     if op == "member":
         prefix = "" if node.args[0].type in WIDTH else "m_"
@@ -222,6 +249,11 @@ def records(program, abi, cpu):
             lines.append(f"    {align}{typename(kind)} m_{field};")
         lines.append("};")
     return "\n".join(lines)
+
+
+def extents(program, name):
+    size = program.shapes.get(name)
+    return f"Index{{{', '.join(map(str, size))}}}, nullptr" if size else str(program.arrays[name][1])
 
 
 def signature(name, fn):
@@ -283,19 +315,15 @@ def extent(program, batch, loop):
         return f"vg.fixedLength(v_{name})" if name in formals else f"v_{name}.length()"
 
     if count.op == "device_length":
-        if loop.op == "reduce" and loop.body[-1].args[0].op == "partials":
-            # The host knows the capacity. The shader reads the actual length,
-            # so groups with no live elements still overwrite their sum with 0.
-            src = domains[count.args[0].name]
-            return f"std::min(v_{src}.length(), {GROUP_SIZE * GROUP_SIZE})"
-        # A single group consumes any number of elements, including zero.
-        return str(GROUP_SIZE) if len(count.args) == 1 else emit(count, HOST)
+        # The host knows the capacity. The shader reads the actual length,
+        # so groups with no live elements still store the identity.
+        return f"std::min(v_{count.name}.length(), {GROUP_SIZE * GROUP_SIZE})"
     if count.op == "indirect":
         command = emit(count, HOST)
         if not count.name:
             return command  # The original range has per-access checks.
         source = domains.get(count.args[0].name)
-        if loop.name == "map":
+        if loop.name in ("map", "serial") or loop.op == "scan":
             # The shape pass checked all input extents and the result capacity.
             return command
         if source:
@@ -317,19 +345,26 @@ def extent(program, batch, loop):
 
         size = fixed_length(count)
         for length in checks:
-            size = f"vg.mapSize({size}, {fixed_length(length)}, {origin(loop)})"
+            size = same_size(loop, size, length, fixed_length(length))
         if loop.name == "serial":
             return f"std::min({size}, 1)"
         if loop.op == "reduce":
             groups = arrays.get(loop.body[-1].args[0].name, (None, 1))[1]
             return f"std::min({size}, {groups * GROUP_SIZE})"
-        if loop.op == "scan" and loop.name != "blocks":
-            return f"std::min({size}, {GROUP_SIZE})"
         return size
     return range_size(count, indexed, params, arrays, checked_size, loop)
 
 
+def same_size(loop, size, length, value):
+    a, b = loop.args[1].args[0], length.args[0]
+    if a.type.rank == 1:
+        return f"vg.mapSize({size}, {value}, {origin(loop)})"
+    return f"(vg.sameShape({emit(a, HOST)}.view, {emit(b, HOST)}.view, {origin(loop)}), {size})"
+
+
 def range_size(count, indexed, params, arrays, checked_size, loop):
+    if count.op == "range":
+        return emit(count, HOST)
     fixed = {name: length for name, (_, length) in arrays.items()}
     for param in params:
         fixed.pop(param.name, None)
@@ -375,11 +410,30 @@ def discard_test(batch, name, mode):
         return "false"
     loop = batch.loops[0]
     count = loop.args[1]
-    if count.op not in ("length", "literal"):
+    if count.op not in ("length", "literal", "range"):
         return "false"
-    extent = f"v_{count.args[0].name}.length()" if count.op == "length" else count.name
+    extent = f"v_{count.args[0].name}.length()" if count.op == "length" else emit(count, KERNEL)
     full = f"!v_{count.args[0].name}.view.length && " if count.op == "length" else ""
     return f"{full}{extent} == v_{name}.length()"
+
+
+def level_loop(loop, dst):
+    """Climb until one block remains, or descend adding the carries of each level."""
+    store = next(n for s in loop.body for n in s.walk() if n.op == "store")
+    if loop.op == "scan":
+        upper, _, last = store.args
+        lower, kind = last.args[0], typename(last.type)
+        return ("{", f"std::vector vgLevels{{{emit(dst, HOST)}}};",
+                # Levels cover the capacity. Only the first pass stops at the live length.
+                "vgLevels[0].view.length.reset();",
+                f"while (vgLevels.back().length() > {GROUP_SIZE}) {{",
+                f"auto {emit(lower, HOST)} = vgLevels.back();",
+                f"auto {emit(upper, HOST)} = vgLevels.emplace_back(vg.array<{kind}, 4, 4>("
+                f"({emit(lower, HOST)}.length() - 1) / {GROUP_SIZE}, ArrayRole::Data, ArrayUse::Overwrite));")
+    lower, _, value = store.args
+    return ("while (vgLevels.size() > 1) {",
+            f"auto {emit(value.args[1].args[0], HOST)} = vgLevels.back();", "vgLevels.pop_back();",
+            f"auto {emit(lower, HOST)} = vgLevels.back();")
 
 
 def commit_versions(batch):
@@ -427,37 +481,29 @@ def scan_code(loop):
     index, count = loop.args[:2]
     dst, _, value = loop.body[-1].args
     kind = typename(value.type)
-    # Static blocks run concurrently. For an unknown extent one workgroup
-    # scans consecutive tiles, carrying the last prefix into the next tile.
     return f"""
 layout(local_size_x={GROUP_SIZE}) in;
 shared {kind} vgShared[{GROUP_SIZE}];
 void main() {{
     int lane = int(gl_LocalInvocationIndex);
     int size = {emit(count, GLSL)};
-    {kind} carry = 0;
-    for (int base = int(gl_WorkGroupID.x) * {GROUP_SIZE}; base < size;
-         base += int(gl_NumWorkGroups.x) * {GROUP_SIZE}) {{
-        int {index.name} = base + lane;
-        {kind} item = 0;
-        if ({index.name} < size) {{
-            vgIteration = {index.name};
-            {block(loop.body[:-1], GLSL)}
-            item = {emit(value, GLSL)};
-        }}
-        vgShared[lane] = item;
+    int {index.name} = int(gl_GlobalInvocationID.x);
+    {kind} item = 0;
+    if ({index.name} < size) {{
+        vgIteration = {index.name};
+        {block(loop.body[:-1], GLSL)}
+        item = {emit(value, GLSL)};
+    }}
+    vgShared[lane] = item;
+    barrier();
+    for (int step = 1; step < {GROUP_SIZE}; step *= 2) {{
+        {kind} delta = lane >= step ? vgShared[lane - step] : {kind}(0);
         barrier();
-        for (int step = 1; step < {GROUP_SIZE}; step *= 2) {{
-            {kind} delta = lane >= step ? vgShared[lane - step] : {kind}(0);
-            barrier();
-            vgShared[lane] += delta;
-            barrier();
-        }}
-        if ({index.name} < size)
-            {emit(dst, GLSL)}[{index.name}] = carry + vgShared[lane];
-        carry += vgShared[{GROUP_SIZE - 1}];
+        vgShared[lane] += delta;
         barrier();
     }}
+    if ({index.name} < size)
+        {emit(dst, GLSL)}[{index.name}] = vgShared[lane];
 }}"""
 
 
@@ -574,6 +620,13 @@ void main() {{
     return " ".join(["color", source.name, rgb.name, depth.name, *reads]) + domain
 
 
+def hidden_axes(program, loops):
+    """Extents read by these loops or by the helpers they call."""
+    bodies = [s for fn in helpers(program, *loops).values() for s in fn.body]
+    used = {n.name for s in (*loops, *bodies) for n in s.walk() if n.op == "global"}
+    return {name: length for name, length in program.axes.items() if name in used}
+
+
 def lower(program, overrides=None):
     if program.target == "cpu-ref":
         from .compute import lower_compute
@@ -594,8 +647,8 @@ def lower(program, overrides=None):
         if program.fault and name == program.fault.name:
             role = "Diagnostic"
         fields.append(f"{typename(kind)} v_{name}{{}};")
-        init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, "
-                    f"{layout.align(layout.size)}>({length}, ArrayRole::{role}, ArrayUse::{use(None, name)});")
+        init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, {layout.align(layout.size)}>"
+                    f"({extents(program, name)}, ArrayRole::{role}, ArrayUse::{use(None, name)});")
     if program.fault:
         init.append(f"vg.fault = v_{program.fault.name};")
         init.append("vg.write(vg.fault, 1, vg.maxItems);")
@@ -629,6 +682,7 @@ def lower(program, overrides=None):
     base = int(any(batch.loops[0].op in ("vertices", "coverage") for batch in batches))
     shared = "#version 450\nint vgIteration = -1, vgRow = -1;\n" + records(program, abi, False) + "\n"
     size, index = len(data), 0
+    variants = []
     for name, fn in program.functions.items():
         if not fn.entry:
             if fn.external is not None:
@@ -642,7 +696,10 @@ def lower(program, overrides=None):
         members = {n: v.type for n, v in program.values.items()}
         params = offsets.copy()
         end = len(data)
-        for param in fn.params:
+        hidden = hidden_axes(program, [loop for b in batches if b.function == name for loop in b.loops])
+        for n, length in hidden.items():
+            methods.append(f"const int v_{n} = {emit(length, HOST)};")
+        for param in (*fn.params, *(Op("var", I32, name=n) for n in hidden)):
             if param.type.resource:
                 continue
             layout = abi[param.type]
@@ -657,7 +714,7 @@ def lower(program, overrides=None):
         for symbol, source in program.domains.get(name, {}).items():
             methods.append(f"auto v_{symbol} = vg.domain(v_{source});")
         for batch_id, batch in enumerate(batches):
-            if batch.function != name:
+            if batch.function != name or batch.tests:
                 continue
             args, buffers = [], []
             for slot, (n, kind, access) in enumerate(batch.arrays, base):
@@ -671,32 +728,44 @@ def lower(program, overrides=None):
                 # inlined access runs repeatedly before the next observation.
                 size = max(size, end + 4)
                 decl += f" layout(offset={end}) int vgTicket;"
-                methods.append(f"vg.store<{end}, 4>(vg.ticket());")
+                count = batch.loops[0].args[1]
+                place = emit(replace(count, op="index"), HOST) if count.op == "range" else ""
+                methods.append(f"vg.store<{end}, 4>(vg.ticket({place}));")
                 fault = "v_" + program.fault.name
                 buffers.append(f"""
-void vgReport(int kind, int site, int i, int n) {{
+void vgReport(int kind, int site, ivec3 i, ivec3 n, int rank) {{
     if (atomicCompSwap({fault}[0], 0, kind) == 0) {{
         {fault}[2] = site;
-        {fault}[3] = i;
-        {fault}[4] = n;
+        {fault}[3] = i.x;
+        {fault}[4] = n.x;
         {fault}[5] = vgIteration;
         {fault}[6] = vgTicket;
         {fault}[7] = vgRow;
+        {fault}[8] = i.y;
+        {fault}[9] = i.z;
+        {fault}[10] = n.y;
+        {fault}[11] = n.z;
+        {fault}[12] = rank;
     }}
 }}
 bool vgValid(int i, int n, int site) {{
     if (uint(i) < uint(n)) return true;
-    vgReport(1, site, i, n);
+    vgReport(1, site, ivec3(i), ivec3(n), 1);
     return false;
 }}
-bool vgClaim(int old, int i, int site) {{
+bool vgValid(ivec3 i, ivec3 n, int rank, int site) {{
+    if (all(lessThan(uvec3(i), uvec3(n)))) return true;
+    vgReport(1, site, i, n, rank);
+    return false;
+}}
+bool vgClaim(int old, ivec3 i, int rank, int site) {{
     if (old == 0 || old == vgIteration+1) return true;
-    vgReport(3, site, i, old-1);
+    vgReport(3, site, i, ivec3(old-1), rank);
     return false;
 }}
 int vgCheckedCount(int n, int site) {{
     if (uint(n) <= uint({fault}[1])) return n;
-    vgReport(2, site, n, {fault}[1]);
+    vgReport(2, site, ivec3(n), ivec3({fault}[1]), 1);
     return 0;
 }}
 """)
@@ -719,6 +788,9 @@ int vgCheckedCount(int n, int site) {{
             finish = loop.op == "reduce" and loop.args[1].args[0].op == "partials"
             if finish:
                 methods.append(f"if ({emit(loop.args[1].args[0], HOST)}.length() > 1) {{")
+            level = loop.args[1].args[0].name if loop.args[1].args else None
+            if level in program.levels:
+                methods.extend(level_loop(loop, program.levels[level]))
             methods.extend(prepare_versions(batch, count))
             if loop.op == "reduce" and loop.body[-1].args[0].op == "partials":
                 scratch = loop.body[-1].args[0]
@@ -728,15 +800,25 @@ int vgCheckedCount(int n, int site) {{
                                 f"auto {tmp} = vgItems <= {GROUP_SIZE} ? vg.detach({result}) : this->{tmp};",
                                 f"{tmp}.view.count = 1 + (vgItems - 1) / {GROUP_SIZE};"])
                 count = "vgItems"
+            kernel = str(batch_id)
+            if batch.fast:
+                quick = batches[batch.fast]
+                kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
+                variants.append((quick, header + "".join(buffers)))
             refs = {n: n for n in program.initializers}
             refs.update((resource_name(p), p.name) for p in fn.params if p.type.resource)
             bindings = ", ".join(f'{{"{n}", v_{refs[n]}}}' for n in batch.resources if n in refs)
-            methods.append(f'vg.launch({batch_id}, {count}, {{{", ".join(args)}}}, '
+            methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
                            f'{{{bindings}}}, "{name}");')
             methods.extend(commit_versions(batch))
+            if level in program.levels:
+                methods.append("}" if loop.op == "scan" else "}}")
             if finish:
                 methods.append("}}")
         methods.append("}")
+    for index, (batch, header) in enumerate(variants, index):
+        plan.append(shader_code(batch.loops[0], batch, header, index, shaders, base + slots,
+                                program, batch.accesses[0], abi))
     host = None
     if program.exports or "main" in program.functions or program.arrays or program.initializers:
         init.extend(emit(stmt, HOST) + ";" for stmt in program.startup)

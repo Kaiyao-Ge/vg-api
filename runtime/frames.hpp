@@ -7,6 +7,7 @@
 #include <cstring>
 #include <functional>
 #include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -73,6 +74,7 @@ struct ArrayView {
   ArrayRole role;
   std::shared_ptr<ArrayView> length{};
   mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
+  Index shape{};  // Used when the rank is above one.
 };
 struct ArrayBinding {
   ArrayView view;
@@ -92,7 +94,6 @@ inline void checkOutputs(Arrays arrays) {
           throw std::runtime_error("Array arguments have overlapping outputs");
 }
 struct DeviceRange {
-  enum Launch { Indirect, SingleGroup } launch;
   size_t source, destination;
 };
 using DispatchSize = std::variant<int, DeviceRange>;
@@ -100,6 +101,7 @@ using DispatchSize = std::variant<int, DeviceRange>;
 template <typename T> struct Array {
   ArrayView view{};
   int length() const { return view.count; }
+  int length(int k) const { return view.shape.at[k]; }
 };
 
 struct Frames {
@@ -110,14 +112,15 @@ struct Frames {
 
   void check() const {
     if (diag.pending.empty()) return;
-    std::array<int, 8> packet{};
+    std::array<int, 16> packet{};
     readBytes(fault.view, 0, std::as_writable_bytes(std::span(packet)));
     if (packet[0]) diag.report(packet);
     diag.pending.clear();
   }
-  int ticket() {
+  int ticket(Index range = {}) {
     if (diag.pending.size() >= 1024) check();
     diag.pending.push_back(diag.current);
+    diag.pending.back().range = range;
     return int(diag.pending.size()) - 1;
   }
   bool advance() {
@@ -168,6 +171,7 @@ struct Frames {
   ArrayView successor(const ArrayView& src, bool preserve) const {
     auto dst = allocate(src.count, src.stride, src.role, ArrayUse::Overwrite);
     dst.length = src.length;
+    dst.shape = src.shape;
     if (preserve) copyArray(src, dst);
     return dst;
   }
@@ -201,16 +205,29 @@ struct Frames {
   template <typename T> int length(const Array<T>& a) const {
     return a.view.length ? word(Array<int>{*a.view.length}) : a.length();
   }
-  template <typename U, typename T>
-  size_t offset(const Array<T>& a, int i, size_t field, const char* site) const {
+  // The checked address of one element. One axis stays as cheap as an integer.
+  template <typename T> int element(const Array<T>& a, int i, const char* site) const {
     index(i, length(a), site);
+    return i;
+  }
+  template <typename T> int element(const Array<T>& a, const Index& i, const char* site) const {
+    const auto& n = a.view.shape;
+    if (i.outside(n) < n.rank) {
+      check();
+      diag.bounds(i, n, site);
+    }
+    return i.flat(n);
+  }
+  template <typename U, typename T, typename I>
+  size_t offset(const Array<T>& a, const I& i, size_t field, const char* site) const {
+    const int at = element(a, i, site);
     static_assert(std::is_trivially_copyable_v<U> && sizeof(U) <= sizeof(T));
     if (field > sizeof(T) - sizeof(U))
       throw std::out_of_range("Invalid field offset");
-    return size_t(i) * a.view.stride + field;
+    return size_t(at) * a.view.stride + field;
   }
-  template <typename U, typename T>
-  U read(const Array<T>& a, int i, size_t field, const char* site = nullptr) const {
+  template <typename U, typename T, typename I>
+  U read(const Array<T>& a, const I& i, size_t field, const char* site = nullptr) const {
     check();
     U value{};
     readBytes(a.view, offset<U>(a, i, field, site), std::as_writable_bytes(std::span(&value, 1)));
@@ -246,8 +263,8 @@ struct Frames {
     if (last > n)
       index(n, n, site);  // Preserve observations made before the invalid iteration.
   }
-  template <typename U, typename A>
-  void write(A&& a, int i, const U& value, size_t field = 0, const char* site = nullptr) const {
+  template <typename U, typename A, typename I>
+  void write(A&& a, const I& i, const U& value, size_t field = 0, const char* site = nullptr) const {
     detach(a.view);
     writeBytes(a.view, offset<U>(a, i, field, site), std::as_bytes(std::span(&value, 1)));
   }
@@ -257,6 +274,30 @@ struct Frames {
     static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
     static_assert(stride >= size && stride % 4 == 0);
     return {allocate(count, stride, role, use)};
+  }
+  template <typename T, size_t size, size_t stride>
+  Array<T> array(Index shape, const char* site, ArrayRole role = ArrayRole::Data,
+                 ArrayUse use = ArrayUse::Host) const {
+    auto a = array<T, size, stride>(capacity(shape, site), role, use);
+    a.view.shape = shape;
+    return a;
+  }
+  template <typename T> Array<T> reshape(const Array<T>& a) const {
+    auto dst = share(a);
+    dst.view.shape = {};
+    return dst;
+  }
+  // The live count of a filter result becomes fixed.
+  template <typename T> Array<T> reshape(const Array<T>& a, Index shape, const char* site) const {
+    const int count = capacity(shape, site), live = length(a);
+    if (count != live)
+      fail("VG E0202  reshape requires equal element counts (" + std::to_string(live) + " vs "
+           + std::to_string(count) + ")", site);
+    auto dst = share(a);
+    dst.view.count = count;
+    dst.view.length.reset();
+    dst.view.shape = shape;
+    return dst;
   }
   template <typename T> static int fixedLength(const Array<T>& a) {
     if (a.view.length)
@@ -279,8 +320,9 @@ struct Frames {
     copyValue(src.view, dst.view, 0);
     return dst;
   }
-  template <typename T> Array<T> snapshot(Array<T> src, int at, const char* site = nullptr) const {
-    index(at, fixedLength(src), site);
+  template <typename T, typename I> Array<T> snapshot(Array<T> src, const I& i, const char* site = nullptr) const {
+    fixedLength(src);
+    const int at = element(src, i, site);
     auto dst = array<T, 4, 4>(1);
     copyValue(src.view, dst.view, size_t(at) * src.view.stride);
     return dst;
@@ -294,10 +336,18 @@ struct Frames {
     writeBytes(packet.view, 0, std::as_bytes(std::span(command)));
     return packet;
   }
-  int capacity(int count, const char* site) const {
-    if (count <= 0)
-      fail("VG E0202  Expected a positive array length (count " + std::to_string(count) + ")", site);
-    return count;
+  int product(const Index& n, const char* site) const {
+    int64_t count = 1;
+    for (int k = 0; k < n.rank; ++k)
+      if ((count *= n.at[k]) > std::numeric_limits<int>::max())
+        fail("VG E0202  Element count exceeds the int range (shape " + n.show() + ")", site);
+    return int(count);
+  }
+  int capacity(Index n, const char* site) const {
+    if (n.least() <= 0)
+      fail("VG E0202  Expected a positive array length (" + std::string(n.rank > 1 ? "shape " : "count ")
+           + n.show() + ")", site);
+    return product(n, site);
   }
   int mapSize(int src, int dst, const char* site) const {
     if (src != dst)
@@ -305,9 +355,18 @@ struct Frames {
            + std::to_string(dst) + ")", site);
     return src;
   }
+  void sameShape(const ArrayView& a, const ArrayView& b, const char* site) const {
+    if (a.shape.at != b.shape.at)
+      fail("VG E0202  map requires equal array shapes (" + a.shape.show() + " vs " + b.shape.show() + ")", site);
+  }
+  int range(Index n, const char* site) const {
+    if (n.least() < 0)
+      fail("VG E0202  Negative range length (" + std::string(n.rank > 1 ? "shape " : "count ")
+           + n.show() + ")", site);
+    return n.least() ? product(n, site) : 0;
+  }
   int range(int count, std::initializer_list<int> lengths, const char* site = nullptr) const {
-    if (count < 0)
-      fail("VG E0202  Negative range length (count " + std::to_string(count) + ")", site);
+    range(count, site);
     for (int length : lengths)
       if (count > length)
         fail("VG E0202  GPU range exceeds array length (count " + std::to_string(count)

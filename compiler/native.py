@@ -13,7 +13,9 @@ def header(program):
         for p, mode in zip(fn.params, fn.external):
             if mode:
                 const = "const " if mode == "read" else ""
-                args.extend((const + C_TYPE[p.type.element] + "* v_" + p.name, "int32_t n_" + p.name))
+                axes = [f"_{k}" for k in range(p.type.rank)] if p.type.rank > 1 else [""]
+                args.append(const + C_TYPE[p.type.element] + "* v_" + p.name)
+                args.extend(f"int32_t n_{p.name}{k}" for k in axes)
             else:
                 args.append(C_TYPE[p.type] + " v_" + p.name)
         if fn.result != VOID:
@@ -47,7 +49,9 @@ def wrapper(name, fn):
             lines.append(f"vg.detach({arg}.view{discard});")
         lines.append(f"vg::Borrow {buf}(call, {arg}, {str(mode != 'write').lower()}, "
                      f"{str(mode != 'read').lower()});")
-        args.extend([buf + ".data.data()", f"int32_t({buf}.data.size())"])
+        args.append(buf + ".data.data()")
+        args.extend([f"{arg}.length({k})" for k in range(p.type.rank)] if p.type.rank > 1 else
+                    [f"int32_t({buf}.data.size())"])
         if mode != "read":
             outputs.append(f"{buf}.commit();")
     if fn.result != VOID:

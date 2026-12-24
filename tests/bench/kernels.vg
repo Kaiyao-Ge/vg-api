@@ -23,6 +23,25 @@ gpu void stencil(Array<float>& p, int h, int w) {
     }
 }
 
+gpu void stencil2(Array<float,2>& p) {
+    parallel for (int y, int x : range(p.length(0), p.length(1))) {
+        float s=0.0;
+        if (x>0) s+=p[y,x-1];
+        if (x+1<p.length(1)) s+=p[y,x+1];
+        if (y>0) s+=p[y-1,x];
+        if (y+1<p.length(0)) s+=p[y+1,x];
+        p[y,x]=s*0.25;
+    }
+}
+
+gpu void matmul2(Array<float,2> a, Array<float,2> b, Array<float,2>& c) {
+    parallel for (int row, int col : range(c.length(0), c.length(1))) {
+        float value=0.0;
+        for (int k=0; k<a.length(1); ++k) value+=a[row,k]*b[k,col];
+        c[row,col]=value;
+    }
+}
+
 Array<int> fixedInput(1048576);
 Array<int> fixedScan(1048576);
 int fixedTotal=0;
@@ -124,6 +143,32 @@ cpu void main() {
             print(tick(c[0]));
             for (int i=0; i<6; ++i) print(c[sample(i,n)]);
         }
+    }
+    if (op=="stencil2") {
+        Array<float> a(n);
+        ramp(&a,97);
+        Array<float,2> p=reshape(a,2048,2048);
+        stencil2(&p);
+        tick(p[0,0]);
+        for (int i=0; i<k; ++i) stencil2(&p);
+        print(tick(p[0,0]));
+        a=flatten(p);
+        for (int i=0; i<6; ++i) print(a[sample(i,n)]);
+    }
+    if (op=="matmul2") {
+        Array<float> a(n);
+        Array<float> b(n);
+        ramp(&a,13);
+        ramp(&b,11);
+        Array<float,2> p=reshape(a,512,512);
+        Array<float,2> q=reshape(b,512,512);
+        Array<float,2> c(512,512);
+        matmul2(p,q,&c);
+        tick(c[0,0]);
+        for (int i=0; i<k; ++i) matmul2(p,q,&c);
+        print(tick(c[0,0]));
+        a=flatten(c);
+        for (int i=0; i<6; ++i) print(a[sample(i,n)]);
     }
     if (op=="gsum") {
         keys(&fixedInput,7);

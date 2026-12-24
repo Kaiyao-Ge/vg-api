@@ -628,15 +628,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
               throw std::runtime_error("Too many elements for one dispatch: " + loop.source);
             cmd.dispatch(groups, 1, 1);
           } else {
-            const auto [launch, src, dst] = std::get<DeviceRange>(work);
+            const auto [src, dst] = std::get<DeviceRange>(work);
             const auto command = *arrays.buffer(src).buffer;
-            if (launch == DeviceRange::Indirect) {
-              cmd.dispatchIndirect(command, 0);
-              ++indirectDispatches;
-            } else {
-              // A collective must finish its result even for an empty input.
-              cmd.dispatch(1, 1, 1);
-            }
+            cmd.dispatchIndirect(command, 0);
+            ++indirectDispatches;
             // Preserve the result length even when zero groups run or src is later reused.
             if (src != dst) {
               // A helper can read the previous destination length during this map.

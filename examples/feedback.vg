@@ -1,32 +1,29 @@
 // Closed-loop heating on a 161 x 121 plate. The CPU observes only the probe line.
-Array<int> a(19481);
-Array<int> b(19481);
+Array<int,2> a(121,161);
+Array<int,2> b(121,161);
 
 gpu int spot(int x, int y, int radius2) {
     int d = radius2 + x*x + y*y;
     return (65536 * radius2 / d) * radius2 / d;
 }
 gpu void preheat() {
-    parallel for (int i : range(a.length())) {
-        int y = i / 161;
-        int x = i - 161*y;
-        a[i] = spot(x-39,y-39,550) + spot(x-113,y-76,730) + spot(x-67,y-90,170);
+    parallel for (int y, int x : range(a.length(0), a.length(1))) {
+        a[y,x] = spot(x-39,y-39,550) + spot(x-113,y-76,730) + spot(x-67,y-90,170);
     }
 }
 
-gpu void diffuse(Array<int> src, Array<int>& dst) {
-    parallel for (int i : range(src.length())) {
-        int x = i - (i / 161) * 161;
-        int left  = x > 0   ? src[i-1]   : 0;
-        int right = x < 160 ? src[i+1]   : 0;
-        int up    = i >= 161 ? src[i-161] : 0;
-        int down  = i+161 < src.length() ? src[i+161] : 0;
-        dst[i] = (4*src[i] + left + right + up + down) / 8;
+gpu void diffuse(Array<int,2> src, Array<int,2>& dst) {
+    parallel for (int y, int x : range(src.length(0), src.length(1))) {
+        int left  = x > 0 ? src[y,x-1] : 0;
+        int right = x+1 < src.length(1) ? src[y,x+1] : 0;
+        int up    = y > 0 ? src[y-1,x] : 0;
+        int down  = y+1 < src.length(0) ? src[y+1,x] : 0;
+        dst[y,x] = (4*src[y,x] + left + right + up + down) / 8;
     }
 }
 
-gpu void measure(Array<int>& row, int start) {
-    parallel for (int i : range(row.length())) { row[i] = b[start+i]; }
+gpu void measure(Array<int>& row, int y, int left) {
+    parallel for (int i : range(row.length())) { row[i] = b[y,left+i]; }
 }
 
 cpu int average(Array<int> row) {
@@ -50,10 +47,11 @@ gpu void display(Image<vec4> image, Depth z, vec2 first, vec2 second,
                   Array<int> rowData, int sensor, int mean, int power) {
     parallel for (auto f : rasterize(screen, project, target(image,z))) {
         vec2 p = (f.p+1.0)*vec2(80,60);
-        int i = int(p.y)*161 + int(p.x);
+        int v = int(p.y);
+        int u = int(p.x);
         vec2 s = fract(p);
-        vec2 top = vec2(a[i],a[i+1]);
-        vec2 bottom = vec2(a[i+161],a[i+162]);
+        vec2 top = vec2(a[v,u],a[v,u+1]);
+        vec2 bottom = vec2(a[v+1,u],a[v+1,u+1]);
         vec2 row = mix(top,bottom,s.y);
         float t = 1.0-exp(-mix(row.x,row.y,s.x)/32000.0);
 
@@ -113,7 +111,7 @@ cpu void main() {
         int radius = 32 + (k < 48 ? k : 96-k);
         int sensor = (y+v)/2;
         Array<int> samples(2*radius+1);
-        measure(&samples,161*sensor+80-radius);
+        measure(&samples,sensor,80-radius);
         int mean = average(samples);
 
         // Proportional control with saturation and a smoothed response.
@@ -121,8 +119,8 @@ cpu void main() {
         if (demand < 120000) demand = 120000;
         if (demand > 1200000) demand = 1200000;
         power = (3*power + demand)/4;
-        b[161*y+x] = power;
-        b[161*v+u] = power*3/4;
+        b[y,x] = power;
+        b[v,u] = power*3/4;
         diffuse(b,&a);
         for (int j=0; j<2; ++j) { diffuse(a,&b); diffuse(b,&a); }
 

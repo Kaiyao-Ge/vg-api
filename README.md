@@ -332,6 +332,22 @@ cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
 
 `Array<T>` 按值传递。CPU 上 `Array<int> b = a;` 之后修改 `b` 不影响 `a`，长度也随值保存。数组形参默认只读，可写形参和对应实参都标 `&`。图像、深度和网格仍按对象身份传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
 
+二维和三维数组写作 `Array<float,2>`、`Array<float,3>`，形状跟着数组走，不用再传宽度，也不用手算 `y*w+x`。[heat.vg](examples/heat.vg) 的扩散步骤这样写：
+
+```cpp
+gpu void diffuse(Array<int,2> src, Array<int,2>& dst) {
+    parallel for (int y, int x : range(src.length(0), src.length(1))) {
+        int left  = x > 0 ? src[y,x-1] : 0;
+        int right = x+1 < src.length(1) ? src[y,x+1] : 0;
+        int up    = y > 0 ? src[y-1,x] : 0;
+        int down  = y+1 < src.length(0) ? src[y+1,x] : 0;
+        dst[y,x] = (4*src[y,x] + left + right + up + down) / 8;
+    }
+}
+```
+
+每一维各自检查越界，`src[1,-1]` 不会悄悄读到上一行的末尾。上面五次读取由编译器证明不越界，没有检查。写入 `dst[y,x]` 取决于两个数组的形状，运行时在派发前比较一次，`dst` 够大就用不检查的着色器，否则逐次检查。`reshape(a,h,w)` 和 `flatten(p)` 在一维与多维之间转换。规则见[规范 5.3 节](spec.md#s5)。
+
 ## 两台相机，各自保留历史
 
 在 [views.vg](examples/views.vg) 中，`prepare` 返回一个新数组，`measure` 返回一个整数。两次调用可以共用输入和函数。
@@ -393,11 +409,9 @@ Vulkan 的计算着色器每组运行 128 个线程。[编译器](compiler/colle
 
 当内层循环从零逐项遍历只读记录数组、上界为该数组的长度，且每次迭代多次读取同一条不超过 32 字节的记录时，编译器可一次预取 8 条记录，按原顺序计算，末尾不足 8 条的部分沿用原循环。
 
-整数 `sum` 接收数组参数时，若一组就能处理全部元素，直接写出结果。较大的数组先按组求和，再用一组合并部分和。筛选结果作为参数传入时，主机按容量分组，GPU 按有效长度求和，不必先把长度读回 CPU。性能对照见 [tests/bench](tests/bench/)。
+`sum`、`dot`、`max` 和 `scan` 接收数组参数时与使用全局数组一样快。不超过 128 项时一次派发就写出结果。较大的归约先按组计算，再用一组合并。较大的扫描在派发时按长度选择层数，各层共用同一组着色器。输入是筛选结果时，主机按容量安排派发，GPU 按有效长度停止，不必先把长度读回 CPU。性能对照见 [tests/bench](tests/bench/)。
 
-仅在 Windows 上，CPU 立即读取刚提交任务的 4 字节映射结果时，运行时先轮询最多 64 微秒，再执行常规同步，以额外的 CPU 时间换取更低的读取延迟。
-
-`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算整数 `sum` 和 `scan`，也会切换筛选内部的整数扫描。这个选项与 `--no-fuse` 相互独立。以下命令在固定时间步下生成两张可直接比较的第 12 帧图像。
+`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算整数 `sum` 和 `scan`，也会切换筛选内部的整数扫描，并始终使用带下标检查的着色器。这个选项与 `--no-fuse` 相互独立。以下命令在固定时间步下生成两张可直接比较的第 12 帧图像。
 
 ```powershell
 .\run.cmd views.vg --headless --frames 12 --out build/default

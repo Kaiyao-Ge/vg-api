@@ -2,7 +2,7 @@
 from dataclasses import replace
 
 from .access import fault_buffer
-from .ir import BOOL, F32, I32, Function, Op, Type
+from .ir import BOOL, F32, I32, Function, Op, Type, diagnostic
 from .streams import substitute
 
 
@@ -26,7 +26,7 @@ def order_values(functions, temporary, state):
                 if fn.params[i].name in fn.writable or fn.external and "write" in fn.external[i]:
                     continue
             if (arg.op in ("literal", "mesh") or node.op == "store" and i == 0
-                    or arg.type.resource and arg.op == "var" and node.op != "construct"):
+                    or arg.type.resource and arg.op == "var" and node.op not in ("construct", "reshape")):
                 continue
             var = temporary("vgArg", None, arg.type)
             before.append(Op("let", args=(var, arg)))
@@ -61,6 +61,8 @@ def forward_values(program, temporary):
             return {(name, node)}
         if node.op == "call" and node.name in functions:
             return {(node.name, None)}
+        if node.op == "index":
+            return {"host"}
         if node.op == "load":
             if node.args[0] in results:
                 return {"scalar"}
@@ -106,6 +108,9 @@ def forward_values(program, temporary):
     deferred = {key for key in deferred if key[0] not in program.exports and functions[key[0]].external is None}
     # Writable CPU fields use the same scalar reference ABI at both ends.
     deferred.difference_update(references)
+    # The host multiplies several extents before it can launch a loop.
+    deferred.difference_update((key, n) for key, f in functions.items() if f.entry for loop in f.body
+                               if len(loop.args) > 1 and loop.args[1].op == "range" for n in loop.args[1].args)
 
     writes = {key: {k for s in f.body for k, mode in program.effects(s).items() if "write" in mode}
               for key, f in functions.items() if f.entry}
@@ -122,7 +127,7 @@ def forward_values(program, temporary):
         # must be checked at the capture point, before any subsequent write.
         kind = src.type
         on_gpu = any(s in deferred or s in ("scalar", "packet", "element") for s in sources(index))
-        if not dynamic(src) and not on_gpu:
+        if index.op == "index" or not dynamic(src) and not on_gpu:
             return Op("snapshot", kind, (src, rewrite(index)), site=site)
         key = kind, on_gpu, site
         if key not in gathers:
@@ -215,6 +220,9 @@ def launches(program, temporary, steps, bindings):
             index, count = loop.args[:2]
             if count.op == "word" and count.name == "domain":
                 packet = count.args[0]
+            elif count.op == "range" and any(x.op in ("word", "load") for x in count.walk()):
+                message = "vulkan: a range over several axes requires lengths known before the launch"
+                raise ValueError(diagnostic("E0102", message, count.site))
             elif any(x.op in ("word", "load", "select") for x in count.walk()):
                 packet = temporary("vgWork", 4)
                 n = Op("builtin_var", I32, name="vgN")

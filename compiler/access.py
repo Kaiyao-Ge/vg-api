@@ -1,7 +1,12 @@
 """Check user subscripts and derive access guarantees on the final loops."""
+from collections import Counter
 from dataclasses import replace
+from functools import reduce
 
-from .ir import diagnostic, BOOL, I32, Op
+from .ir import diagnostic, BOOL, I32, I64, Op
+from .shapes import axes, shape
+
+NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">": "<=", "<=": ">", ">=": "<"}
 
 
 def accesses(loop):
@@ -42,6 +47,8 @@ def live_arrays(program, name):
 
 def dispatch_arrays(program, batch, loop):
     """Live extents are checked per access or supply the dispatch count."""
+    if loop.args[1].op == "range":
+        return []  # Every axis has its own check.
     live = live_arrays(program, batch.function)
     names = {node.args[0].name for node in direct_accesses(loop)}
     return sorted(n for n in names if (batch.versions[n][0] if n in batch.versions else n) not in live)
@@ -68,11 +75,10 @@ def lanes(path, index, trim):
     """Proven participating interval [first, count - tail) for simple guards."""
     first = tail = 0
     for test, yes in path:
-        if test.op not in ("<", ">", "<=", ">=", "==", "!="):
+        if test.op not in NEGATED:
             return
         a, b = test.args
-        op = test.op if yes else {"==": "!=", "!=": "==", "<": ">=", ">": "<=",
-                                  "<=": ">", ">=": "<"}[test.op]
+        op = test.op if yes else NEGATED[test.op]
         if op in (">", ">="):
             a, b, op = b, a, "<" if op == ">" else "<="
         if a == index and b.op == "literal" and b.name == "0" and op == "!=":
@@ -86,6 +92,21 @@ def lanes(path, index, trim):
         else:
             return
     return first, tail
+
+
+def unchecked(loop):
+    """Drop every check that host comparisons can cover. Return the loop and those comparisons."""
+    tests = {}
+
+    def visit(n):
+        if n.op in ("if", "select") and n.args[0].op == "valid" and (needed := n.args[0].args[3:]):
+            # A device scalar cannot select a shader on the host.
+            if not any(x.op in ("load", "word", "device_length") for test in needed for x in test.walk()):
+                tests.update(dict.fromkeys(needed))
+                return visit(n.args[1]) if n.op == "select" else Op("block", body=tuple(map(visit, n.body)))
+        return replace(n, args=tuple(map(visit, n.args)), body=tuple(map(visit, n.body)))
+
+    return visit(loop), tuple(tests)
 
 
 def check_parallel(loop, access, name, params, arrays, dynamic):
@@ -135,7 +156,7 @@ def check_parallel(loop, access, name, params, arrays, dynamic):
 def fault_buffer(program, temporary):
     if program.fault is None:
         # Vulkan also passes its indirect dispatch limit to the shader.
-        program.fault = temporary("vgFault", 8)
+        program.fault = temporary("vgFault", 16)
     return program.fault
 
 
@@ -151,29 +172,157 @@ def counted_range(loop):
         return test.args
 
 
+def combine(a, b, scale):
+    if a is not None and b is not None:
+        total = {t: a.get(t, 0) + scale * b.get(t, 0) for t in a | b}
+        return {t: k for t, k in total.items() if k}
+
+
+def linear_forms(root, constant=lambda length: None):
+    """Integers as {term: coefficient}, over terms that cannot change while they are in scope."""
+    nodes = list(root.walk())
+    counters = [b[0] for n in nodes if n.op == "for" and (b := counted_range(n))]
+    writes = Counter(n.args[0] for n in nodes if n.op == "assign")
+    writes.subtract(counters)
+    lets = {}
+    for n in nodes:
+        if n.op == "let":  # Sibling scopes may reuse a name.
+            lets[n.args[0]] = None if n.args[0] in (*lets, *counters) else n.args[1]
+
+    def resolve(x):
+        while lets.get(x) and writes[x] <= 0:
+            x = lets[x]
+        return x
+
+    def term(x):
+        if not any(n.op in ("load", "call", "word") or writes[n] > 0 for n in x.walk()):
+            return {x: 1}
+
+    def linear(expr):
+        x = resolve(expr)
+        if x.type != I32:
+            return
+        size = constant(x) if x.op in ("length", "axis") else None
+        if size or x.op == "literal":
+            return combine({None: size or int(x.name)}, {}, 0)
+        if x.op == "neg":
+            return combine({}, linear(x.args[0]), -1)
+        if x.op in ("+", "-", "*"):
+            a, b = map(linear, x.args)
+            if x.op != "*":
+                form = combine(a, b, 1 if x.op == "+" else -1)
+            else:
+                form = next((combine({}, p, q.get(None, 0)) for p, q in ((a, b), (b, a))
+                             if p is not None and q is not None and not q.keys() - {None}), None)
+            if form is not None:
+                return form
+        return term(x) or term(expr)
+
+    return linear, resolve, lets
+
+
+def residuals(goal, facts, depth=2):
+    """What is left to show for goal >= 0 after subtracting facts that are already >= 0."""
+    yield goal
+    for i, fact in enumerate(facts) if depth else ():
+        for scale in {goal[t] // k for t, k in fact.items() if t in goal and goal[t] % k == 0}:
+            if scale > 0:
+                yield from residuals(combine(goal, fact, -scale), facts[:i] + facts[i+1:], depth - 1)
+
+
+def comparison(form):
+    """Let the host test form >= 0 in 64 bits, without subtraction."""
+    def number(k):
+        return Op("literal", I64, name=str(k))
+
+    def total(sign):
+        terms = [t if k == sign else Op("*", I64, (number(k * sign), t))
+                 for t, k in form.items() if t and k * sign > 0]
+        rest = max(0, sign * form.get(None, 0))
+        if rest or len(terms) != 1:
+            terms.insert(0, number(rest))
+        return reduce(lambda a, b: Op("+", I64, (a, b)), terms)
+
+    return Op(">=", BOOL, (total(1), total(-1)))
+
+
 def check_access(program):
     def fixed(a):
         if a not in fn.params and a.name not in program.dynamic and a.name not in program.rebound:
             return program.arrays[a.name][1]
+
+    def extent(length):
+        if n := fixed(length.args[0]):
+            return program.shapes[length.args[0].name][int(length.name)] if length.name else n
 
     def zero(kind):
         fields = program.records.get(kind.name)
         args = tuple(map(zero, fields.values())) if fields else (Op("literal", I32, name="0"),)
         return Op("construct", kind, args)
 
-    def visit(node, guarded=False, condition=None, ranges=()):
+    def inside(i, n):
+        """0 <= i < n as two forms that must not be negative."""
+        i = linear(i)
+        return i, combine(combine(linear(n), i, -1), {None: 1}, -1)
+
+    def assume(facts, i, n):
+        return facts + tuple(f for f in inside(i, n) if f)
+
+    def implied(facts, test, holds):
+        test = resolve(test)
+        if test.op not in NEGATED:
+            return facts
+        op, (a, b) = test.op if holds else NEGATED[test.op], map(linear, test.args)
+        if op in (">", ">="):
+            a, b, op = b, a, "<" if op == ">" else "<="
+        gap = combine(b, a, -1)
+        if gap is None:
+            return facts
+        both = gap, combine({}, gap, -1)
+        strict = both[:1] if op == "<" else [f for f in facts if f in both] if op == "!=" else ()
+        return (*facts, *(combine(f, {None: 1}, -1) for f in strict),
+                *(both if op == "==" else both[:1] if op == "<=" else ()))
+
+    def arms(x, facts):
+        value = resolve(x)
+        if value.op == "select":
+            test, yes, no = value.args
+            yield from arms(yes, implied(facts, test, True))
+            yield from arms(no, implied(facts, test, False))
+        else:
+            yield x, facts
+
+    def required(subscript, size, facts):
+        """Host comparisons that make this access valid, or None if it needs its own check."""
+        needed = {}
+        for i, n in zip(axes(subscript), axes(size)):
+            for value, known in arms(i, facts):
+                for goal in inside(value, n):
+                    left = [] if goal is None else list(residuals(goal, known))
+                    if any(not f.keys() - {None} and f.get(None, 0) >= 0 for f in left):
+                        continue
+                    left = [f for f in left if f.keys() - {None} and subscript.op == "index" and index
+                            and all(t is None or t in fn.params or t.op in ("length", "axis") and t.args[0].name not in live
+                                    for t in f)]
+                    if not left:
+                        return
+                    needed[comparison(left[0])] = None
+        return tuple(needed)
+
+    def visit(node, facts, guarded=False):
         if not (node.args or node.body):
             return node
         if node.op == "select":
             test, yes, no = node.args
-            return replace(node, args=(visit(test, guarded, condition, ranges),
-                                       visit(yes, True, test, ranges), visit(no, True, condition, ranges)))
+            return replace(node, args=(visit(test, facts, guarded), visit(yes, implied(facts, test, True), True),
+                                       visit(no, implied(facts, test, False), True)))
         nested = guarded or node.op in ("for", "while")
-        args = tuple(visit(arg, nested, condition, ranges) for arg in node.args)
-        if node.op == "for" and (bounds := counted_range(node)) and bounds[1].op == "length":
-            ranges = (*ranges, bounds)
-        inner = node.args[0] if node.op == "if" else condition
-        body = tuple(visit(s, nested or node.op == "if", inner, ranges) for s in node.body)
+        args = tuple(visit(arg, facts, nested) for arg in node.args)
+        if node.op == "if":
+            facts = implied(facts, node.args[0], True)
+        elif node.op == "for" and (bounds := counted_range(node)):
+            facts = assume(facts, *bounds)
+        body = tuple(visit(s, facts, nested or node.op == "if") for s in node.body)
         node = replace(node, args=args, body=body)
         if node.op not in ("load", "store"):
             return node
@@ -190,14 +339,11 @@ def check_access(program):
         if span and not guarded and (size or index is None) and (min(span) < 0 or (n and max(span) >= n)):
             raise ValueError(diagnostic("E0201", f"{name}: index out of bounds for {a.name}"
                                         f" (indices {min(span)}..{max(span)}, length {n})", node.site))
-        length = Op("length", I32, (a,))
-        if (subscript, length) in ranges or (span and n and min(span) >= 0 and max(span) < n):
+        length = shape(a) if subscript.op == "index" else Op("length", I32, (a,))
+        conditions = required(subscript, length, facts)
+        if conditions == ():
             return node
-        if (subscript == index or (span and min(span) >= 0)) and (
-                condition == Op("<", BOOL, (subscript, length))
-                or condition == Op(">", BOOL, (length, subscript))):
-            return node
-        valid = Op("valid", BOOL, (subscript, length), site=node.site)
+        valid = Op("valid", BOOL, (subscript, length, *(conditions or ())), site=node.site)
         if node.op == "store":
             return Op("if", args=(valid,), body=(node,))
         return Op("select", node.type, (valid, node, zero(node.type)))
@@ -209,11 +355,15 @@ def check_access(program):
         steps = []
         for step in fn.body:
             index = direct = size = None
+            facts = ()
+            linear, resolve, _ = linear_forms(step if fn.entry else Op("block", body=fn.body), extent)
             if step.op == "parallel":
                 index, count = step.args
+                for v, n in zip(axes(index), axes(count)):
+                    facts = assume(facts, v, n)
                 if count.op in ("literal", "length"):
                     direct = index
                 size = (fixed(count.args[0]) if count.op == "length"
                         else int(count.name) if count.op == "literal" else None)
-            steps.append(visit(step))
+            steps.append(visit(step, facts))
         program.functions[name] = replace(fn, body=tuple(steps))

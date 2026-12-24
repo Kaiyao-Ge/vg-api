@@ -58,7 +58,7 @@ class PlanTest(unittest.TestCase):
 @unittest.skipUnless(HAS_LLVM, "requires llvmlite")
 class NativeTest(unittest.TestCase):
     def test_examples(self):
-        for name, expected in (("arrays",[84]), ("chain",[129,66]), ("cuda-samples/main",[7,3,14,32]),
+        for name, expected in (("arrays",[84]), ("chain",[129,66]), ("cuda-samples/main",[7,3,14,32,32]),
                                ("micrograd/main",[36,33,.9033203125,.6265289])):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 exe = build(Path(folder), demo.EXAMPLES/(name+".vg"), "native")

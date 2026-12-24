@@ -54,7 +54,7 @@ def specialize(ir, target="vulkan", reference=False):
     # Operations and functions are immutable. Only the rewritten tables need copying.
     program = replace(ir, target=target, functions=ir.functions.copy(), values=ir.values.copy(),
                       arrays=ir.arrays.copy(), files=ir.files.copy(), reserved=ir.reserved.copy(),
-                      domains={}, counts={})
+                      domains={}, counts={}, levels={}, axes={})
     if target == "cpu-ref":
         check_compute(program)
     else:
@@ -63,7 +63,8 @@ def specialize(ir, target="vulkan", reference=False):
                 return n
             args = tuple(map(check, n.args))
             if n.op == "valid":
-                args = (fault_buffer(program, program.temporary), *args)
+                # Serial definitions also keep every check in the shader.
+                args = (fault_buffer(program, program.temporary), *args[:2 if reference else None])
             return replace(n, args=args, body=tuple(map(check, n.body)))
 
         for name, fn in program.functions.items():

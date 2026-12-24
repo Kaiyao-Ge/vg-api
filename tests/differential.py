@@ -59,6 +59,83 @@ cpu void main() {{
 """
 
 
+def generate_shapes(seed):
+    """Vary rank, extents, reach and guards. Every trial sends another shape through the same kernels."""
+    r = random.Random(seed)
+    rank = r.choice([2, 3])
+    names = ["z", "y", "x"][-rank:]
+    axis = r.randrange(rank)
+    fill = r.choice(["n-1-i"]*3 + ["i/2", "n-i"])
+    scatter = r.random() < 0.3
+    inplace = r.random() < 0.5
+    src = "dst" if inplace else "src"
+
+    def at(k, sub):
+        return ",".join(names[:k] + [sub] + names[k+1:])
+    reads = []
+    for _ in range(r.randint(1, 3)):
+        k, step = r.randrange(rank), r.choice([-2, -1, 1, 2])
+        v = names[k]
+        sub = f"{v}+{step}" if step > 0 else f"{v}{step}"
+        guard = f"{sub} < {src}.length({k})" if step > 0 else f"{sub} >= 0"
+        # A scatter may already conflict. Keep one possible error per loop.
+        reads.append(r.choice([f"if ({guard}) s += {src}[{at(k, sub)}];"]*3 +
+                              [f"s += {src}[{at(k, f'{guard} ? {sub} : {v}')}];"]*3 +
+                              ([] if scatter else [f"s += {src}[{at(k, sub)}];"])))
+    keyed = at(axis, f"key[{names[axis]}]")
+    if not scatter and r.random() < 0.5:
+        reads.append(f"s += {src}[{keyed}];")
+    test = r.choice(["", f"if ({names[-1]} > 0) "])
+    body = "\n        ".join(reads + [f"{test}dst[{keyed if scatter else ','.join(names)}] = s;"])
+    index, sizes = ",".join(names), ",".join("dhw"[-rank:])
+    loop = "int " + ", int ".join(names)
+    shape = ",".join(f"dst.length({k})" for k in range(rank))
+    nest = " ".join(f"for (int {v}=0; {v}<q.length({k}); ++{v})" for k, v in enumerate(names))
+    calls = "\n".join("    trial(" + ",".join(str(r.randint(1, 6)) for _ in names) + ");" for _ in range(4))
+    edge = ",".join("i" if k == axis else "0" for k in range(rank))
+    return f"""int total = 0;
+Array<int,{rank}> board({",".join("423"[-rank:])});
+Array<int> line(6);
+gpu void rim() {{
+    parallel for ({loop} : range({shape.replace("dst", "board")})) board[{index}] += {names[-1]};
+    parallel for (int i : range(board.length({axis}))) line[i] = board[{edge}]*2;
+    total = sum(line);
+}}
+gpu void step(Array<int> key, {"" if inplace else f"Array<int,{rank}> src, "}Array<int,{rank}>& dst) {{
+    parallel for ({loop} : range({shape})) {{
+        int s = {names[0]};
+        {body}
+    }}
+    parallel for ({loop} : range({shape})) {{ dst[{index}] = dst[{index}]*2 - {names[-1]}; }}
+    total = sum(dst);
+}}
+cpu void trial(int {", int ".join(sizes.split(","))}) {{
+    Array<int,{rank}> p({sizes});
+    Array<int,{rank}> q({sizes});
+    int n = p.length({axis});
+    Array<int> key(n);
+    for (int i=0; i<n; ++i) key[i] = {fill};
+    int next = 0;
+    {nest} {{
+        p[{index}] = next*3;
+        q[{index}] = 50-next;
+        ++next;
+    }}
+    step(key,{"" if inplace else "p,"}&q);
+    print(total);
+    {nest} print(q[{index}]);
+    rim();
+    print(total);
+    board = q;
+    rim();
+    print(total);
+}}
+cpu void main() {{
+{calls}
+}}
+"""
+
+
 def variants(target, extended):
     yield {}
     if target == "native":
@@ -80,9 +157,12 @@ def observe(source, target, options):
         code = None
         if target == "native":
             from .test_app import build, run
-            result = run(build(out, path, target), target)
-            text = result.stdout + result.stderr
-            failed = result.returncode != 0
+            try:
+                demo.parse(source, source_path=path, target="cpu-ref")
+                result = run(build(out, path, target), target)
+                text, failed = result.stdout + result.stderr, result.returncode != 0
+            except ValueError as ex:
+                text, failed = str(ex), True
         else:
             failed = False
             with redirect_stdout(log), redirect_stderr(log):
@@ -152,9 +232,11 @@ def check(name, source, target, options):
     return len(expected[0])
 
 
-def cases(seeds):
+def cases(seeds, shapes=()):
     for seed in seeds:
         yield "seed" + str(seed), generate(seed)
+    for seed in shapes:
+        yield "shapes" + str(seed), generate_shapes(seed)
     from .test_access import HEAT, STEP
     from .test_composition import RETURNS
     from .test_domains import SUM, ZIP
@@ -187,10 +269,11 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--targets", nargs="+", choices=("cpu-ref", "vulkan", "native"), default=["cpu-ref"])
     cli.add_argument("--seeds", nargs="+", type=int, default=list(range(8)))
+    cli.add_argument("--shapes", nargs="+", type=int, default=[], help="seeds of two and three dimensional programs")
     cli.add_argument("--extended", action="store_true", help="also test Vulkan auto/reference and device modes")
     args = cli.parse_args()
     runs = observations = 0
-    for name, source in cases(args.seeds):
+    for name, source in cases(args.seeds, args.shapes):
         for target in args.targets:
             for options in variants(target, args.extended):
                 observations += check(name, source, target, options)

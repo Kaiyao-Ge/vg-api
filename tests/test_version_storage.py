@@ -67,7 +67,7 @@ gpu void update(Array<int>& a) {
 cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]); }
 """
         host = lower(source, target="vulkan")[-1].split("void fn_update")[-1].split("void main")[0]
-        self.assertIn("DeviceRange::Indirect", host)
+        self.assertIn("DeviceRange{", host)
         self.assertIn("vg.successor(v_a.view, false)", host)
         self.assertNotIn("vg.length(", host)
 
@@ -171,6 +171,27 @@ cpu void main() {
             self.assertEqual((gpu["uploads"], gpu["upload_bytes"], gpu["downloads"], gpu["download_bytes"]),
                              (1, 4, 2, 20) if storage == "device" else (0, 0, 0, 0))
             self.assertEqual((root/"result.bin").read_bytes(), bytes.fromhex("0000c040") + bytes(12))
+
+    def test_replaced_source_is_written_in_place(self):
+        source = """
+gpu void bump(Array<int,2>& p) {
+    parallel for (int y, int x : range(p.length(0),p.length(1))) p[y,x] += 1;
+}
+cpu void main() {
+    Array<int> a(4);
+    for (int i=0; i<5; ++i) {
+        Array<int,2> p = reshape(a,2,2);
+        bump(&p);
+        a = flatten(p);
+    }
+    print(a[3]);
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "replaced.vg"
+            path.write_text(source)
+            stats = self.counters(run(build(Path(folder), path, "vulkan"), "vulkan"), 5, "auto")
+            self.assertEqual((stats["array_allocations"], stats["array_reuses"], stats["copies"]), (1, 0, 0))
 
     def test_loop_reuses_buffers_of_different_sizes(self):
         source = """

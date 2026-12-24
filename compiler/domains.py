@@ -167,7 +167,7 @@ def inline_scalars(program):
         live = program.dynamic | program.dynamic_params.get(name, set())
 
         def stable(x):
-            if x.op == "length":
+            if x.op in ("length", "axis"):
                 return x.args[0].name not in live
             if x.op in ("+", "-", "*", "/", "neg", "cast"):
                 return all(map(stable, x.args))
@@ -265,10 +265,9 @@ def bind_storage(program, temporary):
                     raise ValueError(diagnostic("E0202", f"Cannot prove range fits {a.name} capacity", loop.site))
         if src in commands:
             packets = (commands[src], commands[dst])
-            if loop.op in ("scan", "reduce"):
-                # Consume the exact count in one group. Scan also copies the
-                # logical extent, even if its loop executes zero iterations.
-                size = Op("device_length", I32, packets if src != dst else packets[:1])
+            if loop.op == "reduce":
+                # The host chooses groups from the capacity. The shader stops at the exact count.
+                size = Op("device_length", I32, packets[:1], src.name)
             else:
                 size = Op("indirect", I32, packets, src.name)
             return replace(loop, args=(index, size), body=tuple(map(bind, loop.body)))

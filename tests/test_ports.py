@@ -26,7 +26,7 @@ cpu void main(){hist();print(bins[0]);}"""
         with tempfile.TemporaryDirectory() as tmp:
             for target in BACKENDS:
                 for sample, cases in (
-                    ("cuda-samples", [((),[7,3,14,32])]),
+                    ("cuda-samples", [((),[7,3,14,32,32])]),
                     ("micrograd", [((),[18,12,.9033203125,.62652892388]),
                                    (("cubic",),[36,33,.9033203125,.62652892388])]),
                 ):

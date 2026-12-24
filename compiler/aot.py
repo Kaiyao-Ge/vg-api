@@ -4,6 +4,7 @@ import os
 
 from llvmlite import binding as llvm, ir
 
+from .codegen import hidden_axes
 from .compute import captures, dispatch_shape
 from .ir import BOOL, F32, I32, STRING, VOID, Type, diagnostic
 from .layout import layouts
@@ -28,6 +29,11 @@ def data(text):
     return ir.Constant(ir.ArrayType(i8, len(raw)), raw)
 
 
+def pack(axes):
+    """A subscript or an extent in the C ABI: its rank, then always three axes."""
+    return [i32(len(axes)), *axes, *[zero]*(3-len(axes))]
+
+
 class Code:
     def __init__(self, program, module):
         self.p = program
@@ -40,6 +46,8 @@ class Code:
             self.types[Type(name)] = ir.LiteralStructType([self.types[t] for t in fields.values()])
 
     def type(self, kind):
+        if kind.name == "index":
+            return ir.ArrayType(i32, 3)
         return ptr if kind.array else self.types[kind]
 
     def string(self, text):
@@ -106,6 +114,14 @@ class Code:
         result.add_incoming(second, right)
         return result
 
+    def index(self, node):
+        if node.op == "range":
+            return pack([self.expr(x) for x in node.args])
+        value = self.expr(node)
+        if node.type.name != "index":
+            return pack([value])
+        return pack([self.b.extract_value(value, k) for k in range(node.type.rank)])
+
     def length(self, array):
         if not self.kernel:
             return self.rt("length", i32, self.expr(array))
@@ -123,11 +139,11 @@ class Code:
         a, index, *rhs = node.args
         kind = a.type.element
         b = self.b
-        idx = self.expr(index)
+        at = self.expr(index) if self.kernel else self.index(index)
         field = list(self.p.records[kind.name]).index(node.name) if node.name else None
         if self.kernel:
             base = b.bitcast(self.slices[a.name][0], self.type(kind).as_pointer())
-            dest = b.gep(base, [idx] if field is None else [idx, i32(field)])
+            dest = b.gep(base, [at] if field is None else [at, i32(field)])
             if rhs:
                 return b.store(self.expr(rhs[0]), dest)
             return b.load(dest)
@@ -136,21 +152,23 @@ class Code:
         tmp = self.entry.alloca(self.type(ty))
         if rhs:
             b.store(self.expr(rhs[0]), tmp)
-        self.rt("access", void, self.expr(a), idx, i32(offset), i32(self.layout[ty].size),
-                b.bitcast(tmp, ptr), i32(int(bool(rhs))), self.origin(node))
+        self.rt("access", void, self.expr(a), *at, i32(offset),
+                i32(self.layout[ty].size), b.bitcast(tmp, ptr), i32(int(bool(rhs))), self.origin(node))
         if not rhs:
             return b.load(tmp)
 
     def valid(self, node):
         b = self.b
         if node.op == "valid":
-            index, size = map(self.expr, node.args)
-            ok = b.icmp_unsigned("<", index, size)
+            index, size = map(self.index, node.args[:2])
+            ok = i1(1)
+            for i, n in zip(index[1:], size[1:node.args[0].type.rank+1]):
+                ok = b.and_(ok, b.icmp_unsigned("<", i, n))
         elif node.op == "claim":
-            old, index = map(self.expr, node.args)
+            old, index = self.expr(node.args[0]), self.index(node.args[1])
             me = b.add(self.lane, one)
             ok = b.or_(b.icmp_signed("==",old,zero), b.icmp_signed("==",old,me))
-            size = b.sub(old,one)
+            size = [b.sub(old,one)]
         else:
             owner, sub = node.args
             index = self.expr(sub)
@@ -163,7 +181,7 @@ class Code:
                 b.store(me, address)
             return old
         with b.if_then(b.not_(ok), likely=False):
-            self.rt("bounds" if node.op=="valid" else "collision", void, index, size, i32(int(node.name)), self.lane)
+            self.rt("bounds" if node.op=="valid" else "collision", void, *index, *size, i32(int(node.name)), self.lane)
         return ok
 
     def cast(self, value, ty):
@@ -191,7 +209,14 @@ class Code:
             return b.extract_value(self.expr(a[0]), list(self.p.records[a[0].type.name]).index(name))
         if op in ("allocate", "bounded"):
             alloc = a[0] if op == "bounded" else node
-            return self.allocate(node.type, self.expr(alloc.args[0]), op=="bounded", self.origin(alloc))
+            return self.allocate(node.type, [self.expr(x) for x in alloc.args], op=="bounded", self.origin(alloc))
+        if op == "index":
+            value = ty(None)
+            for k, axis in enumerate(a):
+                value = b.insert_value(value, self.expr(axis), k)
+            return value
+        if op == "axis":
+            return self.call("vg_axis", i32, self.expr(a[0]), i32(int(name)))
         if op == "length":
             return self.length(a[0])
         if op == "capacity":
@@ -200,6 +225,11 @@ class Code:
             return self.access(node)
         if op == "share":
             return self.rt("share", ptr, self.expr(a[0]))
+        if op == "unshare":
+            return self.call("vg_unshare", void, self.expr(a[0]))
+        if op == "reshape":
+            array, *axes = map(self.expr, a)
+            return self.rt("reshape", ptr, array, *pack(axes), self.origin(node))
         if op in ("valid", "claim", "reserve", "owned"):
             return self.valid(node)
         if op == "%":
@@ -242,16 +272,18 @@ class Code:
             return ops["+-*/".index(op)](*args)
         raise ValueError(diagnostic("E0102", f"Unsupported native operation {op}", node.site))
 
-    def allocate(self, kind, n, bounded, site=null):
-        return self.rt("alloc", ptr, n, i32(self.layout[kind.element].size), i32(int(bounded)), site)
+    def allocate(self, kind, shape, bounded, site=null):
+        return self.rt("alloc", ptr, *pack(shape), i32(self.layout[kind.element].size), i32(int(bounded)), site)
 
     def external(self, name, fn, args):
         native = [self.rt("begin", ptr, self.string(name))]
         for actual, p, mode in zip(args, fn.params, fn.external):
             if mode:
                 native += [self.rt("borrow", ptr, actual, i32(int(p.type.element==F32)),
-                                   i32(int(mode!="write")), i32(int(mode!="read"))),
-                           self.rt("length", i32, actual)]
+                                   i32(int(mode!="write")), i32(int(mode!="read")))]
+                rank = p.type.rank
+                native += [self.call("vg_axis", i32, actual, i32(k)) for k in range(rank)] if rank > 1 else [
+                    self.rt("length", i32, actual)]
             else:
                 native.append(actual)
         if fn.result != VOID:
@@ -298,7 +330,7 @@ class Code:
     def scope(self, body):
         # Locals declared inside an iteration die before the next iteration.
         saved = self.slots.copy()
-        scoped = not self.kernel and any(n.op in ("allocate","share","slot") or n.type == STRING or
+        scoped = not self.kernel and any(n.op in ("allocate","share","slot","reshape") or n.type == STRING or
                                          (n.op == "call" and n.type.array) for s in body for n in s.walk())
         if scoped:
             mark = self.rt("mark", i32)
@@ -409,7 +441,7 @@ class Code:
         for name, value in self.p.values.items():
             self.b.store(self.expr(value), self.globals[name])
         for name, (kind, n) in self.p.arrays.items():
-            handle = self.allocate(kind, i32(n), name in self.p.dynamic)
+            handle = self.allocate(kind, [i32(x) for x in self.p.shapes.get(name, (n,))], name in self.p.dynamic)
             self.b.store(handle, self.globals[name])
         if self.p.sites:
             rows = [self.string(s) for s in self.p.sites]
@@ -430,10 +462,11 @@ class Code:
         access, = batch.accesses
         site = self.origin(loop)
         count, direct, checks, out = dispatch_shape(self.p, batch)
-        n = self.expr(count)
+        for name, length in hidden_axes(self.p, [loop]).items():
+            self.local(name, self.expr(length))
+        n = self.rt("extent", i32, *self.index(count), site)
         lengths = {}
         if direct is not None:
-            self.rt("range", void, n, i32(2147483647), zero, site)
             for key in direct:
                 src = batch.versions[key][0] if key in batch.versions else key
                 lengths[key] = self.rt("length", i32, self.var(src))
@@ -455,7 +488,7 @@ class Code:
                     keys = self.call("vg_capacity", i32, self.var(batch.sparse_keys[key]))
                     capacity = b.select(b.icmp_unsigned("<=", keys, b.lshr(capacity, one)),
                                         b.add(keys, keys), capacity)
-                self.local(key, self.allocate(kind, capacity, False))
+                self.local(key, self.allocate(kind, [capacity], False))
         for key, kind, mode in batch.arrays:
             if "write" in mode and key not in batch.versions and key not in batch.owners:
                 whole = (mode == "write" and key in access.writes_each and
@@ -463,6 +496,8 @@ class Code:
                 self.rt("edit", void, self.var(key), n if whole else i32(-1))
         for size in checks:
             self.rt("range", void, n, self.expr(size), one, site)
+            if size.args and size.args[0].type.rank > 1:
+                self.rt("same_shape", void, self.expr(count.args[0]), self.expr(size.args[0]), site)
         if out is not None:
             self.rt("range", void, n, self.call("vg_capacity", i32, self.var(out.name)), zero, site)
 

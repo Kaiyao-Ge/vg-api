@@ -1,8 +1,10 @@
 """Logical array slots, call-duration borrows and parallel versions."""
 from dataclasses import replace
+from itertools import combinations
 
 from .ir import BOOL, I32, VOID, Op, diagnostic, inspect
-from .access import affine, counted_range, fault_buffer
+from .access import affine, counted_range, fault_buffer, linear_forms
+from .shapes import axes, shape
 from .streams import substitute
 
 
@@ -250,53 +252,49 @@ def share_values(program):
                         args[i] = share(a)
         return replace(x, args=tuple(args), body=tuple(map(rewrite, x.body)))
 
+    def unshare(body):
+        """Let a copy own the storage when the source is replaced before its next use."""
+        for i, stmt in enumerate(body):
+            yield replace(stmt, body=tuple(unshare(stmt.body)))
+            if stmt.op not in ("let", "assign"):
+                continue
+            for v in dict.fromkeys(n.args[0] for n in stmt.walk() if n.op in ("share", "reshape")):
+                use = next((s for s in body[i+1:] if any(n == v or n.op == "return" for n in s.walk())), None)
+                if (v.op == "var" and v.name not in program.arrays and use and use.op == "assign"
+                        and use.args[0] == v and v not in use.args[1].walk()):
+                    yield Op("unshare", args=(v,))
+
     globals_written = {k: set(changes(k, program.functions)) & program.arrays.keys() -
                        {p.name for p in f.params} for k,f in program.functions.items()}
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
             allocated = {n.args[0].name for s in fn.body for n in s.walk()
                          if n.op == "let" and n.args[1].op in ("allocate","bounded")}
-            program.functions[name] = replace(fn, body=tuple(map(rewrite, fn.body)))
+            program.functions[name] = replace(fn, body=tuple(unshare(tuple(map(rewrite, fn.body)))))
 
 
 def disjoint(loop, accesses):
     """Each lane addresses either a packed record or one row of a matrix."""
     lane = loop.args[0]
-    locals_, mutable = {}, set()
-    for n in loop.walk():
-        if n.op == "assign" or n.op == "let" and n.args[0] in locals_:
-            mutable.add(n.args[0])  # Includes names reused in sibling scopes.
-        if n.op == "let":
-            locals_[n.args[0]] = n.args[1]
+    linear, resolve, locals_ = linear_forms(loop)
 
-    def resolve(x):
-        while x in locals_ and x not in mutable:
-            x = locals_[x]
-        return x
+    def owned(node):
+        """For each loop variable, one axis k*v+b that no other lane value can reach."""
+        found = {}
+        for axis, x in enumerate(axes(node.args[1])):
+            form = linear(x) or {}
+            offset = form.pop(None, 0)
+            mine = [v for v in axes(lane) if v in form]
+            fixed = {t: k for t, k in form.items() if t not in mine}
+            if len(mine) == 1 and not any(n in locals_ or n in axes(lane) for t in fixed for n in t.walk()):
+                found.setdefault(mine[0], (offset, form[mine[0]], axis, frozenset(fixed.items())))
+        return tuple(found.get(v) for v in axes(lane))
 
-    def linear(x):
-        x = resolve(x)
-        if (ab := affine(x, lane)) is not None:
-            return (*ab, ())
-        if x.op == "length":
-            return 0, 0, (x,)
-        if x.op in ("+", "-", "*"):
-            a,b = map(linear, x.args)
-            if a and b:
-                if x.op == "*":
-                    if b[0] or b[2]:
-                        a,b = b,a
-                    if not b[0] and not b[2]:
-                        return a[0]*b[1], a[1]*b[1], ((x,) if a[2] else ())
-                elif x.op == "+" or not b[2]:
-                    sign = 1 if x.op == "+" else -1
-                    return a[0]+sign*b[0], a[1]+sign*b[1], a[2]+b[2]
-
-    forms = {linear(s.args[1]) for s in accesses}
-    if None not in forms:
-        stride = abs(next(iter(forms))[0])
-        return (stride and len({(k,c) for k,_,c in forms}) == 1
-                and len({b % stride for _,b,_ in forms}) == len(forms))
+    forms = {owned(s) for s in accesses}
+    if not any(None in form for form in forms):
+        # Different offsets must never meet on every axis at once.
+        return len({tuple(f[1:] for f in form) for form in forms}) == 1 and all(
+            any((a[0] - b[0]) % a[1] for a, b in zip(*pair)) for pair in combinations(forms, 2))
 
     # A live column implies width > 0. The same width must apply to every
     # lane, and the column bound only holds inside that particular for body.
@@ -306,7 +304,7 @@ def disjoint(loop, accesses):
             continue
         column, width = bounds
         width = resolve(width)
-        if width.op not in ("length", "literal", "global") and not (
+        if width.op not in ("length", "axis", "literal", "global") and not (
                 width.op == "var" and width != lane and width not in locals_):
             continue
         for stmt in n.body:
@@ -391,12 +389,12 @@ def version_loop(program, batch, loop, access, scope):
         scope[output.name] = a.type
         fixed = (a.name in program.arrays and a not in program.functions[batch.function].params
                  and a.name not in program.dynamic and a.name not in program.rebound)
-        full_range = (count.op == "length" and count.args[0] == a or
+        full_range = (count == shape(a) or
                       count.op == "indirect" and count.name == a.name or
                       fixed and count.op == "literal" and int(count.name) == program.arrays[a.name][1])
         # An explicit range can be checked at launch. Never read back a device
         # count just to decide whether the untouched suffix needs copying.
-        check_range = count.op not in ("indirect", "device_length") and not (
+        check_range = count.op not in ("indirect", "device_length", "range") and not (
             fixed and count.op == "literal")
         preserve = True
         if direct and (full_range or check_range):
@@ -451,7 +449,9 @@ def version_loop(program, batch, loop, access, scope):
             elif index == lane:
                 return replace(n,args=(outputs[a],index))
             else:
-                mine = Op("==", BOOL, (lane,index))
+                mine, *others = (Op("==", BOOL, pair) for pair in zip(axes(lane), axes(index)))
+                for same in others:
+                    mine = Op("select", BOOL, (mine, same, Op("literal", BOOL, name="false")))
             return Op("select", n.type, (mine,replace(n,args=(outputs[a],index)),n))
         seen.add(a)
         if a in outputs:

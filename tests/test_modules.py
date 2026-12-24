@@ -224,9 +224,9 @@ class ThermalTest(GpuTest):
     def test_stencil_import_in_standalone_vg(self):
         src = """import "diffusion.vg";
 cpu void main() {
-    Array<int> a(4); Array<int> b(4);
-    a[0]=40; diffuse(a,&b,2);
-    for (int i=0; i<4; ++i) print(b[i]);
+    Array<int,2> a(2,2); Array<int,2> b(2,2);
+    a[0,0]=40; diffuse(a,&b);
+    for (int i=0; i<4; ++i) print(b[i/2,i-i/2*2]);
 }"""
         values, _ = self.run_program(src, source_path=demo.EXAMPLES / "thermal" / "other.vg")
         self.assertEqual(values, [20,5,5,0])

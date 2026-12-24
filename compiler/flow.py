@@ -2,6 +2,7 @@
 from collections import Counter
 
 from dataclasses import replace
+import math
 
 from .ir import Op, VOID, arguments, inspect, resource_name
 
@@ -219,7 +220,7 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
             var, init = args
             name = resource_name(var)
             init = evaluate(init, scope, owner)
-            if var.type.resource and init.op not in ("allocate", "shadow", "slot"):
+            if var.type.resource and init.op not in ("allocate", "shadow", "slot", "reshape"):
                 key = resource_name(init)
                 scope[name] = scope.get(key, key)
                 if explain and var.type.array:
@@ -232,8 +233,8 @@ def walk_calls(program, *, explain=False, actuals=None, local_sizes=None, alloca
                 if local_sizes is not None and var.type.array and init.op == "allocate":
                     allocations[key] = owner, var
                     size = init.args[0]
-                    if size.op == "literal":
-                        local_sizes[key] = int(size.name)
+                    if all(n.op == "literal" for n in init.args):
+                        local_sizes[key] = math.prod(int(n.name) for n in init.args)
                     elif size.op in ("capacity", "length"):
                         src = size.args[0].name
                         local_sizes[key] = scope.get(src, src)

@@ -1,9 +1,10 @@
 """Compute dispatch decisions shared by source and native code generation."""
+from dataclasses import replace
 
 from .access import dispatch_arrays
 from .native import wrapper
 from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
-                      prepare_versions, commit_versions,
+                      prepare_versions, commit_versions, extents, hidden_axes, same_size,
                       origin, records, signature, site_table, typename)
 from .collectives import serial
 from .host import array_uses
@@ -41,6 +42,7 @@ def captures(program, fn, loop):
     captured.update(n.name for stmt in loop.body for n in stmt.walk() if n.op in ("var", "global"))
     scalars = {n: v.type for n, v in program.values.items()}
     scalars.update((p.name, p.type) for p in fn.params if not p.type.array)
+    scalars.update((n, I32) for n in program.axes)
     checked = any(n.op in ("valid","claim") for stmt in (*loop.body, *(s for f in functions.values() for s in f.body))
                   for n in stmt.walk())
     return functions, {n: t for n, t in scalars.items() if n in captured}, checked
@@ -66,7 +68,8 @@ def kernel(program, batch, number):
     fn = program.functions[batch.function]
     parallel = loop.op == "parallel"
     count, direct, checks, dst = dispatch_shape(program, batch)
-    call, lengths = [], {}
+    call = [f"const int v_{n} = {emit(length, HOST)};" for n, length in hidden_axes(program, [loop]).items()]
+    lengths = {}
     if direct is not None:
         fixed = {k: v for k, v in program.arrays.items() if k not in program.dynamic | program.rebound}
         for key in direct:
@@ -80,7 +83,7 @@ def kernel(program, batch, number):
     else:
         extent = emit(count, HOST)
         for size in checks:
-            extent = f"vg.mapSize({extent}, {emit(size, HOST)}, {origin(loop)})"
+            extent = same_size(loop, extent, size, emit(size, HOST))
 
     # Kernel arguments include globals captured by helpers. Reference identity
     # is checked on the host before converting any arrays into raw slices.
@@ -121,6 +124,8 @@ def kernel(program, batch, number):
     if dst is not None:
         dst = emit(dst, HOST)
         call.append(f"vg.range(vgN, {{{dst}.length()}}, {origin(loop)});")
+    place = emit(replace(count, op="index"), HOST) if count.op == "range" else "{}"
+    call.append(f"vg.diag.current.range = {place};")
     call.append(f"{name}({', '.join(args)});")
     if dst is not None:
         call.append(f"if ({dst}.view.length) vg.write(Array<int>{{*{dst}.view.length}}, 0, vgN);")
@@ -143,7 +148,7 @@ def lower_compute(program, overrides):
     for n, (kind, size) in program.arrays.items():
         t = typename(kind.element)
         host.append(f"Array<{t}> v_{n}{{}};")
-        allocation = f"vg.array<{t}, sizeof({t}), sizeof({t})>({size})"
+        allocation = f"vg.array<{t}, sizeof({t}), sizeof({t})>({extents(program, n)})"
         if n in program.count_only:
             init.append(f"v_{n}.view.count = {size};")
             allocation = f"v_{n}"

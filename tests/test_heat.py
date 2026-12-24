@@ -54,7 +54,7 @@ class HeatTest(GpuTest):
         self.assertEqual((stats["host_reads"], stats["download_bytes"]), (points, 0))
         self.assertEqual(stats["device_arrays"], 2)
         probe = source.replace("present(picture);", "print(mean); print(power); present(picture);")
-        probe = probe.rsplit("}", 1)[0] + "for (int i=0; i<a.length(); ++i) print(a[i]); }"
+        probe = probe.rsplit("}", 1)[0] + "for (int i=0; i<a.length(); ++i) print(a[i/161,i-i/161*161]); }"
         observed, values, _ = self.execute(probe, "mapped", **options)
         self.assertTrue(image == observed)
         self.assertEqual(values[:2*len(trace)], [x for _, m, p in trace for x in (m, p)])
@@ -71,7 +71,7 @@ class HeatTest(GpuTest):
                          (8*frames, 0, 0))
 
         # Only this run observes the field. It must not change the displayed result.
-        probe = source.rsplit("}", 1)[0] + "for (int i=0; i<a.length(); ++i) print(a[i]); }"
+        probe = source.rsplit("}", 1)[0] + "for (int i=0; i<a.length(); ++i) print(a[i/161,i-i/161*161]); }"
         observed, values, _ = self.execute(probe, "mapped", **options)
         self.assertTrue(image and image == observed)
         expected = temperatures(frames)

@@ -17,6 +17,8 @@ CASES = {
     "axpy": ("axpy", 4000000, 500),
     "stencil": ("stencil", 2048**2, 200),
     "matmul": ("matmul", 512**2, 100),
+    "stencil2": ("stencil2", 2048**2, 1000),
+    "matmul2": ("matmul2", 512**2, 100),
     "psum": ("psum", 1000000, 200),
     "psum2": ("psum", 1048576, 200),
     "gsum": ("gsum", 1048576, 200),
@@ -26,6 +28,7 @@ CASES = {
     "temps": ("temps", 4096, 400),
     "fluid": ("fluid", 96, 120),
 }
+UPDATES = ("axpy", "stencil", "stencil2")  # The result depends on the iteration count.
 
 
 def run(folder, app, *args):
@@ -45,6 +48,7 @@ def measure(folder, op, n, k, delta=False):
     if folder == "hand":
         # Each reference run must release its driver context before VG starts.
         script = Path(__file__).with_name("hand.py")
+        op = op.removesuffix("2")  # Shapes do not change the hand-written kernel.
         return json.loads(subprocess.check_output([sys.executable, "-B", script, op, str(n), str(k)]))
     if op == "fluid":
         stats, _ = run(folder, "main", "--frames", k)
@@ -64,7 +68,7 @@ def measure(folder, op, n, k, delta=False):
 
 def iterations(target, name, k):
     if target in ("cpu-ref", "native") and name not in ("temps", "fluid", "small"):
-        return 1 if name in ("matmul", "nbody") else 4
+        return 1 if name in ("matmul", "matmul2", "nbody") else 4
     return k
 
 
@@ -79,7 +83,7 @@ def verify(folder, op, n, k, samples, expected):
     elif op in ("psum", "gsum"):
         ref = [total(n)]
     else:
-        key = k if op in ("axpy", "stencil") else op
+        key = k if op in UPDATES else op
         ref = expected.setdefault(key, samples)
         if len(samples) == (18 if op == "nbody" else 6) and all(
                 math.isclose(a, b, rel_tol=1e-5, abs_tol=1e-8) for a, b in zip(samples, ref)):
@@ -107,7 +111,7 @@ def benchmark(folders, rounds, cases, delta):
                 if snapshots.setdefault(Path(folder).name, contents) != contents:
                     raise ValueError(f"Fluid snapshot changed: {folder}")
                 rows[folder]["sha256"] = hashlib.sha256(contents).hexdigest()
-            if "hand" in folders and op in ("axpy", "stencil") and count != k and count not in expected:
+            if "hand" in folders and op in UPDATES and count != k and count not in expected:
                 expected[count] = measure("hand", op, n, count)[1]
         for i in range(rounds):
             for folder in targets if i%2 == 0 else reversed(targets):

@@ -9,8 +9,11 @@ import sys
 import tempfile
 
 import demo
+from compiler.codegen import HOST, emit
 from compiler.frontend import LIB, parse
+from compiler.ir import I32, Op
 from compiler.native import header
+from compiler.streams import substitute
 from compiler.targets import TARGETS
 
 
@@ -76,6 +79,10 @@ def build(source, target, out, native, dump_plan=False):
             print(f"kernel={i} {op.op} {op.name} {site}{size}", *(f"{a}:{m}" for a, _, m in batch.arrays))
             for decision in batch.storage_plan():
                 print(f"  {site} {decision}")
+            if batch.tests:
+                sizes = {Op("global", I32, name=n): length for n, length in ir.axes.items()}
+                tests = (emit(substitute(t, sizes), HOST).replace("v_", "") for t in batch.tests)
+                print(f"  {site} no bounds checks if", " && ".join(tests))
         if not ir.plan:
             print("host only")
         sys.stdout.flush()

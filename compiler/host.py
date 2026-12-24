@@ -85,6 +85,8 @@ def array_uses(program):
             for node in step.walk():
                 if node.op in ("load", "store", "word"):
                     host.update(keys(fn, node.args[0].name))
+                if node.op == "reshape":
+                    gpu.update(keys(fn, node.args[0].name))  # Its elements continue under another shape.
                 if node.op == "store":
                     written.update(keys(fn, node.args[0].name))
                 if node.op == "for" and (span := continuous(node)):

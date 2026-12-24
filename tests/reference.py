@@ -5,6 +5,7 @@ compiler, generated C++ and the VG prelude. No fusion, storage plan or GPU.
 """
 from dataclasses import dataclass
 from copy import deepcopy
+from itertools import product
 import math
 import operator
 import re
@@ -40,12 +41,20 @@ class Parser:
         self.take()
         return True
 
+    def several(self, item):
+        items = [item()]
+        while self.eat(","):
+            items.append(item())
+        return items
+
     def kind(self):
         t = self.take()
         if t == "Array":
             self.take("<")
-            t = self.kind() + "[]"
+            t = self.kind()
+            rank = int(self.take()) if self.eat(",") else 1
             self.take(">")
+            t += "[" + ","*(rank-1) + "]"
         elif t not in ("int", "float", "bool", "void") and t not in self.records:
             raise NotImplementedError(t)
         return t
@@ -108,14 +117,15 @@ class Parser:
             node = ("var", w)
         while self.peek() in ("[", "."):
             if self.eat("["):
-                node = ("item", node, self.expr())
+                node = ("item", node, self.several(self.expr))
                 self.take("]")
             else:
                 self.take(".")
                 field = self.take()
                 if field == "length" and self.eat("("):
+                    axis = None if self.peek() == ")" else int(self.take())
                     self.take(")")
-                    node = ("len", node)
+                    node = ("len", node, axis)
                 else:
                     node = ("field", node, field)
         while self.precedence.get(self.peek(), -1) >= priority:
@@ -158,14 +168,13 @@ class Parser:
         if self.eat("for"):
             self.take("(")
             if parallel:
-                self.take("int")
-                name = self.take()
+                names = self.several(lambda: self.take("int") and self.take())
                 for part in (":", "range", "("):
                     self.take(part)
-                count = self.expr()
+                counts = self.several(self.expr)
                 self.take(")")
                 self.take(")")
-                return "parallel", name, count, self.block()
+                return "parallel", names, counts, self.block()
             init, test = self.statement(), self.expr()
             self.take(";")
             step = self.update()
@@ -175,12 +184,12 @@ class Parser:
             kind, name = self.kind(), self.take()
             if self.eat("="):
                 value = self.expr(expected=kind)
-            elif kind.endswith("[]"):
-                size = None
+            elif kind.endswith("]"):
+                sizes = None
                 if self.eat("("):
-                    size = self.expr()
+                    sizes = self.several(self.expr)
                     self.take(")")
-                value = ("new", kind[:-2], size)
+                value = ("new", kind, sizes)
             else:
                 raise SyntaxError(name)
             node = ("let", kind, name, value)
@@ -203,7 +212,7 @@ def number(x):
 
 
 def cast(kind, x):
-    if kind.endswith("[]") or isinstance(x, dict):
+    if kind.endswith("]") or isinstance(x, dict):
         return x
     return number({"int": int, "float": float, "bool": bool}[kind](x))
 
@@ -223,8 +232,19 @@ def binary(op, a, b):
 class Array:
     kind: str
     items: list
-    fixed: bool = False
-    capacity: int | None = None
+    shape: tuple
+
+
+def extent(sizes, least=1):
+    if min(sizes) < least or math.prod(sizes) >= 2**31:
+        raise Fault("E0202")
+    return math.prod(sizes)
+
+
+def same(arrays):
+    if any(a.shape != arrays[0].shape for a in arrays):
+        raise Fault("E0202")
+    return arrays[0].shape
 
 
 class Returned(Exception):
@@ -255,14 +275,14 @@ class Machine:
         # For direct global definitions, the empty input state of a filter
         # propagates through maps and scans, even with explicit capacity.
         arrays = {k: a for k, (_, a) in self.globals.items() if isinstance(a, Array)}
-        sizes = {k: a.capacity for k, a in arrays.items()}
+        sizes = {k: a.shape if a.items else None for k, a in arrays.items()}
 
         def length(expr):
             op, name, *_ = expr
             if op == "var":
                 return sizes.get(name)
             if op == "call" and name == "filter":
-                return 0
+                return (0,)
             if op == "call" and name in ("map", "scan"):
                 return length(expr[2][0])
 
@@ -273,22 +293,21 @@ class Machine:
                 if (n := length(expr)) is not None:
                     sizes[key] = n
         for key, a in arrays.items():
-            if sizes[key] == 0:
-                a.fixed = False
-                a.items.clear()
-            elif sizes[key] and not a.fixed:
-                a.fixed = True
-                a.items = [cast(a.kind, 0)] * sizes[key]
+            if sizes[key] and (sizes[key] == (0,) or not a.items):
+                a.shape = sizes[key]
+                a.items = [cast(a.kind, 0)] * math.prod(a.shape)
 
     def address(self, node, env, write=False):
-        _, base, sub = node
-        a, i = self.value(base, env), self.value(sub, env)
-        self.check(a, i, write)
-        return a, i
+        _, base, subs = node
+        a, at = self.value(base, env), [self.value(sub, env) for sub in subs]
+        return a, at, self.check(a, at, write)
 
-    def check(self, a, i, write):
-        if i < 0 or i >= len(a.items):
-            raise Fault("E0201")
+    def check(self, a, at, write):
+        i = 0
+        for x, n in zip(at, a.shape, strict=True):
+            if not 0 <= x < n:
+                raise Fault("E0201")
+            i = i*n + x
         if write:
             if id(a) in self.readonly:
                 raise Fault("E0103")
@@ -296,6 +315,7 @@ class Machine:
                 self.modified.append(id(a))
             if self.accesses is not None and self.accesses.setdefault((a, i), self.lane) != self.lane:
                 raise Fault("E0203")
+        return i
 
     def value(self, node, env):
         op, *args = node
@@ -318,19 +338,20 @@ class Machine:
         if op == "field":
             return get(args[0])[args[1]]
         if op == "item":
-            a, i = self.address(node, env)
+            a, _, i = self.address(node, env)
             return self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
         if op == "new":
-            t, size = args
-            n = get(size) if size else 0
-            if size and n < 1:
-                raise Fault("E0202")
-            zero = {k: cast(kind, 0) for kind,k in self.records[t]} if t in self.records else cast(t, 0)
-            return Array(t, [deepcopy(zero) for _ in range(n)], bool(size), n if size else None)
+            kind, sizes = args
+            t = kind.split("[")[0]
+            shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
+            n = extent(shape) if sizes else 0
+            zero = {k: cast(field, 0) for field,k in self.records[t]} if t in self.records else cast(t, 0)
+            return Array(t, [deepcopy(zero) for _ in range(n)], shape)
         if op == "select":
             return get(args[1] if get(args[0]) else args[2])
         if op == "len":
-            return len(get(args[0]).items)
+            shape = get(args[0]).shape
+            return math.prod(shape) if args[1] is None else shape[args[1]]
         if op == "call":
             name, actual = args
             if name in self.records:
@@ -387,25 +408,34 @@ class Machine:
             return cast(name, args[0])
         if name == "filter":
             a, fn, *extra = args
-            return Array(a.kind, [x for x in a.items if self.call(fn, [x, *extra])])
+            items = [x for x in a.items if self.call(fn, [x, *extra])]
+            return Array(a.kind, items, (len(items),))
+        if name in ("reshape", "flatten"):
+            a, *shape = args
+            shape = tuple(shape) or (len(a.items),)
+            if name == "reshape" and extent(shape) != len(a.items):
+                raise Fault("E0202")
+            return Array(a.kind, a.items, shape)
         if name == "map":
             split = next(i for i, x in enumerate(args) if isinstance(x, str))
             fn, extra = args[split], args[split+1:]
-            rows = zip(*(a.items for a in args[:split]), strict=True)
-            return Array(self.functions[fn][1], [self.call(fn, [*xs, *extra]) for xs in rows])
+            shape = same(args[:split])
+            rows = zip(*(a.items for a in args[:split]))
+            return Array(self.functions[fn][1], [self.call(fn, [*xs, *extra]) for xs in rows], shape)
         if name == "max":
             return max(args[0].items)
         if name in ("dot", "sum", "scan"):
             a = args[0]
             items = a.items
             if name == "dot":
-                items = [binary("*", x, y) for x,y in zip(items, args[1].items, strict=True)]
+                same(args)
+                items = [binary("*", x, y) for x,y in zip(items, args[1].items)]
             total = cast(a.kind, 0)
             prefix = []
             for x in items:
                 total = binary("+", total, x)
                 prefix.append(total)
-            return Array(a.kind, prefix) if name == "scan" else total
+            return Array(a.kind, prefix, a.shape) if name == "scan" else total
         raise NotImplementedError(name)
 
     def run(self, body, env):
@@ -423,10 +453,10 @@ class Machine:
                 dst, update, expr = args
                 if dst[0] == "item" or dst[0] == "field" and dst[1][0] == "item":
                     field = dst[2] if dst[0] == "field" else None
-                    a, i = self.address(dst[1] if field else dst, env, True)
+                    a, at, i = self.address(dst[1] if field else dst, env, True)
                     old = self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
                     rhs = get(expr)
-                    self.check(a, i, True)
+                    i = self.check(a, at, True)
                     if field:
                         kind = next(t for t,k in self.records[a.kind] if k == field)
                         value = old | {field: cast(kind, binary(update, old[field], rhs) if update else rhs)}
@@ -445,8 +475,7 @@ class Machine:
                     rhs = get(expr)
                     if isinstance(old, Array):
                         self.modified.append(id(old))
-                        old.items = deepcopy(rhs.items)
-                        old.fixed, old.capacity = rhs.fixed, rhs.capacity
+                        old.items, old.shape = deepcopy(rhs.items), rhs.shape
                     elif isinstance(old, dict):
                         old.update(deepcopy(rhs))
                     elif dst[0] == "field":
@@ -458,15 +487,14 @@ class Machine:
                         kind = scope[key][0]
                         scope[key] = kind, cast(kind, binary(update, old, rhs) if update else rhs)
             elif op == "parallel":
-                key, count, statements = args
-                n = get(count)
-                if n < 0:
-                    raise Fault("E0202")
+                keys, counts, statements = args
+                counts = [get(n) for n in counts]
+                extent(counts, 0)
                 self.accesses, pending = {}, {}
-                for i in range(n):
-                    self.lane = i
+                for lane in product(*map(range, counts)):
+                    self.lane = lane
                     self.changes = {}
-                    self.run(statements, env | {key: ("int", i)})
+                    self.run(statements, env | {k: ("int", i) for k,i in zip(keys, lane, strict=True)})
                     pending.update(self.changes)
                 for (a,i), x in pending.items():
                     a.items[i] = x

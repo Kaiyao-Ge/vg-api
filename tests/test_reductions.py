@@ -130,6 +130,29 @@ cpu void main() {
 """
         self.assertEqual(self.compute(source, dispatches=6, reads=2), ["2999997", "3145722"])
 
+    def test_parameter_reductions(self):
+        # The long array comes first, so stale partials would reach the shorter ones.
+        sizes = (GROUP_SIZE * (GROUP_SIZE + 1) + 1, GROUP_SIZE * (GROUP_SIZE + 1),
+                 GROUP_SIZE ** 2 + 1, GROUP_SIZE ** 2, *reversed(BOUNDARIES))
+        source = """
+gpu void fill(Array<TYPE>& a) { parallel for (int i : range(a.length())) { a[i] = TYPE(i - i / 3 * 3 - 4); } }
+gpu TYPE total(Array<TYPE> a) { return sum(a); }
+gpu TYPE score(Array<TYPE> a, Array<TYPE> b) { return dot(a, b); }
+gpu TYPE peak(Array<TYPE> a) { return max(a); }
+cpu void main() { CALLS }
+"""
+        calls = "".join(f"Array<TYPE> a{n}({n}); fill(&a{n}); a{n}[{n-1}] = TYPE(-1);"
+                        f"print(total(a{n})); print(score(a{n}, a{n})); print(peak(a{n}));" for n in sizes)
+        expected = []
+        for n in sizes:
+            a = [i % 3 - 4 for i in range(n - 1)] + [-1]
+            expected += [sum(a), sum(x * x for x in a), max(a)]
+        dispatches = sum(1 + 3 * (1 + (n > GROUP_SIZE)) for n in sizes)
+        for kind in ("int", "float"):
+            with self.subTest(kind=kind):
+                code = source.replace("CALLS", calls).replace("TYPE", kind)
+                self.assertEqual(list(map(float, self.compute(code, dispatches=dispatches))), expected)
+
     def test_scalar_dependency(self):
         source = """
 Array<float> a(N);
@@ -182,7 +205,7 @@ cpu void main() {
 }
 """
         source = source.replace("(N)", f"({GROUP_SIZE + 1})")
-        self.assertEqual(self.compute(source, dispatches=2), ["3", "12"])
+        self.assertEqual(self.compute(source, dispatches=4), ["3", "12"])
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(source.replace(f"b({GROUP_SIZE + 1})", f"b({GROUP_SIZE + 2})"))
         self.assertIn("equal array lengths", error.exception.stdout)

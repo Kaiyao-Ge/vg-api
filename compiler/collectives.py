@@ -25,33 +25,35 @@ def serial(program, loop):
     return Op("parallel", args=loop.args, body=body, name="serial", site=loop.site)
 
 
-def scan_passes(loop, size, partial):
-    """Scan each block, scan the complete blocks' last elements, then add carries."""
-    if size <= GROUP_SIZE:
-        return (loop,)
-    index = loop.args[0]
-    dst = loop.body[-1].args[0]
-    kind = dst.type.element
-    # The last block has no successor, so its sum never needs to be read.
-    count = (size - 1) // GROUP_SIZE
-    offsets = partial(dst.type, count)
+def carry_passes(index, lower, upper):
+    """Scan the complete blocks' last elements into upper, then add them to the next blocks."""
+    kind = lower.type.element
 
     def integer(n):
         return Op("literal", I32, name=str(n))
 
     width = integer(GROUP_SIZE)
     end = Op("+", I32, (Op("*", I32, (index, width)), integer(GROUP_SIZE - 1)))
-    total = Op("load", kind, (dst, end))
-    offset_scan = Op("scan", name="sum", args=(index, integer(count)),
-                     body=(Op("store", args=(offsets, index, total)),))
+    total = Op("load", kind, (lower, end))
+    carry = Op("scan", name="sum", args=(index, Op("length", I32, (upper,))),
+               body=(Op("store", args=(upper, index, total)),))
 
     previous = Op("-", I32, (Op("/", I32, (index, width)), integer(1)))
-    carry = Op("load", kind, (offsets, previous))
-    value = Op("+", kind, (Op("load", kind, (dst, index)), carry))
-    store = Op("store", args=(dst, index, value))
+    value = Op("+", kind, (Op("load", kind, (lower, index)), Op("load", kind, (upper, previous))))
+    store = Op("store", args=(lower, index, value))
     guard = Op("if", args=(Op(">=", BOOL, (index, width)),), body=(store,))
-    add = Op("parallel", name="offsets", args=(index, Op("length", I32, (dst,))), body=(guard,))
-    return (replace(loop, name="blocks"), *scan_passes(offset_scan, count, partial), add)
+    return carry, Op("parallel", name="offsets", args=(index, Op("length", I32, (lower,))), body=(guard,))
+
+
+def scan_passes(loop, size, partial):
+    """Scan each block, then nest the carry passes until one block remains."""
+    if size <= GROUP_SIZE:
+        return (loop,)
+    dst = loop.body[-1].args[0]
+    # The last block has no successor, so its sum never needs to be read.
+    count = (size - 1) // GROUP_SIZE
+    carry, add = carry_passes(loop.args[0], dst, partial(dst.type, count))
+    return (loop, *scan_passes(carry, count, partial), add)
 
 
 def split_collectives(program, reference=None):
@@ -70,23 +72,26 @@ def split_collectives(program, reference=None):
             program.arrays[name] = key
         return partials[key]
 
-    def passes(loop, params, domains):
+    def passes(loop, params):
         if loop.op not in ("reduce", "scan"):
             return (loop,)
         if reference and loop.name == "sum" and loop.body[-1].args[-1].type == I32:
             return (reference(loop),)
         index, count, *_ = loop.args
         src = count.args[0].name
-        dynamic = count.op == "device_length" or src in params
-        if loop.op == "scan":
-            return (loop,) if dynamic else scan_passes(loop, program.arrays[src][1], partial)
-        # Only the Vulkan reduction writes one partial per workgroup.
+        dynamic = count.op != "length" or src in params
         dst, _, value = loop.body[-1].args
+        if loop.op == "scan":
+            if not dynamic:
+                return scan_passes(loop, program.arrays[src][1], partial)
+            # The host repeats both passes over as many levels as the length needs.
+            lower, upper = (program.temporary(name, None, dst.type) for name in ("vgLower", "vgUpper"))
+            program.levels.update({lower.name: dst, upper.name: dst})
+            return (loop, *carry_passes(index, lower, upper))
+        # Only the Vulkan reduction writes one partial per workgroup.
         store = Op("store", args=(dst, GROUP, value))
         loop = replace(loop, body=(*loop.body[:-1], store))
         if dynamic:
-            if loop.name != "sum" or value.type != I32 or domains.get(src, src) not in params:
-                return (loop,)
             # This binding can target the scalar directly for a single group.
             tmp = replace(partial(dst.type, GROUP_SIZE), op="partials", args=(dst,))
         else:
@@ -104,6 +109,5 @@ def split_collectives(program, reference=None):
     for name, fn in program.functions.items():
         if fn.entry:
             params = {p.name for p in fn.params}
-            domains = program.domains.get(name, {})
-            body = tuple(stage for loop in fn.body for stage in passes(loop, params, domains))
+            body = tuple(stage for loop in fn.body for stage in passes(loop, params))
             program.functions[name] = replace(fn, body=body)

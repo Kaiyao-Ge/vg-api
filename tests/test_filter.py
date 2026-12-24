@@ -33,7 +33,7 @@ class FilterTest(unittest.TestCase):
                 self.assertEqual(program.effects(scatter)["transformed"], "write")
                 host = demo.codegen.lower(program)[-1]
                 self.assertNotIn("vg.read(", host)
-                self.assertNotIn("Indirect", host)
+                self.assertNotIn("DeviceRange", host)
 
     def test_unfused_device_length(self):
         program = demo.parse(SOURCE, fuse=False)
@@ -48,7 +48,7 @@ class FilterTest(unittest.TestCase):
             "visible": "read", "transformed": "write", src.name: "read", dst.name: "write"})
         _, shaders, _, _, host = demo.codegen.lower(program)
         self.assertNotIn("vg.read(", host)
-        self.assertIn("Indirect", host)
+        self.assertIn("DeviceRange", host)
         self.assertIn("v_" + src.name + "[3]", shaders["4.comp"])
         self.assertNotIn("v_visible.length()", shaders["4.comp"])
 
@@ -137,6 +137,39 @@ cpu void main() {
         # Both maps share the last submission. Waiting for its count also retires the data.
         self.assertEqual(self.compute(source, dispatches=7, indirect=2, waits=1, reads=5),
                          [str(count), str(GROUP_SIZE + 2*count), str(2*GROUP_SIZE + 2*count)])
+
+    def test_collectives_over_active_elements(self):
+        source = """
+Array<int> data(SIZE);
+Array<int> kept;
+Array<int> prefix;
+int total = 0;
+gpu bool below(int x, int limit) { return x < limit; }
+gpu void run(int limit) {
+    kept = filter(data, below, limit);
+    prefix = scan(kept);
+    total = sum(kept);
+}
+gpu void again(Array<int> x) { prefix = scan(x); total = sum(x); }
+cpu void show() {
+    int n = prefix.length();
+    print(n); print(total);
+    if (n > 0) print(prefix[n-1]);
+}
+cpu void main() {
+    for (int i = 0; i < data.length(); ++i) data[i] = i - i / 7 * 7;
+    run(7); show();
+    run(0); show(); again(kept); show();
+    run(7); show();
+    run(3); show(); again(kept); show();
+}
+"""
+        for n in (GROUP_SIZE, GROUP_SIZE + 1, GROUP_SIZE * (GROUP_SIZE + 1) + 1):
+            with self.subTest(n=n):
+                full, part = ([i % 7 for i in range(n) if i % 7 < k] for k in (7, 3))
+                rows = [[len(a), sum(a), sum(a)] for a in (full, part)]
+                expected = [*rows[0], 0, 0, 0, 0, *rows[0], *rows[1], *rows[1]]
+                self.assertEqual(list(map(int, self.compute(source.replace("SIZE", str(n))))), expected)
 
     def test_map_can_read_previous_result_length(self):
         source = SOURCE.replace("2 * x.id + 1", "transformed.length() + x.id")

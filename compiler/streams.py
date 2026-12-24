@@ -132,8 +132,8 @@ def materialize(steps, arrays, removed=()):
     return Op("parallel", args=(index, *sizes), name="map", body=tuple(body), site=last.site)
 
 
-def check_lengths(node, arrays):
-    sizes = {arrays[a.name][1] for a in domain(node) if a.name in arrays}
+def check_lengths(node, arrays, shapes):
+    sizes = {shapes.get(a.name, arrays[a.name][1]) for a in domain(node) if a.name in arrays}
     if len(sizes) > 1:
         message = f"{node.op} requires equal lengths for " + ", ".join(a.name for a in domain(node))
         raise ValueError(diagnostic("E0202", message, node.site))
@@ -291,7 +291,7 @@ def lower_streams(program, fuse, compact):
             if node:
                 variable = any(a.name in dynamic for a in domain(node))
                 if not variable and node.op != "filter":
-                    check_lengths(node, arrays)
+                    check_lengths(node, arrays, program.shapes)
                 if (not fuse or not pointwise(node.args[-1], program)
                         or (variable and stmt.op in ("parallel", "call"))):
                     node = None

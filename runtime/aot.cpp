@@ -21,6 +21,11 @@ struct State {
     return std::get<T>(*objects.back());
   }
 };
+Index subscript(int rank, int a, int b, int c) {
+  Index i(a, b, c);
+  i.rank = rank;
+  return i;
+}
 }  // namespace
 
 extern "C" {
@@ -54,14 +59,22 @@ void vg_sites(State* s, const char** table, int n) {
   s->f.diag.sites = {table, size_t(n)};
 }
 ArrayView* vg_slot(State* s) { return &s->save(ArrayView{}); }
-ArrayView* vg_alloc(State* s, int n, int stride, int bounded, const char* site) {
+ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, int bounded, const char* site) {
   auto& f = s->f;
-  Array<int> a{f.allocate(f.capacity(n,site), stride, ArrayRole::Data, ArrayUse::Host)};
+  const auto shape = subscript(rank, n0, n1, n2);
+  Array<int> a{f.allocate(f.capacity(shape,site), stride, ArrayRole::Data, ArrayUse::Host)};
+  a.view.shape = shape;
   return &s->save(bounded ? f.bounded(a).view : a.view);
 }
 int vg_length(State* s, ArrayView* v) { return s->f.length(Array<int>{*v}); }
 int vg_capacity(ArrayView* v) { return v->count; }
+int vg_axis(ArrayView* v, int k) { return v->shape.at[k]; }
 ArrayView* vg_share(State* s, ArrayView* v) { return &s->save(s->f.share(*v)); }
+ArrayView* vg_reshape(State* s, ArrayView* v, int rank, int n0, int n1, int n2, const char* site) {
+  Array<int> a{s->f.share(*v)};  // Mark the caller's handle, not a copy of it.
+  return &s->save((rank ? s->f.reshape(a, subscript(rank, n0, n1, n2), site) : s->f.reshape(a)).view);
+}
+void vg_unshare(ArrayView* v) { v->version.reset(); }
 void vg_rebind(ArrayView* dst, ArrayView* src) { *dst = *src; }
 void vg_edit(State* s, ArrayView* v, int extent) { s->f.detach(*v, v->count == extent); }
 ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
@@ -75,11 +88,12 @@ void* vg_address(ArrayView* v, int length) {
 void vg_publish(State* s, ArrayView* v, int n) {
   if (v->length) s->f.write(Array<int>{*v->length}, 0, n);
 }
-void vg_access(State* s, ArrayView* v, int i, int offset, int size, void* data,
+void vg_access(State* s, ArrayView* v, int rank, int i0, int i1, int i2, int offset, int size, void* data,
                int write, const char* site) {
   auto& f = s->f;
   if (!write) f.check();
-  f.index(i, vg_length(s,v), site);
+  const Array<int> a{*v};
+  const int i = rank > 1 ? f.element(a, subscript(rank, i0, i1, i2), site) : f.element(a, i0, site);
   auto bytes = std::span(static_cast<std::byte*>(data), size_t(size));
   size_t at = size_t(i)*v->stride + offset;
   if (write) {
@@ -88,16 +102,22 @@ void vg_access(State* s, ArrayView* v, int i, int offset, int size, void* data,
   }
   else f.readBytes(*v, at, bytes);
 }
+// Runs before every dispatch, so later faults know how to print an iteration.
+int vg_extent(State* s, int rank, int n0, int n1, int n2, const char* site) {
+  s->f.diag.current.range = subscript(rank, n0, n1, n2);
+  return s->f.range(s->f.diag.current.range, site);
+}
+void vg_same_shape(State* s, ArrayView* a, ArrayView* b, const char* site) { s->f.sameShape(*a, *b, site); }
 void vg_range(State* s, int n, int limit, int equal, const char* site) {
   if (equal) s->f.mapSize(n,limit,site);
   else s->f.range(n,{limit},site);
 }
 void vg_conflict(State* s, const char* message, const char* site) { s->f.fail(message, site); }
-void vg_bounds(State* s, int i, int n, int origin, int lane) {
-  s->f.diag.bounds(i, n, s->f.diag.sites[origin], lane);
+void vg_bounds(State* s, int rank, int i0, int i1, int i2, int, int n0, int n1, int n2, int origin, int lane) {
+  s->f.diag.bounds(subscript(rank, i0, i1, i2), subscript(rank, n0, n1, n2), s->f.diag.sites[origin], lane);
 }
-void vg_collision(State* s, int i, int previous, int origin, int lane) {
-  s->f.diag.collision(i, previous, s->f.diag.sites[origin], lane);
+void vg_collision(State* s, int rank, int i0, int i1, int i2, int previous, int origin, int lane) {
+  s->f.diag.collision(subscript(rank, i0, i1, i2), previous, s->f.diag.sites[origin], lane);
 }
 int vg_next(State* s) { return s->f.advance(); }
 float vg_clock(State* s, int delta) { return delta ? s->f.delta : s->f.elapsed; }

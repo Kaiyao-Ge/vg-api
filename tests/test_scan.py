@@ -145,10 +145,27 @@ cpu void main() {
     print(b[256]);
 }
 """
-        self.assertEqual(self.compute(code, dispatches=2), ["260", "1028"])
+        self.assertEqual(self.compute(code, dispatches=4), ["260", "1028"])
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(code.replace("b(257)", "b(258)"))
         self.assertIn("equal array lengths", error.exception.stdout)
+
+    def test_parameter_levels(self):
+        g = GROUP_SIZE
+        sizes = (g*(g+1)+1, g*(g+1), g*g+1, g*g, g+1, g, g-1, 1)
+        source = """
+gpu void fill(Array<TYPE>& a) { parallel for (int i : range(a.length())) { a[i] = TYPE(i - i / 5 * 5 - 1); } }
+gpu void prefix(Array<TYPE> a, Array<TYPE>& b) { b = scan(a); }
+cpu void main() { CALLS }
+"""
+        calls = "".join(f"Array<TYPE> a{n}({n}); Array<TYPE> b{n}({n}); fill(&a{n}); prefix(a{n}, &b{n});"
+                        f"for (int i = 0; i < {n}; ++i) print(b{n}[i]);" for n in sizes)
+        expected = [x for n in sizes for x in accumulate(i % 5 - 1 for i in range(n))]
+        dispatches = sum(2 + 2 * ((n > g) + (n > g*(g+1))) for n in sizes)
+        for kind in ("int", "float"):
+            with self.subTest(kind=kind):
+                code = source.replace("CALLS", calls).replace("TYPE", kind)
+                self.assertEqual(list(map(float, self.compute(code, dispatches=dispatches))), expected)
 
     def test_cross_call_fusion(self):
         code = """
