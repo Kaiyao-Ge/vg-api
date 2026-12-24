@@ -5,6 +5,7 @@ compiler, generated C++ and the VG prelude. No fusion, storage plan or GPU.
 """
 from dataclasses import dataclass
 from copy import deepcopy
+from functools import reduce
 from itertools import product
 import math
 import operator
@@ -318,6 +319,11 @@ class Array:
     items: list
     shape: tuple
     levels: tuple = ()  # Smaller images after mipmaps().
+    capacity: float = None
+
+    def __post_init__(self):
+        if self.capacity is None:
+            self.capacity = len(self.items)
 
 
 def layer(a, i):
@@ -476,6 +482,20 @@ class Machine:
                 raise Fault("E0203")
         return i
 
+    def element(self, a, i):
+        return self.changes.get((a, i), a.items[i]) if self.accesses is not None else a.items[i]
+
+    def updated(self, kind, old, fields, value):
+        """A copy of old with one nested field or component replaced."""
+        if not fields:
+            return cast(kind, value)
+        name, *rest = fields
+        if isinstance(old, tuple):
+            part = f"vec{len(name)}" if len(name) > 1 else "float"
+            return cast(kind, replaced(old, name, self.updated(part, member(old, name), rest, value)))
+        kind = next(t for t, k in self.records[kind] if k == name)
+        return old | {name: self.updated(kind, old[name], rest, value)}
+
     def value(self, node, env):
         op, *args = node
         def get(n):
@@ -507,8 +527,7 @@ class Machine:
                 return a[at[0]]
             if len(at) < len(a.shape):
                 return layer(a, *at)
-            i = self.check(a, at, False)
-            return self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
+            return self.element(a, self.check(a, at, False))
         if op == "new":
             kind, sizes = args
             t = kind.split("[")[0]
@@ -516,7 +535,7 @@ class Machine:
             shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
             n = extent(shape) if sizes else 0
             first = 1.0 if t == "float:depth" else zero
-            return Array(t, [deepcopy(first) for _ in range(n)], shape)
+            return Array(t, [deepcopy(first) for _ in range(n)], shape, capacity=n if sizes else math.inf)
         if op == "zero":
             return self.zero(args[0])
         if op == "list":
@@ -638,7 +657,7 @@ class Machine:
         if name == "filter":
             a, fn, *extra = args
             items = [x for x in a.items if self.call(fn, [x, *extra])]
-            return Array(a.kind, items, (len(items),))
+            return Array(a.kind, items, (len(items),), capacity=len(a.items))
         if name in ("reshape", "flatten"):
             a, *shape = args
             shape = tuple(shape) or (len(a.items),)
@@ -697,6 +716,9 @@ class Machine:
                 get(args[0])
             elif op == "write":
                 dst, update, expr = args
+                root, fields = dst, []
+                while root[0] == "field":
+                    root, fields = root[1], [root[2], *fields]
                 if dst[0] == "item" and len(dst[2]) == 1 and len((a := get(dst[1])).shape) == 3 and ":" in a.kind:
                     if id(a) in self.readonly:
                         raise Fault("E0103")
@@ -706,20 +728,13 @@ class Machine:
                     self.modified.append(id(a))
                     n = len(image.items)
                     a.items[i*n:(i+1)*n], a.levels = [cast(a.kind, x) for x in image.items], ()
-                elif dst[0] == "item" or dst[0] == "field" and dst[1][0] == "item":
-                    field = dst[2] if dst[0] == "field" else None
-                    a, at, i = self.address(dst[1] if field else dst, env, True)
-                    old = self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
+                elif root[0] == "item":
+                    a, at, i = self.address(root, env, True)
+                    old = reduce(member, fields, self.element(a, i))
                     rhs = get(expr)
                     i = self.check(a, at, True)
-                    if field and isinstance(old, tuple):
-                        rhs = binary(update, member(old, field), rhs) if update else rhs
-                        value = cast(a.kind, replaced(old, field, rhs))
-                    elif field:
-                        kind = next(t for t,k in self.records[a.kind] if k == field)
-                        value = old | {field: cast(kind, binary(update, old[field], rhs) if update else rhs)}
-                    else:
-                        value = deepcopy(cast(a.kind, binary(update, old, rhs) if update else rhs))
+                    rhs = binary(update, old, rhs) if update else rhs
+                    value = deepcopy(self.updated(a.kind, self.element(a, i), fields, rhs))
                     if self.accesses is not None:
                         self.changes[a,i] = value
                     else:
@@ -734,6 +749,11 @@ class Machine:
                         old.vertices = deepcopy(rhs.vertices)
                     elif isinstance(old, Array):
                         self.modified.append(id(old))
+                        # A whole-array operation writes into its target. Any other value replaces it.
+                        if expr[0] != "call" or expr[1] not in ("map", "filter", "scan"):
+                            old.capacity = rhs.capacity
+                        elif rhs.capacity > old.capacity:
+                            raise Fault("E0202")
                         old.kind, old.items, old.shape, old.levels = rhs.kind, deepcopy(rhs.items), rhs.shape, rhs.levels
                     elif isinstance(old, dict):
                         old.update(deepcopy(rhs))

@@ -91,9 +91,8 @@ jobs:
           VG_TEST_VULKAN: llvmpipe
           VG_TEST_STORAGE: mapped
         run: |
-          python3 -m unittest tests.test_basics tests.test_images tests.test_meshes tests.test_window
-          # The layer of Ubuntu 24.04 reports a read after write in the depth resolve that ends a pass. Newer ones do not.
-          VK_LAYER_MESSAGE_ID_FILTER=0xe4d96472 python3 -m unittest tests.test_draws tests.test_scenes
+          VG_OLD_LAYER=1 python3 -m unittest tests.test_basics tests.test_draws tests.test_images tests.test_meshes \
+            tests.test_scenes tests.test_window
 
       - name: Check every shader operation and fault report
         env:

@@ -1,9 +1,11 @@
 """The example scenes look like the hand-written Vulkan programs and need no extra passes, copies or read-backs."""
+import os
 from pathlib import Path
+from unittest.mock import patch
 import zlib
 
 import demo
-from .gpu import GpuTest
+from .gpu import RESOLVES, GpuTest
 
 # Written by tests/bench/scenes.py from the pictures of the hand-written programs.
 REFERENCES = Path(__file__).with_name("scenes")
@@ -49,6 +51,7 @@ class SceneTest(GpuTest):
         self.assertEqual(more, {"passes": n*SCENES[name], "image_copies": n, "copies": 0, "downloads": 0,
                                 "host_reads": 0})
 
+    @patch.dict(os.environ, RESOLVES)
     def test_room(self):
         self.scene("room")
 

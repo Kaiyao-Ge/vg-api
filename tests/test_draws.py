@@ -1,14 +1,16 @@
 """Drawing into sized images: several outputs, depth, blending, samples and saved values."""
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import re
 import struct
 import tempfile
+from unittest.mock import patch
 
 import demo
 from .differential import observe
-from .gpu import GpuTest
+from .gpu import RESOLVES, GpuTest
 
 LIBRARY = f'import "{(demo.LIB / "graphics.vg").as_posix()}";\n'
 # LEFT covers the pixels with x < 0 in clip space. A 1 x 4 target then has two covered pixels.
@@ -160,6 +162,7 @@ REJECTED = {
 
 
 class DrawsTest(GpuTest):
+    @patch.dict(os.environ, RESOLVES)
     def test_values(self):
         for name, (source, expected) in PROGRAMS.items():
             for options in ({}, {"reference": True}):
@@ -195,6 +198,7 @@ class DrawsTest(GpuTest):
                 _, stats = self.run_program(source.replace("BODY", body))
                 self.assertEqual((stats["copies"], stats["copy_bytes"]), (copies, copies*4*8))
 
+    @patch.dict(os.environ, RESOLVES)
     def test_one_pass(self):
         three = "".join(draw("part", at, "smooth(a),z", f"add(vec3({i}))")
                         for i, at in ((1, "back"), (2, "front"), (4, "middle")))

@@ -45,20 +45,34 @@ def publish(files, out, owner):
     manifest = out / MANIFEST
     first, *old = manifest.read_text(encoding="utf8").splitlines() if manifest.is_file() else [None]
     if (first != owner and out.is_dir() and any(out.iterdir())
-            or any((out / name).exists() for name in files.keys() - set(old))):
+            or any((out / name).exists() for name in files.keys() - set(old))
+            or any((out / name).is_dir() for name in old)
+            or any(p.exists() and not p.is_dir() for p in {p for name in [*old, *files] for p in (out / name).parents})):
         raise ValueError(f"{out} holds files that no earlier build of {owner} wrote. "
                          "Choose another output folder (--out of vg.py)")
+
+    def record(names):
+        manifest.write_text("\n".join([owner, *dict.fromkeys(names)]), encoding="utf8")
+
+    names, done = sorted(files, key=lambda name: name.count("/")), []
+    stage = out / (MANIFEST + ".new")
     out.mkdir(parents=True, exist_ok=True)
-    # The program comes before its resources: it cannot be replaced while it runs, and then nothing has changed yet.
-    names = sorted(files, key=lambda name: name.count("/"))
-    # An interrupted copy leaves a list of both builds.
-    manifest.write_text("\n".join([owner, *dict.fromkeys(old + names)]), encoding="utf8")
-    for name in names:
-        (out / name).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(files[name], out / name)
-    for name in set(old) - files.keys():
-        (out / name).unlink(missing_ok=True)
-    manifest.write_text("\n".join([owner, *names]), encoding="utf8")
+    record(old + names)  # A killed build leaves the list of both.
+    try:
+        for name in names:
+            (stage / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(files[name], stage / name)
+        # The program comes before its resources: it cannot be replaced while it runs, and then nothing has changed yet.
+        for name in names:
+            (out / name).parent.mkdir(parents=True, exist_ok=True)
+            os.replace(stage / name, out / name)
+            done.append(name)
+        for name in set(old) - files.keys():
+            (out / name).unlink(missing_ok=True)
+        old = []
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+        record(old + done)  # After a failure the list still names the old files.
 
 
 def cmake(*args):

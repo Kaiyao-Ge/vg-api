@@ -147,11 +147,32 @@ class OutputTest(unittest.TestCase):
             for names, owner in ((("a", "sub/b"), "app"), (("a",), "other")):
                 with self.assertRaisesRegex(ValueError, "Choose another"):
                     publish(*names, owner=owner)
+
+            def contents():
+                return {p.relative_to(out).as_posix(): p.read_text() for p in out.rglob("*") if p.is_file()}
+
             (root / "a").write_text("new")
-            with self.assertRaises(OSError):
-                publish("a", "sub/missing")  # Stops half way.
+            (out / "res").write_text("mine")
+            (out / "folder/mine").mkdir(parents=True)
+            before = contents()
+            for bad, error in (("res/b", ValueError), ("folder", ValueError), ("sub/missing", OSError)):
+                with self.subTest(bad), self.assertRaises(error):
+                    publish("a", bad)
+                self.assertEqual(contents(), before)
+            replace = os.replace
+
+            def fail(source, target):
+                if target == out / "sub/c":
+                    raise PermissionError
+                replace(source, target)
+
+            with patch.object(os, "replace", fail), self.assertRaises(PermissionError):
+                publish("a", "b", "sub/c", "sub/new/a")
+            self.assertEqual(contents(), before | {"a": "new", "b": "b", demo.MANIFEST: "app\na\nsub/c\nb"})
+            (out / "sub/new").mkdir(exist_ok=True)
+            (out / "sub/new/a").write_text("mine")
             publish("a", "sub/c")
-            self.assertEqual((files(), (out / "sub/b").read_text()), ({"a", "sub/b", "sub/c"}, "mine"))
+            self.assertEqual(contents(), before | {"a": "new", "sub/new/a": "mine"})
             (out / demo.MANIFEST).unlink()
             with self.assertRaisesRegex(ValueError, "Choose another"):
                 publish("a")

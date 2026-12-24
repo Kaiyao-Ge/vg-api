@@ -170,6 +170,132 @@ cpu void main() {{
 """
 
 
+VALUES = """struct Box {{ Array<int> v; int k; }};
+Array<int> p({n});
+Array<int> a({n});
+Array<int> m({n});
+Array<int> w({n});
+Array<int> b({n});
+Array<int> s({n});
+gpu int twice(int x) {{ return x*2 - 3; }}
+gpu int shift(int x) {{ return x + {read}; }}
+gpu bool good(int x) {{ return x > {limit}; }}
+gpu bool above(int x) {{ return x > s.length(); }}
+gpu void select() {{ b = filter(a,good); }}
+gpu void follow() {{ s = {follow}; }}
+gpu void pick(Array<int> x, Array<int>& y) {{ y = filter(x,good); }}
+gpu void choose(Array<int> x, Array<int>& y) {{ y = filter(x,above); }}
+gpu void apply(Array<int> x, Array<int>& y) {{ y = map(x,twice); }}
+gpu void add(Array<int> x, Array<int>& y) {{ y = map(x,shift); }}
+gpu void prefix(Array<int> x, Array<int>& y) {{ y = scan(x); }}
+gpu int total(Array<int> x) {{ return sum(x); }}
+cpu Array<int> make(int n, int k) {{
+    Array<int> r(n);
+    for (int i=0; i<n; ++i) r[i] = (k+i*i)%7;
+    return r;
+}}
+cpu Box pack(Array<int> x, int k) {{ return Box{{x,k}}; }}
+cpu void show(Array<int> x) {{
+    print(x.length());
+    for (int i=0; i<x.length(); ++i) print(x[i]);
+}}
+cpu void trial(int n) {{
+    {body}
+}}
+cpu void main() {{
+    trial({n});
+}}
+"""
+
+
+def generate_values(seed):
+    """Vary how arrays are copied, replaced, borrowed and filtered. One program in four ends with a fault."""
+    r = random.Random(seed)
+    n = r.randint(2, 5)
+    names = iter(range(1000))
+
+    def made(size):
+        return f"make(n{size-n:+},{r.randint(0, 6)})"
+
+    def step(state, depth):
+        """One statement. The state maps each array to its capacity, its length if known, and its use:
+        0 for map, 1 to copy and to filter from, 2 for filtered results. A value may only move from 1 to 2."""
+        x, y = r.choice(list(state)), r.choice(list(state))
+        (cap, live, source), (room, _, target) = state[x], state[y]
+        kind = r.choice(["assign", "map"]*3 + ["make", "store", "copy", "box", "select", "follow", "pick", "sum"] +
+                        ["if", "for"]*depth)
+        if kind == "assign" and (source == target or (source, target) == (1, 2)):
+            text = f"{y} = {x};"
+            state[y] = cap, live, target
+        elif kind == "make":
+            size = r.randint(n-1, n+1)
+            text = f"{y} = {made(size)};"
+            state[y] = size, size, target
+        elif kind == "store":
+            i = r.randrange(room)
+            text = f"if ({y}.length() > {i}) {y}[{i}] {r.choice(['=', '+='])} {r.randint(0, 9)};"
+        elif kind in ("copy", "box"):
+            y = f"c{next(names)}"
+            text = f"Array<int> {y} = {x};" if kind == "copy" else f"Box {y} = pack({x},{r.randint(0, 9)});"
+            y += ".v" * (kind == "box")
+            state[y] = state[x]
+        elif kind == "select" and state["a"][0] <= state["b"][0]:
+            y, text = "b", "select();"
+            state[y] = state[y][0], None, 2
+        elif kind == "follow" and state["b"][0] <= state["s"][0]:
+            y, text = "s", "follow();"
+            state[y] = state[y][0], state["b"][1], 2
+        elif kind == "pick" and n <= room and y in ("b", "s", "v"):
+            text = f"{r.choice(['pick'] + ['choose']*(y != 's'))}(p,&{y});"
+            state[y] = room, None, 2
+        elif kind == "map" and source == target == 0 and cap == room:
+            text = f"{r.choice(['apply', 'prefix'] + ['add']*(y != 'w'))}({x},&{y});"
+        elif kind == "sum":
+            return f"print(total({x}));"
+        elif kind == "if":
+            other = state.copy()
+            test = r.choice([f"n > {r.randint(1, 5)}", f"total({x}) > {r.randint(0, 20)}"])
+            yes, no = block(state, depth-1), block(other, depth-1)
+            # Both sides leave the same capacity.
+            for key, (size, _, use) in state.items():
+                if size != other[key][0]:
+                    no += f" {key} = {made(size)};"
+                if state[key] != other[key]:
+                    state[key] = size, None, use
+            return f"if ({test}) {{ {yes} }} else {{ {no} }}"
+        elif kind == "for":
+            after = state.copy()
+            text = block(after, depth-1)
+            if after != state:  # The second round would start from other capacities.
+                return step(state, depth)
+            i = f"i{next(names)}"
+            return f"for (int {i}=0; {i}<{r.randint(0, 3)}; ++{i}) {{ {text} }}"
+        else:
+            return step(state, depth)
+        return f"{text} show({y});"
+
+    def block(state, depth):
+        inner = state.copy()
+        text = " ".join(step(inner, depth) for _ in range(r.randint(1, 2)))
+        state.update((k, inner[k]) for k in state)
+        return text
+
+    state = {"a": (n, n, 1), "m": (n, n, 0), "w": (n, n, 0)}
+    lines = [f"for (int i=0; i<n; ++i) {{ p[i] = i*{r.randint(1, 5)}%7; a[i] = 6-i; }}"]
+    # A filtered array is assigned before anything reads it.
+    for name, fill in (("b", "select();"), ("s", "follow();"), ("v", "pick(p,&v);")):
+        lines += [f"Array<int> v({n});"] * (name == "v")
+        lines.append(r.choice([fill, f"{name} = {made(n)};"]))
+        state[name] = n, None, 2
+    lines += [step(state, 2) for _ in range(r.randint(4, 9))]
+    lines += [f"show({k});" for k in state]
+    if r.random() < 0.25:
+        lines.append(r.choice([f"a = {made(n)}; b = {made(n-1)}; {r.choice(['select()', 'pick(p,&b)'])};",
+                               "w = m; add(m,&w);", "choose(p,&s);"]))
+    return VALUES.format(n=n, body="\n    ".join(lines), limit=r.randint(0, 5),
+                         read=r.choice(["w[0]", "w.length()"]), follow=r.choice(["scan(b)", "map(b,twice)"]))
+
+
 def variants(target, extended):
     yield {}
     if target == "native":
@@ -229,6 +355,9 @@ def mismatch(expected, actual):
     (xs, err), (ys, got) = expected, actual
     if err != got:
         return f"expected diagnostic {err}, got {got}"
+    # The compiler may find these before the program starts.
+    if err in ("E0103", "E0202") and not ys:
+        return ""
     if len(xs) != len(ys):
         return f"expected {len(xs)} observations, got {len(ys)}"
     for i, (x, y) in enumerate(zip(xs, ys)):
@@ -265,11 +394,13 @@ def check(name, source, target, options):
     return len(expected[0])
 
 
-def cases(seeds, shapes=()):
+def cases(seeds, shapes=(), values=()):
     for seed in seeds:
         yield "seed" + str(seed), generate(seed)
     for seed in shapes:
         yield "shapes" + str(seed), generate_shapes(seed)
+    for seed in values:
+        yield "values" + str(seed), generate_values(seed)
     from .test_access import HEAT, STEP
     from .test_composition import RETURNS
     from .test_domains import SUM, ZIP
@@ -303,10 +434,11 @@ def main():
     cli.add_argument("--targets", nargs="+", choices=("cpu-ref", "vulkan", "native"), default=["cpu-ref"])
     cli.add_argument("--seeds", nargs="+", type=int, default=list(range(8)))
     cli.add_argument("--shapes", nargs="+", type=int, default=[], help="seeds of two and three dimensional programs")
+    cli.add_argument("--values", nargs="+", type=int, default=[], help="seeds of programs that copy and filter arrays")
     cli.add_argument("--extended", action="store_true", help="also test Vulkan auto/reference and device modes")
     args = cli.parse_args()
     runs = observations = 0
-    for name, source in cases(args.seeds, args.shapes):
+    for name, source in cases(args.seeds, args.shapes, args.values):
         for target in args.targets:
             for options in variants(target, args.extended):
                 observations += check(name, source, target, options)

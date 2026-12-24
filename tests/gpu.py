@@ -10,6 +10,8 @@ import unittest
 import demo
 
 STORAGE = os.environ.get("VG_TEST_STORAGE", "device")  # llvmpipe has no memory of its own and needs "mapped".
+# The layer of Ubuntu 24.04 reports a read after write in the depth resolve that ends a pass. Newer ones do not.
+RESOLVES = {"VK_LAYER_MESSAGE_ID_FILTER": "0xe4d96472"} if "VG_OLD_LAYER" in os.environ else {}
 
 
 class GpuTest(unittest.TestCase):

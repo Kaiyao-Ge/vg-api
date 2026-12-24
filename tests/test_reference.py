@@ -49,6 +49,49 @@ class ReferenceTest(unittest.TestCase):
         self.assertEqual(evaluate("cpu void main() { while (nextFrame()) { print(7); } }", frames=3),
                          ([7,7,7], None))
 
+    def test_an_assignment_evaluates_its_target_once(self):
+        source = """struct Inner { vec2 v; int k; };
+struct Outer { Inner a; int n; };
+Array<Outer> p(2);
+int n = 0;
+cpu int f() { ++n; return n-1; }
+cpu float change() { p[0] = Outer{Inner{vec2(8,12),3},4}; return 5; }
+cpu float shrink() { Array<Outer> q(1); p = q; return 2; }
+cpu void main() {
+    p[0] = Outer{Inner{vec2(2,4),6},7};
+    BODY
+    print(n); print(p[0].a.v.x); print(p[0].a.v.y); print(p[0].a.k); print(p[0].n);
+}"""
+        for body, expected, code in (("p[f()].a.v.y = 9;", [1, 2, 9, 6, 7], None),
+                                     ("p[f()].a.v.yx.x = 9;", [1, 2, 9, 6, 7], None),
+                                     ("p[f()].a.v.yx = vec2(1,3);", [1, 3, 1, 6, 7], None),
+                                     ("p[f()].a.k += 5;", [1, 2, 4, 11, 7], None),
+                                     ("p[f()].a = Inner{vec2(1),1};", [1, 1, 1, 1, 7], None),
+                                     # The old value comes before the right side, the other fields after it.
+                                     ("p[f()].a.v.yx.x += change();", [1, 8, 9, 3, 4], None),
+                                     ("p[f()+1].a.v.yx.x += shrink();", [], "E0201")):
+            with self.subTest(body):
+                self.assertEqual(evaluate(source.replace("BODY", body)), (expected, code))
+
+    def test_capacity_follows_an_assigned_array(self):
+        source = """Array<int> a = {1,2,3};
+Array<int> b(3);
+gpu bool good(int x) { return x > 2; }
+gpu void run() { b = filter(a,good); }
+cpu void main() {
+    Array<int> c(SIZE);
+    b = c;
+    Array<int> d = b;
+    print(d.length());
+    run();
+    print(b.length());
+    b = d;
+    print(b.length());
+    run();
+}"""
+        self.assertEqual(evaluate(source.replace("SIZE", "3")), ([3, 1, 3], None))
+        self.assertEqual(evaluate(source.replace("SIZE", "1")), ([1], "E0202"))
+
     def test_parallel_snapshot(self):
         src = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0]", "data[3]")
         self.assertEqual(evaluate(src.replace("BODY", "dst[i] = src[i]+1;")), ([92], None))
