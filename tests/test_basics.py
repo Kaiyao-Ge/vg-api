@@ -1,11 +1,13 @@
 """Small conveniences of the language: integer limits, literals, bools, continue, matrices, lists and text."""
 from contextlib import redirect_stdout
 import io
+from itertools import product
 from pathlib import Path
 import tempfile
 import unittest
 
 import demo
+from compiler.codegen import lower
 from .differential import check, mismatch, observe
 from .reference import evaluate
 from .test_app import APPLICATIONS, DEVICE
@@ -82,6 +84,50 @@ cpu void main() {
     look.camera = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(-11,0,0,1));
     draw(color,z,mat4(vec4(1,0,0,0),vec4(0,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1))); present(color);
 }"""
+# Every launch of a loop in one frame has its own values, also after more launches than the queue has slots.
+WIDE = """struct Look { mat4 camera; vec4 light; int kind; };
+mat4 turn = mat4(vec4(0,1,0,0),vec4(-1,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
+Look look;
+vec3 eye = vec3(1,2,3);
+int calls = 0;
+Array<vec4> out(200);
+gpu void run(mat4 m, int k, vec2 shift, float s) {
+    parallel for (int i : range(1)) {
+        vec4 p = look.camera*(turn*(m*vec4(1,2,3,1)));
+        out[k] = p*s+look.light+vec4(eye,look.kind)+vec4(shift,calls,0);
+    }
+}
+cpu void main() {
+    mat4 one = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
+    look = Look{one,vec4(0,0,0,5),7};
+    for (int k=0; k<200; ++k) {
+        calls = k; look.kind = 2*k; eye = vec3(3*k,2,3); look.camera = mat4(vec4(k,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
+        run(k%2 == 0 ? one : turn,k,vec2(k,-k),0.5);
+    }
+    for (int k=0; k<200; k += 33) { print(out[k].x); print(out[k].y); print(out[k].z); print(out[k].w); }
+}"""
+# Two draws in one frame, each with its own camera, paint and light. Every one covers half of the image.
+HALVES = """struct Look { mat4 camera; mat4 back; vec4 light; };
+struct Place { vec2 p; };
+Mesh<Place> half = { {vec2(-1,-1)}, {vec2(0,-1)}, {vec2(0,1)}, {vec2(-1,-1)}, {vec2(0,1)}, {vec2(-1,1)} };
+mat4 shared = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
+Look look;
+int on = 0;
+gpu vec4 project(Place v) { return shared*(look.camera*(look.back*vec4(v.p,0.5,1))); }
+gpu void draw(Image<vec4> color, Depth z, mat4 paint, float scale) {
+    parallel for (auto f : rasterize(half, project, target(color,z))) f.emit((paint*look.light*scale).xyz*on);
+}
+cpu void main() {
+    Image<vec4> color(vec4(0)); Depth z(1); on = 1;
+    look = Look{shared,shared,vec4(1,0,0,0)}; draw(color,z,shared,1);
+    look.camera = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(1,0,0,1)); look.light = vec4(0,2,0,0);
+    draw(color,z,mat4(vec4(0),vec4(0,0,1,0),vec4(0),vec4(0)),0.5); present(color);
+}"""
+FILL = """mat4 turn = mat4(vec4(0,1,0,0),vec4(-1,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
+Array<vec4> out(3);
+gpu void run(mat4 m, PARAM) { parallel for (int i : range(out.length())) out[i] = m*(turn*vec4(i,2,3,4))VALUE; }
+cpu void main() { for (int k=1; k<4; ++k) { run(mat4(vec4(k),vec4(0,1,0,0),vec4(0),vec4(0)), ARG);
+    print(out[2].x); print(out[2].y); print(out[2].z); } }"""
 PROGRAMS = {
     "limits": (loop("b[i] = max(a[i],0)*100 + min(a[i],n)*10 + abs(a[i]) + clamp(a[i],-1,2)*1000;",
                     "print(max(a[0],a[1])); print(min(2,-4)); print(abs(a[0])); print(clamp(9,0,a[3]));"),
@@ -144,6 +190,14 @@ VECTORS = {
     "matrix": (MATRIX, [0.0]*4 + [0.0] + [21.0*3, 4.0*3, 9.0*3, 17.0*3] + [21.0, 4.0, 9.0, 17.0] + [28.0, 12.0, 18.0, 18.0]
                + [49.0, 16.0, 27.0, 35.0] + [5.0, 0.0, 0.0, 4.0]),
 }
+VECTORS |= {
+    "full block": (FILL.replace(", PARAM", "").replace(", ARG", "").replace("VALUE", ""),
+                   [-2.0, 0.0, -2.0, -4.0, -2.0, -4.0, -6.0, -4.0, -6.0]),
+    "one word more": (FILL.replace("PARAM", "int n").replace("ARG", "k").replace("VALUE", "+vec4(n)"),
+                      [-1.0, 1.0, -1.0, -2.0, 0.0, -2.0, -3.0, -1.0, -3.0]),
+    "wide block": (WIDE, [x for k in range(0, 200, 33) for x in (
+        (-k if k % 2 == 0 else -0.5*k)+4*k, (0.5 if k % 2 == 0 else -1)+2-k, 1.5+3+k, 0.5+5+2*k)]),
+}
 REJECTED = {
     "variables stay integers": (loop("float x = 1.5; b[i] = int(max(x,a[i]));"), "invalid arguments for max"),
     "arms": (loop("float x = i > 1 ? n : 0.5;"), "Invalid conditional"),
@@ -203,16 +257,27 @@ class BasicsTest(unittest.TestCase):
                     with self.subTest(name, options=options):
                         self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
 
+    def test_block(self):
+        """Up to 128 bytes travel as push constants, on every device. Storage class 9 and 12."""
+        for name, size, storage in (("full block", 128, 9), ("one word more", 132, 12), ("wide block", 264, 12)):
+            with self.subTest(name):
+                _, shaders, _, values, _ = lower(demo.parse(VECTORS[name][0], target="vulkan"))
+                words = memoryview(shaders["0.comp"]).cast("I")
+                args = next(words[i+1] for i in range(len(words)) if bytes(words[i+2:i+4]) == b"Args\0\0\0\0")
+                variable = next(i for i, word in enumerate(words) if word == 4 << 16 | 59 and words[i+2] == args)
+                self.assertEqual((len(values), words[variable+3]), (size, storage))
+
     @unittest.skipUnless(DEVICE, "Set VG_TEST_VULKAN to test drawing")
     def test_draw(self):
         path = demo.EXAMPLES / "views.vg"
-        source = 'import "../lib/graphics.vg";\n' + DRAWN
-        for options in ({}, {"reference": True}):
-            with (self.subTest(options), tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp,
+        cases = {"tint": (DRAWN, *[bytes((255, 0, 255, 255))]*2),
+                 "halves": (HALVES, bytes((255, 0, 0, 255)), bytes((0, 0, 255, 255)))}
+        for (name, (text, left, right)), options in product(cases.items(), ({}, {"reference": True})):
+            source = 'import "../lib/graphics.vg";\n' + text
+            with (self.subTest(name, options=options), tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp,
                     redirect_stdout(io.StringIO())):
                 image = demo.render(source, Path(tmp), DEVICE, source_path=path, headless=True, **options)
-                self.assertEqual(image[:4], bytes((255, 0, 255, 255)))
-                self.assertEqual(image[-4:], bytes((255, 0, 255, 255)))
+                self.assertEqual((image[:4], image[-4:]), (left, right))
 
 
 if __name__ == "__main__":

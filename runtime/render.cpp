@@ -387,10 +387,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
 
   const auto limits = gpu.getProperties().limits;
   auto globals = readWords(module / "globals.bin");
-  if (globals.size() > limits.maxPushConstantsSize / 4)
-    throw std::runtime_error("Global variables need " + std::to_string(globals.size() * 4) +
-                             " bytes, device supports " +
-                             std::to_string(limits.maxPushConstantsSize));
+  // The compiler reads a larger block from a buffer. See PUSH_BYTES in compiler/layout.py.
+  const auto globalBytes = uint32_t(globals.size() * 4);
+  const bool buffered = globalBytes > 128;
   std::vector<Mesh> meshes;
   std::ifstream blob(module / "meshes.bin", std::ios::binary);
   size_t uploaded = 0;
@@ -498,22 +497,22 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     throw std::runtime_error("Too many images sampled in one loop");
   if (storageImages > limits.maxPerStageDescriptorStorageImages)
     throw std::runtime_error("Too many images written in one loop");
+  const auto everywhere = Shader::eCompute | Shader::eVertex | Shader::eFragment;
   std::vector<vk::DescriptorSetLayoutBinding> bindings{
       {0, Type::eStorageBuffer, 1, Shader::eCompute | Shader::eVertex}};
-  if (storageSlots >
+  if (storageSlots + buffered >
       std::min(limits.maxPerStageDescriptorStorageBuffers, limits.maxDescriptorSetStorageBuffers))
     throw std::runtime_error("Too many Array arguments for one GPU function");
   for (uint32_t i = 1; i < storageSlots; ++i)
-    bindings.push_back(
-        {i, Type::eStorageBuffer, 1, Shader::eCompute | Shader::eVertex | Shader::eFragment});
+    bindings.push_back({i, Type::eStorageBuffer, 1, everywhere});
   for (uint32_t i = 0; i < maxReads; ++i)
-    bindings.push_back({storageSlots + i, Type::eSampledImage, 1,
-                        Shader::eCompute | Shader::eVertex | Shader::eFragment});
+    bindings.push_back({storageSlots + i, Type::eSampledImage, 1, everywhere});
   for (uint32_t i = 0; i < storageImages; ++i)
     bindings.push_back({storageSlots + maxReads + i, Type::eStorageImage, 1, Shader::eCompute});
   auto descriptors = dev.createDescriptorSetLayoutUnique(
       {.bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()});
-  // Set 1 holds one fixed sampler for each of sample, tile and depth images. See SAMPLERS in compiler/spirv.py.
+  // Set 1 holds one fixed sampler for each of sample, tile and depth images, then a large block of globals.
+  // See SAMPLERS in compiler/spirv.py.
   auto newSampler = [&](vk::Filter filter, vk::SamplerAddressMode edge) {
     return dev.createSamplerUnique({.magFilter = filter,
                                     .minFilter = filter,
@@ -528,13 +527,16 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
                                         newSampler(vk::Filter::eNearest, clamp)};
   std::vector<vk::DescriptorSetLayoutBinding> fixed;
   for (const auto& s : samplers)
-    fixed.push_back({uint32_t(fixed.size()), Type::eSampler, 1,
-                     Shader::eCompute | Shader::eVertex | Shader::eFragment, &*s});
+    fixed.push_back({uint32_t(fixed.size()), Type::eSampler, 1, everywhere, &*s});
+  if (buffered)
+    fixed.push_back({uint32_t(fixed.size()), Type::eStorageBufferDynamic, 1, everywhere});
   auto samplerLayout = dev.createDescriptorSetLayoutUnique(
       {.bindingCount = uint32_t(fixed.size()), .pBindings = fixed.data()});
   const vk::DescriptorSetLayout setLayouts[] = {*descriptors, *samplerLayout};
   std::vector<vk::DescriptorPoolSize> sizes{{Type::eStorageBuffer, setCount * storageSlots},
-                                            {Type::eSampler, uint32_t(fixed.size())}};
+                                            {Type::eSampler, uint32_t(std::size(samplers))}};
+  if (buffered)
+    sizes.push_back({Type::eStorageBufferDynamic, 1});
   if (maxReads)
     sizes.push_back({Type::eSampledImage, setCount * maxReads});
   if (storageImages)
@@ -545,11 +547,10 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     return dev.allocateDescriptorSets({.descriptorPool = *pool, .descriptorSetCount = 1, .pSetLayouts = &kind})[0];
   };
   const auto samplerSet = newSet(*samplerLayout);
-  vk::PushConstantRange range{Shader::eVertex | Shader::eFragment | Shader::eCompute, 0,
-                              uint32_t(globals.size() * 4)};
+  vk::PushConstantRange range{everywhere, 0, globalBytes};
   auto layout = dev.createPipelineLayoutUnique({.setLayoutCount = 2,
                                                 .pSetLayouts = setLayouts,
-                                                .pushConstantRangeCount = globals.empty() ? 0u : 1u,
+                                                .pushConstantRangeCount = globals.empty() || buffered ? 0u : 1u,
                                                 .pPushConstantRanges = &range});
   auto commands = dev.createCommandPoolUnique({.queueFamilyIndex = family});
   auto presentCmd =
@@ -573,15 +574,25 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     img.access = dst;
   };
   auto bindStorage = [&](vk::DescriptorSet set, uint32_t slot, const Buffer& buffer,
-                         vk::DeviceSize bytes = VK_WHOLE_SIZE) {
+                         vk::DeviceSize bytes = VK_WHOLE_SIZE, Type type = Type::eStorageBuffer) {
     vk::DescriptorBufferInfo storage{*buffer.buffer, 0, bytes};
     vk::WriteDescriptorSet write{.dstSet = set,
                                  .dstBinding = slot,
                                  .descriptorCount = 1,
-                                 .descriptorType = Type::eStorageBuffer,
+                                 .descriptorType = type,
                                  .pBufferInfo = &storage};
     dev.updateDescriptorSets(write, {});
   };
+  // Every job slot has its own copy of the block. The slot is free again when its job is complete.
+  const auto align = uint32_t(limits.minStorageBufferOffsetAlignment);
+  const uint32_t blockBytes = (globalBytes + align - 1) / align * align;
+  Buffer blocks;
+  std::byte* blockData = nullptr;
+  if (buffered) {
+    blocks = buffer(size_t(blockBytes) * GpuQueue::capacity, vk::BufferUsageFlagBits::eStorageBuffer);
+    blockData = static_cast<std::byte*>(dev.mapMemory(*blocks.memory, 0, VK_WHOLE_SIZE));
+    bindStorage(samplerSet, uint32_t(std::size(samplers)), blocks, blockBytes, Type::eStorageBufferDynamic);
+  }
   // Reads may follow in any shader stage without another barrier.
   const vk::PipelineStageFlags shaders =
       computeOnly ? Stage::eComputeShader : Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
@@ -1022,7 +1033,11 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
         return uint32_t(m.indices ? m.indices->count : m.count);
       };
       return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t slot) {
-        if (!globals.empty())
+        const auto offset = uint32_t(slot) * blockBytes;
+        const vk::ArrayProxy<const uint32_t> offsets(buffered, &offset);
+        if (buffered)
+          std::memcpy(blockData + offset, globals.data(), globalBytes);
+        else if (!globals.empty())
           cmd.pushConstants(*layout, range.stageFlags, 0, range.size, globals.data());
         for (const auto& arg : args) {
           if (!arg.view.image())
@@ -1045,7 +1060,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
         if (!drawing) {
           fetch(loop);
           cmd.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *layout, 0,
-                                 bindingsFor(loop, slot, args, resolved, mesh), {});
+                                 bindingsFor(loop, slot, args, resolved, mesh), offsets);
           cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *loop.pipelines.at({}));
           if (count) {
             const uint32_t items = loop.kind == "kernel" ? uint32_t(*count) : uint32_t(mesh(loop).count);
@@ -1191,7 +1206,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           render(outputs, zOut, [&] {
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics,
                              pipelineFor(load, std::to_string(batch.begin) + ".load"));
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout, 0, sets[0], {});
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout, 0, sets[0], offsets);
             cmd.draw(3, 1, 0, 0);
           });
           outputs.clear();
@@ -1228,7 +1243,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
           for (auto j = batch.begin; j < batch.end; ++j) {
             auto& draw = loops[j];
             cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, pipelineFor(draw, std::to_string(j)));
-            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout, 0, sets[j - batch.begin], {});
+            cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *layout, 0, sets[j - batch.begin], offsets);
             const auto& indices = mesh(draw).indices;
             if (indices)
               cmd.bindIndexBuffer(*arrays.buffer(indices->storage->slot).buffer, 0, vk::IndexType::eUint32);
@@ -1310,7 +1325,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     return;
   std::cout << "arrays=" << arrays.size() << " | indirect_draws=" << indirectDraws
             << " | indirect=" << indirectDispatches << " | host_reads=" << arrays.hostReads << " | MSAA "
-            << unsigned(samples) << "x | globals=" << range.size << " B | meshes=" << meshes.size()
+            << unsigned(samples) << "x | globals=" << globalBytes << " B | meshes=" << meshes.size()
             << ", upload " << uploaded << " B | dispatches=" << dispatches << ", draws=" << draws
             << ", passes=" << passes << (indirectDraws ? ", direct_triangles=" : ", triangles=")
             << triangles << " | output " << output << " | frames=" << frame

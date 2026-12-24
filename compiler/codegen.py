@@ -7,10 +7,10 @@ from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, DEPTH, F32, I32, I64, NUMERIC, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
                  helpers, resource_name, step_first)
-from .layout import globals_data, layouts, mesh_data
+from .layout import PUSH_BYTES, globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE
 from .native import wrapper
-from .spirv import compute_shader, fragment_shader, load_shaders, vertex_shader
+from .spirv import BUFFER, PUSH, compute_shader, fragment_shader, load_shaders, vertex_shader
 from .vgtypes import WIDTH, surface
 
 HOST, KERNEL = "host", "kernel"
@@ -516,7 +516,7 @@ def control_arrays(program):
 
 
 def value_places(program, name, abi, offsets, end):
-    """Push constants of one entry: globals, scalar parameters, then hidden axes."""
+    """Values of one entry: globals, scalar parameters, then hidden axes."""
     hidden = hidden_axes(program, [loop for b in program.plan if b.function == name for loop in b.loops])
     places = offsets.copy()
     for param in (*program.functions[name].params, *(Op("var", I32, name=n) for n in hidden)):
@@ -527,6 +527,21 @@ def value_places(program, name, abi, offsets, end):
         places[param.name] = (end, layout.size, param.type)
         end += layout.size
     return hidden, places, end
+
+
+def reports(program, batch):
+    """Such a batch has one more word for the ticket of its launch."""
+    return bool(program.fault) and any(n == program.fault.name for n, _, _ in batch.arrays)
+
+
+def block_size(program, abi, offsets, end):
+    """Bytes of the values that the largest entry needs."""
+    sizes = [end]
+    for name, fn in program.functions.items():
+        if fn.entry:
+            ticket = any(reports(program, batch) for batch in program.plan if batch.function == name)
+            sizes.append(value_places(program, name, abi, offsets, end)[2] + 4*ticket)
+    return max(sizes)
 
 
 def lower(program, overrides=None):
@@ -584,7 +599,9 @@ def lower(program, overrides=None):
         plan.append(f"arrays {slots}")
     if any(kind.image for rows in bindings for _, kind, *_ in rows) or any(loaded(b.loops[0]) for b in batches):
         plan.append(f"images {samplers} {stores}")
-    size, index = len(data), 0
+    captured = {n: (*offsets[n], v.type) for n, v in program.values.items()}
+    size, index = block_size(program, abi, captured, len(data)), 0
+    storage = PUSH if size <= PUSH_BYTES else BUFFER
     variants = []
     for name, fn in program.functions.items():
         if not fn.entry:
@@ -596,11 +613,9 @@ def lower(program, overrides=None):
                 methods.append(f"{signature(name, fn)} {{\n{start}{block(body, HOST)}\n}}")
             continue
         methods.append(signature(name, fn) + " {")
-        captured = {n: (*offsets[n], v.type) for n, v in program.values.items()}
         hidden, params, end = value_places(program, name, abi, captured, len(data))
         for n, length in hidden.items():
             methods.append(f"const int v_{n} = {emit(length, HOST)};")
-        size = max(size, end)
         for n, (off, length, _) in params.items():
             methods.append(f"vg.store<{off}, {length}>(v_{n});")
         for symbol, source in program.domains.get(name, {}).items():
@@ -613,10 +628,9 @@ def lower(program, overrides=None):
                 whole = ", true" if n in batch.accesses[0].writes_each else ""
                 args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
             push = [("v_" + n, t, off) for n, (off, _, t) in params.items()]
-            if program.fault and any(n == program.fault.name for n, _, _ in batch.arrays):
+            if reports(program, batch):
                 # One extra word identifies this invocation even if the same
                 # inlined access runs repeatedly before the next observation.
-                size = max(size, end + 4)
                 push.append(("vgTicket", I32, end))
                 count = batch.loops[0].args[1]
                 place = emit(replace(count, op="index"), HOST) if count.op == "range" else ""
@@ -630,7 +644,7 @@ def lower(program, overrides=None):
                     methods.append(f"const int vgCount{batch_id} = {count};")
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))
-                plan.append(shader_code(program, batch, loop, push, index, shaders, images,
+                plan.append(shader_code(program, batch, loop, (storage, push), index, shaders, images,
                                         bindings[batch_id], access, abi))
                 index += 1
             # Bind only the active prefix for both launches, without changing
@@ -674,7 +688,7 @@ def lower(program, overrides=None):
                 methods.append("}}")
         methods.append("}")
     for index, (batch, push, rows) in enumerate(variants, index):
-        plan.append(shader_code(program, batch, batch.loops[0], push, index, shaders, images, rows,
+        plan.append(shader_code(program, batch, batch.loops[0], (storage, push), index, shaders, images, rows,
                                 batch.accesses[0], abi))
     host = None
     if program.exports or "main" in program.functions or program.arrays or program.initializers:

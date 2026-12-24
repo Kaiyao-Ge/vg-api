@@ -8,7 +8,8 @@ import struct
 
 from llvmlite import binding as llvm, ir
 
-from .codegen import complete, control_arrays, drawn_targets, hidden_axes, launch_size, used_meshes, value_places
+from .codegen import (block_size, complete, control_arrays, drawn_targets, hidden_axes, launch_size, reports,
+                      used_meshes, value_places)
 from .collectives import GROUP_SIZE
 from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
@@ -722,7 +723,7 @@ class Code:
         if vulkan:
             data, places = globals_data(p, self.layout, None)
             self.places = {n: (*places[n], value.type) for n, value in p.values.items()}
-            self.globals_end = size = len(data)
+            self.globals_end = len(data)
         for name, fn in functions.items():
             func = self.module.globals["fn."+name]
             self.start(func)
@@ -734,7 +735,7 @@ class Code:
                 else:
                     self.local(q.name, arg, q.type)
             if fn.entry and vulkan:
-                size = max(size, self.launches(name, fn))
+                self.launches(name, fn)
             elif fn.entry:
                 for idx, batch in enumerate(p.plan):
                     if batch.function == name:
@@ -753,7 +754,7 @@ class Code:
         self.start(ir.Function(self.module, ir.FunctionType(void,[ptr]), "vg_entry"))
         b = self.b
         if vulkan:
-            self.rt("check_size", void, i32(size))
+            self.rt("check_size", void, i32(block_size(p, self.layout, self.places, self.globals_end)))
             for name, (at, length, _) in self.places.items():
                 self.rt("load", void, i32(at), i32(length), b.bitcast(self.globals[name], ptr))
             for name in used_meshes(p):
@@ -852,15 +853,11 @@ class Code:
             self.rt("store", void, i32(at), i32(size), self.spill(self.var(key)))
         for symbol, source in p.domains.get(name, {}).items():
             self.local(symbol, self.rt("domain", ptr, self.var(source)))
-        used = end
         for i, batch in enumerate(p.plan):
             if batch.function != name or batch.tests:
                 continue
-            ticket = end if p.fault and any(n == p.fault.name for n, _, _ in batch.arrays) else None
-            if ticket is not None:
-                used = end + 4
+            ticket = end if reports(p, batch) else None
             self.levels(batch, lambda: self.launch(i, batch, fn, ticket))
-        return used
 
     def levels(self, batch, launch):
         """Climb until one block remains, or descend adding the carries of each level."""

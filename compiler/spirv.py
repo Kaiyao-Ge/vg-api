@@ -264,11 +264,13 @@ class Module:
             self.capabilities.update((56,) if access else (55, 56))
         self.share(label, kind, UNIFORM, (SET, 0), (BINDING, binding), *access)
 
-    def push(self, fields):
+    def push(self, storage, fields):
+        """The values of a launch. A large block is a buffer instead of push constants."""
         kinds, offsets = [self.type(kind, True) for _, kind, _ in fields], tuple(offset for *_, offset in fields)
-        name = self.variable(self.struct(kinds, offsets, True), PUSH, "Args")
+        marks = ((SET, 1), (BINDING, len(SAMPLERS)), (READONLY,)) if storage == BUFFER else ()
+        name = self.variable(self.struct(kinds, offsets, True), storage, "Args", *marks)
         for i, (label, *_) in enumerate(fields):
-            self.shared[label] = name, PUSH, (self.constant(I32, i),)
+            self.shared[label] = name, storage, (self.constant(I32, i),)
 
     def array(self, kind, size):
         return self.declare("TypeArray", self.type(kind), self.constant(UINT, size))
@@ -801,8 +803,8 @@ def shader(program, model, rows, push, images, abi, row=number(-1)):
             module.picture(place_name(faces(Op("var", name=rows[int(name[1:])][0]))), binding, CUBE)
         else:
             module.picture("v_" + name, binding)
-    if push:
-        module.push(push)
+    if push[1]:
+        module.push(*push)
     module.share("vgIteration", module.type(I32), PRIVATE)
     return module
 
@@ -898,14 +900,14 @@ def fragment_shader(program, rows, loop, push, images, abi):
 
 def load_shaders(program, loop, first, abi):
     """Fill every sample of the targets from their pixels, bound from `first` on."""
-    vertex, index = shader(program, VERTEX, (), (), {}, abi), builtin("gl_VertexIndex")
+    vertex, index = shader(program, VERTEX, (), (PUSH, ()), {}, abi), builtin("gl_VertexIndex")
     vertex.share("gl_VertexIndex", vertex.type(I32), INPUT, (BUILTIN, 42))
     vertex.share("gl_Position", vertex.type(VEC4), OUTPUT, (BUILTIN, 0))
     # One triangle covers the image: (-1,-1), (3,-1), (-1,3).
     x, y = (Op("select", F32, (binary("==", index, number(i)), real(3), real(-1))) for i in (1, 2))
     corner = assign(builtin("gl_Position", VEC4), Op("construct", VEC4, (x, y, real(0), real(1))))
 
-    fragment = shader(program, FRAGMENT, (), (), {}, abi)
+    fragment = shader(program, FRAGMENT, (), (PUSH, ()), {}, abi)
     fragment.share("gl_FragCoord", fragment.type(VEC4), INPUT, (BUILTIN, 15))
     at = Op("index", args=tuple(Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "yx"))
     body = []

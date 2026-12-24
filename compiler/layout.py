@@ -7,6 +7,8 @@ import struct
 from .ir import Type, I32, F32, MAT4, VEC2, VEC3, VEC4
 from .vgtypes import LIMITS, WIDTH
 
+PUSH_BYTES = 128  # Every device has this many bytes of push constants. runtime/render.cpp uses the same limit.
+
 
 @dataclass(frozen=True)
 class Layout:
