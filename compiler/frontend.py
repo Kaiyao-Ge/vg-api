@@ -13,7 +13,7 @@ from .targets import specialize
 from .access import any_layer, check_access
 from .layout import constant
 from .shapes import axes, shape
-from .versions import bind_values, borrow_error, location, share_values
+from .versions import Call, bind_values, borrow_error, check_borrows, location, share_values
 from .values import order_values
 from .vgtypes import (CPU, FORMATS, IVEC2, LIMITS, REPLACED, SAMPLES, SIGNATURES, WIDTH, builtin, constructor, member,
                       surface, whole, zero)
@@ -131,8 +131,8 @@ class Parser:
         self.work = []
         self.writable, self.fixed = {}, set()
         self.state = {}
-        self.calls = []
-        self.global_uses = {}
+        self.body_uses = {}  # The uses of each function body, see versions.Call.
+        self.uses = []  # Those of the body being parsed.
         self.externals = {}
         self.results = set()
         self.region_call = None
@@ -454,7 +454,7 @@ class Parser:
                 continue  # Specialize generic helpers at the call site.
             self.stage, self.pos, self.result = stage, start, result
             self.function = name
-            self.global_uses[name] = set()
+            self.uses = self.body_uses.setdefault(name, [])
             self.vars = {} if start < self.library_end else self.globals.copy()
             # A helper expanded in this body still means the global that a parameter hides.
             own = {p.name: self.temporary(p.name, None, p.type).name if p.name in self.globals or p.name in self.meshes
@@ -482,6 +482,7 @@ class Parser:
         if setup and not public and "main" in functions:
             functions["main"] = replace(functions["main"], body=(*setup, *functions["main"].body))
             setup = []
+        check_borrows(self, functions)
         # Sequence arguments while a CPU record is still one operand.
         order_values(functions, self.temporary, self.state)
         bind_values(self, functions)
@@ -947,16 +948,16 @@ class Parser:
             return member(Op("builtin_var", VEC4, name="gl_FragCoord"), "xy", self.records, self.fail)
         if name not in self.vars:
             if self.pos >= self.library_end and name in self.meshes:
-                self.global_uses.setdefault(self.function, set()).add(name)
+                self.uses.append(name)
                 return Op("mesh", Type("Mesh", self.meshes[name].vertex), name=name)
             if self.signature(name):
                 return Op("function", Type("Function"), name=name)
             self.renamed(name, start)
             self.fail(f"Unknown variable {name}", start)
         value = self.vars[name]
-        if (value is self.globals.get(name) and name in self.arrays
+        if (value is self.globals.get(name) and value.type.value
                 and not any(p.name == name for p in self.signatures[self.function][1])):
-            self.global_uses.setdefault(self.function, set()).add(name)
+            self.uses.append(name)
         if value.type.name in self.state and self.accept("."):
             value = member(value, self.identifier(), self.records, self.fail)
         if value.op == "stream" and len(value.args) == 2 and value.args[0].type.array:
@@ -1244,7 +1245,6 @@ class Parser:
             args = self.floats(name, args)
             return Op("builtin", builtin(name, args, self.fail), args, name)
         if sig:
-            self.calls.append((self.function, name, args, site))
             return self.scatter(args, site) if name == "scatterAdd" else self.invoke(name, args, output, site)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
             if (self.stage != "gpu" or self.result != VOID or len(args) != 1
@@ -1344,24 +1344,27 @@ class Parser:
             self.fail("GPU entry calls require the CPU")
         if self.stage == "gpu" and name in self.results and output is None:
             self.fail("Calls returning storage require a whole GPU entry")
-        if self.stage == "cpu" and stage == "gpu" and result != VOID and name not in self.results:
-            if result == AUTO or any(p.type.image for p in params):
-                self.fail("Cannot call a shader helper from the CPU")
-            name = self.hosted(name)
+        hosted = self.stage == "cpu" and stage == "gpu" and result != VOID and name not in self.results
+        if hosted and (result == AUTO or any(p.type.image for p in params)):
+            self.fail("Cannot call a shader helper from the CPU")
         if len(args) != len(params):
             self.fail(f"Wrong argument count for {name}")
         actual = tuple(a if p.type == AUTO else self.convert(a, p.type) for a, p in zip(args, params))
-        if result != AUTO and not region:
-            return Op("call", result, actual, name)
+        inline = result == AUTO or region
+        uses = [] if inline else self.body_uses.setdefault(name, [])  # Each expansion has its own callbacks.
+        self.uses.append(Call(name, actual, site, uses))
+        if not inline:
+            return Op("call", result, actual, self.hosted(name) if hosted else name)
         if name in self.expanding:
             self.fail(f"Recursive GPU helper {name}")
         # Specialize with typed arguments, never substitute source text.
         self.expanding.add(name)
-        saved = self.pos, self.vars, self.fragment, self.readonly
+        saved = self.pos, self.vars, self.fragment, self.readonly, self.uses
         caller, context = self.function, self.context
         if start >= self.library_end:
             self.context = (*context, (site or self.site(self.pos - 1)).label())
         self.function = name
+        self.uses = uses
         self.pos = start
         self.vars = {} if start < self.library_end else self.globals.copy()
         self.vars.update((p.name, a) for p, a in zip(params, actual))
@@ -1432,7 +1435,7 @@ class Parser:
             value = self.expr()
             self.take(";")
             self.take("}")
-        self.pos, self.vars, self.fragment, self.readonly = saved
+        self.pos, self.vars, self.fragment, self.readonly, self.uses = saved
         self.function, self.context = caller, context
         self.expanding.remove(name)
         return value

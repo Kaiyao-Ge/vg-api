@@ -1,12 +1,13 @@
 """Shared std430 layouts for records, array elements, Mesh data and value arguments."""
 from ctypes import c_float, c_int32
 from dataclasses import dataclass
+from functools import partial, reduce
 from math import atan2, cos, exp, floor, isfinite, log, pi, pow, sin, sqrt, tan
 from operator import add, and_, eq, ge, gt, invert, le, lt, mul, ne, neg, not_, or_, sub, truediv, xor
 from pathlib import Path
 import struct
 
-from .ir import BOOL, F32, I32, MAT4, VEC2, VEC3, VEC4, Type
+from .ir import BOOL, F32, I32, MAT4, STRING, VEC2, VEC3, VEC4, Type
 from .vgtypes import IVEC2, LIMITS, WIDTH
 
 PUSH_BYTES = 128  # Every device has this many bytes of push constants. runtime/pipelines.hpp uses the same limit.
@@ -60,9 +61,12 @@ RULES = {
 
 def step(kind, op, *args):
     """One operation at run time: 32 bits for every result, and an error where the language defines none."""
+    if (op == "clamp" and args[1] > args[2] or op == "atan" and args == (0, 0)
+            or op == "pow" and (args[0] < 0 or args[0] == 0 >= args[1])):
+        raise ValueError(f"outside the domain of {op}")
     value = RULES[op](*args)
     if kind == I32:
-        return truncated(value) if op in ("/", "cast", "construct") else c_int32(value).value
+        return c_int32(value).value if op in ("abs", "<<") else truncated(value)
     if kind == F32 and not isfinite(value := c_float(value).value):
         raise OverflowError("outside the range of float")
     return value
@@ -70,16 +74,25 @@ def step(kind, op, *args):
 
 def constant(node):
     """The value of a constant expression. Vectors, matrices and records are tuples."""
+    # An arm that is not chosen may have no value, but it is a constant expression as well.
+    if any((n.name if n.op == "builtin" else n.op) not in (*RULES, "literal", "select", "mat4")
+           or n.type in (IVEC2, STRING) for n in node.walk()):
+        raise ValueError("expected a constant expression")
+    return evaluate(node)
+
+
+def evaluate(node):
     op, kind, args = node.name if node.op == "builtin" else node.op, node.type, node.args
-    if op == "literal" and kind in (BOOL, I32, F32):
+    if op == "literal":
         text = node.name.rstrip("fF")
         return node.name == "true" if kind == BOOL else step(kind, "cast", int(text) if kind == I32 else float(text))
     if op == "select":
         test, yes, no = args
-        return constant(yes if constant(test) else no)
-    if op not in RULES and op != "mat4" or kind == IVEC2 or op == "*" and args[0].type == MAT4:
-        raise ValueError("expected a constant expression")
-    values = [constant(a) for a in args]
+        return evaluate(yes if evaluate(test) else no)
+    values = [evaluate(a) for a in args]
+    if op == "*" and args[0].type == MAT4:
+        columns = [[step(F32, "*", x, scale) for x in column] for column, scale in zip(*values)]
+        return tuple(reduce(partial(step, F32, "+"), row) for row in zip(*columns))
     if kind in WIDTH:
         if op == "construct":
             lanes = sum((v if isinstance(v, tuple) else (v,) for v in values), ())

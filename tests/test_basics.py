@@ -190,11 +190,20 @@ CONSTANTS = {
     "-7/2": -3, "-7%3": -1, "7%(-3)": 1, "int(-2.9)": -2, "int(floor(-2.5))": -3, "sqrt(2.0)*3.0-0.5": 3.7426407,
     "1<<31": -2147483648, "-17>>2": -5, "(6&3)|(8^1)": 11, "~5": -6,
     "abs(-2147483647-1)": -2147483648, "min(3,-4)": -4, "max(3,-4)": 3, "clamp(9,0,abs(-5))": 5,
-    "3 > 2 && 1 != 1 ? 7 : 8": 8, "1 > 0 ? 7/2 : 1/0": 3,
+    "3 > 2 && 1 != 1 ? 7 : 8": 8, "1 > 0 ? 7/2 : 1/0": 3, "false ? 2147483647+1 : 5": 5,
+    "true || 1/0 > 0 ? 3 : 2": 3, "false && 1/0 > 0 ? 3 : 2": 2,
+    "true ? 1.0 : pow(-2.0,2.0)": 1.0, "atan(0.0)": 0.0, "pow(0.0,1.0)": 0.0,
 }
-# Portable programs do not rely on these.
-OVERFLOWS = {"2147483647+1": -2147483648, "65536*65537": 65536, "-(-2147483647-1)": -2147483648,
-             "float(2147483647+1)": -2147483648.0, "(2147483647+1)/2.0": -1073741824.0}
+LEAST = "(-2147483647-1)"
+# A step without a value, or a call in an arm that is not chosen.
+NOT_CONSTANT = {
+    "int": ["2147483647+1", "65536*65537", f"-{LEAST}", f"{LEAST}-1", f"{LEAST}/-1", f"{LEAST}%-1", "1<<32", "1<<-1", "1/0",
+            "int(3e9)", "clamp(2,3,1)", "true?7:f()", "false?f():7", "true||f()>0?3:4", "true?7:1+(true?f():0)"],
+    "float": ["float(2147483647+1)", "(2147483647+1)/2.0", "pow(-2.0,2.0)", "pow(0.0,0.0)", "pow(0.0,-1.0)", "atan(0.0,0.0)",
+              "clamp(2.0,3.0,1.0)", "exp(100.0)", "sqrt(-1.0)", "log(0.0)", "true?1.0:fract(1.0)"],
+    "vec4": ["pow(vec4(1,1,-1,1),vec4(2))", "clamp(vec4(1),vec4(1),vec4(1,1,0,1))",
+             "mat4(vec4(3e38),vec4(0),vec4(0),vec4(0))*vec4(2)"],
+}
 
 
 def constants(table):
@@ -307,6 +316,13 @@ cpu void main() {{
     R here = {ROW}; show(one); show(other); show(here); show(rows[1]); run();
     for (int i=0; i<2; ++i) {{ print(out[i].x); print(out[i].y); print(out[i].z); print(out[i].w); }}
 }}""", [0.1, -0.3, 6.0, 11.0, 3]*4 + [11.9, 13.3, 14.7, 17.6]*2
+PRODUCTS = {"mat4(vec4(1,2,3,4),vec4(5,6,7,8),vec4(9,10,11,12),vec4(13,14,15,16))*vec4(1,2,3,4)": [90.0, 100.0, 110.0, 120.0],
+            "mat4(vec4(16777216),vec4(1),vec4(-16777216),vec4(1))*vec4(1)": [1.0]*4}
+for _text, _lanes in PRODUCTS.items():
+    VECTORS["constant product " + _text] = f"""vec4 g = {_text}; Array<vec4> out(1);
+gpu void run() {{ parallel for (int i : range(1)) out[i] = {_text}; }}
+cpu void show(vec4 v) {{ print(v.x); print(v.y); print(v.z); print(v.w); }}
+cpu void main() {{ vec4 here = {_text}; run(); show(g); show(here); show(out[0]); }}""", _lanes*3
 REJECTED = {
     "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "cannot call functions"),
     "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
@@ -426,15 +442,17 @@ class BasicsTest(unittest.TestCase):
                         check("basics " + name, source, target, options)
 
     def test_constants(self):
-        for table in (CONSTANTS, OVERFLOWS):
-            source, expected = constants(table)
-            if table is CONSTANTS:
-                self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
-            for target in APPLICATIONS:
-                if table is OVERFLOWS and target == "cpu-ref":
-                    continue  # C++ does not define them either.
-                with self.subTest(target=target, first=next(iter(table))):
-                    self.assertEqual(mismatch((expected, None), observe(source, target, {})), "")
+        source, expected = constants(CONSTANTS)
+        self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                self.assertEqual(mismatch((expected, None), observe(source, target, {})), "")
+
+    def test_not_constant(self):
+        for kind, texts in NOT_CONSTANT.items():
+            for text in texts:
+                with self.subTest(text), self.assertRaisesRegex(ValueError, "E0101.*Invalid initializer for g"):
+                    demo.parse(f"cpu int f() {{ return 77; }} {kind} g = {text}; cpu void main() {{ }}")
 
     def test_mesh_rows_are_packed_like_globals(self):
         source = f"""struct R {{ float w; vec3 v; mat4 m; int k; }};

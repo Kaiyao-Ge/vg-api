@@ -369,6 +369,22 @@ for name, (body, *_) in USES.items():
     FAULTS["side past the last layer: " + name] = sides(body, 2), "E0201"
 for name in ("height", "width", "ranges"):
     FAULTS["side before the first layer: " + name] = sides(USES[name][0], "0-1"), "E0201"
+# A layer that is always inside, from a subscript that may not be. All layers are 4 wide.
+WIDTHS = """Images<vec4> m(2,3,4); Array<int> w(1); Array<int> out(4);
+gpu int pick(int p) {{ return w[p]; }}
+gpu void see(int k) {{ parallel for (int i : range({})) out[i] = {}; }}
+cpu void main() {{ see(5); print(out[0]); }}"""
+for name, layer in {
+        "constant": "clamp(k,0,m.length(0)-1)", "branch": "k > 1 ? clamp(k*3+2,0,1) : 0",
+        "call not made": "k == 5 ? 1 : clamp(pick(k),0,1)", "load not made": "k == 5 || w[k] > 0 ? 0 : 1",
+        "load inside": "i == 1 || w[i] > 0 ? 0 : 1"}.items():
+    PROGRAMS["clamped layer: " + name] = WIDTHS.format(2, f"m[{layer}].length(1)"), [4]
+for name, layer in {
+        "load": "clamp(w[k],0,m.length(0)-1)", "layer": "m[k].length(1) > 0 ? 0 : 1", "call": "clamp(pick(k),0,1)",
+        "call made": "k != 5 ? 1 : clamp(pick(k),0,1)", "load made": "k != 5 || w[k] > 0 ? 0 : 1"}.items():
+    FAULTS["clamped layer: " + name] = WIDTHS.format(2, f"m[{layer}].length(1)"), "E0201"
+PROGRAMS["clamped layer in a range"] = WIDTHS.format("m[clamp(k,0,1)].length(1)", "17"), [17]
+FAULTS["clamped layer in a range"] = WIDTHS.format("m[clamp(w[k],0,1)].length(1)", "17"), "E0201"
 RUN = "gpu void run() {{ {} }} cpu void main() {{ run(); }}"
 REJECTED = {
     "three components": ("Image<vec3> a(2,2); cpu void main() {}", "E0101.*float, vec2 or vec4"),
@@ -434,9 +450,17 @@ class ImagesTest(GpuTest):
         with self.assertRaisesRegex(ValueError, "E0102.*requires graphics"):
             demo.parse(PROGRAMS["in place"][0], target="cpu-ref")  # The native target shares this check.
 
+    def test_dispatch_check_of_a_layer(self):
+        """The launch checks this load, so the load has to stay."""
+        source = WIDTHS.format(2, "m[clamp(w[i],0,1)].length(1)")
+        self.assertEqual(evaluate(source), ([], "E0201"))
+        for options in ({}, {"reference": True}):
+            self.assertEqual(observe(source, "vulkan", options), ([], "E0202"))
+
     def test_known_layers(self):
         """A literal inside the known count needs no check, and no launch of its own."""
-        for side, checks in (("m[1].length(0)", 0), ("a[0].length(1)", 0), ("a[1].length(0)", 1), ("m[k].length(1)", 1)):
+        for side, checks in (("m[1].length(0)", 0), ("a[0].length(1)", 0), ("a[1].length(0)", 1), ("m[k].length(1)", 1),
+                             ("m[clamp(k,0,1)].length(1)", 0)):
             with self.subTest(side):
                 inside, before = (demo.parse(sides(body, 0), target="vulkan").plan
                                   for body in (ONE + side + ";", f"parallel for (int i : range({side})) w[0] = 1;"))

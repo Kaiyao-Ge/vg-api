@@ -366,7 +366,9 @@ def check_access(program, reference=False):
         if node.op in ("layer", "axis") and args[1:]:
             a, i = args
             side, layers = any_layer(node), Op("axis", I32, (a,), "0")
-            if required(i, layers, facts) == () and not reference:
+            # A side drops the layer, but not a check inside it, nor a load that the launch checks.
+            if required(i, layers, facts) == () and not reference and (
+                    node.op == "layer" or not any(n.op in ("load", "call", "valid") for n in i.walk())):
                 return node if node.op == "layer" else side
             valid = Op("valid", BOOL, (i, layers), site=node.site)
             if node.op == "axis":

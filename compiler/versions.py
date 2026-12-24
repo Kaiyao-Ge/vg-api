@@ -1,6 +1,6 @@
 """Logical array slots, call-duration borrows and parallel versions."""
-from dataclasses import replace
-from itertools import combinations
+from dataclasses import dataclass, replace
+from itertools import chain, combinations
 
 from .ir import BOOL, I32, VOID, Op, diagnostic, inspect, step_first, updates
 from .access import affine, counted_range, fault_buffer, linear_forms
@@ -24,25 +24,40 @@ def overlaps(a, b):
     return a and b and a[:len(b)] == b[:len(a)]
 
 
-def bind_values(parser, functions):
-    """Check source calls before expansion loses the names of the arguments."""
-    uses = parser.global_uses
-    changed = True
-    while changed:
-        changed = False
-        for caller, callee, _, _ in parser.calls:
-            extra = uses.get(callee, set()) - uses.setdefault(caller, set())
-            if extra:
-                uses[caller].update(extra)
-                changed = True
+@dataclass(frozen=True, eq=False)
+class Call:
+    """A call in the source, with what the callee uses: names of global arrays and further calls."""
+    name: str
+    args: tuple
+    site: object
+    uses: list
 
+
+def reached(uses):
+    """The global arrays and calls that a body uses, directly or through its calls."""
+    found = {}
+    def visit(uses):
+        for use in uses:
+            if use not in found:
+                found[use] = None
+                if isinstance(use, Call):
+                    visit(use.uses)
+    visit(uses)
+    return found
+
+
+def check_borrows(parser, functions):
+    """A call borrows its writable arguments while its body runs."""
     def writes(name, args):
         modes = parser.externals.get(name)
         for j, (p, a) in enumerate(zip(parser.signatures[name][1], args)):
             if p.name in parser.writable[name] or modes and "write" in modes[j]:
                 yield location(a)
 
-    for caller, name, args, site in parser.calls:
+    for call in reached(chain(*parser.body_uses.values())):
+        if not isinstance(call, Call):
+            continue
+        name, args, site = call.name, call.args, call.site
         active = []
         for key in writes(name, args):
             if not key:
@@ -50,8 +65,7 @@ def bind_values(parser, functions):
             if name not in parser.externals:
                 if any(overlaps(key, other) for other in active):
                     borrow_error(f"{name}: overlapping writable borrows of {'.'.join(key)}", site)
-                if key[0] in uses.get(name, ()) and key[0] not in {
-                        p.name for p in parser.signatures[caller][1]}:
+                if key[0] in reached(call.uses):
                     borrow_error(f"{name}: also accesses borrowed global {key[0]}", site)
             active.append(key)
         saved = []
@@ -60,7 +74,8 @@ def bind_values(parser, functions):
                 for node in a.walk():
                     if node.op == "call" and node.name in parser.signatures:
                         modified = [*writes(node.name, node.args)]
-                        modified.extend((g,) for g in uses.get(node.name, ()) if g in changes(node.name, functions))
+                        modified.extend((g,) for g in changes(node.name, functions)
+                                        if g in reached(parser.body_uses[node.name]))
                         if any(overlaps(x, y) for x in saved for y in modified):
                             borrow_error(f"{name}: later argument may modify an earlier array value, "
                                          "save the inner result first", site)
@@ -69,6 +84,8 @@ def bind_values(parser, functions):
                 if a.type.name in parser.state:
                     saved.append(location(a))
 
+
+def bind_values(parser, functions):
     # CPU state records never become device layouts. Give each field its own slot.
     slots = {}
     def fields(kind, prefix):

@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import tempfile
 
+from .differential import observe
 from .reference import evaluate
 
 SHIFT = """
@@ -132,6 +133,59 @@ INVALID = [
     RECORD.replace("advance(State& s)", "advance(State& s,Array<int>& b)").replace("advance(&s)", "advance(&s,&s.v)"),
     RECORD.replace("State& s", "State s").replace("advance(&s)", "advance(s)"),
 ]
+ADD = "gpu int add(int x) { return x+a[0]; }"
+RUN = ADD + "gpu void run(Array<int>& a) { a=map(b,add); }"
+APPLY = ADD + """gpu int safe(int x) { return x+c[0]; }
+gpu void apply(auto fn, auto& dst) { dst=map(b,fn); }
+gpu void run(Array<int>& a) { apply(FN,&a); }
+gpu void other(Array<int>& z) { apply(add,&z); }"""
+CHANGE = "cpu int change(Array<int>& t) { t[0]+=1; return 1; } cpu void run(Array<int> x, int y) { print(x[0]); }"
+# Functions over the global arrays a, b and c, and a call of them that conflicts with a borrow.
+CONFLICTS = {
+    "map": (RUN, "run(&a);"),
+    "filter": ("gpu bool good(int x) { return x>a.length(); } gpu void run(Array<int>& a) { a=filter(b,good); }", "run(&a);"),
+    "other parameter name": (ADD + "gpu void run(Array<int>& z) { z=map(b,add); }", "run(&a);"),
+    "loop": (ADD + "gpu void run(Array<int>& a) { parallel for (int i:range(2)) a[i]=add(b[i]); }", "run(&a);"),
+    "indirect": (ADD + "gpu int plus(int x) { return add(x); } gpu void run(Array<int>& a) { a=map(b,plus); }", "run(&a);"),
+    "generic": (RUN.replace("int add(int", "auto add(auto"), "run(&a);"),
+    "nested generic": (ADD + "gpu auto plus(auto x) { return add(x); } gpu void run(Array<int>& a) { a=map(b,plus); }",
+                       "run(&a);"),
+    "passed on": (RUN + "cpu void again(Array<int>& z) { run(&z); }", "again(&a);"),
+    "passed on by the same name": (RUN + "cpu void again(Array<int>& a) { run(&a); }", "again(&a);"),
+    "region": (RUN + "gpu void again() { run(&a); }", "again();"),
+    "length": ("cpu void run(Array<int>& z) { z[0]=a.length(); }", "run(&a);"),
+    "helper on the CPU": (ADD + "cpu void run(Array<int>& z) { z[0]=add(1); }", "run(&a);"),
+    "returned array": (ADD + "gpu Array<int> calc(Array<int> x) { return map(x,add); }"
+                       "gpu void run(Array<int>& a) { a=calc(b); }", "run(&a);"),
+    "unused argument": ("gpu auto first(auto x, auto y) { return x; } gpu void run(Array<int>& z) { z=first(b,a); }",
+                        "run(&a);"),
+    "callback": (APPLY.replace("FN", "add"), "run(&a);"),
+    "later argument": (CHANGE, "run(a,change(&a));"),
+    "later global": ("cpu int touch() { a[0]=0; return 1; } cpu int change() { return touch(); }"
+                     "cpu void run(Array<int> x, int y) { print(x[0]); }", "run(a,change());"),
+}
+SEPARATE = {
+    "other global": (RUN.replace("a[0]", "c[0]"), "run(&a);", [12]),
+    "hidden global": ("gpu int add(int a) { return a+c[0]; } gpu void run(Array<int>& a) { a=map(b,add); }", "run(&a);", [12]),
+    "passed on": (RUN + "cpu void again(Array<int>& a) { run(&a); }", "again(&c);", [0]),
+    "callback": (APPLY.replace("FN", "safe"), "run(&a); other(&c);", [12]),
+    "expanded parameter": ("gpu void apply(auto& a) { parallel for (int i:range(2)) a[i]=a[i]+1; } gpu void run() { apply(&a); }",
+                           "run();", [1]),
+    "older value": ("cpu void run(Array<int> x, Array<int>& y) { y[0]=x[0]; }", "run(a,&a);", [0]),
+    "older value last": ("cpu void run(Array<int>& y, Array<int> x) { y[0]=x[0]; }", "run(&a,a);", [0]),
+    "nested borrow": (CHANGE.replace("run(Array<int> x", "run(Array<int>& x").replace("print(x[0])", "x[0]=y"),
+                      "run(&a,change(&a));", [1]),
+    "element": (CHANGE.replace("run(Array<int> x", "run(int x").replace("x[0]", "x"), "run(a[0],change(&a));", [0, 1]),
+    "later read": ("cpu int change() { return a[0]; } cpu void run(Array<int> x, int y) { print(x[0]); }",
+                   "run(a,change());", [0, 0]),
+    "later change of another array": (CHANGE, "run(a,change(&b));", [0, 0]),
+}
+
+
+def borrows(functions, call):
+    return f"Array<int> a(2); Array<int> b={{12,15}}; Array<int> c(2);\n{functions}\ncpu void main() {{ {call} print(a[0]); }}"
+
+
 DUPLICATE = SCATTER.replace("keys[1]=1", "keys[1]=2")
 
 
@@ -190,6 +244,26 @@ cpu void main() { reverse(); }"""
         for source in INVALID:
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, "E0103"):
                 parse(source)
+
+    def test_borrows(self):
+        from compiler.frontend import parse
+        for name, (functions, call) in CONFLICTS.items():
+            source = borrows(functions, call)
+            if "auto" not in functions:
+                self.assertEqual(evaluate(source), ([], "E0103"), name)
+            for target in ("cpu-ref", "vulkan"):
+                for fuse in (True, False):
+                    place = r"2:\d+ in again" if name == "region" else r"\d:19 in main"
+                    with self.subTest(name, target=target, fuse=fuse), self.assertRaisesRegex(ValueError, "E0103.*" + place):
+                        parse(source, target=target, fuse=fuse)
+        for name, (functions, call, expected) in SEPARATE.items():
+            source = borrows(functions, call)
+            if "auto" not in functions:
+                self.assertEqual(evaluate(source), (expected, None), name)
+            with self.subTest(name):
+                self.assertEqual(observe(source, "native", {}), (expected, None))
+                for fuse in (True, False):
+                    parse(source, target="vulkan", fuse=fuse)
 
     def test_fluid_versions(self):
         from compiler.frontend import parse
