@@ -21,22 +21,27 @@ import "{(demo.LIB / "input.vg").as_posix()}";
 struct Corner {{ vec2 p; }};
 Mesh<Corner> screen = {{ {{vec2(-1,-1)}}, {{vec2(3,-1)}}, {{vec2(-1,3)}} }};
 gpu vec4 place(Corner c) {{ return vec4(c.p, 0.5, 1); }}
-gpu void paint(Image<vec4> color, Depth z) {{
-    parallel for (auto f : rasterize(screen, place, target(color, z))) f.emit(vec3(1, 0, 0));
+gpu void paint(Image<vec4> last, Image<vec4>& color, Depth& z) {{
+    parallel for (auto f : rasterize(screen, place, target(color, z)))
+        f.emit(vec3(0.5, 0, 0) + 0.5*last[int(f.pixel.y),int(f.pixel.x)].rgb);
 }}
 cpu void main() {{
     int w = 0;
     int h = 0;
+    Image<vec4> history(1,1);
     while (nextFrame()) {{
         if (windowWidth() != w || windowHeight() != h) {{
             w = windowWidth();
             h = windowHeight();
             print(w);
             print(h);
+            Image<vec4> empty(h,w);
+            history = empty;
         }}
-        Image<vec4> color(vec4(0));
-        Depth z(1);
-        paint(color, z);
+        Image<vec4> color(h,w);
+        Depth z(h,w);
+        paint(history, &color, &z);
+        history = color;
         present(color);
     }}
     if (nextFrame()) print(1);

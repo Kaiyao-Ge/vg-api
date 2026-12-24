@@ -1,5 +1,6 @@
 """Arrays with two and three axes: values, shapes and required errors."""
 from pathlib import Path
+import re
 import tempfile
 import unittest
 
@@ -675,6 +676,10 @@ for offset in ("-1,0", "1,0", "0,-1", "0,1"):
     FAULTS["write " + offset] = step("dst[y+a,x+b] = 1;", "3,4", offset), "E0201"
 for body in ("min(x-1,2)", "max(x+1,0)", "clamp(x,a,b)"):
     FAULTS[body] = step(f"dst[y,x] = src[y,{body}];", args="0-1,0-1"), "E0201"
+for body in ("clamp(x+j,0,2)", "clamp(x+j,a,1)"):
+    FAULTS["counter " + body] = step(f"for (int j=0; j<2; ++j) dst[y,x] = src[y,{body}+j*(1-a)];",
+                                     args="0-1,0"), "E0201"
+FAULTS["changed limit"] = step("int k = x; int p = clamp(k,0,2); k += 9; dst[y,x] = src[y,min(k,p+k)];"), "E0201"
 FAULTS["limits of nothing"] = """Array<int> all = {1,2};
 Array<int> none(2);
 Array<int> out(2);
@@ -730,12 +735,16 @@ class ShapesTest(unittest.TestCase):
                                 ("if (!(x == 0 || y < 0)) dst[y,x] = dst[y,x-1];", 0, 2),
                                 ("dst[y,x] = dst[clamp(y-1,0,dst.length(0)-1),min(x+1,dst.length(1)-1)];", 0, 2),
                                 ("dst[y,x] = dst[y,max(y,x)];", 1, 0, 2),
+                                ("for (int j=-1; j<2; ++j) dst[y,x] += dst[y,clamp(x+j,0,dst.length(1)-1)];", 0, 3),
+                                ("for (int j=-1; j<2; ++j) dst[y,x] += dst[y,min(x+j,dst.length(1)-1)];", 1, 3),
                                 ("for (int j=0; j<x; ++j) { if (j == y) break; dst[y,x] += dst[y,j]; }", 0, 3)):
             with self.subTest(body):
                 source = step(body, span="dst.length(0),dst.length(1)")
                 checks = [calls(module).count("vgReport") for reference in (False, True)
                           for module in demo.lower(source, reference=reference)[1].values()]
                 self.assertEqual(checks, expected)
+        host = demo.lower(step("dst[y,x] = src[y,min(x+1,2)];", span="2,3"))[-1]
+        self.assertEqual(re.findall(r">= (\d)LL", host.split("launch(")[1]), ["2", "3", "2", "3"])
         source, expected = PROGRAMS["counted forward"]
         self.assertEqual(observe(source, "cpu-ref", {"reference": True}), (expected, None))
 

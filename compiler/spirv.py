@@ -138,8 +138,8 @@ def simple(node):
 class Module:
     """One shader. Types and constants exist once, in the order of first use."""
 
-    def __init__(self, program, abi, row, model):
-        self.records, self.abi, self.row, self.model = program.records, abi, row, model
+    def __init__(self, program, abi, origin, model):
+        self.records, self.abi, self.origin, self.model = program.records, abi, origin, model
         self.bound = 1
         self.known, self.strings, self.names, self.marks, self.globals = {}, [], [], {}, []
         self.functions, self.calls, self.interface = [], {}, []
@@ -571,7 +571,8 @@ class Module:
 
         def body():
             kind, site, i0, n0, *rest = params
-            words = (site, i0, n0, ITERATION, builtin("vgTicket"), self.row, *rest)
+            iteration, row = self.origin
+            words = (site, i0, n0, iteration, builtin("vgTicket"), row, *rest)
             old = self.exchange(self.locate(element(fault, number(0))), self.value(kind))
             self.branch(self.op("IEqual", BOOL, old, self.constant(I32, 0)), lambda: [
                 self.write(element(fault, number(k)), word) for k, word in enumerate(words, 2)])
@@ -793,9 +794,9 @@ def prefetch(module, loop, bounds):
            body=loop.body)))
 
 
-def shader(program, model, rows, push, images, abi, row=number(-1)):
+def shader(program, model, rows, push, images, abi, origin=(ITERATION, number(-1))):
     """Bindings and push constant offsets come from the plan that the host code uses."""
-    module = Module(program, abi, row, model)
+    module = Module(program, abi, origin, model)
     for name, kind, mode, binding in rows:
         if kind.image:
             module.picture("v_" + name, binding, kind, mode)
@@ -854,7 +855,7 @@ def compute_shader(program, rows, loop, push, access, images, abi, tile):
 
 def vertex_shader(program, rows, loop, push, images, abi):
     """A fault names the vertex, and row -2 says so. Without a payload only depth is drawn."""
-    module = shader(program, VERTEX, rows, push, images, abi, number(-2))
+    module = shader(program, VERTEX, rows, push, images, abi, (ITERATION, number(-2)))
     export = loop.args[2]
     clip, *payload = export.args
     kind = loop.args[1].type.element
@@ -882,15 +883,15 @@ def output(i, kind):
 
 
 def fragment_shader(program, rows, loop, push, images, abi):
-    """A fault names the pixel."""
+    """A fault names the pixel. Only the report reads the position, because every read slows the shader down."""
     x, y = (Op("cast", I32, (member(FRAGCOORD, axis, None, None),)) for axis in "xy")
-    module = shader(program, FRAGMENT, rows, push, images, abi, y)
+    module = shader(program, FRAGMENT, rows, push, images, abi, (x, y))
     var = loop.args[0]
     module.share("gl_FragCoord", module.type(VEC4), INPUT, (BUILTIN, 15))
     for i, target in enumerate(colors(loop)):
         kind = target.type.element or VEC4  # An implicit target has no element type.
         module.share(output(i, kind).name, module.type(kind), OUTPUT, (LOCATION, i))
-    body = (assign(ITERATION, x), *loop.body)
+    body = loop.body
     fields = module.records.get(var.type.name, {})
     if I32 not in (var.type, *fields.values()):
         module.share(place_name(var), module.type(var.type), INPUT, (LOCATION, 0))

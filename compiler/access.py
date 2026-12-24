@@ -2,6 +2,7 @@
 from collections import Counter
 from dataclasses import replace
 from functools import reduce
+from itertools import count as numbers
 
 from .ir import diagnostic, branches, BOOL, I32, I64, Op
 from .shapes import axes, shape
@@ -286,8 +287,19 @@ def check_access(program, reference=False):
         return (*facts, *(combine(f, {None: 1}, -1) for f in strict),
                 *(both if op == "==" else both[:1] if op == "<=" else ()))
 
+    def named(x):
+        """Give each unknown value a term of its own, so that limits around it still count."""
+        value = resolve(x)
+        if linear(x) is not None:
+            return x
+        if value.op == "builtin" and value.name in ("min", "max", "clamp"):
+            return replace(value, args=tuple(map(named, value.args)))
+        return Op("unknown", I32, name=str(next(fresh)))
+
     def arms(x, facts):
         value = resolve(x)
+        if value.op == "builtin" and value.name in ("min", "max", "clamp"):
+            value = replace(value, args=tuple(map(named, value.args)))
         if value.op == "builtin" and value.name in ("min", "max"):
             test = Op("<=" if value.name == "min" else ">=", BOOL, value.args)
             value = Op("select", I32, (test, *value.args))
@@ -320,7 +332,8 @@ def check_access(program, reference=False):
                                     for t in f)]
                     if not left:
                         return
-                    needed[comparison(left[0])] = None
+                    alike = [f for f in left if {**f, None: 0} == {**left[0], None: 0}]
+                    needed[comparison(max(alike, key=lambda f: f.get(None, 0)))] = None
         return tuple(needed)
 
     def visit(node, facts, guarded=False):
@@ -374,6 +387,7 @@ def check_access(program, reference=False):
             return Op("if", args=(valid,), body=(node,))
         return Op("select", node.type, (valid, node, zero(node.type, program.records)))
 
+    fresh = numbers()
     for name, fn in program.functions.items():
         if fn.stage != "gpu":
             continue
