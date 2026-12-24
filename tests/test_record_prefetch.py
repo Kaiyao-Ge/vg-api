@@ -4,6 +4,7 @@ import unittest
 import demo
 from .gpu import GpuTest
 from .reference import evaluate
+from .shaders import names
 
 
 SOURCE = """
@@ -40,7 +41,7 @@ class RecordPrefetchTest(unittest.TestCase):
         ]:
             with self.subTest(new=new):
                 shader = demo.lower(source.replace(old, new))[1]["0.comp"]
-                self.assertNotIn("vgChunk[", shader)
+                self.assertNotIn("vgChunk", names(shader))
 
 
 class RecordPrefetchGpuTest(GpuTest):
@@ -52,7 +53,7 @@ class RecordPrefetchGpuTest(GpuTest):
     print(result[0]);
 """
         source = SOURCE.replace("CALLS", "".join(calls.replace("N", str(n)) for n in (1, 7, 8, 9, 17)))
-        self.assertIn("vgChunk[", demo.lower(source)[1]["0.comp"])
+        self.assertIn("vgChunk", names(demo.lower(source)[1]["0.comp"]))
         expected, error = evaluate(source)
         self.assertIsNone(error)
         self.assertEqual(list(map(int, self.compute(source))), expected)

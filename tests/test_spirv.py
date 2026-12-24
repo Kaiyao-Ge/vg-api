@@ -11,13 +11,14 @@ import tempfile
 import unittest
 
 import demo
+import vg
 from compiler import codegen
-from compiler.spirv import CODES
 from .differential import mismatch, observe
 from .reference import evaluate
+from .shaders import names, opcodes, written_by_vg
 from .test_instances import SCENE
 
-PATHS = ({}, {"direct": True})
+PATHS = ({}, {"glsl": True})
 
 INTEGERS = """
 Array<int> a(6); Array<int> b(6);
@@ -626,16 +627,6 @@ PROGRAMS["untaken"] = fault(
     "if (y > 5) board[y+dy,x] = 1; board[y,x] += x+dx < 4 ? 1 : 0;", "step(3,&dst); grid(1,1);"), [2, 1]
 
 
-def opcodes(module):
-    """The names of the instructions, in order. The header records the generator, which is zero here."""
-    words, names = struct.unpack(f"<{len(module)//4}I", module), {code: name for name, code in CODES.items()}
-    at, result = 5, []
-    while at < len(words):
-        result.append(names[words[at] & 0xffff])
-        at += words[at] >> 16
-    return result
-
-
 class SpirvTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -650,7 +641,7 @@ class SpirvTest(unittest.TestCase):
                     self.assertEqual(mismatch((values, code), observe(source, "vulkan", options)), "")
 
     def test_prefetch(self):
-        self.assertTrue(any("vgChunk[" in s for s in demo.lower(PREFETCH)[1].values()))
+        self.assertTrue(any("vgChunk" in names(s) for s in demo.lower(PREFETCH)[1].values()))
 
     def report(self, source, options):
         """The complete diagnostic, or nothing. The file name must not depend on the path."""
@@ -697,7 +688,6 @@ cpu void main() {{ run(); }}""")
                 ir = demo.parse(f"""Array<float> a(2);
 gpu void run() {{ parallel for (int i : range(2)) a[i] = {text}; }}
 cpu void main() {{ run(); }}""")
-                ir.direct = True
                 module, = codegen.lower(ir)[1].values()
                 self.assertIn(struct.pack("<f", value), module)
 
@@ -705,7 +695,6 @@ cpu void main() {{ run(); }}""")
         ir = demo.parse("""Array<int> a(2);
 gpu void run() { parallel for (int i : range(2)) a[i] = i == 0 ? 0 : 1/i; }
 cpu void main() { run(); }""")
-        ir.direct = True
         module, = codegen.lower(ir)[1].values()
         self.assertNotIn("Select", opcodes(module))
 
@@ -714,7 +703,6 @@ cpu void main() { run(); }""")
 from compiler import codegen
 path = demo.EXAMPLES / "MAIN"
 ir = demo.parse(path.read_text(encoding="utf8"), source_path=path)
-ir.direct = True
 sys.stdout.buffer.write(b"".join(codegen.lower(ir)[1].values()))"""
         for main, name in (("fluid/main.vg", b"solver.vg\0"), ("split.vg", b"split.vg\0")):
             first, second = (subprocess.check_output([sys.executable, "-B", "-c", code.replace("MAIN", main)],
@@ -723,26 +711,43 @@ sys.stdout.buffer.write(b"".join(codegen.lower(ir)[1].values()))"""
             self.assertEqual(first, second)
             self.assertIn(name, first)
 
+    def generators(self, folder):
+        """The stages that VG wrote, and the stages from glslc."""
+        stages = {(p.name.split(".")[1], written_by_vg(p.read_bytes())) for p in folder.glob("*.spv")}
+        return [{stage for stage, ours in stages if ours == vg} for vg in (True, False)]
+
     def test_images(self):
         """Each path writes its own stages, and all of them draw the same pixels."""
-        def draw(source, path, frames, direct):
+        def draw(source, path, frames, glsl):
             with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
                 image = demo.render(source, Path(tmp), os.environ.get("VG_TEST_VULKAN", "RTX"), source_path=path,
-                                    frames=frames, headless=True, direct=direct)
-                stages = {(p.name.split(".")[1], p.read_bytes()[8:12] == bytes(4)) for p in Path(tmp).glob("*.spv")}
-            return image, {stage for stage, ours in stages if ours}, {stage for stage, ours in stages if not ours}
+                                    frames=frames, headless=True, glsl=glsl)
+                return image, self.generators(Path(tmp))
 
         compute, graphics = {"comp"}, {"vert", "frag"}
         for name, frames in (("texelFetch", 1), ("split", None), ("views", 2)):
             path = demo.EXAMPLES / (name + ".vg")
             source = SCENE if name == "texelFetch" else path.read_text(encoding="utf8")
-            expected, *stages = draw(source, path, frames, False)
-            self.assertEqual(stages, [set(), compute | graphics])
-            for direct, ours in (("compute", compute), ("graphics", graphics), (True, compute | graphics)):
-                with self.subTest(name, direct=direct):
-                    image, *stages = draw(source, path, frames, direct)
-                    self.assertEqual(stages, [ours, (compute | graphics) - ours])
+            expected, stages = draw(source, path, frames, False)
+            self.assertEqual(stages, [compute | graphics, set()])
+            for glsl, theirs in (("compute", compute), ("graphics", graphics), (True, compute | graphics)):
+                with self.subTest(name, glsl=glsl):
+                    image, stages = draw(source, path, frames, glsl)
+                    self.assertEqual(stages, [(compute | graphics) - theirs, theirs])
                     self.assertTrue(image == expected)
+
+    def test_paths_do_not_share_shaders(self):
+        """A repeated build into the same folder never keeps a module of the other path."""
+        path, stages = demo.EXAMPLES / "sail.vg", {"comp", "vert", "frag"}
+        source = path.read_text(encoding="utf8")
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            for glsl in (False, True, False):
+                expected = [set(), stages] if glsl else [stages, set()]
+                with self.subTest(glsl=glsl):
+                    demo.render(source, Path(tmp), os.environ.get("VG_TEST_VULKAN", "RTX"), source_path=path, glsl=glsl)
+                    self.assertEqual(self.generators(Path(tmp)), expected)
+                    exe = vg.build(path, "vulkan", Path(tmp)/"app", [], glsl=glsl)
+                    self.assertEqual(self.generators(exe.parent/"resources"), expected)
 
 
 if __name__ == "__main__":

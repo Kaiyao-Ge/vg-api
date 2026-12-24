@@ -5,6 +5,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .shaders import opcodes
 
 
 BASE = """
@@ -103,7 +104,7 @@ cpu void main() { choose(8); run(); print(total); }
                              b.dump().split("definitions")[1].split("\nbatch")[0])
             for ir, expected in ((a, True), (b, False)):
                 _, shaders, _, _, host = demo.codegen.lower(ir)
-                self.assertEqual(any("barrier()" in s for s in shaders.values()), expected)
+                self.assertEqual(any("ControlBarrier" in opcodes(s) for s in shaders.values()), expected)
                 self.assertNotIn("vg.length(v_x)", host)
 
     def test_empty_max_and_too_small_output(self):

@@ -175,9 +175,9 @@ def emit_module(ir, out, source_path):
 
 
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
-           fuse=True, reference=False, storage="mapped", target="vulkan", direct=False):
+           fuse=True, reference=False, storage="mapped", target="vulkan", glsl=False):
     ir = parse(source, source_path=source_path, fuse=fuse, reference=reference, target=target)
-    ir.direct = direct
+    ir.glsl = glsl
     if frames is not None and not 1 <= frames <= 2**31 - 1:
         raise ValueError("--frames expects a positive frame count")
     if any(f.external is not None for f in ir.functions.values()):
@@ -232,7 +232,7 @@ def main():
     cli.add_argument("--dump-logical", action="store_true", help="Print shared IR before target selection")
     cli.add_argument("--no-fuse", action="store_true", help="Disable loop inference, fusion and draw grouping")
     cli.add_argument("--reference", action="store_true", help="Use sequential VG definitions for integer sums and scans")
-    cli.add_argument("--direct-spirv", action="store_true", help="Write shaders without glslc (experimental)")
+    cli.add_argument("--glsl", action="store_true", help="Compile shaders with glslc, for comparison")
     opts = cli.parse_args()
     if opts.out is None:
         opts.out = build_dir(opts.target) / "output"
@@ -250,7 +250,7 @@ def main():
     if opts.dump_ir or opts.exports:
         ir = parse(source, source_path=opts.source, exports=opts.exports, target=opts.target,
                    fuse=not opts.no_fuse, reference=opts.reference)
-        ir.direct = opts.direct_spirv
+        ir.glsl = opts.glsl
         if opts.dump_ir:
             print(ir.dump(locations=True))
         else:
@@ -263,7 +263,7 @@ def main():
     opts.out.mkdir(parents=True, exist_ok=True)
     pixels = render(source, opts.out, opts.device, overrides, opts.source,
                     frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
-                    reference=opts.reference, storage=opts.storage, target=opts.target, direct=opts.direct_spirv)
+                    reference=opts.reference, storage=opts.storage, target=opts.target, glsl=opts.glsl)
     if pixels is not None:
         print(opts.out.resolve() / (opts.source.stem + ".png"))
 

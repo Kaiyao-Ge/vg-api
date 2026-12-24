@@ -8,7 +8,9 @@ from pathlib import Path
 
 import demo
 from compiler.collectives import GROUP_SIZE
+from compiler.spirv import BINDING, LOCATION, READONLY, WRITEONLY
 from .gpu import GpuTest
+from .shaders import calls, instructions, marked, names, operand
 
 
 SCENE = """struct Vertex { vec3 position; vec3 normal; vec3 albedo; };
@@ -67,9 +69,9 @@ class TypedTest(unittest.TestCase):
         code = code.replace("scale(b, &a, 0.5)", "scale(b, &a, 0.5, b)")
         plan, shaders, *_ = demo.lower(code)
         self.assertIn("arrays 2", plan)
-        self.assertEqual(shaders["0.comp"].count(" buffer "), 2)
-        self.assertIn("readonly buffer", shaders["0.comp"])
-        self.assertIn("writeonly buffer", shaders["0.comp"])
+        self.assertEqual(marked(shaders["0.comp"], BINDING), ["v_src", "v_dst"])
+        self.assertEqual(marked(shaders["0.comp"], READONLY), ["v_src"])
+        self.assertEqual(marked(shaders["0.comp"], WRITEONLY), ["v_dst"])
 
     def test_ir_calls(self):
         # The same formal parameters denote different allocations at each call site.
@@ -104,10 +106,9 @@ cpu void main() {
         plan, shaders, *_ = demo.codegen.lower(program)
         self.assertEqual(len(shaders), 1)
         self.assertIn("arrays 2", plan)
-        self.assertIn("fn_plus(fn_times(", shaders["0.comp"])
-        main = shaders["0.comp"].split("void main()")[1]
-        self.assertEqual(main.count("v_a["), 1)
-        self.assertEqual(main.count("v_b["), 1)
+        self.assertEqual(calls(shaders["0.comp"]), ["times", "plus"])
+        used = operand(shaders["0.comp"], "AccessChain", 2)
+        self.assertEqual((used.count("v_a"), used.count("v_b")), (1, 1))
         self.assertEqual(len(demo.parse(self.source, fuse=False).batches()), 2)
 
     def test_boundaries(self):
@@ -135,7 +136,7 @@ cpu void main() { paint(); }
         self.assertEqual(program.effects(batch.loops[0]), {"data": "read", "colors": "write"})
         _, shaders, _, _, host = demo.codegen.lower(program)
         self.assertEqual(host.count("vg.array<"), 2)
-        self.assertIn("fn_grey(fn_halfValue(", shaders["0.comp"])
+        self.assertEqual(calls(shaders["0.comp"]), ["halfValue", "grey"])
         for change, error in [("Array<vec3> colors(7)", "length"), ("Array<float> colors(8)", "vec3")]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
                 demo.lower(code.replace("Array<vec3> colors(8)", change))
@@ -187,7 +188,7 @@ class LoopInferenceTest(unittest.TestCase):
         self.assertNotIn("scratch", program.arrays)
         plan, shaders, _, _, host = demo.codegen.lower(program)
         self.assertEqual(plan, ["arrays 2", "kernel run"])
-        self.assertNotIn("scratch", shaders["0.comp"] + host)
+        self.assertNotIn("scratch", " ".join(names(shaders["0.comp"])) + host)
         self.assertEqual(len(demo.parse(self.source, fuse=False).batches()), 2)
 
     def test_ordinary_loop_matches_explicit_map(self):
@@ -195,7 +196,11 @@ class LoopInferenceTest(unittest.TestCase):
         loop = explicit.replace("b = map(a, twice);",
                                 "parallel for (int i : range(1024)) { b[i] = twice(a[i]); }")
         self.assertEqual(demo.parse(explicit).dump(), demo.parse(loop).dump())
-        self.assertEqual(demo.lower(explicit), demo.lower(loop))
+        first, second = demo.lower(explicit), demo.lower(loop)
+        for lowered in (first, second):  # Only the source positions differ.
+            code = instructions(lowered[1]["0.comp"])
+            lowered[1]["0.comp"] = [(op, args) for op, args in code if op != "Line"]
+        self.assertEqual(first, second)
         self.assertNotIn("parallel map", demo.parse(loop, fuse=False).dump())
 
     def test_loop_dependencies(self):
@@ -248,8 +253,7 @@ class LoopInferenceTest(unittest.TestCase):
         program = demo.parse(source)
         batch, = program.batches()
         self.assertEqual(program.effects(batch.loops[0]), {"a": "read", "b": "write", "gain": "read"})
-        code = demo.codegen.lower(program)[1]["0.comp"].split("void main()")[1]
-        self.assertEqual(code.count("fn_twice("), 1)
+        self.assertEqual(calls(demo.codegen.lower(program)[1]["0.comp"]).count("twice"), 1)
 
 
 class StreamGraphTest(unittest.TestCase):
@@ -321,7 +325,8 @@ cpu void main() { run(); }
         self.assertEqual(len(program.batches()), 1)
         self.assertEqual(list(program.arrays), ["a", "b", "result"])
         nested = self.join.replace("result = map(x, y, add);", "result = map(map(x, twice), y, add);")
-        self.assertIn("fn_add(fn_twice(fn_twice(", demo.lower(nested)[1]["0.comp"])
+        order = calls(demo.lower(nested)[1]["0.comp"])
+        self.assertEqual((order[:2], order[-1]), (["twice", "twice"], "add"))
         with self.assertRaisesRegex(ValueError, "length"):
             demo.parse(self.join.replace("y(65)", "y(66)"))
 
@@ -369,9 +374,9 @@ class GraphicsIRTest(GpuTest):
         self.assertIn("shadowTest", program.functions)
         shaders = demo.codegen.lower(program)[1]
         self.assertNotIn("0.frag", shaders)
-        self.assertNotIn("vgSurface", shaders["0.vert"])
-        self.assertNotIn("shadowTest", shaders["1.vert"])
-        self.assertIn("fn_shadowTest", shaders["1.frag"])
+        self.assertNotIn("vgSurface", names(shaders["0.vert"]))
+        self.assertNotIn("shadowTest", names(shaders["1.vert"]))
+        self.assertIn("shadowTest", calls(shaders["1.frag"]))
 
     def test_custom_coverage_gpu(self):
         source = """
@@ -391,8 +396,11 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         self.assertEqual(program.effects(draw)["gain"], "read")
         plan, shaders, *_ = demo.codegen.lower(program)
         self.assertEqual(plan, ["color screen pic z"])
-        self.assertIn("out float vgSurface", shaders["0.vert"])
-        self.assertNotIn("fn_red", shaders["0.frag"])
+        self.assertEqual(marked(shaders["0.vert"], LOCATION), ["vgSurface"])
+        self.assertIn(("vgSurface", "TypeFloat"), list(zip(operand(shaders["0.vert"], "Variable", 1),
+                                                           operand(shaders["0.vert"], "Variable", 0))))
+        self.assertIn("red", names(shaders["0.vert"]))
+        self.assertNotIn("red", names(shaders["0.frag"]))
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             pixels = demo.render(source, Path(tmp), "RTX")
             self.assertLess(pixels[0], 10)
@@ -461,7 +469,10 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(indir
         self.assertEqual(program.samples(program.batches()[-1].loops[0]), ["zmap"])
         # Even a constant filter is still called with the sampler in its signature.
         constant = source.replace("return value(s);", "return 1.0;")
-        self.assertIn("uniform sampler2D v_zmap", demo.lower(constant)[1]["1.frag"])
+        fragment = demo.lower(constant)[1]["1.frag"]
+        self.assertIn("v_zmap", marked(fragment, BINDING))
+        self.assertIn(("v_zmap", "TypeSampledImage"), list(zip(operand(fragment, "Variable", 1),
+                                                               operand(fragment, "Variable", 0))))
         with self.assertRaisesRegex(ValueError, "cannot use pic"):
             demo.parse(source.replace("indirect(zmap)", "indirect(pic)"))
 
@@ -478,12 +489,12 @@ parallel for (auto f : draw(scene.vertices, target(pic,z))) { f.emit(vec3(f)); }
         self.assertFalse(depth.arrays)
         self.assertEqual(program.effects(color.loops[0])["tint"], "read")
         shaders = demo.codegen.lower(program)[1]
-        self.assertNotIn("v_tint", shaders["0.vert"])
-        self.assertIn("fn_attr", shaders["1.vert"])
+        self.assertNotIn("v_tint", names(shaders["0.vert"]))
+        self.assertIn("attr", calls(shaders["1.vert"]))
 
     def test_library_scope(self):
         source = self.live + "\ngpu void step() { parallel for (auto v : scene.vertices) { } }"
-        self.assertIn("fn_shadowTest", demo.lower(source)[1]["1.frag"])
+        self.assertIn("shadowTest", calls(demo.lower(source)[1]["1.frag"]))
 
     def test_graphics_types(self):
         for before, after, error in [
@@ -565,7 +576,7 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
         plan, shaders, _, _, host = demo.lower(self.live)
         self.assertEqual(plan, ["depth scene shadow", "color scene color depth shadow"])
         self.assertIn("while (nextFrame())", host)
-        self.assertTrue(all("nextFrame" not in stage for stage in shaders.values()))
+        self.assertTrue(all("nextFrame" not in names(stage) for stage in shaders.values()))
         for change, error in [
             (self.live.replace("cpu void main()", "cpu void other()"), "main"),
             (self.live.replace("gpu void render()", "gpu float render(float t)"), "void"),
@@ -1070,10 +1081,11 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             out = Path(tmp)
             demo.render(code, out, self.device, source_path=sail)
             self.assertEqual((out / "globals.bin").stat().st_size, 0)
-            self.assertNotIn("push_constant", (out / "1.vert").read_text(encoding="utf-8"))
+            self.assertNotIn("Args", names((out / "1.vert.spv").read_bytes()))
             rows = (out / "plan.txt").read_text(encoding="utf-8").splitlines()
             self.assertEqual(rows.pop(0), f"workgroup {GROUP_SIZE}")
-            self.assertIn(f"local_size_x={GROUP_SIZE}", (out / "0.comp").read_text(encoding="utf-8"))
+            size, = (args[2:] for op, args in instructions((out / "0.comp.spv").read_bytes()) if op == "ExecutionMode")
+            self.assertEqual(size, (GROUP_SIZE, 1, 1))
             self.assertEqual(rows[:3], ["mesh boat 15 240", "mesh islands 6 96", "mesh sky 3 48"])
             self.assertEqual(rows[3:8], ["compute boat", "color boat picture z", "color boat picture z",
                                         "color islands picture z", "color sky picture z"])

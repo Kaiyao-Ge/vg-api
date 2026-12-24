@@ -565,7 +565,7 @@ for (int {i} = vgBase; {i} < {size}; ++{i}) {{
 
 def shader_code(loop, batch, header, push, index, shaders, base, slots, program, access, abi):
     var, source = loop.args[:2]
-    direct = program.direct in (True, "graphics" if loop.op == "coverage" else "compute")
+    direct = program.glsl not in (True, "graphics" if loop.op == "coverage" else "compute")
     if direct and loop.op != "coverage":
         from .spirv import compute_shader
         shaders[f"{index}.comp"] = compute_shader(program, batch, loop, push, base, access, abi)

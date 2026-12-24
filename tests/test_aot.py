@@ -5,6 +5,7 @@ import unittest
 
 import demo
 from compiler.frontend import analyze, specialize
+from .shaders import opcodes
 from .test_app import HAS_LLVM, build, run
 from .test_domains import SUM
 
@@ -50,7 +51,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(len(reductions), 2)
         _, shaders, _, _, host = demo.codegen.lower(ir)
         for i in reductions:
-            self.assertIn("barrier()", shaders[f"{i}.comp"])
+            self.assertIn("ControlBarrier", opcodes(shaders[f"{i}.comp"]))
         self.assertIn("vg.domain(v_x)", host)
         self.assertNotIn("vg.length(v_x)", host)
 

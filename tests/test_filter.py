@@ -5,6 +5,7 @@ import unittest
 import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
+from .shaders import operand
 
 
 SOURCE = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf-8")
@@ -49,8 +50,10 @@ class FilterTest(unittest.TestCase):
         _, shaders, _, _, host = demo.codegen.lower(program)
         self.assertNotIn("vg.read(", host)
         self.assertIn("DeviceRange", host)
-        self.assertIn("v_" + src.name + "[3]", shaders["4.comp"])
-        self.assertNotIn("v_visible.length()", shaders["4.comp"])
+        shader = shaders["4.comp"]
+        self.assertIn(("v_" + src.name, 3), list(zip(operand(shader, "AccessChain", 2),
+                                                     operand(shader, "AccessChain", -1))))
+        self.assertNotIn("v_visible", operand(shader, "ArrayLength", 2))
 
     def test_length_observer_needs_only_the_count(self):
         source = SOURCE.replace("    run();", "    run(); print(visible.length());")

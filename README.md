@@ -41,7 +41,7 @@ python demo.py arrays.vg --dump-ir
 
 | 目标 | 执行方式 | 额外依赖 |
 |---|---|---|
-| `vulkan`（默认） | GPU 计算、光栅化、呈现 | 显卡驱动。生成图形着色器还需 PATH 中的 `glslc` |
+| `vulkan`（默认） | GPU 计算、光栅化、呈现 | 显卡驱动 |
 | `cpu-ref` | 将 GPU 计算编译为同步 C++ 循环，供数值对照 | CMake 3.25+、Ninja 和 C++20 编译器 |
 | `native` | 用 LLVM 编译为 CPU 机器码，仅供独立计算程序使用 | 无 |
 
@@ -422,7 +422,7 @@ Vulkan 的计算着色器每组运行 128 个线程。[编译器](compiler/colle
 .\run.cmd views.vg --headless --frames 12 --reference --no-fuse --out build/reference
 ```
 
-`--direct-spirv`（实验）让计算、顶点和片元着色器都跳过 GLSL 和 `glslc`，由[编译器](compiler/spirv.py)直接写出 SPIR-V，并附上 VG 文件名和行号。`vg.py run` 和 `vg.py build` 也接受它，结果、画面和报错与默认路径一致。测试可以用 `render(..., direct="compute")` 或 `"graphics"` 只切换其中一类。
+[编译器](compiler/spirv.py)直接写出全部计算、顶点和片元着色器的 SPIR-V，并附上 VG 文件名和行号，不需要 `glslc`。`--glsl` 改经 GLSL 和 `glslc` 编译，只用于对照，今后会删除。`vg.py run` 和 `vg.py build` 也接受它，结果、画面和报错与默认路径一致。
 
 - [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 参考目标](compiler/compute.py) 生成 C++ 循环，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。[LLVM 后端](compiler/aot.py) 为 `vulkan` 和 `native` 生成 CPU 机器码。
 - [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、相机投影、光栅化接口和实例绘制。

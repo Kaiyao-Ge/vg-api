@@ -18,7 +18,7 @@ class ViewGpuTest(GpuTest):
         if change:
             code = change(code)
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(code, Path(tmp), "RTX", {"leftCutoff": a, "rightCutoff": b},
+            pixels = demo.render(code, Path(tmp), self.device, {"leftCutoff": a, "rightCutoff": b},
                                  path, frames=frames, headless=True, fuse=fuse, reference=reference,
                                  storage=storage)
         if reads is not None:

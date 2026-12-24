@@ -41,7 +41,7 @@ jobs:
       - name: Install Vulkan and build tools
         run: |
           sudo apt-get install -y --no-install-recommends \
-            libglm-dev libvulkan-dev glslc spirv-tools \
+            libglm-dev libvulkan-dev spirv-tools \
             mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Run compute and offscreen graphics on llvmpipe
@@ -77,5 +77,13 @@ jobs:
           python3 vg.py run examples/thermal/viewer.vg -- assets/heat.png --device llvmpipe --headless --frames 2 --out build/viewer
           cmp build/result/heat.pgm build/viewer/heat.pgm
           cmp build/result/preview.png build/viewer/preview.png
-          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_fluid tests.test_diagnostics tests.test_differential.DifferentialTest.test_generated_program
-          VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m unittest tests.test_shapes tests.test_spirv
+          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_fluid tests.test_differential.DifferentialTest.test_generated_program
+          VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m unittest tests.test_shapes
+
+      - name: Compare with the shaders that glslc compiles
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_VALIDATE_SYNC: "1"
+        run: |
+          sudo apt-get install -y --no-install-recommends glslc
+          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_spirv tests.test_diagnostics

@@ -6,6 +6,7 @@ import unittest
 import demo
 from .differential import check, generate_shapes, observe
 from .reference import evaluate
+from .shaders import calls
 from .test_app import APPLICATIONS, build, run
 
 GRID = """
@@ -565,8 +566,8 @@ class ShapesTest(unittest.TestCase):
         for body, *expected in (("dst[y,x] = 1;", 0, 1), ("if (x > 0) dst[y,x] = dst[y,x-1];", 0, 2)):
             with self.subTest(body):
                 source = step(body, span="dst.length(0),dst.length(1)")
-                checks = [text.split("void main")[1].count("vgValid(") for reference in (False, True)
-                          for text in demo.lower(source, reference=reference)[1].values()]
+                checks = [calls(module).count("vgReport") for reference in (False, True)
+                          for module in demo.lower(source, reference=reference)[1].values()]
                 self.assertEqual(checks, expected)
         source, expected = PROGRAMS["counted forward"]
         self.assertEqual(observe(source, "cpu-ref", {"reference": True}), (expected, None))

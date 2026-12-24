@@ -86,7 +86,7 @@ def assign(target, value):
 
 
 def folded(node):
-    """The value of a constant float expression, rounded once as in glslc. Drivers may round differently."""
+    """The value of a constant float expression, rounded once. Drivers may round differently."""
     if node.op == "literal" and node.type in (I32, F32):
         return float(node.name.rstrip("fF"))
     name = node.name if node.op == "builtin" else node.op

@@ -6,6 +6,7 @@ import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
 from .reference import evaluate
+from .shaders import opcodes
 
 
 BOUNDARIES = (1, GROUP_SIZE - 1, GROUP_SIZE, GROUP_SIZE + 1)
@@ -29,7 +30,7 @@ class ReductionTest(unittest.TestCase):
         plan, shaders, _, _, host = demo.codegen.lower(program)
         self.assertEqual(len(shaders), 6)
         self.assertNotIn("v_terms", host)
-        self.assertIn("barrier()", shaders["0.comp"])
+        self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
         self.assertEqual(plan.count("kernel stats"), 6)
 
     def test_single_group_and_observed_map(self):

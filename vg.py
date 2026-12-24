@@ -68,10 +68,10 @@ def package(ir, source, out, target, sources):
     return exe
 
 
-def build(source, target, out, native, dump_plan=False, direct=False):
+def build(source, target, out, native, dump_plan=False, glsl=False):
     source = source.resolve()
     ir = parse(source.read_text(encoding="utf8"), source_path=source, target="cpu-ref" if target == "native" else target)
-    ir.direct = direct
+    ir.glsl = glsl
     if dump_plan:
         for i, batch in enumerate(ir.plan):
             op = batch.loops[0]
@@ -141,8 +141,7 @@ def main(argv):
         cmd.add_argument("source", type=Path)
         cmd.add_argument("--target", choices=(*TARGETS, "native"), default="vulkan")
         cmd.add_argument("--dump-plan", action="store_true", help="Show dispatches, origins and array access")
-        cmd.add_argument("--direct-spirv", action="store_true",
-                         help="Write shaders without glslc (experimental)")
+        cmd.add_argument("--glsl", action="store_true", help="Compile shaders with glslc, for comparison")
         cmd.add_argument("--native", type=Path, action="append", default=[], help="Add a C or C++ source file")
         cmd.add_argument("--out", type=Path, help="Application directory")
     commands.add_parser("test")
@@ -158,7 +157,7 @@ def main(argv):
         return subprocess.call([sys.executable, "-B", "-m", "unittest", "discover", "-bv", "-s", "tests", "-t", "."],
                                cwd=demo.HERE)
     out = args.out or demo.HERE / "dist" / args.target / args.source.stem
-    exe = build(args.source, args.target, out, args.native, args.dump_plan, args.direct_spirv)
+    exe = build(args.source, args.target, out, args.native, args.dump_plan, args.glsl)
     if args.command == "run":
         return subprocess.call([exe, *argv[cut+1:]])
     print(exe)
