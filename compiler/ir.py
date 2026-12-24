@@ -114,6 +114,7 @@ class Function:
     result: Type = VOID
     external: tuple[str, ...] | None = None  # One access mode per parameter, empty for values.
     writable: frozenset[str] = frozenset()
+    provided: bool = False  # Declared in lib/, so VG itself defines this external function.
 
     @property
     def entry(self):

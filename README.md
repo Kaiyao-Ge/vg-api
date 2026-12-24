@@ -42,7 +42,7 @@ python demo.py arrays.vg --dump-ir
 | 目标 | 执行方式 | 额外依赖 |
 |---|---|---|
 | `vulkan`（默认） | GPU 计算、光栅化、呈现 | 显卡驱动 |
-| `cpu-ref` | 将 GPU 计算编译为同步 C++ 循环，供数值对照 | CMake 3.25+、Ninja 和 C++20 编译器 |
+| `cpu-ref` | 将 GPU 计算编译为同步 C++ 循环，供数值对照 | VG 源码目录、CMake 3.25+、Ninja 和 C++20 编译器 |
 | `native` | 用 LLVM 编译为 CPU 机器码，仅供独立计算程序使用 | 无 |
 
 Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指定 Python 解释器。
@@ -80,11 +80,11 @@ python package.py dist/vg
 dist\vg\vg.cmd run examples/chain.vg --target native
 ```
 
-`package.py` 把 Python、llvmlite、编译器、标准库和启动器放进一个目录，可以整体搬走。它不下载任何内容。Linux 的发布包使用系统的 Python。
+`package.py` 把 Python、llvmlite、编译器、标准库和启动器放进一个目录，可以整体搬走。它不下载任何内容。Linux 的发布包使用系统的 Python。再次打包到同一目录时，只替换上次打包写入的文件，见[输出目录](#输出目录)。
 
 直接使用源码目录时，首次运行会编译缺少的启动器，保存在 `build/launchers/`。这一步需要 CMake 3.25+、Ninja、C++20 编译器和 libpng，`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境，Linux 上另需 X11 头文件。修改运行时后，用 `python package.py` 或测试重新编译启动器。
 
-`cpu-ref` 仍生成 C++ 代码并在本机编译，供对照使用。设置环境变量 `VG_VALIDATE=1` 会用 `spirv-val` 检查每个着色器，测试默认打开。
+`cpu-ref` 仍生成 C++ 代码并在本机编译，供对照使用。它需要运行时源码，只能在源码目录中使用，发布包不支持。设置环境变量 `VG_VALIDATE=1` 会用 `spirv-val` 检查每个着色器，测试默认打开。
 
 ## 对照开源项目
 
@@ -130,6 +130,9 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 
 `run` 的 `--` 分隔构建选项和应用参数。分隔符前的 `--out` 选择应用目录，分隔符后的 `--out` 交给热扩散程序处理。`build` 默认写入 `dist/<目标>/<源文件主名>/`。每个应用使用独立目录。再次更换图片、帧数或输出路径时，直接启动可执行文件即可。
 
+<a id="输出目录"></a>
+**每个输出目录只属于一个应用。** 目录中的 `vg-files.txt` 记录可执行文件名和构建写入的每个文件。再次构建同名程序时只替换这些文件，其他文件保持不变。目录属于另一个程序、非空但没有清单，或新文件会覆盖清单以外的文件时，构建报错，不改动任何内容。这时用 `--out` 另选目录，或自行清空原目录。旧版本生成的目录没有清单，也需要这样处理。
+
 **分发时复制整个应用目录。** 可执行文件是启动器的副本，从旁边的 `resources/` 加载 CPU 代码。`vulkan` 还从那里加载执行计划、网格和 SPIR-V。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器或着色器工具。输入路径相对启动时的工作目录。
 
 ### 从 VG 调用原生函数
@@ -161,7 +164,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 .\vg.cmd run scale.vg --native scale.c --target cpu-ref
 ```
 
-结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件，三个目标都可使用。`vulkan` 和 `native` 用本机编译器把它们编译成 `resources/` 里的一个动态库，编译器需接受 GCC 选项，可用环境变量 `CC` 和 `CXX` 指定。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
+结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件，三个目标都可使用。`vulkan` 和 `native` 用本机编译器把它们编译成 `resources/` 里的一个动态库，编译器需接受 GCC 选项，可用环境变量 `CC` 和 `CXX` 指定。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。自己声明的函数总是使用自己的实现，可以与 `lib/` 中的函数同名，前提是没有导入那个库。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
 
 可选的 [system.vg](lib/system.vg)、[image.vg](lib/image.vg) 和 [input.vg](lib/input.vg) 通过相对路径导入。启动器已包含对应实现，`cpu-ref` 的构建器会链接它们。使用 `vg_add_module` 时由 CMake 宿主把需要的原生源文件和依赖加入目标。
 

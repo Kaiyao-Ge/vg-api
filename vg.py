@@ -38,36 +38,29 @@ def link_library(ir, sources, folder):
                         "-I", demo.HERE / "runtime", "-c", path, "-o", objects[-1]], check=True)
     static = ["-static", "-Wl,--export-all-symbols"] if os.name == "nt" else []
     # A missing definition should stop the build, not the finished program.
-    provided = (demo.HERE / "runtime/symbols.def").read_text()
     required = [f"-Wl,--require-defined=vg_ext_{name}" for name, fn in ir.functions.items()
-                if fn.external is not None and f"VG(vg_ext_{name})" not in provided]
-    subprocess.run([compiler("CXX", "g++", "c++", "clang++"), "-shared", *static, *required, *objects, "-o",
-                    folder / ("native.dll" if os.name == "nt" else "native.so")], check=True)
+                if fn.external is not None and not fn.provided]
+    library = folder / ("native.dll" if os.name == "nt" else "native.so")
+    subprocess.run([compiler("CXX", "g++", "c++", "clang++"), "-shared", *static, *required, *objects, "-o", library],
+                   check=True)
+    return library
 
 
 def package(ir, source, out, target, sources):
     """A program is a copy of the launcher beside its code, shaders and meshes."""
-    resources = out / "resources"
-    if resources.is_dir() and any(resources.iterdir()) and not (resources / "app.o").is_file():
-        raise ValueError(f"{resources} holds other files. Choose another --out folder")
-    exe = out / (source.stem + demo.EXE.suffix)
+    exe = source.stem + demo.EXE.suffix
     launcher = demo.launcher(target)
-    code = demo.compile_object(ir, bool(sources))
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
+        (folder / "app.o").write_bytes(demo.compile_object(ir))
         demo.compile_program(ir, folder, source)
-        (folder / "app.o").write_bytes(code)
+        files = {exe: launcher, **{dll.name: dll for dll in launcher.parent.glob("*.dll")}}
+        files.update(("resources/" + path.name, path) for path in folder.iterdir())
         if sources:
-            link_library(ir, sources, folder)
-        shutil.rmtree(resources, ignore_errors=True)
-        resources.mkdir(parents=True)
-        for path in folder.iterdir():
-            if path.suffix in (".spv", ".bin", ".txt", ".dll", ".so") or path.name == "app.o":
-                shutil.copyfile(path, resources / path.name)
-    for dll in launcher.parent.glob("*.dll"):
-        shutil.copy2(dll, out)
-    shutil.copy2(launcher, exe)
-    return exe
+            library = link_library(ir, sources, folder)
+            files["resources/" + library.name] = library
+        demo.publish(files, out, exe)
+    return out / exe
 
 
 def build(source, target, out, native, dump_plan=False):
@@ -94,13 +87,15 @@ def build(source, target, out, native, dump_plan=False):
         sys.stdout.flush()
     sources = [p.resolve() for p in native]
     out = out.resolve()
+    for name, fn in ir.functions.items():
+        if fn.external is not None and not fn.provided and not sources:
+            raise ValueError(f"extern cpu {name} has no definition. Pass its C or C++ file with --native")
     if target != "cpu-ref":
         return package(ir, source, out, target, sources)
     key = hashlib.sha256(str(source).encode()).hexdigest()[:16]
     cache = demo.HERE / "build/apps" / target / key
     cache.mkdir(parents=True, exist_ok=True)
-    uses_args = any(name in ir.functions and ir.functions[name].external is not None
-                    for name in ("argumentCount", "argument"))
+    uses_args = any(name in ir.functions and ir.functions[name].provided for name in ("argumentCount", "argument"))
     for module in ("system", "input", "image"):
         path = LIB / (module + ".vg")
         if path in ir.files:
@@ -122,16 +117,15 @@ struct Program : Host {{
                    "-DVG_PNG=" + ("ON" if png else "OFF"),
                    "-DVG_NATIVE_SOURCES=" + ";".join(p.as_posix() for p in sources))
         demo.cmake("--build", cache, "--target", "application")
-        out.mkdir(exist_ok=True, parents=True)
-        exe = out / (source.stem + demo.EXE.suffix)
+        exe = source.stem + demo.EXE.suffix
         product = cache
         if os.name == "nt" and png:
             product = assets / "bin"
             demo.cmake("--install", cache, "--prefix", product)
-            for dll in product.glob("*.dll"):
-                shutil.copy2(dll, out)
-        shutil.copy2(product / ("application" + demo.EXE.suffix), exe)
-    return exe
+        files = {exe: product / ("application" + demo.EXE.suffix)}
+        files.update((dll.name, dll) for dll in product.glob("*.dll"))
+        demo.publish(files, out, exe)
+    return out / exe
 
 
 def main(argv):
@@ -140,10 +134,11 @@ def main(argv):
     for command in ("run", "build"):
         cmd = commands.add_parser(command)
         cmd.add_argument("source", type=Path)
-        cmd.add_argument("--target", choices=(*TARGETS, "native"), default="vulkan")
+        cmd.add_argument("--target", choices=(*TARGETS, "native"), default="vulkan",
+                         help="cpu-ref needs the VG source tree")
         cmd.add_argument("--dump-plan", action="store_true", help="Show dispatches, origins and array access")
         cmd.add_argument("--native", type=Path, action="append", default=[], help="Add a C or C++ source file")
-        cmd.add_argument("--out", type=Path, help="Application directory")
+        cmd.add_argument("--out", type=Path, help="Folder that this application owns")
     commands.add_parser("test")
     cut = argv.index("--") if "--" in argv else len(argv)
     args = cli.parse_args(argv[:cut])

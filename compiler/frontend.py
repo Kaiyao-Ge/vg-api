@@ -446,7 +446,8 @@ class Parser:
         for name in self.work:
             stage, params, result, start = self.signatures[name]
             if name in self.externals:
-                functions[name] = Function(stage, params, (), result, self.externals[name])
+                functions[name] = Function(stage, params, (), result, self.externals[name],
+                                           provided=LIB in self.tokens[start][1][0].parents)
                 continue
             if result == AUTO or any(p.type == AUTO for p in params):
                 continue  # Specialize generic helpers at the call site.

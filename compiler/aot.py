@@ -514,7 +514,7 @@ class Code:
             dest = self.entry.alloca(self.type(fn.result))
             self.b.store(dest.type.pointee(None), dest)
             native.append(dest)
-        status = self.call("vg_ext_"+name, i32, *native)
+        status = self.call(("vg_ext_" if fn.provided else "vg_user_")+name, i32, *native)
         text = fn.result == STRING
         result = self.rt("end", ptr, status, self.b.load(dest) if text else null, i32(int(text)))
         if fn.result != VOID:
@@ -1114,17 +1114,14 @@ def undefined(data):
     return {n.decode() for n in names}
 
 
-def check_symbols(data, linked):
+def check_symbols(data):
     known = re.findall(r"(?m)^(?:VG|LIBC)\((\w+)\)", SYMBOLS.read_text())
     for name in sorted(undefined(data).difference(known)):
-        if not name.startswith("vg_ext_"):
+        if not name.startswith("vg_user_"):
             raise ValueError("The VG runtime does not provide " + name)
-        if not linked:
-            raise ValueError(f"extern cpu {name[7:]} has no definition. Pass its C or C++ file with --native")
 
 
-def compile_object(program, linked):
-    """Linked programs bring a library with their own extern cpu functions."""
+def compile_object(program):
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     triple = "x86_64-w64-windows-gnu" if os.name == "nt" else llvm.get_default_triple()
@@ -1133,7 +1130,7 @@ def compile_object(program, linked):
     module.triple = cpu.triple
     module.data_layout = str(cpu.target_data)
     Code(program, module).host()
-    uses_args = any(name in program.functions and program.functions[name].external is not None
+    uses_args = any(name in program.functions and program.functions[name].provided
                     for name in ("argumentCount", "argument"))
     mode = (1 if program.interactive else 2) if program.graphics else 0
     version = int(re.search(r"VG_ABI (\d+)", SYMBOLS.read_text())[1])
@@ -1144,5 +1141,5 @@ def compile_object(program, linked):
     with llvm.create_pass_builder(cpu, llvm.create_pipeline_tuning_options(speed_level=2)) as pb:
         pb.getModulePassManager().run(compiled, pb)
     data = cpu.emit_object(compiled)
-    check_symbols(data, linked)
+    check_symbols(data)
     return data

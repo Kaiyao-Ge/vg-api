@@ -36,7 +36,7 @@ void savePreview(const fs::path&, uint32_t, uint32_t, std::span<const unsigned c
 #undef VG
 static fs::path resources;
 
-// The runtime first, then the user's own library beside the program.
+// The user's functions come from the library beside the program, all others from the runtime.
 static void* find(const std::string& name) {
 #define VG(name) {#name, reinterpret_cast<void*>(&name)},
 #define LIBC(name) VG(name)
@@ -45,7 +45,11 @@ static void* find(const std::string& name) {
   };
 #undef LIBC
 #undef VG
-  if (auto it = known.find(name); it != known.end()) return it->second;
+  constexpr std::string_view user = "vg_user_";
+  if (!name.starts_with(user)) {
+    auto it = known.find(name);
+    return it == known.end() ? nullptr : it->second;
+  }
 #ifdef _WIN32
   static const auto library = LoadLibraryW((resources / "native.dll").c_str());
   auto symbol = [](const char* s) { return library ? reinterpret_cast<void*>(GetProcAddress(library, s)) : nullptr; };
@@ -54,7 +58,7 @@ static void* find(const std::string& name) {
   auto symbol = [](const char* s) { return library ? dlsym(library, s) : nullptr; };
 #endif
   if (auto report = static_cast<decltype(&vg_error)*>(symbol("vg_report"))) *report = vg_error;
-  return symbol(name.c_str());
+  return symbol(("vg_ext_" + name.substr(user.size())).c_str());
 }
 
 // For demo.py, which compares pixels.

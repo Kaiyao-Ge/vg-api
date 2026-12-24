@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import demo
+import package
 from .test_app import APPLICATIONS, CLI, HAS_LLVM, build, run
 
 
@@ -73,6 +74,152 @@ cpu void main() {
 }
 """
 
+# The user's own hasWindow() is not the one in lib/system.vg, and argument() leaves the options of a program alone.
+OWN = """
+extern cpu int hasWindow();
+extern cpu int argument();
+cpu void main() { print(hasWindow() + argument()); }
+"""
+OWN_C = """#include "vg_native.h"
+int32_t vg_ext_hasWindow(vg_context* c, int32_t* r) { *r = 40; return 0; }
+int32_t vg_ext_argument(vg_context* c, int32_t* r) { *r = 2; return 0; }
+"""
+
+
+def vg(command, source, target, out, *flags):
+    return subprocess.run([*CLI, command, source, "--target", target, "--out", out, *flags],
+                          capture_output=True, encoding="utf8", errors="replace")
+
+
+class OutputTest(unittest.TestCase):
+    def test_a_build_replaces_only_its_own_files(self):
+        for target in APPLICATIONS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                out = root / "out"
+                for name, value in (("one", 11), ("two", 22), ("again/one", 33)):
+                    source = root / (name + ".vg")
+                    source.parent.mkdir(exist_ok=True)
+                    source.write_text(f"cpu void main() {{ print({value}); }}")
+                one = out / ("one" + demo.EXE.suffix)
+
+                def printed():
+                    return run(one, target).stdout.splitlines()
+
+                result = vg("build", root / "one.vg", target, out)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (out / "resources").mkdir(exist_ok=True)
+                mine = [out / "mine.txt", out / "resources/mine.txt"]
+                for path in mine:
+                    path.write_text("mine")
+                before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+                result = vg("build", root / "two.vg", target, out)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(str(out), result.stderr)
+                self.assertIn("--out", result.stderr)
+                (root / "broken").mkdir()
+                (root / "broken/one.vg").write_text("cpu void main() { print(x); }")
+                self.assertNotEqual(vg("build", root / "broken/one.vg", target, out).returncode, 0)
+                self.assertEqual({p: p.read_bytes() for p in out.rglob("*") if p.is_file()}, before)
+                self.assertIn("11", printed())
+                result = vg("build", root / "again/one.vg", target, out)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("33", printed())
+                self.assertEqual([p.read_text() for p in mine], ["mine"] * 2)
+
+    def test_publish(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / "out"
+            for name in "abc":
+                (root / name).write_text(name)
+
+            def publish(*names, owner="app"):
+                demo.publish({name: root / name[-1] for name in names}, out, owner)
+
+            def files():
+                return {p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file()} - {demo.MANIFEST}
+
+            publish("a", "sub/b")
+            publish("a", "sub/c")
+            self.assertEqual(files(), {"a", "sub/c"})
+            (out / "sub/b").write_text("mine")
+            for names, owner in ((("a", "sub/b"), "app"), (("a",), "other")):
+                with self.assertRaisesRegex(ValueError, "Choose another"):
+                    publish(*names, owner=owner)
+            (root / "a").write_text("new")
+            with self.assertRaises(OSError):
+                publish("a", "sub/missing")  # Stops half way.
+            publish("a", "sub/c")
+            self.assertEqual((files(), (out / "sub/b").read_text()), ({"a", "sub/b", "sub/c"}, "mine"))
+            (out / demo.MANIFEST).unlink()
+            with self.assertRaisesRegex(ValueError, "Choose another"):
+                publish("a")
+
+    def test_package(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name in (*package.FILES, *(f"{name}/x/kept.vg" for name in package.FOLDERS), "lib/image.cpp",
+                         "build/llvm/llvmlite/a.py", "build/launchers/native.exe", "lib/__pycache__/a.pyc"):
+                (root / "vg" / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / "vg" / name).write_text(name)
+            out = root / "out"
+            (root / "python").mkdir()
+            with patch.object(demo, "HERE", root / "vg"), patch.object(demo, "build"), \
+                    patch.object(demo, "LAUNCHERS", root / "vg/build/launchers"), \
+                    patch.object(package.sys, "base_prefix", str(root / "python")):
+                for name in ("Lib", "DLLs"):
+                    (root / "python" / name).mkdir()
+                for name in ("python.exe", "LICENSE.txt"):
+                    (root / "python" / name).touch()
+                package.package(out)
+                for name in ("vg.py", "lib/x/kept.vg", "build/launchers/native.exe", "runtime/symbols.def"):
+                    self.assertEqual((out / name).read_text(), name)
+                self.assertFalse((out / "lib/image.cpp").exists() or (out / "lib/__pycache__").exists())
+                mine = [out / "mine.txt", out / "build/mine.txt"]
+                for path in mine:
+                    path.write_text("mine")
+                (root / "vg/vg.py").write_text("newer")
+                (root / "vg/lib/x/kept.vg").unlink()
+                package.package(out)
+                self.assertEqual((out / "vg.py").read_text(), "newer")
+                self.assertFalse((out / "lib/x/kept.vg").exists())
+                self.assertEqual([p.read_text() for p in mine], ["mine"] * 2)
+                for bad in (root / "vg", root / "vg/lib/new", root):
+                    with self.assertRaisesRegex(ValueError, "Choose another"):
+                        package.package(bad)
+                self.assertFalse((root / "vg/lib/new").exists())
+
+    def test_a_package_has_no_reference_target(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(demo, "HERE", Path(folder)), \
+                self.assertRaisesRegex(ValueError, "cpu-ref needs the VG source tree"):
+            demo.cmake("--version")
+
+
+class ExternTest(unittest.TestCase):
+    def test_a_declaration_names_its_owner(self):
+        """The runtime has functions of these names. They belong to lib/ only."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            own, library, hooks = root / "own.vg", root / "library.vg", root / "own.c"
+            own.write_text(OWN)
+            library.write_text(f'import "{(demo.LIB / "input.vg").as_posix()}";\n' +
+                               "cpu void main() { print(windowWidth() + keyDown(65)); }")
+            hooks.write_text(OWN_C)
+            for target in APPLICATIONS:
+                with self.subTest(target=target):
+                    result = run(build(root, own, target, "--native", hooks), target, "--frames", "3")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("42", result.stdout.splitlines())
+                    result = vg("build", own, target, root / "none")
+                    self.assertIn("has no definition. Pass its C or C++ file with --native", result.stderr)
+                    self.assertFalse((root / "none").exists())
+                    shutil.rmtree(root / ("package-" + target))
+                    shutil.rmtree(root / ("detached " + target))
+                    result = run(build(root, library, target, "--native", hooks), target, "--size", "640x480")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("640", result.stdout.splitlines())
+
 
 @unittest.skipUnless(HAS_LLVM, "requires llvmlite")
 class LauncherTest(unittest.TestCase):
@@ -123,19 +270,11 @@ class LauncherTest(unittest.TestCase):
             code.unlink()
             self.assertIn("Cannot read the application code", run(exe, "native").stderr)
 
-    def test_output_folder(self):
-        """Every argument reaches the program, and a folder of the user is not replaced."""
+    def test_arguments_reach_the_program(self):
         with tempfile.TemporaryDirectory() as folder:
             source = f'import "{(demo.LIB / "system.vg").as_posix()}";\ncpu void main() {{ print(argument(0)); }}'
             exe = self.program(folder, "native", source)
             self.assertIn("--raw", run(exe, "native", "--raw", "photo").stdout.splitlines())
-            photo = Path(folder) / "package-native/resources/photo.txt"
-            shutil.rmtree(photo.parent)
-            photo.parent.mkdir()
-            photo.write_text("mine")
-            with self.assertRaises(subprocess.CalledProcessError):
-                self.program(folder, "native", source)
-            self.assertEqual(photo.read_text(), "mine")
 
     def test_missing_definition(self):
         with tempfile.TemporaryDirectory() as folder:

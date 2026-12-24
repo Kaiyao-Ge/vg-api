@@ -23,6 +23,7 @@ LAUNCHERS = BUILD.parent / "launchers"
 EXAMPLES = HERE / "examples"
 EXAMPLE = EXAMPLES / "courtyard.vg"
 EXE = Path("vg.exe" if os.name == "nt" else "vg")
+MANIFEST = "vg-files.txt"
 
 
 def lower(source, overrides=None, *, fuse=True, reference=False, target="vulkan"):
@@ -39,7 +40,30 @@ def update(path, text):
         path.write_bytes(data)
 
 
+def publish(files, out, owner):
+    """Copy {name: source} into a folder. Only the files that an earlier build of the same owner listed are replaced."""
+    manifest = out / MANIFEST
+    first, *old = manifest.read_text(encoding="utf8").splitlines() if manifest.is_file() else [None]
+    if (first != owner and out.is_dir() and any(out.iterdir())
+            or any((out / name).exists() for name in files.keys() - set(old))):
+        raise ValueError(f"{out} holds files that no earlier build of {owner} wrote. "
+                         "Choose another output folder (--out of vg.py)")
+    out.mkdir(parents=True, exist_ok=True)
+    # The program comes before its resources: it cannot be replaced while it runs, and then nothing has changed yet.
+    names = sorted(files, key=lambda name: name.count("/"))
+    # An interrupted copy leaves a list of both builds.
+    manifest.write_text("\n".join([owner, *dict.fromkeys(old + names)]), encoding="utf8")
+    for name in names:
+        (out / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(files[name], out / name)
+    for name in set(old) - files.keys():
+        (out / name).unlink(missing_ok=True)
+    manifest.write_text("\n".join([owner, *names]), encoding="utf8")
+
+
 def cmake(*args):
+    if not (HERE / "CMakeLists.txt").is_file():
+        raise ValueError("This VG package has no C++ sources. --target cpu-ref needs the VG source tree")
     result = subprocess.run(["cmake", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, errors="replace")
     if result.returncode or "warning" in result.stdout.lower():
@@ -93,7 +117,7 @@ def launcher(target):
     return path
 
 
-def compile_object(ir, linked=False):
+def compile_object(ir):
     # llvmlite is optional for cpu-ref.
     if (HERE / "build/llvm/llvmlite").is_dir():
         sys.path.insert(0, str(HERE / "build/llvm"))
@@ -103,7 +127,7 @@ def compile_object(ir, linked=False):
         if error.name != "llvmlite":
             raise
         raise ValueError("Install llvmlite with python -m pip install --target build/llvm llvmlite==0.48.0")
-    return aot.compile_object(ir, linked)
+    return aot.compile_object(ir)
 
 
 def host_executable(host, target="cpu-ref"):
@@ -212,7 +236,8 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", nargs="?", type=Path, default=EXAMPLE)
-    cli.add_argument("--target", choices=TARGETS, default="vulkan")
+    cli.add_argument("--target", choices=TARGETS, default="vulkan",
+                     help="cpu-ref needs the VG source tree")
     cli.add_argument("--device", help="Device name substring (Vulkan defaults to RTX)")
     cli.add_argument("--storage", choices=("mapped", "device", "mixed", "mixed-reverse", "auto"), default="mapped",
                      help="Array storage policy for the Vulkan runtime")
