@@ -615,7 +615,7 @@ class Parser:
                           exports=public, files=self.files, shapes=self.shapes, formats=self.formats, names=self.names,
                           reserved=self.reserved,
                           startup=tuple(s for s in (*self.clears, *setup) if s.args[0].name in used))
-        infer_lengths(program, self.declared, self.array_sites, reached, used)
+        infer_lengths(program, self.declared, self.array_sites, reached, used, self.globals)
         program.functions, program.source = ({n: f for n, f in table.items() if n in reached}
                                              for table in (program.functions, program.source))
         self.arrays = program.arrays = {n: info for n, info in self.arrays.items() if n in used}
@@ -820,13 +820,7 @@ class Parser:
         kernel = Function("gpu", (*params, dst), body, writable=writable | {dst.name})
         one = Op("literal", I32, name="1")
         if result.array:
-            # Follow the output stream back to the argument supplying its bound.
-            origin = dst
-            for step in reversed(body):
-                if step.op in ("filter", "map", "scan") and step.args[0] == origin:
-                    origin = step.args[1]
-            if origin not in params and origin.name not in self.globals:
-                self.fail("Cannot infer GPU result capacity")
+            origin = body[-1].args[1]  # The last step makes the result from this array.
             size = axes(shape(origin)) if kind.rank > 1 else (Op("capacity", I32, (origin,)),)
             value = dst
         else:
@@ -872,14 +866,14 @@ class Parser:
                     continue
                 size = self.allocation(kind, local).args[0]
                 self.take(";")
-                if size.op not in ("literal", "length"):
-                    self.fail("A temporary needs a known positive capacity")
                 var = self.vars[local] = self.local("vg_" + local, None, kind)
                 self.arrays[var.name] = kind, int(size.name) if size.op == "literal" else None
                 self.array_sites[var.name] = site
                 self.declared.add(var.name)
                 if size.op == "length":
                     yield Op("map", args=(var, size.args[0], filled(kind.element, self.records)), name="declared", site=site)
+                elif size.op != "literal":
+                    yield Op("declared", args=(var, size), name="declared", site=site)
             elif (self.token in ("for", "while", "if", "Image", "Images", "Mesh")
                   or self.tokens[self.pos + 1][0].isidentifier()):
                 self.fail("Between its parallel loops a GPU entry allows declarations of int, float and Array, "

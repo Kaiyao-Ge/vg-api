@@ -320,6 +320,93 @@ for new in ("right = filter(data, keep, 12);", "selected = filter(data, keep, 12
     PROGRAMS["independent, " + new] = ZIP.replace("right = scan(selected);", new), "E0202"
 PROGRAMS["independent, across calls"] = SPLIT.replace("run(); nextStep();", "run(); choose(20); nextStep();"), "E0202"
 
+# Only the CPU knows how long `a` is, so each call decides how much room its temporaries get.
+ROOMS = """
+Array<int> four = {4,1,3,2};
+Array<int> g(4);
+Array<int> kept(1000);
+gpu bool odd(int x) { return x % 2 == 1; }
+gpu bool big(int x) { return x > 4; }
+gpu bool none(int x) { return x < 0; }
+gpu int inc(int x) { return x + 1; }
+gpu int half(int x) { return x / 2; }
+gpu int add(int x, int y) { return x + y; }
+gpu void number(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = i*7 % 11; }
+gpu Array<int> select(Array<int> x) { return filter(x,big); }
+gpu Array<int> nothing(Array<int> x) { return filter(x,none); }
+cpu void show(Array<int> x) { int n = x.length(); print(n); if (n > 0) { print(x[0]); print(x[n-1]); } }
+FUNCTIONS
+cpu void run(int n) { Array<int> a(n); Array<int> b(n); number(&a); BODY }
+cpu void main() { SIZES }"""
+ONE, CALL = "gpu int f(Array<int> a) { ", "print(f(a)); print(f(select(a))); print(f(nothing(a))); print(f(four));"
+INTO = "f(a,&b); show(b); f(nothing(a),&b); show(b);"
+CAPACITIES = {
+    "a filter": ("gpu void f(Array<int> a, Array<int>& b) { b = filter(a,odd); }", INTO),
+    "a named filter": ("gpu Array<int> f(Array<int> a) { Array<int> k = filter(a,odd); return map(k,half); }",
+                       "show(f(a)); show(f(four)); show(f(nothing(a)));"),
+    "a chain": ("gpu Array<int> f(Array<int> a) { Array<int> k = filter(a,odd); Array<int> l = filter(k,big); "
+                "return scan(l); }", "show(f(a)); show(f(four)); show(f(select(a)));"),
+    "a reduction": (ONE + "Array<int> k = filter(a,odd); return sum(k); }", CALL),
+    "a count": (ONE + "Array<int> k = filter(a,odd); return k.length(); }", CALL),
+    "two counts": (ONE + "Array<int> k = filter(a,odd); Array<int> l = filter(k,big); return l.length()*k.length(); }", CALL),
+    "scans": (ONE + "Array<int> t = scan(a); Array<int> u = map(t,a,add); return max(u); }", "print(f(a)); print(f(four));"),
+    "exclusive": ("gpu void f(Array<int> a, Array<int>& b) { exclusive(a,&b); }", "f(a,&b); show(b);",
+                  [1,0,0,2,0,0,65,0,318,1000,0,4993]),  # The interpreter has no standard library.
+    "a histogram": ("gpu void f(Array<int> a, Array<int>& b) { Array<int> t(a.length()); "
+                    "parallel for (int i : range(t.length())) t[i] = i/2; scatterAdd(t,a,&b); }", INTO),
+    "a histogram of itself": ("gpu void f(Array<int>& b) { scatterAdd(map(b,half),b,&b); }",
+                              "if (n > 11) { f(&a); show(a); }"),
+    "expanded calls": ("""gpu void r(auto x, auto& y) {
+    Array<int> k = filter(x,odd); Array<int> t(k.length()); t = map(k,inc); y = map(t,k,add); }
+gpu void f(Array<int> a, Array<int>& b) { r(a,&b); r(four,&kept); }""", INTO + " show(kept);"),
+    "two inputs": (ONE + "Array<int> t = map(a,inc); int s = sum(t); t = map(four,inc); int r = sum(t); return s-r; }", CALL),
+    "a computed length": (
+        "gpu int f(Array<int> a, int n) { int m = n*2; Array<int> t(m+1); "
+        "parallel for (int i : range(a.length())) t[2*i] = a[i]; return sum(t); }", "print(f(a,n)); print(f(select(a),n));"),
+    "a length that the GPU computed": (
+        "gpu int f(Array<int> a, int n) { Array<int> t(n+1); parallel for (int i : range(n)) t[i] = a[i]; return sum(t); }",
+        "Array<int> k = select(a); int m = k.length(); print(f(k,m));"),
+    "made from a computed length": (
+        "gpu int f(int n) { Array<int> t(n+1); parallel for (int i : range(n)) t[i] = i; Array<int> k = filter(t,odd); "
+        "Array<int> u(t.length()*2); u = scan(k); return sum(u); }", "print(f(n)); print(f(3));"),
+    "a returned number": ("gpu Array<int> f(int n) { Array<int> t(5); parallel for (int i : range(5)) t[i] = i*n; "
+                          "return filter(t,odd); }", "show(f(n));"),
+    "a returned length": ("gpu Array<int> f(int n) { Array<int> t(n*n % 7 + 1); return map(t,inc); }", "show(f(n));"),
+    "a returned length from locals": (
+        "gpu Array<int> f(int n) { int m = n*2; Array<int> t(m+1); Array<int> u(t.length()+m); return map(u,inc); }",
+        "show(f(n)); show(f(3));"),
+    "a returned array has its own room": (
+        "gpu Array<int> f(Array<int> x) { Array<int> t(2000); t = filter(x,odd); return t; } "
+        "gpu void into(Array<int> x, Array<int>& y) { y = filter(x,odd); }",
+        "Array<int> r = f(four); into(a,&r); show(r);"),
+    "as long as a returned selection": (
+        "Array<int> out; gpu Array<int> f(Array<int> x) { Array<int> k = filter(x,odd); return scan(k); } "
+        "gpu void use(Array<int> x) { out = map(x,inc); }", "use(f(four)); show(out);"),
+    "a local from before a change": (
+        "int size = 0; gpu int f(Array<int> x) { int m = size; size = sum(x); Array<int> t(m+1); return t.length(); }",
+        "size = n; print(f(four)); print(f(a)); print(size);"),
+    "a length from a global number": (
+        "int size = 0; gpu void count(Array<int> a) { size = sum(a); } "
+        "gpu int f() { Array<int> t(size+1); parallel for (int i : range(t.length())) t[i] = i; return sum(t); }",
+        "size = n; print(f()); count(four); print(f());"),
+    "a global number for nothing else": (
+        "int extra = 3; gpu Array<int> f(int n) { Array<int> t(extra+n); return map(t,inc); }", "show(f(n));"),
+    "an unused length": (ONE + "Array<int> t(a.length()+1); return sum(a); }", CALL),
+    "computed from a length": (
+        ONE + "Array<int> t(a.length()*2); Array<int> u(t.length()+1); "
+        "parallel for (int i : range(t.length())) u[i+1] = a[i/2]; return sum(u); }", "print(f(a)); print(f(four));"),
+    "a loop over a selection": ("gpu void f(Array<int> a, Array<int>& b) { Array<int> t = filter(a,odd); "
+                                "parallel for (int i : range(t.length())) b[i] = t[i]+1; }", "f(a,&b); show(b);"),
+    "an assigned global": ("gpu int f() { Array<int> t = map(g,inc); return sum(t); }",
+                           "g = four; print(f()); g = a; print(f()); g = select(a); print(f());"),
+}
+
+
+def rooms(functions, body, sizes=(1, 2, 65, 1000)):
+    calls = " ".join(f"run({n});" for n in sizes)
+    return ROOMS.replace("FUNCTIONS", functions).replace("BODY", body).replace("SIZES", calls)
+
+
 LONGER = LAUNCHES + """Array<int> h(8);
 gpu void go() { h = map(a,inc); }
 gpu void into(Array<int> x, Array<int>& y) { y = map(x,inc); }
@@ -342,19 +429,25 @@ cpu void main() { sel(3); run(a); show(b); int m = 3; Array<int> r(m); run(r); }
                 with self.subTest(target=target, options=options):
                     self.assertEqual(observe(source, target, options), expected)
 
-    def test_unknown_length(self):
-        """The message names the array whose length is open, not the one that receives the result."""
-        for body, name in (("kept = filter(all,odd);", "all"), ("exclusive(all,&kept);", "all"),
-                           ("Array<int> t = map(all,half); kept = scan(t);", "all"),
-                           ("Array<int> t(all.length()); kept = map(t,half);", "all"),
-                           ("Array<int> t = scan(all); Array<int> u = scan(t); kept = u;", "all")):
-            source = """gpu bool odd(int x) { return x%2 == 1; } gpu int half(int x) { return x/2; }
-gpu void pick(Array<int> all, Array<int>& kept) { BODY }
-cpu void main() { int n = 4; Array<int> a(n*n); Array<int> b(n*n); pick(a,&b); }""".replace("BODY", body)
-            with self.subTest(body):
-                with self.assertRaisesRegex(ValueError, rf"E0202 .*The length of {name} .* as in {name}\(16\)"):
-                    parse(source)
-                parse(source.replace("n*n", "16"))
+    @each(CAPACITIES)
+    def test_capacity_of_a_call(self, name, functions, body, values=None):
+        source = rooms(functions, body)
+        expected = (values, None) if values else evaluate(source)
+        for target in APPLICATIONS:
+            for options in ({}, {"fuse": False}):
+                with self.subTest(target=target, options=options):
+                    self.assertEqual(observe(source, target, options), expected)
+
+    @each({
+        "a selection": ("Array<int> k = filter(a,odd); Array<int> t(k.length()+1);",),
+        "a sum": ("int s = sum(a); Array<int> t(s);",),
+        "an element": ("Array<int> t(a[0]);",),
+        "a global that changed": ("total = sum(a); Array<int> t(total);",),
+    })
+    def test_length_from_the_gpu(self, name, code):
+        code = f"int total = 0; gpu void f(Array<int> a) {{ {code} parallel for (int i : range(1)) t[i] = 1; }}"
+        with self.assertRaisesRegex(ValueError, "E0202(?s:.*)The length of t must be known before the GPU starts"):
+            parse(rooms(code, "f(a);"))
 
     def test_compare_once(self):
         """Compared arrays share the checked count, in any order."""

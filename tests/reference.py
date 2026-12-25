@@ -627,7 +627,7 @@ class Machine:
 
         def room(target):
             """Results reach a variable directly or through a writable parameter."""
-            return max((length(f, x) if x[0] == "call" and x[1] in results else
+            return max((length(f, x) if x[0] == "call" and f not in self.hosted else
                         room((f, x[1])) if x[0] == "var" and f != target[0] and target[0] is None else (0,)
                         for t, f, x in flows if t == target), default=(0,))
 
@@ -1029,7 +1029,10 @@ class Machine:
                 value = get(expr)
                 if isinstance(value, Array):
                     value.items  # A stream ends here.
-                env[key] = kind, deepcopy(cast(kind, value))
+                value = deepcopy(cast(kind, value))
+                if self.shader and isinstance(value, Array) and expr[0] != "new":
+                    value.capacity = math.inf  # This temporary has room for all that it gets.
+                env[key] = kind, value
             elif op == "return":
                 raise Returned(get(args[0]))
             elif op == "do":
@@ -1068,10 +1071,10 @@ class Machine:
                         self.replace(old, rhs)
                     elif isinstance(old, Array):
                         self.modified.append(id(old))
-                        # A whole-array operation writes into its target. Any other value replaces it.
+                        # A GPU function writes the elements into its target. On the CPU the value replaces it.
                         # A longer target of map or scan is an error (section 7) unless its length varies. Whether it
                         # does depends on the whole program. This model does not know, and accepts every target.
-                        if expr[0] != "call" or expr[1] not in ("map", "filter", "scan"):
+                        if not self.shader:
                             old.capacity = rhs.capacity
                         elif rhs.capacity > old.capacity:
                             raise Fault("E0202")

@@ -76,13 +76,11 @@ def array_uses(program):
             if node.op == "merge":
                 merged.update(keys(batch.function, node.args[0].name))
     for fn, function in program.functions.items():
-        if function.stage != "cpu":
-            continue
         if function.external is not None:
             for param, mode in zip(function.params, function.external):
                 if mode:
                     host.update(keys(fn, param.name))
-        for step in function.body:
+        for step in program.steps(fn) if function.stage == "cpu" else program.entering.get(fn, ()):
             for node in step.walk():
                 if node.op in ("load", "store", "word"):
                     host.update(keys(fn, node.args[0].name))

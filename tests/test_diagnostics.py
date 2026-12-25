@@ -84,8 +84,6 @@ class DiagnosticTest(unittest.TestCase):
     def test_messages_use_the_names_of_the_source(self):
         setup = "Array<int> a(4); gpu bool keep(int i) { return i > 0; }\n"
         for body, message in (
-                ("Array<int> n(t.length()); parallel for (int i : range(4)) t[i] = n[i];", "The length of t is .* as in t"),
-                ("t = scan(map(filter(t,keep),keep2));", "The length of t is .* as in t"),
                 ("Array<int> n(4); parallel for (int i : range(4)) n[i+4] = 1;", "out of bounds for n "),
                 ("Array<int> n(4); parallel for (int i : range(4)) n[0] = 1;", r"conflict on n\[0\]"),
                 ("Array<int> n(4); parallel for (int i : range(8)) n[i] = 1;", r"range\(8\) exceeds n length 4")):

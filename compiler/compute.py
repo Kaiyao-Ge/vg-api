@@ -7,7 +7,7 @@ from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, module
                       prepare_versions, commit_versions, extents, hidden_axes, same_size,
                       origin, records, signature, site_table, typename)
 from .collectives import integer_sum, serial
-from .ir import I32, helpers
+from .ir import I32, Op, helpers
 from .shapes import unfold
 
 
@@ -137,6 +137,8 @@ def host_code(program, overrides):
     for n, value in program.values.items():
         host.append(f"{typename(value.type)} v_{n} = {emit(value, HOST)};")
     for n, (kind, size) in program.arrays.items():
+        if isinstance(size, Op):
+            continue  # Each call allocates it.
         t = typename(kind.element)
         host.append(f"Array<{t}> v_{n}{{}};")
         allocation = f"vg.array<{t}, sizeof({t}), sizeof({t})>({extents(program, n)})"

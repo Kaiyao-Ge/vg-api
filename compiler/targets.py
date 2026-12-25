@@ -20,8 +20,8 @@ def check_compute(program):
         if name in seen:
             return
         seen.add(name)
-        fn = program.functions[name]
-        for stmt in fn.body:
+        steps = program.steps(name)
+        for stmt in steps:
             for n in stmt.walk():
                 if n.op in ("var", "global"):
                     objects.add(n.name)
@@ -36,7 +36,7 @@ def check_compute(program):
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
 
         # First what this function does itself, so that an error names the call and not the library.
-        for n in (n for stmt in fn.body for n in stmt.walk() if n.op == "call" and n.name in program.functions):
+        for n in (n for stmt in steps for n in stmt.walk() if n.op == "call" and n.name in program.functions):
             visit(n.name)
 
     for entry in program.exports or ["main" if "main" in program.functions else ""]:

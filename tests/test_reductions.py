@@ -232,6 +232,23 @@ cpu void main() {
         source = source.replace("(N)", f"({GROUP_SIZE + 3})")
         self.assertEqual(self.compute(source, dispatches=4, waits=2), ["20", "44"])
 
+    def test_a_long_reduction_after_a_short_one(self):
+        source = """
+int x = 0;
+int y = 0;
+gpu void run(Array<int> a, Array<int> b) { x = sum(a); y = sum(b); }
+cpu void main() {
+    int n = 4;
+    Array<int> a(n); Array<int> b(250*n);
+    a[0] = 7;
+    for (int i = 0; i < b.length(); ++i) b[i] = 1;
+    run(a, b);
+    print(x);
+    print(y);
+}
+"""
+        self.assertEqual(self.compute(source, dispatches=3), ["7", "1000"])
+
     def test_two_gpu_calls(self):
         source = """
 Array<float> a(N);

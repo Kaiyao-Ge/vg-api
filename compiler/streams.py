@@ -9,6 +9,17 @@ STREAM_OPS = ("map", "reduce", "scan")
 ZERO, ONE = (Op("literal", I32, name=name) for name in "01")
 
 
+def expression(n):
+    return n if isinstance(n, Op) else Op("literal", I32, name=str(n))
+
+
+def allocation(a, size, zeros=False, site=None):
+    """A size that the compiler knows needs new zeros only. Any other temporary lives as long as the call."""
+    use = Op("builtin_var", name="ArrayUse::Gpu" if zeros else "ArrayUse::Overwrite")
+    fresh = Op("allocate", a.type, (expression(size), use), a.name, site=site)
+    return Op("let" if isinstance(size, Op) else "assign", args=(a, fresh))
+
+
 def single(*statements, name=""):
     return Op("parallel", args=(Op("builtin_var", I32, name="vgIndex"), ONE),
               body=statements, name=name)
@@ -82,7 +93,10 @@ def pointwise(expr, program):
 
 def extent_of(array, arrays):
     # A parameter's length is equal to itself, even when its value is unknown.
-    return arrays[array.name][1] if array.name in arrays else array
+    if array.name not in arrays:
+        return array
+    size = arrays[array.name][1]
+    return size.args[0] if isinstance(size, Op) and size.op == "capacity" else size
 
 
 def infer_map(loop, arrays, program, bindings):
@@ -176,7 +190,8 @@ def materialize(steps, arrays, live, removed=()):
     grown = {step.args[0] for step in steps if step.args[0].name in live and step.op != "reduce"}
     bounds = [next((step.args[0] for step in steps if step.args[0] in old & grown), steps[0].args[1])]
     for step in steps:
-        if any(a.name not in arrays or a.name in live for a in domain(step)):
+        if (any(a.name not in arrays or a.name in live for a in domain(step))
+                or len({arrays[a.name][1] for a in domain(step)}) > 1):
             bounds.extend(a for a in domain(step) if a in old or a not in grown and a not in removed)
     sizes = tuple(Op("length", I32, (a,)) for a in dict.fromkeys(bounds))
     if last.op in ("reduce", "scan"):
@@ -186,6 +201,7 @@ def materialize(steps, arrays, live, removed=()):
 
 def check_lengths(node, arrays, shapes):
     sizes = {shapes.get(a.name, arrays[a.name][1]) for a in domain(node) if a.name in arrays}
+    sizes = {n for n in sizes if not isinstance(n, Op)}
     if len(sizes) > 1:
         message = f"{node.op} requires equal lengths for " + ", ".join(a.name for a in domain(node))
         raise ValueError(diagnostic("E0202", message, node.site))
@@ -394,18 +410,16 @@ def lower_streams(program, fuse, compact):
                 if statement.op != "scan":
                     yield from lower(statement, arrays)
                     continue
-                ranks, src = statement.args[0], first.args[1]
-                owner = name if src in functions[name].params else None
-                sizes = {arrays[src.name][1]} if src.name in arrays else program.capacities[owner, src.name] - {None}
-                program.arrays[ranks.name] = ranks.type, max(sizes)
-                pair = tuple(Op("capacity", I32, (a,)) for a in (src, ranks))
-                program.entering[name] += Op("fits", args=pair, site=first.site),
+                ranks, size = statement.args[0], program.room(name, first.args[1])
+                program.arrays[ranks.name] = ranks.type, size
+                if isinstance(size, Op):
+                    program.entering[name] += allocation(ranks, size),
                 for scan in lower(statement, arrays):  # Only the source has a length.
                     yield replace(scan, args=tuple(n for n in scan.args if n != Op("length", I32, (ranks,))))
         elif first.op in STREAM_OPS:
             for step in steps[:-1]:
                 dst, src = step.args[:2]
-                if dst in hidden and dst.name not in live and src.name not in arrays:
+                if dst in hidden and dst.name not in live and extent_of(src, arrays) != extent_of(dst, arrays):
                     # The launch cannot compare the length of a result without storage.
                     pair = tuple(Op("capacity", I32, (a,)) for a in (src, dst))
                     program.entering[name] += Op("fits", args=pair, name="equal", site=step.site),
@@ -421,14 +435,16 @@ def lower_streams(program, fuse, compact):
             body = tuple(op for group in regions[name] for op in lower(group, arrays))
             functions[name] = replace(fn, body=body)
     # Without storage, a result still has a capacity.
-    sizes = {Op("capacity", I32, (a,)): Op("literal", I32, name=str(program.arrays[a.name][1])) for a in removed}
+    sizes = {Op("capacity", I32, (a,)): expression(program.arrays[a.name][1]) for a in removed}
     program.entering = {name: steps for name, steps in program.entering.items() if name in functions}
     for name, steps in program.entering.items():
         steps = [substitute(s, sizes) for s in steps]
-        used = {n for s in (*functions[name].body, *(s for s in steps if s.op != "assign")) for n in s.walk()}
+        used = {n for s in (*functions[name].body, *(s for s in steps if s.op == "fits")) for n in s.walk()}
         # A temporary that nobody uses any more needs neither zeros nor storage.
-        removed |= {s.args[0] for s in steps if s.op == "assign" and s.args[0] not in used}
-        program.entering[name] = tuple(s for s in steps if s.op != "assign" or s.args[0] in used)
+        removed |= {s.args[0] for s in steps if s.op != "fits" and s.args[0] not in used}
+        steps = [replace(s, args=(s.args[0], replace(s.args[1], op="counted"))) if s.op == "let" and s.args[0] in counts
+                 else s for s in steps]
+        program.entering[name] = tuple(s for s in steps if s.op == "fits" or s.args[0] in used)
     for array in removed:
         program.eliminated[array.name] = program.arrays.pop(array.name)
     return counts

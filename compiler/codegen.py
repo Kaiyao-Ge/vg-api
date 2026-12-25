@@ -106,6 +106,8 @@ def emit(node, language):
         elif node.site and node.args[0].op != "literal":
             size = f"vg.capacity({size}, {origin(node)})"
         return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
+    if op == "counted":
+        return f"{typename(node.type)}{{ArrayView{{{{}}, {args[0]}, 0, {{}}}}}}"
     if op in ("clear", "present"):
         if op == "clear":
             return f"vg.clear({args[0]}, {args[1]})"
@@ -561,6 +563,8 @@ def host_code(program, overrides=None):
     use = array_uses(program)
     controls = control_arrays(program)
     for name, (kind, length) in program.arrays.items():
+        if isinstance(length, Op):
+            continue  # Each call allocates it.
         element = abi[kind.element]
         fields.append(f"{typename(kind)} v_{name}{{}};")
         if kind.image:

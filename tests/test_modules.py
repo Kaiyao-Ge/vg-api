@@ -86,7 +86,7 @@ class HostArrayTest(unittest.TestCase):
                         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                         self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
                         lines = [line for line in p.stdout.splitlines() if ": " in line and "Vulkan" not in line]
-                        self.assertEqual(len(lines), 30, p.stdout)
+                        self.assertEqual(len(lines), 32, p.stdout)
                         self.assertFalse([line for line in lines if len(set(line.split(": ")[1:])) > 1])
 
     def write_project(self, root):
@@ -95,7 +95,7 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app ops.vg copy keep put first keepPut mirror turn pick both exchange select total)
+vg_add_module(app ops.vg copy keep put first keepPut mirror turn pick both exchange select total heavy)
 """)
         (root / "ops.vg").write_text("""
 Array<int> saved(2);
@@ -120,6 +120,13 @@ gpu void choose() { chosen = filter(source, high); }
 cpu void select(Array<int>& a) { choose(); a = chosen; }
 gpu int added(Array<int> a) { return sum(a); }
 cpu int total(Array<int> a) { return added(a); }
+gpu int weigh(Array<int> a, int n) {
+    Array<int> kept = filter(a, good);
+    Array<int> twice(2*n);
+    parallel for (int i : range(kept.length())) twice[n+i] = kept[i];
+    return sum(twice);
+}
+cpu int heavy(Array<int> a, int n) { return weigh(a, n); }
 cpu void both(Array<int> a, Array<int>& b, Array<int>& c) { b = a; pick(a, &c); }
 """)
         (root / "main.cpp").write_text(r"""
@@ -152,6 +159,7 @@ int main(int, char** argv) try {
             m.put(r, 9);
             expect("copy between persistent arrays", m.values(s), a);
             expect("copied handle", m.values(t), a);
+            expect("temporaries as long as a span", {m.heavy(Ints(n, 3), n)}, {3*n});
         }
         auto r = m.array(Ints{1,2});
         m.keep(r);

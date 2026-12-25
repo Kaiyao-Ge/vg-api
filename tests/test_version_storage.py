@@ -306,3 +306,28 @@ cpu void main() {
                         self.assertEqual(counts[12], counts[2])
                     else:
                         self.assertLessEqual(counts[12] - counts[2], 12 - 2)
+
+    def test_temporaries_of_repeated_sizes_share_storage(self):
+        source = f'import "{(LIB/"system.vg").as_posix()}";' + """
+gpu bool odd(int x) { return x % 2 == 1; }
+gpu void number(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = i; }
+gpu int pick(Array<int> a, int n) {
+    Array<int> k = filter(a,odd); Array<int> l = scan(k); Array<int> m(2*n); m = map(l,l,add); return sum(m);
+}
+gpu int add(int x, int y) { return x+y; }
+cpu void main() {
+    int total = 0;
+    for (int t = 0; t < parseInt(argument(0)); ++t)
+        for (int n = 10; n < 40; n += 10) { Array<int> a(n); number(&a); total += pick(a,n); }
+    print(total);
+}"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "sizes.vg"
+            path.write_text(source)
+            exe = build(root, path, "vulkan")
+            counts = set()
+            for rounds in (4, 40):
+                expected = rounds * sum(2 * k*k for n in (10, 20, 30) for k in range(1, n//2 + 1))
+                counts.add(self.counters(run(exe, "vulkan", str(rounds)), expected, "auto")["array_allocations"])
+            self.assertEqual(len(counts), 1, counts)

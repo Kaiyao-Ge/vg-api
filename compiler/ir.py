@@ -399,6 +399,11 @@ class Batch:
                          *(f"{modes[mode]}:{name}" for name, mode in self.resources.items())])
 
 
+def only(sizes):
+    """The one number in this set of sizes. None is a size that only the run knows."""
+    return next(iter(sizes)) if len(sizes) == 1 else None
+
+
 def temporary(reserved, arrays, name, capacity, kind):
     """Reserve a fresh typed name, optionally backed by an array."""
     base, suffix = name, 0
@@ -413,7 +418,7 @@ def temporary(reserved, arrays, name, capacity, kind):
 
 @dataclass
 class Program:
-    arrays: dict[str, tuple[Type, int]]
+    arrays: dict[str, tuple[Type, object]]  # The capacity is a number or, for a temporary, an expression of the CPU.
     values: dict[str, Op]
     functions: dict[str, Function]
     records: dict[str, dict[str, Type]] = field(default_factory=dict)
@@ -446,6 +451,17 @@ class Program:
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
 
+    def room(self, name, a):
+        """The capacity of an array in this function, as a number or as an expression that each call evaluates."""
+        sizes = self.capacities.get((name if a in self.functions[name].params else None, a.name))
+        if sizes is None:
+            return self.arrays[a.name][1]
+        return only(sizes) or Op("capacity", I32, (a,))
+
+    def steps(self, name):
+        """All that a function does, with what the CPU prepares for its launches."""
+        return *self.entering.get(name, ()), *self.functions[name].body
+
     def live(self, name):
         """Arrays of this function whose length may exist only on the device."""
         params = {p.name for p in self.functions[name].params}
@@ -454,7 +470,8 @@ class Program:
     def changing(self, name):
         """Arrays of this function whose length can differ between two launches."""
         params = {p.name for p in self.functions[name].params}
-        return self.live(name) | {a for owner, a in self.capacities if owner is None} - params
+        others = {a for owner, a in self.capacities if owner is None}
+        return self.live(name) | others - params | {a for a, (_, n) in self.arrays.items() if isinstance(n, Op)}
 
     def fixed(self, name):
         """Global arrays that always have their declared length in this function."""
@@ -463,7 +480,8 @@ class Program:
 
     def packets(self, name):
         """The length on the device of each array of a function that uses it."""
-        return {s.args[1].args[0]: s.args[0] for s in self.entering.get(name, ()) if s.op == "let"}
+        return {s.args[1].args[0]: s.args[0] for s in self.entering.get(name, ())
+                if s.op == "let" and s.args[1].op in ("grow", "packet")}
 
     @property
     def graphics(self):
@@ -578,7 +596,8 @@ class Program:
             lines.append(f"struct {name} " + ", ".join(f"{n}:{t}" for n, t in fields.items()))
         for name, mesh in self.meshes.items():
             lines.append(f"storage {name}: Mesh<{mesh.vertex}>({mesh.path or len(mesh.vertices)})")
-        lines.extend(f"storage {name}: {kind}({count})" for name, (kind, count) in self.arrays.items())
+        lines.extend(f"storage {name}: {kind}({count.dump() if isinstance(count, Op) else count})"
+                     for name, (kind, count) in self.arrays.items())
         lines.extend(f"global {name} = {init.dump()}" for name, init in self.values.items())
         for name, fn in self.functions.items():
             params = ", ".join(("&" if p.name in fn.writable else "") + p.dump() for p in fn.params)

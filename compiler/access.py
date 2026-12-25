@@ -382,7 +382,7 @@ def check_access(program, reference=False):
         sizes = program.capacities.get((name if source in fn.params else None, source.name))
         if sizes is None:
             sizes = {program.arrays[source.name][1]}
-        return bool(sizes) and None not in sizes and max(sizes) <= (fixed(a) or 0)
+        return bool(sizes) and all(isinstance(n, int) for n in sizes) and max(sizes) <= (fixed(a) or 0)
 
     def inside(i, n):
         """0 <= i < n as two forms that must not be negative."""

@@ -195,9 +195,10 @@ def forward_values(program, temporary):
     deferred = {key for key in deferred if key[0] not in program.exports and functions[key[0]].external is None}
     # Writable CPU fields use the same scalar reference ABI at both ends.
     deferred.difference_update(references)
-    # The host multiplies several extents before it can launch a loop.
-    deferred.difference_update((key, n) for key, f in functions.items() if f.entry for loop in f.body
-                               if len(loop.args) > 1 and loop.args[1].op == "range" for n in loop.args[1].walk())
+    # The host allocates temporaries and multiplies several extents before it can launch a loop.
+    deferred.difference_update((key, n) for key, f in functions.items() if f.entry for s in (
+        *program.entering.get(key, ()),
+        *(loop.args[1] for loop in f.body if len(loop.args) > 1 and loop.args[1].op == "range")) for n in s.walk())
 
     writes = {key: {k for s in f.body for k, mode in program.effects(s).items() if "write" in mode}
               for key, f in functions.items() if f.entry}

@@ -26,7 +26,7 @@ zero, one = i32(0), i32(1)
 INTEGER = {"%": "srem", "&": "and_", "|": "or_", "^": "xor", "<<": "shl", ">>": "ashr"}
 
 VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.ArrayType(fp, 4), 4)}
-HANDLES = {"allocate", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
+HANDLES = {"allocate", "counted", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
            "mipmaps", *PARTS}
 
 # Values of the enumerations in frames.hpp.
@@ -284,6 +284,8 @@ class Code:
             shape, hint = a[:node.type.rank], a[node.type.rank:]
             return self.allocate(node.type, [self.expr(x) for x in shape], self.origin(node),
                                  use=hint[0].name.split("::")[1] if hint else "Host")
+        if op == "counted":
+            return self.rt("prefix", ptr, self.rt("slot", ptr), self.expr(a[0]))
         if op == "clear":
             return self.rt("clear", void, self.expr(a[0]), self.color(a[1]))
         if op in PARTS:
@@ -707,7 +709,8 @@ class Code:
         p = self.p
         vulkan = p.target == "vulkan"
         use = array_uses(p) if vulkan else lambda *_: "Host"
-        for name, (kind, _) in p.arrays.items():
+        shared = {name: a for name, a in p.arrays.items() if not isinstance(a[1], Op)}  # A call allocates the others.
+        for name, (kind, _) in shared.items():
             self.global_var(name, kind)
         for name, value in p.values.items():
             self.global_var(name, value.type)
@@ -758,7 +761,7 @@ class Code:
             for name, value in p.values.items():
                 b.store(self.expr(value), self.globals[name])
         controls = control_arrays(p)
-        for name, (kind, n) in p.arrays.items():
+        for name, (kind, n) in shared.items():
             if kind.image:
                 shape = [i32(x) for x in p.shapes[name]]
                 b.store(self.sized(kind, name, shape, p.formats[name]), self.globals[name])
@@ -928,8 +931,8 @@ class Code:
             # Bind only the active prefix of the shared scratch array.
             if loop.op == "reduce" and loop.body[-1].args[0].op == "partials":
                 scratch = loop.body[-1].args[0]
-                self.local(scratch.name, self.rt("partials", ptr, self.expr(scratch.args[0]), self.var(scratch.name),
-                                                 n, i32(GROUP_SIZE)))
+                whole = b.load(self.globals[scratch.name])  # The local name still holds the prefix of the last launch.
+                self.local(scratch.name, self.rt("partials", ptr, self.expr(scratch.args[0]), whole, n, i32(GROUP_SIZE)))
             for key, _, mode in batch.arrays:
                 self.rt("bind", void, self.var(key), i32(ACCESS[mode]), i32(int(key in batch.accesses[0].writes_each)))
                 if key in cubes:

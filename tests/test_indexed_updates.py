@@ -196,12 +196,11 @@ class IndexedUpdatesTest(unittest.TestCase):
         source = """gpu void twice(auto keys, auto& b) { USES }
 gpu void add(Array<int>& b) { twice(b,&b); }
 cpu void main() { int n = 4; Array<int> b(n); for (int i=0; i<n; ++i) b[i] = 3-i; add(&b); for (int i=0; i<n; ++i) print(b[i]); }"""
-        once = "scatterAdd(keys,keys,&b);"  # Reads the version from before the launch.
-        with self.assertRaisesRegex(ValueError, "E0103.*save the input of keys in CPU scope first"):
-            parse(source.replace("USES", once*2))
+        once = "scatterAdd(keys,keys,&b);"  # Reads the version from before the launch. Twice needs a copy.
         for target in APPLICATIONS:
-            with self.subTest(target=target):
-                self.assertEqual(observe(source.replace("USES", once), target, {}), ([3, 3, 3, 3], None))
+            for uses, expected in ((once, [3, 3, 3, 3]), (once*2, [3, 4, 5, 6])):
+                with self.subTest(target=target, uses=uses):
+                    self.assertEqual(observe(source.replace("USES", uses), target, {}), (expected, None))
 
     def test_plan(self):
         for target in ("cpu-ref", "vulkan"):
