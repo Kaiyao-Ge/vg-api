@@ -1,4 +1,4 @@
-// Shapes and formulas that the four picture programs share.
+// Shapes and formulas that the picture programs share.
 struct Corner { vec2 at; };
 struct Solid { vec3 position; vec3 normal; };
 

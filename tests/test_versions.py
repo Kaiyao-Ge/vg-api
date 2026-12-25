@@ -272,10 +272,11 @@ cpu void main() { reverse(); }"""
             with self.subTest(target=target):
                 batches = parse(path.read_text(), source_path=path, target=target).plan
                 self.assertFalse(any(b.owners for b in batches))
-                self.assertCountEqual([(b.function, v) for b in batches for v in b.versions.values()],
-                                      [(name, (field, False)) for name,field in
-                                       (("relax","p"), ("advect","u"), ("advect","dye"),
-                                        ("diffuse","u"), ("moveFlow","u"), ("moveInk","dye"))])
+                # Vulkan may keep a second shader without index checks for the same update.
+                self.assertEqual({(b.function, v) for b in batches for v in b.versions.values()},
+                                 {(name, (field, False)) for name,field in
+                                  (("relax","p"), ("advect","u"), ("advect","dye"),
+                                   ("diffuse","u"), ("moveFlow","u"), ("moveInk","dye"))})
 
     def test_reference(self):
         for source, expected in VALID:

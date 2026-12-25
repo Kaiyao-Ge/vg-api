@@ -49,7 +49,8 @@ cpu void expressions(string path) {
 
 cpu void network(string path, int rounds) {
     Array<float> params = loadFloats(path+".a",513);
-    Array<float> batch = loadFloats(path+".b",3072);
+    Array<float> rows = loadFloats(path+".b",3072);
+    Array<float,2> batch = reshape(rows,rows.length()/3,3);
     Array<float> grads(params.length());
     for (int i=0; i<=rounds; ++i) {
         tick(0);

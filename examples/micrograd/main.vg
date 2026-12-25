@@ -2,7 +2,7 @@ import "nn.vg";
 
 cpu void main() {
     Tape t = tape(8);
-    int x = leaf(&t,3.0);
+    int x = leaf(&t,3);
     int z = mul(&t,x,x);
     int y = add(&t,z,z);
     if (argumentCount()>0 && argument(0)=="cubic") y = add(&t,mul(&t,z,x),z);
@@ -10,14 +10,10 @@ cpu void main() {
     print(value(t,y));
     print(t.nodes[x].grad);
 
-    Array<float> weights(9);
-    weights[0]=0.5; weights[1]=-0.25; weights[2]=0.125;
-    weights[3]=-0.5; weights[4]=0.75; weights[5]=0.25;
-    weights[6]=0.5; weights[7]=-0.5; weights[8]=0.125;
-    Array<float> batch(6);
-    batch[0]=1; batch[1]=0.5; batch[2]=1;
-    batch[3]=-1; batch[4]=0.25; batch[5]=-1;
+    Array<float> weights = {0.5,-0.25,0.125, -0.5,0.75,0.25, 0.5,-0.5,0.125};
+    Array<float> rows = {1,0.5,1, -1,0.25,-1};
+    Array<float,2> batch = reshape(rows,2,3);
     Array<float> grads(9);
     print(train(&weights,batch,&grads,0.0625));
-    print(train(&weights,batch,&grads,0.0));
+    print(train(&weights,batch,&grads,0));
 }

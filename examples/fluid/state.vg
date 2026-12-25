@@ -7,54 +7,72 @@ cpu int checked(float v, int lo, int hi) {
     return int(v);
 }
 
-gpu void storeWalls(Array<float>& data, Array<int> wall) {
-    parallel for (int i : range(wall.length())) data[11+4*i] = float(wall[i]);
+gpu void pack(Array<Flow,2> u, Array<float,2> p, Array<int,2> wall, Array<Ink,2> dye,
+              Array<float,3>& cells, Array<float,3>& colors) {
+    parallel for (int y, int x : range(u.length(0),u.length(1))) {
+        cells[y,x,0] = u[y,x].x;
+        cells[y,x,1] = u[y,x].y;
+        cells[y,x,2] = p[y,x];
+        cells[y,x,3] = float(wall[y,x]);
+    }
+    parallel for (int y, int x : range(dye.length(0),dye.length(1))) {
+        colors[y,x,0] = dye[y,x].r;
+        colors[y,x,1] = dye[y,x].g;
+        colors[y,x,2] = dye[y,x].b;
+    }
 }
 
-cpu void save(string path, Array<Flow> v, int w, Array<float> p, Array<Ink> dye,
-              int dw, int step, int nu, int automatic, Array<int> wall) {
-    Array<float> data = snapshot(v,w,p,dye,dw,step);
+cpu void save(string path, Fluid f, int step, int nu, int automatic) {
+    int h = f.u.length(0);
+    int w = f.u.length(1);
+    int dh = f.dye.length(0);
+    int dw = f.dye.length(1);
+    Array<float,3> cells(h,w,4);
+    Array<float,3> colors(dh,dw,3);
+    pack(f.u,f.p,f.wall,f.dye,&cells,&colors);
     // Low five bits hold viscosity, bit 5 disables the scripted brushes.
-    data[7] = float(nu+32*(1-automatic));
-    storeWalls(&data,wall);
-    writeFloats(path,data);
+    Array<float> head = {1401,1,w,h,dw,dh,step,nu+32*(1-automatic)};
+    writeFloats(path,head);
+    appendFloats(path,flatten(cells));
+    appendFloats(path,flatten(colors));
 }
 
-gpu void restore(Array<float> data, Array<Flow>& v, Array<float>& p, Array<int>& wall,
-                 Array<Ink>& dye, Array<int>& errors) {
-    parallel for (int i : range(v.length())) {
-        int k = 8+4*i;
-        float x = data[k];
-        float y = data[k+1];
-        float pressure = data[k+2];
-        float mask = data[k+3];
-        v[i] = Flow{x,y};
-        p[i] = pressure;
-        wall[i] = int(mask==1.0);
-        errors[i] = int(abs(x)>100000.0)+int(abs(y)>100000.0)+int(abs(pressure)>100000.0)
-                  + int(mask!=0.0)*int(mask!=1.0);
-    }
-    parallel for (int i : range(dye.length())) {
-        int k = 8+4*v.length()+3*i;
-        Ink c = Ink{data[k],data[k+1],data[k+2]};
-        dye[i] = c;
-        errors[v.length()+i] = int(abs(c.r)>100000.0)+int(abs(c.g)>100000.0)+int(abs(c.b)>100000.0);
+// Marks fields out of range and mask values other than 0 and 1. The colors follow the cells.
+gpu void validate(Array<float> data, int colors, Array<int>& bad) {
+    parallel for (int i : range(data.length())) {
+        float x = data[i];
+        bool mask = i<colors && i%4==3;
+        bad[i] = int(i>=8 && (mask ? x!=0.0 && x!=1.0 : abs(x)>100000.0));
     }
 }
+gpu int total(Array<int> flags) { return sum(flags); }
 
-gpu int countFlags(Array<int> flags) { return sum(flags); }
+gpu void restore(Array<float> data, Array<Flow,2>& u, Array<float,2>& p, Array<int,2>& wall, Array<Ink,2>& dye) {
+    int w = u.length(1);
+    int dw = dye.length(1);
+    int colors = 8+4*u.length();
+    parallel for (int y, int x : range(u.length(0),w)) {
+        int k = 8+4*(y*w+x);
+        u[y,x] = {data[k],data[k+1]};
+        p[y,x] = data[k+2];
+        wall[y,x] = int(data[k+3]);
+    }
+    parallel for (int y, int x : range(dye.length(0),dw)) {
+        int k = colors+3*(y*dw+x);
+        dye[y,x] = {data[k],data[k+1],data[k+2]};
+    }
+}
 
 // One fixed-size record per step. Replaying uses the applied brush and
 // viscosity, independent of keyboard polling, mouse history and wall time.
-cpu void recordStep(string path, Array<float>& row, int first, int step, int nu, Brush b) {
-    row[0]=step; row[1]=nu; row[2]=b.x; row[3]=b.y;
-    row[4]=b.dx; row[5]=b.dy; row[6]=b.r; row[7]=b.g; row[8]=b.b;
+cpu void recordStep(string path, int first, int step, int nu, Brush b) {
+    Array<float> row = {step,nu,b.x,b.y,b.dx,b.dy,b.r,b.g,b.b};
     if (step==first) writeFloats(path,row);
-    if (step!=first) appendFloats(path,row);
+    else appendFloats(path,row);
 }
 
-cpu Brush readBrush(Array<float> events, int i) {
-    Brush b = Brush{events[i+2],events[i+3],events[i+4],events[i+5],events[i+6],events[i+7],events[i+8]};
+cpu Brush readBrush(Array<float,2> events, int i) {
+    Brush b = Brush{events[i,2],events[i,3],events[i,4],events[i,5],events[i,6],events[i,7],events[i,8]};
     if ((b.x<0.0 && b.x!=-1.0) || b.x>1.0 || b.y<0.0 || b.y>1.0 ||
         abs(b.dx)>6000.0 || abs(b.dy)>6000.0 || abs(b.r)>10.0 || abs(b.g)>10.0 || abs(b.b)>10.0)
         fail("Invalid replay brush");

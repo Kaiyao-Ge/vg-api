@@ -7,10 +7,7 @@ cpu Array<int> layer(Tape& t, Array<int> params, int start,
     int p = start;
     for (int i=0; i<width; ++i) {
         int s = params[p+x.length()];
-        for (int j=0; j<x.length(); ++j) {
-            int product = mul(&t,params[p+j],x[j]);
-            s = add(&t,s,product);
-        }
+        for (int j=0; j<x.length(); ++j) s = add(&t,s,mul(&t,params[p+j],x[j]));
         y[i] = activate==1 ? relu(&t,s) : s;
         p += x.length()+1;
     }
@@ -18,24 +15,22 @@ cpu Array<int> layer(Tape& t, Array<int> params, int start,
 }
 
 // The caller can rebuild a graph for new input or a different hidden width.
-// One pair of inputs and a target per sample. All samples share the weights.
-cpu float train(Array<float>& weights, Array<float> batch, Array<float>& grads, float rate) {
+// One row of x, y, target per sample. All samples share the weights.
+cpu float train(Array<float>& weights, Array<float,2> batch, Array<float>& grads, float rate) {
     int width = (weights.length()-1)/4;
-    int count = batch.length()/3;
+    int count = batch.length(0);
     if (width<1 || width>128 || 4*width+1!=weights.length() || grads.length()!=weights.length())
         fail("Invalid network dimensions");
-    if (count<1 || count>1024 || count*3!=batch.length()) fail("Expected triples of x, y, target");
+    if (count>1024 || batch.length(1)!=3) fail("Expected up to 1024 rows of x, y, target");
     Tape t = tape(weights.length()+1+count*(7*width+6));
     Array<int> params(weights.length());
     for (int i=0; i<params.length(); ++i) params[i] = leaf(&t,weights[i]);
-    int loss = leaf(&t,0.0);
+    int loss = leaf(&t,0);
     for (int i=0; i<count; ++i) {
-        Array<int> x(2);
-        x[0] = leaf(&t,batch[3*i]);
-        x[1] = leaf(&t,batch[3*i+1]);
+        Array<int> x = {leaf(&t,batch[i,0]),leaf(&t,batch[i,1])};
         Array<int> h = layer(&t,params,0,x,width,1);
         Array<int> y = layer(&t,params,3*width,h,1,0);
-        int err = add(&t,y[0],leaf(&t,-batch[3*i+2]));
+        int err = add(&t,y[0],leaf(&t,-batch[i,2]));
         loss = add(&t,loss,mul(&t,err,err));
     }
     backward(&t,loss);

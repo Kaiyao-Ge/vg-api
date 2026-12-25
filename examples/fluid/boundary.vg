@@ -1,117 +1,137 @@
 import "solver.vg";
+import "../../lib/system.vg";
 import "../../lib/image.vg";
 
 // PNG coordinates start at the top. A bright opaque pixel denotes a solid.
-gpu void threshold(Array<int> rgba, int width, int height, Array<int>& wall, int w) {
-    parallel for (int i : range(wall.length())) {
-        int y = i/w;
-        int x = i-y*w;
+gpu void threshold(Array<int,3> rgba, Array<int,2>& wall) {
+    int height = rgba.length(0);
+    int width = rgba.length(1);
+    int h = wall.length(0);
+    int w = wall.length(1);
+    parallel for (int y, int x : range(h,w)) {
+        int row = height-1-(2*y+1)*height/(2*h);
         int col = (2*x+1)*width/(2*w);
-        int row = height-1-(2*y+1)*height/(2*(wall.length()/w));
-        int j = 4*(row*width+col);
-        wall[i] = int((rgba[j]+rgba[j+1]+rgba[j+2])*rgba[j+3] >= 3*160*255);
+        int light = rgba[row,col,0]+rgba[row,col,1]+rgba[row,col,2];
+        wall[y,x] = int(light*rgba[row,col,3] >= 3*160*255);
     }
 }
 
-cpu void obstacle(string path, Array<int>& wall, int w) {
+cpu void obstacle(string path, Array<int,2>& wall) {
     Array<int> shape(2);
     pngSize(path,shape);
-    if (shape[0]>4096 || shape[1]>4096 || shape[0]*shape[1]>4194240) fail("PNG outside pixel budget");
-    Array<int> rgba(4*shape[0]*shape[1]);
-    readPng(path,shape[0],shape[1],rgba);
-    threshold(rgba,shape[0],shape[1],&wall,w);
+    int w = shape[0];
+    int h = shape[1];
+    if (w>4096 || h>4096 || w*h>4194240) fail("PNG outside pixel budget");
+    Array<int> rgba(4*w*h);
+    readPng(path,w,h,rgba);
+    threshold(reshape(rgba,h,w,4),&wall);
 }
 
-// A closed face points back to its cell, exactly like the outer boundary.
-gpu void topology(Array<int> wall, Array<Cell>& grid, int w) {
-    parallel for (int i : range(grid.length())) {
-        Cell n = neighbors(i,w,grid.length());
-        if (wall[n.l]==1) n.l = i;
-        if (wall[n.r]==1) n.r = i;
-        if (wall[n.b]==1) n.b = i;
-        if (wall[n.t]==1) n.t = i;
-        if (wall[i]==1) n = Cell{i,i,i,i};
-        grid[i] = n;
+gpu void diffuse(Array<Cell,2> grid, Array<int,2> wall, Array<Flow,2>& u, float k) {
+    parallel for (int y, int x : range(u.length(0),u.length(1))) {
+        Cell n = grid[y,x];
+        Flow a = u[y,x];
+        float dx = u[y,n.l].x+u[y,n.r].x+u[n.b,x].x+u[n.t,x].x-4.0*a.x;
+        float dy = u[y,n.l].y+u[y,n.r].y+u[n.b,x].y+u[n.t,x].y-4.0*a.y;
+        Flow v = Flow{0,0};
+        if (wall[y,x]==0) v = Flow{a.x+k*dx,a.y+k*dy};
+        u[y,x] = v;
     }
 }
 
-gpu void diffuse(Array<Cell> grid, Array<int> wall, Array<Flow>& u, float k) {
-    parallel for (int i : range(u.length())) {
-        Cell n = grid[i];
-        Flow a = u[i];
-        float x = u[n.l].x+u[n.r].x+u[n.b].x+u[n.t].x;
-        float y = u[n.l].y+u[n.r].y+u[n.b].y+u[n.t].y;
-        Flow v = Flow{a.x+k*(x-4.0*a.x),a.y+k*(y-4.0*a.y)};
-        if (wall[i]==1) v = Flow{0,0};
-        u[i] = v;
-    }
-}
-
-gpu int cellAt(float x, float y, int w, int h) {
-    return int(clip(x,0.0,float(w-1))) + w*int(clip(y,0.0,float(h-1)));
-}
+gpu int nearest(float x, int n) { return int(clamp(x,0.0,float(n-1))); }
 
 // Work in simulation cell units even when the dye grid is finer. Stop the
 // backtrace at a wall. Sampling only the endpoint could jump a thin obstacle.
-gpu void backtrace(Array<Flow> velocity, int w, Array<int> wall, int width, int count, Array<Sample>& points) {
-    parallel for (int i : range(count)) {
-        int h = velocity.length()/w;
-        int height = count/width;
-        int row = i/width;
-        float x = (float(i-row*width)+0.5)*w/width;
-        float y = (float(row)+0.5)*h/height;
-        Sample s = taps(x-0.5,y-0.5,w,h);
-        Flow v = velocityAt(s,velocity[s.a],velocity[s.b],velocity[s.c],velocity[s.d]);
-        float dx = v.x/60.0;
+gpu void backtrace(Array<Flow,2> velocity, Array<int,2> wall, Array<Taps,2>& points) {
+    int h = wall.length(0);
+    int w = wall.length(1);
+    int height = points.length(0);
+    int width = points.length(1);
+    parallel for (int j, int i : range(height,width)) {
+        float y = (float(j)+0.5)*h/height;
+        float x = (float(i)+0.5)*w/width;
+        Taps s = taps(y-0.5,x-0.5,h,w);
+        Flow v = flowAt(velocity,s);
         float dy = v.y/60.0;
-        int steps = 1+int(clip(2.0*(abs(dx)+abs(dy)),0.0,127.0));
-        int k = 1;
+        float dx = v.x/60.0;
+        int steps = 1+int(min(2.0*(abs(dx)+abs(dy)),127.0));
         float t = 0.0;
-        while (k<=steps) {
+        for (int k=1; k<=steps; ++k) {
             float f = float(k)/float(steps);
-            int j = cellAt(x-f*dx,y-f*dy,w,h);
-            if (wall[j]==1) k = steps+1;
-            if (k<=steps) t = f;
-            ++k;
+            if (wall[nearest(y-f*dy,h),nearest(x-f*dx,w)]==1) break;
+            t = f;
         }
-        Sample a = taps((x-t*dx)*width/w-0.5,(y-t*dy)*height/h-0.5,width,height);
-        if (wall[cellAt(x,y,w,h)]==1) a.a = -1;
-        points[i] = a;
+        Taps a = taps((y-t*dy)*height/h-0.5,(x-t*dx)*width/w-0.5,height,width);
+        if (wall[nearest(y,h),nearest(x,w)]==1) a.y = -1;
+        points[j,i] = a;
     }
 }
 
-gpu void moveFlow(Array<Flow>& u, Array<Sample> points, Array<Cell> grid) {
-    parallel for (int i : range(u.length())) {
-        Sample s = points[i];
+gpu void moveFlow(Array<Flow,2>& u, Array<Taps,2> points, Array<Cell,2> grid) {
+    parallel for (int y, int x : range(u.length(0),u.length(1))) {
+        Taps s = points[y,x];
         Flow v = Flow{0,0};
-        if (s.a>=0) {
-            v = velocityAt(s,u[s.a],u[s.b],u[s.c],u[s.d]);
-            Cell n = grid[i];
-            v.x = n.l==i ? 0.0 : n.r==i ? 0.0 : v.x/(1.0+0.2/60.0);
-            v.y = n.b==i ? 0.0 : n.t==i ? 0.0 : v.y/(1.0+0.2/60.0);
+        if (s.y>=0) {
+            Flow a = flowAt(u,s);
+            Cell n = grid[y,x];
+            if (n.l!=x && n.r!=x) v.x = a.x/(1.0+0.2/60.0);
+            if (n.b!=y && n.t!=y) v.y = a.y/(1.0+0.2/60.0);
         }
-        u[i] = v;
+        u[y,x] = v;
     }
 }
 
-gpu void moveInk(Array<Ink>& dye, Array<Sample> points) {
-    parallel for (int i : range(dye.length())) {
-        Sample s = points[i];
+gpu void moveInk(Array<Ink,2>& dye, Array<Taps,2> points) {
+    parallel for (int y, int x : range(dye.length(0),dye.length(1))) {
+        Taps s = points[y,x];
         Ink a = Ink{0,0,0};
-        if (s.a>=0) a = inkAt(s,dye[s.a],dye[s.b],dye[s.c],dye[s.d]);
-        dye[i] = Ink{a.r/(1.0+1.0/60.0),a.g/(1.0+1.0/60.0),a.b/(1.0+1.0/60.0)};
+        if (s.y>=0) a = inkAt(dye,s);
+        dye[y,x] = {a.r/(1.0+1.0/60.0),a.g/(1.0+1.0/60.0),a.b/(1.0+1.0/60.0)};
     }
 }
 
-cpu void solve(Array<Cell> grid, Array<int> wall, Array<float>& p, int w, int dw,
-               Array<Flow>& u, Array<Ink>& dye, int nu, int bounded, Array<Sample>& points) {
-    if (nu>0 || bounded==1) diffuse(grid,wall,&u,float(nu)*0.01);
-    projectVelocity(grid,&u,&p);
-    if (bounded==0) advect(&u,w,&dye,dw);
-    if (bounded==1) {
-        backtrace(u,w,wall,w,u.length(),&points);
-        moveFlow(&u,points,grid);
-        backtrace(u,w,wall,dw,dye.length(),&points);
-        moveInk(&dye,points);
+// Everything a step reads and writes. The sampling points stay allocated between steps.
+struct Fluid {
+    Array<Flow,2> u; Array<float,2> p; Array<Ink,2> dye;
+    Array<int,2> wall; Array<Cell,2> grid; int bounded;
+    Array<Taps,2> cells; Array<Taps,2> pixels;
+};
+
+cpu Fluid fluid(int h, int dh) {
+    int w = (4*h+1)/3;
+    int dw = (4*dh+1)/3;
+    Array<Flow,2> u(h,w);
+    Array<float,2> p(h,w);
+    Array<Ink,2> dye(dh,dw);
+    Array<int,2> wall(h,w);
+    Array<Cell,2> grid(h,w);
+    Array<Taps,2> none(1,1);
+    return Fluid{u,p,dye,wall,grid,0,none,none};
+}
+
+gpu int count(Array<int,2> wall) { return sum(wall); }
+
+// Call after the walls are known.
+cpu void enclose(Fluid& f) {
+    topology(f.wall,&f.grid);
+    if (count(f.wall)>0) {
+        Array<Taps,2> cells(f.u.length(0),f.u.length(1));
+        Array<Taps,2> pixels(f.dye.length(0),f.dye.length(1));
+        f.cells = cells;
+        f.pixels = pixels;
+        f.bounded = 1;
+    }
+}
+
+cpu void solve(Fluid& f, int nu) {
+    if (nu>0 || f.bounded==1) diffuse(f.grid,f.wall,&f.u,float(nu)*0.01);
+    projectVelocity(f.grid,&f.u,&f.p);
+    if (f.bounded==0) advect(&f.u,&f.dye);
+    else {
+        backtrace(f.u,f.wall,&f.cells);
+        moveFlow(&f.u,f.cells,f.grid);
+        backtrace(f.u,f.wall,&f.pixels);
+        moveInk(&f.dye,f.pixels);
     }
 }
