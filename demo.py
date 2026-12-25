@@ -164,18 +164,39 @@ def compile_object(ir):
     return aot.compile_object(ir)
 
 
+@cache
+def host_commands():
+    """How to compile and link vg_host.cpp, and a mark that changes with these commands and with the runtime."""
+    build("cpu-ref")
+    commands = subprocess.check_output(["ninja", "-C", build_dir("cpu-ref"), "-t", "commands", "vg_host"], text=True)
+    commands = commands.splitlines()[-2:]
+    mark = hashlib.sha256("".join(commands).encode())
+    for path in sorted((HERE / "runtime").glob("*.*")):
+        mark.update(path.read_bytes())
+    return commands, mark.digest()
+
+
 def host_executable(host, target="cpu-ref"):
-    """Key by generated C++ only. Ninja tracks the runtime, headers and build flags."""
+    """Every different program is built once."""
     source = ('#include "host.hpp"\nstruct Program : Host {\n' + host +
               '};\nvoid runProgram(Frames& frames) { runHost<Program>(frames); }\n').encode("utf-8")
-    name = "vg_" + hashlib.sha256(source).hexdigest()[:24]
-    path = build_dir(target) / "hosts" / (name + ".cpp")
-    path.parent.mkdir(exist_ok=True)
-    with alone(BUILD.parent):
-        if not path.exists() or path.read_bytes() != source:
-            path.write_bytes(source)
-        cmake("--build", build_dir(target), "--target", name)
-    return path.with_suffix(EXE.suffix)
+    commands, mark = host_commands()
+    folder, name = build_dir(target), "vg_" + hashlib.sha256(mark + source).hexdigest()[:24]
+    path = folder / "hosts" / (name + EXE.suffix)
+    if not path.is_file():
+        own = f"{name}_{os.getpid()}"  # Another process may build the same program.
+        objects = folder / "CMakeFiles" / (own + ".dir")
+        for new in (path.parent, objects):
+            new.mkdir(exist_ok=True)
+        (folder / (own + ".cpp")).write_bytes(source)
+        for command in commands:
+            subprocess.run(command.replace("vg_host", own), shell=True, cwd=folder, check=True)
+        if not path.is_file():
+            os.replace(folder / path.name.replace(name, own), path)
+        shutil.rmtree(objects)
+        for file in folder.glob(f"*{own}*"):
+            file.unlink()
+    return path
 
 
 def save_png(path, w, h, rgba, depth=8):

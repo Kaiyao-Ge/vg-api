@@ -21,16 +21,14 @@ if(MSVC)
   target_compile_definitions(vg_runtime PUBLIC _CRT_SECURE_NO_WARNINGS)
 endif()
 add_library(vg_cli OBJECT runtime/main.cpp)
-# Each generated CPU program has its own Ninja target and dependency graph.
-file(GLOB hosts CONFIGURE_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/hosts/vg_*.cpp")
+# The program that VG generates for the CPU. demo.py repeats the commands of this target for each one.
 set(programs)
-foreach(source IN LISTS hosts)
-  get_filename_component(name "${source}" NAME_WE)
-  add_executable(${name} EXCLUDE_FROM_ALL "${source}")
-  target_link_libraries(${name} PRIVATE vg_runtime vg_cli)
-  set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hosts")
-  list(APPEND programs ${name})
-endforeach()
+if(VG_TARGET STREQUAL "cpu-ref")
+  set(programs vg_host)
+  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/vg_host.cpp" PROPERTIES GENERATED TRUE)
+  add_executable(vg_host EXCLUDE_FROM_ALL "${CMAKE_CURRENT_BINARY_DIR}/vg_host.cpp")
+  target_link_libraries(vg_host PRIVATE vg_runtime vg_cli)
+endif()
 
 # Bake the sample once. The renderer has no dependency on its geometry or vertex type.
 add_executable(make_courtyard EXCLUDE_FROM_ALL assets/courtyard.cpp)

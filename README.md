@@ -527,7 +527,7 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khrono
 # 也可以继续使用 .\run.cmd --test
 ```
 
-测试分给多个进程，`python -m tests -j 4` 指定进程数，`python -m tests test_shapes.ShapesTest` 只运行指定的模块、类或方法。各项用时记在 `build/test-times.json`，下次先运行最慢的。测试开始时会更新启动器。`cpu-ref` 首次遇到一段新的 CPU 代码时，会编译对应的宿主程序，保存在 `build/vg-cpu-ref/hosts/`。再次运行时，Ninja 会检查源码、头文件和编译选项，复用仍有效的构建结果。GPU 测试仍会编译、验证着色器并在设备上执行。要清理宿主程序缓存，可以在程序退出后删除 `build/vg-cpu-ref/hosts/`。
+测试分给多个进程，`python -m tests -j 4` 指定进程数，`python -m tests test_shapes.ShapesTest` 只运行指定的模块、类或方法。各项用时记在 `build/test-times.json`，下次先运行最慢的。测试开始时会更新启动器。`cpu-ref` 首次遇到一段新的 CPU 代码时，会编译对应的宿主程序，保存在 `build/vg-cpu-ref/hosts/`。再次运行时，如果这段代码、运行时源码和编译命令都没有变，就直接复用。GPU 测试仍会编译、验证着色器并在设备上执行。要清理宿主程序缓存，可以在程序退出后删除 `build/vg-cpu-ref/hosts/`。
 
 变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算要求编译器能证明等长，例如两路结果都保留了同一次筛选的长度。独立筛选即使容量相同也不能直接配对。
 
