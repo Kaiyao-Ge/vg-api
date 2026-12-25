@@ -1,10 +1,9 @@
 """Rebuild definition/use links on demand. A definition is a value, never a copy."""
 from collections import Counter
-
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 import math
 
-from .ir import Op, VOID, arguments, branches, inspect, resource_name
+from .ir import Op, VOID, arguments, branches, ends, inspect, resource_name
 
 
 class Definitions:
@@ -35,21 +34,42 @@ def stream_edges(steps):
         yield inputs, output
 
 
-def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=None):
+def reach(edges, keys):
+    """These variables and every other one that the edges lead to."""
+    found = list(dict.fromkeys(keys))
+    for key in found:
+        found.extend(k for k in edges.get(key, ()) if k not in found)
+    return found
+
+
+@dataclass
+class Flow:
+    """Where the arrays of a program come from, over all calls and loop iterations.
+
+    A CPU assignment can change the value of a variable, so every possible source counts.
+    """
+    names: dict = field(default_factory=dict)    # (function, array) -> the variables it may stand for.
+    sources: dict = field(default_factory=dict)  # variable -> the variables whose value it may get.
+    sizes: dict = field(default_factory=dict)    # allocation -> its length, or the variable that has this length.
+    choices: set = field(default_factory=set)    # Not variables, but one of their sources.
+
+    def variables(self, function, name):
+        return self.names.get((function, name), {name})
+
+
+def walk_calls(program, *, explain=False):
     """Follow CPU calls in evaluation order, binding actual objects before each GPU entry.
 
-    A CPU array assignment can change the origin of a slot, including across
-    calls and loop iterations. Retain every possible origin for shape analysis:
-    slots are the variables a parameter may stand for, origins the values it may hold.
+    Return the lines of the explanation, the calls and the flow of the arrays. A call is a launch with its scope or
+    an assignment between two variables. None forgets what is known about lengths. Between "enter" and "leave" of a
+    CPU function, each "return" is one of the ways out.
     """
     defs = Definitions()
     lines = ["definitions (source order, #0 = entry)"]
     functions = program.source
     active, locals_seen = {}, Counter()
     variable = {a for owner, a in program.lengths if owner is None}
-    calls, assigned = [], {}
-    alternatives, rebound = {}, {}
-    results = set()
+    calls, flow = [], Flow()
 
     def show(label, reads=(), writes=()):
         if not explain:
@@ -65,12 +85,11 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
         return name if locals_seen[name] == 1 else f"{name}@{locals_seen[name]}"
 
     def record(owner, var, scope):
-        if origins is not None and var.type.array:
-            key = scope[var.name]
-            origins.setdefault((owner, var.name), set()).update(alternatives.get(key, (key,)))
+        if var.type.array:
+            flow.names.setdefault((owner, var.name), set()).add(scope[var.name])
 
     def bind(dst, src):
-        rebound.setdefault(dst, set()).update(alternatives.get(src, (src,)))
+        flow.sources.setdefault(dst, set()).add(src)
         calls.append((dst, src))
 
     def copy(name, src):
@@ -81,8 +100,6 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
             variable.add(dst)
             show("value", (src + ".length",), (dst + ".length",))
         bind(dst, src)
-        if local_sizes is not None:
-            local_sizes[dst] = src
         return dst
 
     def choice(name, keys):
@@ -90,8 +107,8 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
         if len(keys) == 1:
             return keys[0]
         key = fresh(name)
-        if origins is not None:
-            alternatives[key] = {a for k in keys for a in alternatives.get(k, (k,))}
+        flow.sources[key] = set(keys)
+        flow.choices.add(key)
         show("join", keys, (key,))
         if variable.intersection(keys):
             variable.add(key)
@@ -201,7 +218,8 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
         args = stmt.args
         if stmt.op in ("for", "while", "if"):
             # Do not infer equal lengths from a path that may not execute.
-            calls.append(None)
+            if stmt.op != "if":
+                calls.append(None)
             inner = scope.copy()
             if stmt.op == "for":
                 visit(args[0], inner, owner)
@@ -233,7 +251,6 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
             dst = scope.get(args[0].name, args[0].name)
             src = evaluate(args[1], scope, owner)
             key = scope.get(src.name, src.name)
-            assigned[None, dst] = {dst}
             bind(dst, key)
             show("assign", (key,), (dst,))
             return
@@ -248,23 +265,24 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
                     scope[name] = copy(name, scope[name])
             else:
                 key = fresh(name)
-                if init.op == "slot" and var.type.array:
-                    results.add(key)
-                if local_sizes is not None and var.type.array and init.op == "allocate":
+                if var.type.array and init.op == "allocate":
                     size = init.args[0]
                     if all(n.op == "literal" for n in init.args):
-                        local_sizes[key] = math.prod(int(n.name) for n in init.args)
+                        flow.sizes[key] = math.prod(int(n.name) for n in init.args)
                     elif size.op in ("capacity", "length"):
                         src = size.args[0].name
-                        local_sizes[key] = scope.get(src, src)
+                        flow.sizes[key] = scope.get(src, src)
+                if var.type.array and init.op == "reshape":
+                    flow.sizes[key] = scope.get(init.args[0].name, init.args[0].name)
                 observe(init, scope, "init" if var.type.resource else "let", (key,))
                 scope[name] = key
             record(owner, var, scope)
             return
         if stmt.op == "return":
+            value = evaluate(args[0], scope, owner) if args else None
+            calls.append("return")
             if not args:
                 return
-            value = evaluate(args[0], scope, owner)
             if value.type.resource:
                 key = resource_name(value)
                 active[owner].append(scope.get(key, key))
@@ -297,8 +315,12 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
             return
         active[name] = []
         result = None
+        calls.append("enter")
         for stmt in fn.body:
             result = visit(stmt, scope, name)
+        if not ends(fn.body, "return"):
+            calls.append("return")
+        calls.append("leave")
         returned = active.pop(name)
         return choice(name + ".result", returned) if returned else result
 
@@ -310,20 +332,7 @@ def walk_calls(program, *, explain=False, origins=None, slots=None, local_sizes=
             enter(name, {p.name: f"{name}.{p.name}" for p in functions[name].params})
     else:
         enter("main" if "main" in functions else "", {})
-    if slots is not None:
-        slots.update((key, options - results) for key, options in origins.items())
-    if origins is not None:
-        origins.update(assigned)  # A variable belongs to no function.
-        for options in origins.values():
-            pending = list(options)
-            while pending:
-                for src in rebound.get(pending.pop(), ()):
-                    if src not in options:
-                        options.add(src)
-                        pending.append(src)
-            # A return slot has no allocation or length of its own.
-            options.difference_update(results)
-    return lines, calls
+    return lines, calls, flow
 
 
 def trace(program):

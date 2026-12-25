@@ -1,7 +1,7 @@
 """Decisions about host access are made after scalar forwarding and GPU fusion."""
 from dataclasses import replace
 
-from .flow import walk_calls
+from .flow import reach, walk_calls
 from .ir import F32, I32, Op
 from .streams import substitute
 
@@ -62,11 +62,10 @@ def continuous(loop, fills=False):
 
 def array_uses(program):
     """Summarize actual objects, including aliases and arguments across calls."""
-    origins = {}
-    walk_calls(program, origins=origins)
+    _, _, flow = walk_calls(program)
 
     def keys(fn, name):
-        return origins.get((fn, name), {name})
+        return set(reach(flow.sources, flow.variables(fn, name)))
 
     gpu, host, traversed, written, merged = (set() for _ in range(5))
     for batch in program.plan:

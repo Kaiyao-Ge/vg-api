@@ -32,10 +32,16 @@ gpu void both(Array<int> x, Array<int> y, Array<int>& z) { z = map(x,y,add); }
 gpu void fill(Array<int>& x) { parallel for (int i : range(b.length())) x[i] = b[i]; }
 gpu int count(int x) { return x + b.length(); }
 gpu void counted() { d = map(a,count); }
+gpu void before(Array<int> x, Array<int>& y) { y = filter(a,good); d = map(x,next); }
+gpu void mixed(Array<int> x, Array<int>& y) { y = filter(a,good); d = map(x,y,add); }
 cpu Array<int> list() { return {1,2,3}; }
 cpu Array<int> same(Array<int> x) { return x; }
 cpu void set(Array<int>& x, Array<int> y) { x = y; pick(a,&x); }
 cpu void unless(Array<int> c, int k) { if (k != 1) b = c; }
+cpu void maybe(int x) { if (x > 0) return; b = a; }
+cpu int either(int x) { if (x > 0) { b = a; return 1; } b = a; return 2; }
+cpu Array<int> one(Array<int> x, Array<int> y, int k) { if (k > 0) return x; return y; }
+cpu S wrap(Array<int> x) { return S{x}; }
 cpu void old(Array<int> x) { top(); multiply(b,x); }
 cpu void show(Array<int> x) { print(x.length()); print(x[0]); }
 cpu void main() { BODY }
@@ -71,7 +77,7 @@ LENGTHS = {
     "equal copies": ("sel(); Array<int> e=b; multiply(b,e); print(total); both(b,e,&d); show(d);", [13,2,4]),
     "different copies": ("sel(); Array<int> e=b; top(); multiply(b,e);", "E0202"),
     "range over a replacement": ("Array<int> c(3); b=c; fill(&d); sel(); a[1]=5; d[0]=7; fill(&d); show(d);", [3,2]),
-    "range beyond a target": ("Array<int> c(5); Array<int> x(4); sel(); b=c; fill(&x);", "E0202"),
+    "range beyond a target": ("Array<int> c(5); Array<int> x(4); sel(); b=c; fill(&x);", "E0201"),
     "fixed after a selection": ("sel(); follow(); show(b); multiply(b,a); print(total); sel(); show(b);", [3,2,20,2,2]),
     "selection and map": ("again(); show(b); print(total);", [2,3,7]),
     "in place": ("sel(); b[0]=5; twice(); show(b); print(b[1]);", [2,10,6]),
@@ -79,6 +85,18 @@ LENGTHS = {
     "argument from before": ("sel(); old(b);", "E0202"),
     "read in a helper": ("counted(); print(d[0]); Array<int> c(4); b=c; sel(); counted(); print(d[0]); b=c; counted(); "
                          "print(d[0]);", [4,3,5]),
+    "skipped by an early return": ("sel(); maybe(1); twice(); both(b,a,&d);", "E0202"),
+    "assigned on every way out": ("sel(); either(1); both(b,a,&d); show(d);", [3,2]),
+    "read-only argument from before": ("b={5,6,7}; before(b,&b); show(b); show(d); print(d[2]);", [2,2,3,6,8]),
+    "read-only argument and result": ("b={5,6,7}; mixed(b,&b);", "E0202"),
+    "each call has its own output": ("Array<int> e={1,2}; Array<int> x(2); Array<int> c={3,4,5}; Array<int> y(3); "
+                                     "pick(e,&x); pick(c,&y); print(x.length()); print(y.length());", [1,3]),
+    "a longer input": ("Array<int> x(2); Array<int> c={3,4,5}; pick(x,&d); pick(c,&x);", "E0202"),
+    "a size from a replaced array": ("Array<int> x(2); x=a; Array<int> c(x.length()); c[2]=9; pick(c,&b); show(b);", [1,9]),
+    "a size from another shape": ("Array<int> c=flatten(reshape(a,1,3)); pick(c,&b); show(b);", [2,2]),
+    "a saved choice": ("Array<int> c(5); int g=a[2]; Array<int> t=g>5 ? c : a; pick(t,&b); show(b); "
+                       "Array<int> u=one(a,c,1); Array<int> e(5); pick(u,&e); show(e);", [2,2,2,2]),
+    "a field of a result": ("S s=wrap(a); pick(a,&s.x); show(s.x); show(a);", [2,2,3,1]),
 }
 PROGRAMS = {name: (VALUES.replace("BODY", body), expected) for name, (body, expected) in LENGTHS.items()}
 PROGRAMS["inferred from two sizes"] = """Array<int> a = {1,2,3}; Array<int> c(5); Array<int> y;
@@ -109,18 +127,67 @@ cpu void main() {
     into(&z,a); print(z.length());
 }""", [5,5,5,1,2]
 
+FILTER = """Array<int> a = {1,2,3,4}; Array<int> f(4); Array<int> out(3); int n;
+gpu bool keep(int x, int k) { return x < k; }
+gpu int next(int x) { return x + 1; }
+gpu void sel(int k) { f = filter(a,keep,k); }
+"""
+# A declaration in a GPU function starts again in every call.
+PROGRAMS["temporaries start with zeros"] = """
+gpu int most(Array<int> k) { Array<int> bins(4); scatterAdd(k,1,&bins); return max(bins); }
+gpu void one(int k, Array<int>& to) {
+    Array<int> t(3);
+    parallel for (int i : range(3)) if (i == k) t[i] = 7;
+    parallel for (int i : range(3)) to[i] = t[i];
+}
+cpu void main() {
+    Array<int> k = {1,1,3}; print(most(k)); print(most(k)); Array<int> to(3);
+    for (int i=0; i<3; ++i) { one(i,&to); for (int j=0; j<3; ++j) print(to[j]); }
+}""", [2,2,7,0,0,0,7,0,0,0,7]
+PROGRAMS["temporaries start with their length"] = FILTER + """
+gpu int length() { Array<int> t(4); int s = t.length(); t = filter(a,keep,2); n = t.length(); return s; }
+cpu void main() { print(length()); print(length()); print(n); }""", [4,4,1]
+PROGRAMS["temporaries as long as a selection"] = FILTER + """
+gpu int total() { Array<int> w(f.length()); parallel for (int i : range(w.length())) w[i] = 5; return sum(w); }
+gpu void again() { Array<int> w(f.length()); f = filter(w,keep,9); }
+gpu int first(Array<int> p) { Array<int> w(p.length()); parallel for (int i : range(1)) w[i] += p[i]; return sum(w); }
+cpu void main() {
+    sel(3); print(total()); sel(0); print(total()); sel(9); print(total()); sel(3); again(); print(f.length());
+    Array<int> b = {7,8}; print(first(a)); print(first(b)); print(first(a));
+}""", [10,0,20,2,1,7,1]
+PROGRAMS["results in parameters"] = FILTER + """
+gpu void into(Array<int>& u, int k) { u = filter(a,keep,k); n = u.length(); }
+gpu void then(Array<int>& v, Array<int>& w) { v = filter(a,keep,3); w = map(v,next); }
+gpu int count(Array<int> x) { return x.length(); }
+cpu void main() {
+    Array<int> p(4); Array<int> o(4); into(&p,3); print(n); print(p[1]); into(&f,2); print(n);
+    then(&p,&o); print(o[1]); print(p[1]); print(count(f));
+}""", [2,2,1,3,2,1]
+PROGRAMS["a range over a selection"] = FILTER + """
+gpu void copy(Array<int> x, Array<int>& to) { parallel for (int i : range(x.length())) to[i] = x[i]; }
+cpu void main() { sel(3); copy(f,&out); print(out[1]); Array<int> g = f; copy(g,&out); print(out[0]); sel(9); copy(f,&out); }
+""", [2,1], "E0201"
+PROGRAMS["a range over a replaced selection"] = FILTER + """
+gpu void copy() { parallel for (int i : range(f.length())) out[i] = f[i]; }
+gpu void from(Array<int> x) { f = filter(x,keep,9); }
+cpu void main() { sel(3); copy(); print(out[1]); int m = 5; Array<int> c(m); f = c; copy(); }
+""", [2], "E0201"
+PROGRAMS["inferred from an entry without a call"] = FILTER + """Array<int> y;
+gpu void later(int k) { y = map(filter(a,keep,k),next); }
+gpu void unused(Array<int> p, Array<int>& r) { Array<int> w(p.length()); w = map(p,next); r = filter(w,keep,3); }
+cpu void main() { print(y.length()); }""", [4]
+
 
 class LengthTest(unittest.TestCase):
     @each(PROGRAMS)
-    def test_values(self, name, source, expected):
-        expected = ([], expected) if isinstance(expected, str) else (expected, None)
+    def test_values(self, name, source, expected, code=None):
+        expected = ([], expected) if isinstance(expected, str) else (expected, code)
 
         def compare(values, code):
             # The compiler may report a missing capacity before anything runs.
             self.assertEqual(mismatch(expected, (values if expected[0] else [], code)), "")
 
-        if name != "range beyond a target":  # The interpreter finds the first subscript outside, not the range.
-            compare(*evaluate(source))
+        compare(*evaluate(source))
         for target in APPLICATIONS:
             for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
                 with self.subTest(target=target, options=options):

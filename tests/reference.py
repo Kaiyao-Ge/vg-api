@@ -24,6 +24,7 @@ class Parser:
 
     def __init__(self, source):
         self.records, self.functions, self.kinds = {}, {}, {}
+        self.least = 1
         pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
@@ -87,7 +88,7 @@ class Parser:
             if self.peek() not in ("gpu", "cpu"):
                 globals_.append(self.statement())
                 continue
-            self.take()
+            self.least = int(self.take() == "cpu")  # A temporary of a GPU function can be empty.
             result, name = self.kind(), self.take()
             self.take("(")
             params = []
@@ -227,7 +228,7 @@ class Parser:
                 if self.eat("("):
                     sizes = self.several(self.expr)
                     self.take(")")
-                value = ("new", kind, sizes)
+                value = ("new", kind, sizes, self.least)
             else:
                 value = ("zero", kind)
             node = ("let", kind, name, value)
@@ -573,11 +574,11 @@ class Machine:
                 return layer(a, *at)
             return self.element(a, self.check(a, at, False))
         if op == "new":
-            kind, sizes = args
+            kind, sizes, least = args
             t = kind.split("[")[0]
             zero = self.zero(t)
             shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
-            n = extent(shape) if sizes else 0
+            n = extent(shape, least) if sizes else 0
             first = 1.0 if t == "float:depth" else zero
             return Array(t, [deepcopy(first) for _ in range(n)], shape, capacity=n if sizes else math.inf)
         if op == "zero":

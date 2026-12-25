@@ -171,6 +171,18 @@ def branches(node):
     return node.body, ()
 
 
+def endings(body):
+    """The last statement of every path, None where a path has none."""
+    if body and body[-1].op == "if":
+        return [s for branch in branches(body[-1]) for s in endings(branch)]
+    return [body[-1] if body else None]
+
+
+def ends(body, *ops):
+    """Every path ends in one of these statements."""
+    return all(s and s.op in ops for s in endings(body))
+
+
 def step_first(body, step):
     """Run the step of the enclosing loop before each continue that belongs to it."""
     for s in body:

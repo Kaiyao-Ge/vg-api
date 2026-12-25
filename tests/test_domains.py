@@ -197,7 +197,7 @@ cpu void main() { FILL choose(65); print(selected.length()); choose(0); print(se
         self.assertEqual(self.compute(count, reads=2), ["65", "0"])
         self.assertEqual(self.compute(count, fuse=False, reads=2), ["65", "0"])
 
-    def test_length_only_still_checks_destination_capacity(self):
+    def test_length_only_still_checks_the_destination(self):
         src = BASE + """
 Array<int> small(4);
 gpu void run(Array<int>& out) {
@@ -208,7 +208,7 @@ cpu void main() { choose(0); run(&small); }
         self.assertIn("selected", demo.parse(src).count_only)
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(src)
-        self.assertIn("GPU range exceeds array length", error.exception.stdout)
+        self.assertIn("E0201  GPU array index out of bounds", error.exception.stdout)
 
     def test_device_and_fixed_sum_in_one_entry(self):
         expected = ["8515", "0", "1", "2016", "2080", "2145", "8385", "8515", "8385"]

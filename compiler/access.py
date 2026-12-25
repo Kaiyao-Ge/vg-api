@@ -46,8 +46,9 @@ def direct_accesses(loop):
 
 def dispatch_arrays(program, batch, loop):
     """Live extents are checked per access or supply the dispatch count."""
-    if loop.args[1].op == "range":
-        return []  # Every axis has its own check.
+    count = loop.args[1]
+    if count.op in ("range", "indirect") or count.op == "length" and count.args[0].name in program.live(batch.function):
+        return []  # Each access has its own check, or needs none.
     live = program.changing(batch.function)
     names = {node.args[0].name for node in direct_accesses(loop)}
     return sorted(n for n in names if (batch.versions[n][0] if n in batch.versions else n) not in live)
@@ -263,6 +264,19 @@ def check_access(program, reference=False):
         if n := fixed(length.args[0]):
             return program.shapes[length.args[0].name][int(length.name)] if length.name else n
 
+    def compared(a):
+        """The host compares the range with this array before the launch, unless only the device knows the range."""
+        if a.name in live:
+            return count == Op("length", I32, (a,))
+        if count.op != "length" or count.args[0].name not in unknown:
+            return True
+        source = count.args[0]
+        if source in fn.params:
+            most = program.capacities.get((name, source.name))
+        else:  # Another array may have replaced a global one.
+            most = None if (None, source.name) in program.capacities else program.arrays[source.name][1]
+        return most is not None and most <= (fixed(a) or 0)
+
     def inside(i, n):
         """0 <= i < n as two forms that must not be negative."""
         i = linear(i)
@@ -374,8 +388,7 @@ def check_access(program, reference=False):
         if node.op not in ("load", "store", "merge"):
             return node
         a, subscript = args[:2]
-        if not guarded and subscript == direct and (
-                a.name not in live or count == Op("length", I32, (a,))):
+        if not guarded and subscript == direct and compared(a):
             return node
         n, span = fixed(a), None
         form = affine(subscript, index)
@@ -399,7 +412,7 @@ def check_access(program, reference=False):
     for name, fn in program.functions.items():
         if fn.stage != "gpu":
             continue
-        live, arrays = program.changing(name), program.fixed(name)
+        live, unknown, arrays = program.changing(name), program.live(name), program.fixed(name)
         steps, leaves = [], False
         for step in fn.body:
             index = direct = size = None

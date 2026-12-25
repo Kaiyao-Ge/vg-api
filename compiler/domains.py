@@ -2,41 +2,48 @@
 from dataclasses import replace
 
 from .access import any_layer
-from .flow import walk_calls
+from .flow import reach, walk_calls
 from .ir import F32, I32, Op, Type, diagnostic
+from .streams import defines, substitute
 
 
-def infer_lengths(program, pending, declarations):
-    """Solve capacity bounds without equating a bound with a live element count."""
+def infer_lengths(program, declared, declarations, reached, used):
+    """Solve capacity bounds without equating a bound with a live element count.
+
+    Entries that nobody calls still define arrays. Only what the program reaches and uses is checked.
+    """
     arrays, live = program.arrays, program.lengths
     entries = [(name, fn) for name, fn in program.functions.items() if fn.entry]
-    origins, slots, local_sizes = {}, {}, {}
-    _, calls = walk_calls(program, origins=origins, slots=slots, local_sizes=local_sizes)
-    assigned = {a for owner, a in origins if owner is None}
+    _, calls, flow = walk_calls(program)
     inferred = {a for a, (_, size) in arrays.items() if size is None}
+    lengths = {k: (size,) for k, size in flow.sizes.items() if isinstance(size, str)}
+    extents = {k: {*flow.sources.get(k, ()), *lengths.get(k, ())} for k in flow.sources | lengths}
 
-    def owner(a):
-        return name if a in fn.params else None
+    def variables(function, a):
+        """What an argument may stand for. Nobody may have called this function."""
+        return flow.variables(function, a.name) if a not in program.functions[function].params else (
+            flow.names.get((function, a.name), ()))
 
-    def written(a):
-        """The variables that a result with this name goes to."""
-        return slots.get((name, a.name), ()) if a in fn.params else (a.name,)
+    def variable(keys):
+        return any((None, k) in live for k in reach(flow.sources, keys))
 
-    def variable(a):
-        return any((None, k) in live for k in origins.get((owner(a), a.name), (a.name,)))
+    def capacities(keys, edges=extents):
+        """All capacities that these values may have. None is one that only the run knows."""
+        found = set()
+        for k in reach(edges, keys):
+            if k in arrays:
+                found.update({arrays[k][1]} - {None})  # Still to be inferred.
+            elif k in flow.sizes or k not in flow.sources:
+                size = flow.sizes.get(k)
+                if edges is flow.sources or not isinstance(size, str):
+                    found.add(size if isinstance(size, int) else None)
+        return found
 
-    def declared(key):
-        return arrays[key][1] if key in arrays else local_sizes.get(key)
-
-    def capacity(key):
-        while isinstance(size := declared(key), str):
-            key = size
-        return size
-
-    def bound(a):
+    def bound(function, a):
         """The most elements an argument can have, if every caller tells. An assigned global checks at run time."""
-        sizes = [capacity(k) for k in origins.get((owner(a), a.name), (a.name,))]
-        return max(filter(None, sizes), default=None) if a not in fn.params or all(sizes) else None
+        sizes = capacities(variables(function, a))
+        known = sizes - {None}
+        return max(known, default=None) if a not in program.functions[function].params or known == sizes else None
 
     # Definitions may appear after consumers. Each bound grows only to an
     # existing source capacity. A selection creates a fresh extent.
@@ -48,60 +55,83 @@ def infer_lengths(program, pending, declarations):
                 if step.op not in ("map", "filter", "scan"):
                     continue
                 dst, src = step.args[:2]
-                if step.op == "filter" and dst == src:
+                if step.op == "filter" and dst == src and name in reached:
                     raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
-                if step.op == "filter" and not written(dst):
-                    raise ValueError(diagnostic("E0202", "filter requires a distinct bounded output", step.site))
                 if dst == src:
                     continue
-                sizes = {capacity(k) for k in origins.get((owner(src), src.name), (src.name,))}
-                for a in (src, pending[dst.name]) if dst.name in pending else (src,):
-                    size = bound(a) or 0
-                    for k in written(dst):
-                        most = declared(k)
-                        if k in inferred:
-                            arrays[k] = arrays[k][0], max(size, most or 0) or None
-                        elif (None, k) in live and k not in assigned and isinstance(most, int) and size > most:
-                            raise ValueError(diagnostic("E0202", f"{k} capacity must be at least {size}", step.site))
-                # An array without a declared length also takes the length of each result.
-                live.update((None, k) for k in written(dst) if step.op == "filter" or variable(src)
-                            or k in inferred and (k in assigned or sizes - {None, arrays[k][1]}))
+                keys = variables(name, src)
+                for k in variables(name, dst):
+                    if k in inferred:
+                        arrays[k] = arrays[k][0], max(bound(name, src) or 0, arrays[k][1] or 0) or None
+                    # An array without a declared length also takes the length of each result.
+                    if step.op == "filter" or variable(keys) or k in inferred and (
+                            k in flow.sources or capacities(keys) - {arrays[k][1]}):
+                        live.add((None, k))
 
     for key, (_, size) in arrays.items():
-        if not size:
+        if not size and key in used:
             message = f"Cannot infer capacity for {key}: expected a bounded input"
             if key.startswith("vgInput_"):
                 message = f"Unknown capacity: save the input of {key[8:]} in CPU scope first"
             raise ValueError(diagnostic("E0202", message, declarations.get(key)))
-    for (function, a), keys in origins.items():
-        if any((None, k) in live for k in keys):
+    assigned = {(None, k): {k} for k in flow.sources if k in arrays}
+    for (function, a), keys in (flow.names | assigned).items():
+        if variable(keys):
             live.add((function, a))
-        sizes = [capacity(k) for k in keys]
-        if a in arrays if function is None else program.functions[function].entry and all(sizes):
-            program.capacities[function, a] = max(filter(None, sizes))
+        sizes = capacities(keys)
+        if function is None or program.functions[function].entry and None not in sizes:
+            program.capacities[function, a] = max(sizes - {None}, default=0)
     program.lengths = {(function, a) for function, a in live if function is not None or a in arrays}
+
+    # A temporary starts with zeros in every call. Its declaration is a launch only if its length varies.
+    for name, fn in entries:
+        body = tuple(s for s in fn.body if s.name != "declared" or (None, s.args[0].name) in live)
+        program.functions[name] = program.source[name] = replace(fn, body=body)
+        temporaries = dict.fromkeys(a for s in body for a in s.walk() if a.op == "var" and a.name in declared)
+        for a in temporaries:
+            if not defines(body, a):
+                size = Op("literal", I32, name=str(arrays[a.name][1])), Op("builtin_var", name="ArrayUse::Gpu")
+                fresh = Op("assign", args=(a, Op("allocate", a.type, size, a.name)))
+                program.entering[name] = *program.entering.get(name, ()), fresh
+    entries = [(name, program.functions[name]) for name, _ in entries]
 
     # Track the identity of the length value, including across entry calls.
     # Joins break the proof. Two independent selections get distinct tokens.
-    lengths = {}
-    seen = {call[0] for call in calls if call}
+    known, exits = {}, []
+    choices = {k: flow.sources[k] for k in flow.choices}
+    seen = {call[0] for call in calls if isinstance(call, tuple)}
     for name, _ in entries:
-        if name not in seen:
+        if name not in seen and name in reached:
             calls.extend((None, (name, {})))
 
-    def token(key):
-        size = key
-        while isinstance(size, str) and size not in assigned and (None, size) not in live:
-            size = declared(size)
-        return lengths.get(key, ("fixed", size) if isinstance(size, int) else key)
+    def token(key, known):
+        if key in known:
+            return known[key]
+        sizes = capacities([key])
+        fixed = len(sizes) == 1 and None not in sizes and not any((None, k) in live for k in reach(extents, [key]))
+        return ("fixed", *sizes) if fixed else key
 
     for call in calls:
         if call is None:
-            lengths.clear()
+            known = {}
+            continue
+        if call == "enter":
+            exits.append([])
+            continue
+        if call == "return":
+            exits[-1].append(known)
+            known = known.copy()
+            continue
+        if call == "leave":
+            # Two lengths are equal if they are equal on every way out.
+            ways, known = exits.pop(), {}
+            for key in {k for way in ways for k in way}:
+                tokens = tuple(token(key, way) for way in ways)
+                known[key] = tokens[0] if len(set(tokens)) == 1 else tokens
             continue
         name, scope = call
         if isinstance(scope, str):
-            lengths[name] = token(scope)
+            known[name] = token(scope, known)
             continue
         fn = program.functions[name]
 
@@ -109,38 +139,49 @@ def infer_lengths(program, pending, declarations):
             return scope.get(a.name, a.name)
 
         def objects(a):
-            # A join may stand for several variables. Use only this call's
-            # argument when its identity is known.
-            return {key(a)} if key(a) in written(a) else set(written(a))
+            """A value that is no variable of its own may be any of its sources."""
+            return set(reach(choices, [key(a)]))
+
+        # A read-only parameter keeps its value, even if a result goes to the same array.
+        before = {p.name: token(key(p), known) for p in fn.params if p.type.array and p.name not in fn.writable}
+
+        def length(a):
+            return before[a.name] if a.name in before else token(key(a), known)
 
         def equal(sources):
-            if any(map(variable, sources)) and len({token(key(a)) for a in sources}) > 1:
+            if any(variable([key(a)]) for a in sources) and len(set(map(length, sources))) > 1:
                 raise ValueError(diagnostic("E0202", "Cannot prove equal lengths for " + ", ".join(a.name for a in sources), step.site))
 
+        origin = {}  # A temporary has room for every caller. This call needs only what its own input holds.
         for step in fn.body:
             if step.op == "parallel" and len(step.args) > 2:
                 equal([n.args[0] for n in step.args[1:]])
             if step.op not in ("map", "filter", "scan", "reduce"):
                 continue
             dst, *sources, _ = step.args
+            if step.op == "filter" and objects(dst) & objects(sources[0]):
+                raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
+            if step.op == "filter" and not bound(name, sources[0]):
+                raise ValueError(diagnostic("E0202", f"Cannot prove input capacity for {dst.name}", step.site))
+            if step.op != "reduce" and dst != sources[0] and variable([key(dst)]):
+                # The entry compares the capacities that are not certain here.
+                origin[dst] = origin.get(sources[0], sources[0])
+                needed, room = capacities([key(origin[dst])], flow.sources), capacities([key(dst)])
+                if None not in needed | room and min(needed, default=0) > max(room, default=0):
+                    message = f"{key(dst)} capacity must be at least {min(needed)}"
+                    raise ValueError(diagnostic("E0202", message, step.site))
             if step.op == "filter":
-                if objects(dst) & objects(sources[0]):
-                    raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
-                if not bound(sources[0]):
-                    raise ValueError(diagnostic("E0202", f"Cannot prove input capacity for {dst.name}", step.site))
-                lengths[key(dst)] = object()
+                known[key(dst)] = object()
                 continue
             equal(sources)
             if step.op != "reduce":
-                lengths[key(dst)] = token(key(sources[0]))
-            elif step.name != "sum" and variable(sources[0]):
+                known[key(dst)] = length(sources[0])
+            elif step.name != "sum" and variable([key(sources[0])]):
                 raise ValueError(diagnostic("E0202", f"{step.name} requires fixed-length arrays", step.site))
 
 
 def inline_scalars(program):
     """Keep immutable expressions over parameters and fixed extents as values."""
-    from .streams import substitute
-
     for name, fn in program.functions.items():
         if not fn.entry:
             continue

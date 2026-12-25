@@ -6,8 +6,9 @@ from pathlib import Path
 import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
-                 Op, Program, Type, attachments, branches, diagnostic, inspect, legacy_targets, temporary, updates)
-from .streams import ZERO, element, lower_streams, single, stream, substitute
+                 Op, Program, Type, attachments, branches, diagnostic, endings, ends, inspect, legacy_targets, temporary,
+                 updates)
+from .streams import ZERO, defines, element, lower_streams, single, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import any_layer, check_access
@@ -84,18 +85,6 @@ def module_tokens(path, source, files, active=()):
         yield "", (path, *loc)
 
 
-def endings(body):
-    """The last statement of every path, None where a path has none."""
-    if body and body[-1].op == "if":
-        return [s for branch in branches(body[-1]) for s in endings(branch)]
-    return [body[-1] if body else None]
-
-
-def ends(body, *ops):
-    """Every path ends in one of these statements."""
-    return all(s and s.op in ops for s in endings(body))
-
-
 def skips(body):
     """Does a continue of the enclosing loop occur here?"""
     return any(s.op == "continue" or s.op in ("if", "else") and skips(s.body) for s in body)
@@ -134,7 +123,7 @@ class Parser:
         self.arrays = {}
         self.shapes, self.formats = {}, {}
         self.array_sites = {}
-        self.pending = {}
+        self.declared = set()  # The temporaries of GPU entries that have a length of their own.
         self.values = {}
         self.vars = {}
         self.records, self.meshes, self.images = {}, {}, {}
@@ -498,13 +487,14 @@ class Parser:
                         stack.append(op.name)
                     if op.op == "var" and op.type.array:
                         used.add(op.name)
-        functions = {n: f for n, f in functions.items() if n in reached}
-        self.arrays = {n: info for n, info in self.arrays.items() if n in used}
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           initializers=self.initializers, merge=fuse, source=functions.copy(),
                           exports=public, files=self.files, shapes=self.shapes, formats=self.formats,
                           startup=tuple(s for s in setup if s.args[0].name in used))
-        infer_lengths(program, self.pending, self.array_sites)
+        infer_lengths(program, self.declared, self.array_sites, reached, used)
+        program.functions, program.source = ({n: f for n, f in table.items() if n in reached}
+                                             for table in (program.functions, program.source))
+        self.arrays = program.arrays = {n: info for n, info in self.arrays.items() if n in used}
         inline_scalars(program)
         check_access(program, reference)
         self.functions = {}  # Lowering a filter can ask for further copies.
@@ -701,6 +691,11 @@ class Parser:
         return {entry: kernel, name: wrapper}
 
     def gpu_body(self, name, output=None, scalar=False):
+        """A declaration that the next use replaces costs nothing."""
+        steps = list(self.gpu_steps(name, output, scalar))
+        return [s for i, s in enumerate(steps) if s.name != "declared" or not defines(steps[i+1:], s.args[0])]
+
+    def gpu_steps(self, name, output, scalar):
         while self.token and (not name or not self.accept("}")):
             if self.token == "parallel":
                 yield self.parallel()
@@ -735,22 +730,14 @@ class Parser:
                     continue
                 size = self.allocation(kind, local).args[0]
                 self.take(";")
-                if size.op == "literal":
-                    count = int(size.name)
-                elif size.op == "length" and size.args[0].name in self.arrays:
-                    count = self.arrays[size.args[0].name][1]
-                else:
-                    count = None
-                if count is None and size.op == "length":
-                    var = self.temporary("vg_" + local, None, kind)
-                    self.arrays[var.name] = kind, None
-                    self.array_sites[var.name] = site
-                    self.pending[var.name] = size.args[0]
-                    self.vars[local] = var
-                    continue
-                if not count:
+                if size.op not in ("literal", "length"):
                     self.fail("A temporary needs a known positive capacity")
-                self.vars[local] = self.temporary("vg_" + local, count, kind)
+                var = self.vars[local] = self.temporary("vg_" + local, None, kind)
+                self.arrays[var.name] = kind, int(size.name) if size.op == "literal" else None
+                self.array_sites[var.name] = site
+                self.declared.add(var.name)
+                if size.op == "length":
+                    yield Op("map", args=(var, size.args[0], filled(kind.element, self.records)), name="declared", site=site)
             elif self.tokens[self.pos + 1][0] == "(":
                 self.region_call = self.token
                 call = self.assignment()
@@ -1488,9 +1475,6 @@ class Parser:
                 else:
                     # E.g. exclusive() finishes consuming its input before writing.
                     value = tuple(substitute(s, {tmp: src}) for s in value)
-                    for key, origin in self.pending.items():
-                        if origin == tmp:
-                            self.pending[key] = src
             if bindings:
                 writes = {s.args[0] for s in value if s.op == "reduce"}
                 writes.update(s.body[-1].args[0] for s in value if s.name == "scalar")

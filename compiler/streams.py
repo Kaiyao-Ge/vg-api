@@ -23,6 +23,13 @@ def stream(origin):
     return Op("stream", Type("Stream", origin.type.element), (origin, element(origin)))
 
 
+def defines(steps, array):
+    """Is every element new after the first of these steps that uses the array? An unused one needs no value."""
+    step = next((s for s in steps if array in s.walk()), None)
+    return not step or (step.op in ("map", "filter", "scan") and step.args[0] == array
+                        and not any(array in x.walk() for x in step.args[1:]))
+
+
 def substitute(expr, bindings):
     if expr in bindings or not (expr.args or expr.body):
         return bindings.get(expr, expr)
@@ -233,24 +240,31 @@ def known_arrays(program, fn):
 
 
 def internal_arrays(functions, regions):
-    """All surviving callers, helper bodies and fusion intervals share one liveness check."""
+    """All surviving callers, helper bodies and fusion intervals share one liveness check.
+
+    A parameter belongs to the caller, and is not the global array of the same name.
+    """
     visible, lengths = set(), set()
     standalone_filters, filtered, other_writes = set(), set(), set()
 
+    def note(found, *arrays):
+        found.update(set(arrays) - params)
+
     def observe(node):
         if node.op == "length":
-            lengths.add(node.args[0])
+            note(lengths, node.args[0])
             return
         if node.type.array:
-            visible.add(node)
+            note(visible, node)
         for child in node.args + node.body:
             observe(child)
 
     for name, fn in functions.items():
+        params = set(fn.params)
         for group in regions.get(name, fn.body):
             if isinstance(group, Op):
                 if group.op == "filter":
-                    standalone_filters.add(group.args[0])
+                    note(standalone_filters, group.args[0])
                     for arg in group.args[1:]:
                         observe(arg)
                 else:
@@ -260,11 +274,11 @@ def internal_arrays(functions, regions):
             for step, (inputs, (dst, _)) in zip(group, stream_edges(group)):
                 for src, definition in inputs:
                     if not definition:
-                        visible.add(src)
+                        note(visible, src)
                     sinks.discard(src)
                 sinks.add(dst)
-                (filtered if step.op == "filter" else other_writes).add(dst)
-            visible.update(sinks)
+                note(filtered if step.op == "filter" else other_writes, dst)
+            note(visible, *sinks)
     # All definitions of a handle share its storage. Only a filter can
     # publish a length independently of materializing its elements.
     counts = ((filtered | standalone_filters) & lengths) - visible - other_writes
@@ -330,14 +344,14 @@ def lower_streams(program, fuse, compact):
     def lower(group, arrays):
         steps = (group,) if isinstance(group, Op) else group
         first = steps[0]
-        if len(steps) > 1 and first.args[0].name in live and first.args[0] not in removed:
+        if len(steps) > 1 and first.args[0].name in live and first.args[0] not in hidden:
             # Observed intermediate results also own a length snapshot.
             for step in steps:
                 yield from lower(step, arrays)
             return
         if first.op == "filter":
             # The library returns ordinary scan and parallel statements.
-            for statement in compact(steps, live, first.args[0] in counts):
+            for statement in compact(steps, live, first.args[0] in counts & hidden):
                 if statement.op != "scan":
                     yield from lower(statement, arrays)
                     continue
@@ -349,16 +363,19 @@ def lower_streams(program, fuse, compact):
                 for scan in lower(statement, arrays):  # Only the source has a length.
                     yield replace(scan, args=tuple(n for n in scan.args if n != Op("length", I32, (ranks,))))
         elif first.op in STREAM_OPS:
-            yield materialize(steps, arrays, removed)
+            yield materialize(steps, arrays, hidden)
         else:
             yield first
 
     for name, fn in functions.items():
         if fn.entry:
             arrays = known_arrays(program, fn)
-            live, program.entering[name] = program.live(name), ()
+            live, hidden = program.live(name), removed - set(fn.params)
+            program.entering.setdefault(name, ())
             body = tuple(op for group in regions[name] for op in lower(group, arrays))
             functions[name] = replace(fn, body=body)
+    for name, steps in program.entering.items():
+        program.entering[name] = tuple(s for s in steps if s.op != "assign" or s.args[0] not in removed - counts)
     for array in removed:
         program.eliminated[array.name] = program.arrays.pop(array.name)
     return counts

@@ -285,13 +285,7 @@ def launch_size(program, batch, loop):
         # so groups with no live elements still store the identity.
         return count, (), GROUP_SIZE * GROUP_SIZE
     if count.op == "indirect":
-        if not count.name:
-            return count, (), None  # The original range has per-access checks.
-        if loop.name in ("map", "serial", "compact") or loop.op == "scan":
-            return count, (), None  # The function has checked the capacity of its results.
-        # A variable-length source may only address another array if its
-        # full capacity fits. The actual count stays on the device.
-        return count, [(n, n in formals) for n in indexed if n != count.name], None
+        return count, (), None  # Every result has room for the capacity, and other accesses are checked one by one.
     if complete(loop):
         if loop.name == "serial":
             return count, (), 1
@@ -309,10 +303,8 @@ def extent(program, batch, loop):
     if count.op == "device_length":
         size = f"v_{count.name}.length()"
     elif count.op == "indirect":
-        steps = [f"vg.fit(v_{count.name}.view, {origin(loop)})"] if count.name else []
-        if limits:
-            steps.append(f"vg.range(v_{count.name}.length(), {{{', '.join(sizes.values())}}}, {origin(loop)})")
-        return f"({', '.join([*steps, emit(count, HOST)])})"
+        command = emit(count, HOST)
+        return f"(vg.fit(v_{count.name}.view, {origin(loop)}), {command})" if count.name else command
     elif complete(loop):
         def fixed_length(node):
             if node.op == "length":
