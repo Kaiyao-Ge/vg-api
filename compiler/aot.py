@@ -977,8 +977,7 @@ class Code:
         lengths = {}
         if direct is not None:
             for key in direct:
-                src = batch.versions[key][0] if key in batch.versions else key
-                lengths[key] = self.rt("length", i32, self.var(src))
+                lengths[key] = self.rt("length", i32, self.var(batch.origin(key)))
                 self.rt("range", void, n, lengths[key], zero, site)
         if batch.versions or batch.owners:
             mark = self.rt("mark", i32)

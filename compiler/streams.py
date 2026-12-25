@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import replace
 
 from .flow import stream_edges
-from .ir import I32, Function, Op, Type, diagnostic
+from .ir import I32, VOID, Function, Op, Type, diagnostic, inspect
 
 STREAM_OPS = ("map", "reduce", "scan")
 ZERO, ONE = (Op("literal", I32, name=name) for name in "01")
@@ -35,6 +35,41 @@ def substitute(expr, bindings):
         return bindings.get(expr, expr)
     return replace(expr, args=tuple(substitute(a, bindings) for a in expr.args),
                    body=tuple(substitute(s, bindings) for s in expr.body))
+
+
+def rename(node, names):
+    if node.name in names and node.op in ("var", "mesh", "global", "call"):
+        node = replace(node, name=names[node.name])
+    if not (node.args or node.body):
+        return node
+    return replace(node, args=tuple(rename(a, names) for a in node.args),
+                   body=tuple(rename(s, names) for s in node.body))
+
+
+def overwritten(steps, name):
+    """All that these steps write before their last use of this name."""
+    found, written = set(), set()
+
+    def write(node):
+        written.update(k for k, mode in inspect(node, {}).uses.items() if "write" in mode)
+
+    def visit(node):
+        if node.op in ("for", "while", "coverage") or node.op == "filter" and node.type == VOID:
+            write(node)  # A later pass reads what an earlier one wrote. A filter or draw cannot read its target.
+        for child in node.args + node.body:
+            visit(child)
+        if node.name == name:
+            found.update(written)
+        if node.op in ("store", "merge"):
+            write(node)
+
+    steps = list(steps)
+    while steps and all(n.name != name for n in steps[-1].walk()):
+        steps.pop()
+    for step in steps:
+        visit(step)
+        write(step)
+    return found
 
 
 def pointwise(expr, program):

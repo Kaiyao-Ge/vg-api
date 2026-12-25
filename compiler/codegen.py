@@ -278,8 +278,7 @@ def launch_size(program, batch, loop):
     """The count of a launch, the arrays that must hold it (True asks for a fixed length) and its upper limit."""
     count = loop.args[1]
     formals = {p.name for p in program.functions[batch.function].params if p.type.array}
-    indexed = [batch.versions[n][0] if n in batch.versions else n
-               for n in dispatch_arrays(program, batch, loop)]
+    indexed = [batch.origin(n) for n in dispatch_arrays(program, batch, loop)]
     if count.op == "device_length":
         # The host knows the capacity. The shader reads the actual length,
         # so groups with no live elements still store the identity.

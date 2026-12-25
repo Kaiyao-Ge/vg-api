@@ -53,6 +53,14 @@ def reached(uses):
     return found
 
 
+def check_recursion(parser):
+    """Shaders have no stack."""
+    for name, uses in parser.body_uses.items():
+        for call in reached(uses) if parser.signatures[name][0] == "gpu" else ():
+            if isinstance(call, Call) and call.uses is uses:
+                raise ValueError(diagnostic("E0101", f"Recursive GPU helper {name}", call.site))
+
+
 def check_borrows(parser, functions):
     """A call borrows its writable arguments while its body runs."""
     def writes(name, args):
@@ -88,6 +96,13 @@ def check_borrows(parser, functions):
                                          "save the inner result first", site)
             if (p.type.value or p.type.name in parser.state) and p.name not in parser.writable[name]:
                 saved.extend(places(a))
+    for name, reader, written, site in parser.reads:
+        fn = functions[reader]
+        params = {p.name for p in fn.params}
+        for key in inspect(Op("call", args=fn.params, name=reader), functions).uses:
+            if key in written and key not in params:
+                borrow_error(f"{name}: writes {key} before its last call of {reader}, which reads it. "
+                             "Pass an array with the results of the stream", site)
 
 
 def bind_values(parser, functions):

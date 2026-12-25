@@ -3,8 +3,8 @@ from dataclasses import replace
 
 from .access import any_layer
 from .flow import reach, walk_calls
-from .ir import F32, I32, Op, Type, diagnostic
-from .streams import defines, substitute
+from .ir import I32, Op, Type, diagnostic
+from .streams import ZERO, defines, overwritten, substitute
 
 
 def infer_lengths(program, declared, declarations, reached, used):
@@ -181,32 +181,36 @@ def infer_lengths(program, declared, declarations, reached, used):
 
 
 def inline_scalars(program):
-    """Keep immutable expressions over parameters and fixed extents as values."""
+    """A value needs no storage if nothing that it reads changes before its last use."""
     for name, fn in program.functions.items():
         if not fn.entry:
             continue
-        live = program.live(name)
+        live, slots = program.live(name), set()  # Each of these scalar results is written once.
+        counts = {n for s in fn.body if s.op == "parallel" for n in s.args[1].walk()}
 
-        def stable(x):
-            if x.op in ("length", "axis"):
-                return x.args[0].name not in live
-            if x.op in ("+", "-", "*", "/", "neg", "cast"):
-                return all(map(stable, x.args))
-            return x.type in (I32, F32) and (x.op == "literal" or x in fn.params)
+        def stable(x, dst, later):
+            reads = {n.args[0].name: "size" for n in x.walk() if n.op == "axis"} | program.effects(x)
+            sizes = {k for k, mode in reads.items() if mode == "size"}
+            read = reads.keys() - sizes
+            return (sizes.isdisjoint(live) and read <= program.values.keys() | slots
+                    and read.isdisjoint(overwritten(later, dst.name)))
 
         values, body = {}, []
-        for step in fn.body:
+        for i, step in enumerate(fn.body):
             step = substitute(step, values) if values else step
-            if step.name == "scalar" and step.body[0].op == "store":
-                dst, index, expr = step.body[0].args
-                # Bound substitution growth for chains such as x = y+y.
-                size = any_layer(expr)
-                if dst not in fn.params and dst.name in program.arrays and stable(size) and sum(
-                        1 for _ in size.walk()) <= 64:
-                    values[Op("load", expr.type, (dst, index))] = size
-                    if size == expr:
-                        del program.arrays[dst.name]
-                        continue
+            dst = step.args[0] if step.op == "reduce" else step.body[0].args[0] if step.name == "scalar" else None
+            if dst and dst.type.array and dst not in fn.params and dst.name in program.arrays:
+                slots.add(dst.name)
+                if step.op != "reduce":
+                    *_, expr = step.body[0].args
+                    value, size = Op("load", expr.type, (dst, ZERO)), any_layer(expr)
+                    # Bound substitution growth for chains such as x = y+y. No launch size can call a function.
+                    if (sum(1 for _ in size.walk()) <= 64 and stable(size, dst, fn.body[i+1:])
+                            and not (value in counts and any(n.op == "call" for n in size.walk()))):
+                        values[value] = size
+                        if size == expr:
+                            del program.arrays[dst.name]
+                            continue
             body.append(step)
         if values:
             program.functions[name] = replace(fn, body=tuple(body))

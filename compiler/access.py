@@ -51,7 +51,7 @@ def dispatch_arrays(program, batch, loop):
         return []  # Each access has its own check, or needs none.
     live = program.changing(batch.function)
     names = {node.args[0].name for node in direct_accesses(loop)}
-    return sorted(n for n in names if (batch.versions[n][0] if n in batch.versions else n) not in live)
+    return sorted(n for n in names if batch.origin(n) not in live)
 
 
 def affine(expr, index):

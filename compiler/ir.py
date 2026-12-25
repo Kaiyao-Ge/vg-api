@@ -143,21 +143,15 @@ def arguments(params, args, scope):
 
 def helpers(program, *roots):
     """Every helper that these statements call, callees first."""
-    result, active = {}, set()
+    result = {}
 
     def visit(stmt):
         for node in stmt.walk():
-            name = node.name
-            if node.op != "call" or name in result:
-                continue
-            if name in active:
-                raise ValueError(f"Recursive GPU helper {name}")
-            active.add(name)
-            fn = program.functions[name]
-            for child in fn.body:
-                visit(child)
-            active.remove(name)
-            result[name] = fn
+            if node.op == "call" and node.name not in result:
+                fn = program.functions[node.name]
+                for child in fn.body:
+                    visit(child)
+                result[node.name] = fn
 
     for root in roots:
         visit(root)
@@ -375,6 +369,10 @@ class Batch:
     sparse_keys: dict[str, str] = field(default_factory=dict)  # owner -> immutable keys
     fast: int | None = None       # The variant to launch when all of its tests hold.
     tests: tuple[Op, ...] = ()
+
+    def origin(self, name):
+        """The array that this name stands for before the launch."""
+        return self.versions[name][0] if name in self.versions else name
 
     def storage_plan(self):
         for dst, (src, preserve) in self.versions.items():

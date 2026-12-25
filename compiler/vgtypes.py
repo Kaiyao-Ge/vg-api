@@ -39,7 +39,8 @@ def member(base, field, records, fail):
     else:
         result = records.get(base.type.name, {}).get(field)
         if base.type.array or result is None:
-            fail(f"Unknown field {field} on {base.type}")
+            hint = ", only the fragment loop knows it. Pass f.pixel as an argument" if field == "pixel" else ""
+            fail(f"Unknown field {field} on {base.type}{hint}")
     return Op("member", result, (base,), field)
 
 

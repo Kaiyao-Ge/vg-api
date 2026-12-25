@@ -7,7 +7,7 @@ import unittest
 from compiler.frontend import LIB, parse
 from compiler.host import array_uses
 from .cases import each
-from .differential import check
+from .differential import check, observe
 from .reference import evaluate
 from .test_app import APPLICATIONS, build, run
 
@@ -193,9 +193,15 @@ class ScatterAddTest(unittest.TestCase):
 
 class IndexedUpdatesTest(unittest.TestCase):
     def test_input_of_unknown_length(self):
-        source = "gpu void add(Array<int>& b) { scatterAdd(b,b,&b); } cpu void main() { int n = 4; Array<int> b(n); add(&b); }"
+        source = """gpu void twice(auto keys, auto& b) { USES }
+gpu void add(Array<int>& b) { twice(b,&b); }
+cpu void main() { int n = 4; Array<int> b(n); for (int i=0; i<n; ++i) b[i] = 3-i; add(&b); for (int i=0; i<n; ++i) print(b[i]); }"""
+        once = "scatterAdd(keys,keys,&b);"  # Reads the version from before the launch.
         with self.assertRaisesRegex(ValueError, "E0202.*save the input of keys in CPU scope first"):
-            parse(source)
+            parse(source.replace("USES", once*2))
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                self.assertEqual(observe(source.replace("USES", once), target, {}), ([3, 3, 3, 3], None))
 
     def test_plan(self):
         for target in ("cpu-ref", "vulkan"):

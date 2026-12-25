@@ -6,15 +6,15 @@ from pathlib import Path
 import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
-                 Op, Program, Type, attachments, branches, diagnostic, endings, ends, inspect, legacy_targets, temporary,
-                 updates)
-from .streams import ZERO, defines, element, lower_streams, single, stream, substitute
+                 Op, Program, Type, attachments, branches, diagnostic, endings, ends, inspect, legacy_targets,
+                 resource_name, temporary, updates)
+from .streams import STREAM_OPS, ZERO, defines, element, lower_streams, overwritten, rename, single, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
-from .access import any_layer, check_access
+from .access import check_access
 from .layout import constant
 from .shapes import axes, shape
-from .versions import Call, bind_values, borrow_error, check_borrows, location, share_values
+from .versions import Call, bind_values, borrow_error, check_borrows, check_recursion, location, share_values
 from .values import order_values
 from .vgtypes import (CPU, FORMATS, IVEC2, LIMITS, REPLACED, SAMPLES, SIGNATURES, WIDTH, builtin, constructor, member,
                       filled, surface, whole)
@@ -113,6 +113,7 @@ class Parser:
         self.context = ()
         self.callers = ()  # The calls that asked for the function being parsed.
         self.copies = {}
+        self.origins = {}  # The function in the source of each copy, and the functions among its arguments.
         self.functions = {}
         self.function = ""
         self.reserved = {token for token, _ in self.tokens}
@@ -135,6 +136,7 @@ class Parser:
         self.body_uses = {}  # The uses of each function body, see versions.Call.
         self.uses = []  # Those of the body being parsed.
         self.externals = {}
+        self.reads = []  # Functions in stream arguments, with what changes before their last call.
         self.results = set()
         self.region_call = None
         self.stage = "cpu"
@@ -149,7 +151,7 @@ class Parser:
     def site(self, pos=None):
         path, line, column, text = self.tokens[self.pos if pos is None else pos][1]
         file = path.relative_to(self.root.parent).as_posix() if path.is_relative_to(self.root.parent) else path.as_posix()
-        return Site(file, line, column, text, self.function.removeprefix(self.hosted_prefix), self.context)
+        return Site(file, line, column, text, self.function, self.context)
 
     def fail(self, message, pos=None, *, site=None):
         pos = self.pos if pos is None else pos
@@ -466,6 +468,7 @@ class Parser:
         if setup and not public and "main" in functions:
             functions["main"] = replace(functions["main"], body=(*setup, *functions["main"].body))
             setup = []
+        check_recursion(self)
         check_borrows(self, functions)
         # Sequence arguments while a CPU record is still one operand.
         order_values(functions, self.temporary, self.state)
@@ -518,7 +521,7 @@ class Parser:
     def enter(self, name):
         """Start the body of a function in a scope of its own."""
         self.stage, params, self.result, self.pos = self.signatures[name]
-        self.function = name
+        self.function, functions = self.origins.get(name, (name, {}))
         self.uses = self.body_uses.setdefault(name, [])
         self.vars = {} if self.pos < self.library_end else self.globals.copy()
         # A helper expanded in this body still means the global that a parameter hides.
@@ -526,7 +529,7 @@ class Parser:
                else p.name for p in params}
         params = tuple(replace(p, name=own[p.name]) for p in params)
         writable = frozenset(own[n] for n in self.writable.get(name, ()))
-        self.vars.update(zip(own, params))
+        self.vars.update(zip(own, params), **functions)
         self.fixed = {p for p in params if p.name not in writable}
         self.readonly = {n for n, v in self.vars.items() if not v.type.array}
         self.fragment = None
@@ -1412,7 +1415,7 @@ class Parser:
         if hosted and (result == AUTO and not copy or any(a.type.image for a in actual)):
             self.fail("Cannot call a shader helper from the CPU")
         if copy:
-            name, hosted, result = copy, False, self.signatures[copy][2]
+            name, result = copy, self.signatures[copy][2]
             actual = tuple(a for a in actual if a.op != "function")
         inline = result == AUTO or region
         uses = [] if inline else self.body_uses.setdefault(name, [])  # Each expansion has its own callbacks.
@@ -1435,61 +1438,16 @@ class Parser:
         self.vars = {} if start < self.library_end else self.globals.copy()
         self.vars.update((p.name, a) for p, a in zip(params, actual))
         if region:
-            # Bind scalars separately from object references. Inlining must
-            # not turn an earlier value into a read after a later reduction.
-            bindings = {}
-            copies = {}
-            writable = {a for p,a in zip(params, actual) if p.name in self.writable[name]}
+            before, private = [], {}
             for p, arg in zip(params, actual):
-                if arg.type.value and arg in writable and p.name not in self.writable[name]:
-                    if arg.type.rank > 1 or not arg.type.array:
-                        borrow_error(f"{name}: save the input of {p.name} in CPU scope first", site)
-                    # Inlining must preserve an input across all loops of the callee.
-                    if arg not in copies:
-                        tmp = self.temporary("vgInput_" + p.name, None, arg.type)
-                        self.arrays[tmp.name] = tmp.type, None
-                        self.array_sites[tmp.name] = site
-                        copies[arg] = tmp
-                    self.vars[p.name] = copies[arg]
-                if arg.type in (I32, F32):
-                    if arg.op not in ("literal", "var"):
-                        self.vars[p.name] = self.temporary("vgArg", None, arg.type)
-                        bindings[self.vars[p.name]] = arg
-                elif arg.op != "stream" and any(n.op not in ("var", "global", "mesh", "function") for n in arg.walk()):
-                    self.fail("GPU region arguments require storage, functions or value snapshots")
-            value = tuple(self.gpu_body(name, output, output is not None and not result.array))
-
-            def resized(a):
-                return any(s.op in ("map", "filter", "scan") and s.args[0] == a for s in value)
-
-            for src, tmp in copies.items():
-                # Element stores leave the extent intact. Keep its original binding
-                # even if the elements need a snapshot (including indirect ranges).
-                if not resized(src):
-                    lengths = {Op("length", I32, (tmp,)): Op("length", I32, (src,))}
-                    value = tuple(substitute(s, lengths) for s in value)
-                first = next((i for i,s in enumerate(value)
-                              if "write" in inspect(s, {}).uses.get(src.name, "")), len(value))
-                if any(tmp in s.walk() for s in value[first:]):
-                    value = (Op("map", args=(tmp, src, element(src)), site=site), *value)
-                else:
-                    # E.g. exclusive() finishes consuming its input before writing.
-                    value = tuple(substitute(s, {tmp: src}) for s in value)
-            if bindings:
-                writes = {s.args[0] for s in value if s.op == "reduce"}
-                writes.update(s.body[-1].args[0] for s in value if s.name == "scalar")
-                spans = {x for s in value for n in s.walk() if n.op == "range" for x in n.walk()}
-                prefix = []
-                for var, arg in bindings.items():
-                    # A length may live on the device, but several axes must be known before the launch.
-                    known = (arg.op == "axis" or arg.op == "length" and var in spans) and not resized(arg.args[0])
-                    size = any_layer(arg)
-                    if size != arg or not known and any(n.op in ("load", "length", "axis") or n in writes
-                                                        for n in arg.walk()):
-                        slot = self.temporary("vgSaved", 1, Type("Array", arg.type))
-                        prefix.append(single(Op("store", args=(slot, ZERO, arg))))
-                        bindings[var] = size if size != arg else Op("load", arg.type, (slot, ZERO))
-                value = (*prefix, *(substitute(s, bindings) for s in value))
+                if self.element(arg.type):
+                    self.vars[p.name] = self.save(arg, before, site)
+                elif arg.op != "stream" and any(n.op not in ("var", "mesh", "function") for n in arg.walk()):
+                    self.fail("GPU region arguments require storage, functions or value snapshots", site=site)
+                elif p.name not in self.writable[name]:
+                    self.vars[p.name] = self.keep(arg, p.name, private)
+            steps = self.gpu_body(name, output, output is not None and not result.array)
+            value = (*before, *self.release(name, steps, private, site))
         else:
             self.take("return")
             value = self.expr()
@@ -1500,8 +1458,58 @@ class Parser:
         self.expanding.remove(name)
         return value
 
+    def save(self, value, steps, site):
+        """Evaluate a value once, before the steps that follow. See inline_scalars."""
+        if value.op in ("literal", "var"):
+            return value
+        if value.type == BOOL:  # No buffer holds one.
+            return Op("!=", BOOL, (self.save(Op("cast", I32, (value,)), steps, site), ZERO))
+        slot = self.temporary("vgSaved", 1, Type("Array", value.type))
+        steps.append(replace(single(Op("store", args=(slot, ZERO, value)), name="scalar"), site=site))
+        return Op("load", value.type, (slot, ZERO))
+
+    def keep(self, arg, param, private):
+        """Give all that an argument reads names of its own, which no write in the callee can mean."""
+        names = {n.name: new for new, n in private.items()}
+        for n in arg.walk():
+            if n.name not in names and (n.type.value and n.op in ("var", "mesh") or n.op in ("global", "call")):
+                names[n.name] = self.temporary("vgInput_" + param, None).name
+                private[names[n.name]] = n
+        return rename(arg, names)
+
+    def release(self, name, steps, private, site):
+        """Return to the original names. What the callee writes too early needs a copy from before the call."""
+        before = []
+        for new, old in private.items():
+            key, var = resource_name(old), replace(old, name=new)
+            if old.type.rank > 1 or not any(s.op in ("map", "filter", "scan") and s.args[0] == old for s in steps):
+                # Only a whole assignment in one dimension can change the extent. Otherwise it needs no copy.
+                sizes = {n: replace(n, args=(old, *n.args[1:])) for s in steps for n in s.walk()
+                         if n.op in ("length", "axis") and n.args[0] == var}
+                steps = [substitute(s, sizes) for s in steps]
+            written = overwritten(steps, new)
+            if old.op == "call":
+                # An outer expansion may have given the function a name of its own as well.
+                self.reads = [(who, old.name if f == new else f, *rest) for who, f, *rest in self.reads]
+                self.reads.append((name, old.name, written, site))
+            elif key in written and old.op == "global":
+                steps = [substitute(s, {var: self.save(old, before, site)}) for s in steps]
+            elif key in written:
+                if old.type.name != "Array" or old.type.rank > 1:
+                    borrow_error(f"{name}: save the input of {new[8:]} in CPU scope first", site)
+                self.arrays[new] = old.type, None
+                self.array_sites[new] = site
+                before.append(Op("map", args=(var, old, element(old)), site=site))
+                continue
+            steps = [rename(s, {new: old.name}) for s in steps]
+        # Two names may have become one input.
+        return (*before, *(replace(s, args=(s.args[0], *dict.fromkeys(s.args[1:-1]), s.args[-1]))
+                           if s.op in STREAM_OPS else s for s in steps))
+
     def element(self, kind):
-        return kind in (*NUMERIC.values(), MAT4, BOOL) or kind.name in self.records and kind.name not in self.state
+        """Is this one value? A record may have the name of a type of the compiler, such as Stream."""
+        return kind in (*NUMERIC.values(), MAT4, BOOL) or (
+            not kind.element and kind.name in self.records and kind.name not in self.state)
 
     def typed(self, name, args, site):
         """The ordinary function that an auto function is for these arguments. None if it works on streams."""
@@ -1509,25 +1517,23 @@ class Parser:
         values = [(p, a) for p, a in zip(params, args) if a.op != "function"]
         if not all(self.element(a.type) or a.type.array for _, a in values):
             return None
-        key = self.stage, name, *(a.name if a.op == "function" else a.type for a in args)
+        key = name, *(a.name if a.op == "function" else a.type for a in args)
         if key in self.copies:
             if self.copies[key] == "":
                 self.fail(f"Recursive GPU helper {name}")
             return self.copies[key]
         self.copies[key] = ""
-        copy = self.temporary((self.hosted_prefix if self.stage == "cpu" else "") + name, None).name
-        self.signatures[copy] = self.stage, tuple(replace(p, type=a.type) for p, a in values), AUTO, start
+        copy = self.temporary(name, None).name
+        self.signatures[copy] = "gpu", tuple(replace(p, type=a.type) for p, a in values), AUTO, start
         self.writable[copy] = self.writable[name]
+        self.origins[copy] = name, {p.name: a for p, a in zip(params, args) if a.op == "function"}
         caller = self.__dict__.copy()
         self.callers += *self.context, (site or self.site(self.pos - 1)).label()
         self.context, self.expanding, self.looping, self.region_call = (), set(), False, None
-        params, writable = self.enter(copy)
-        self.function = name
-        self.vars.update((p.name, a) for p, a in zip(self.signatures[name][1], args) if a.op == "function")
-        fn = self.definition(name, params, writable)
+        fn = self.definition(name, *self.enter(copy))
         self.__dict__.update(caller)
         if self.element(fn.result) and not any(n.op == "instance" for s in fn.body for n in s.walk()):
-            self.signatures[copy] = self.stage, self.signatures[copy][1], fn.result, start
+            self.signatures[copy] = *self.signatures[copy][:2], fn.result, start
             self.functions[copy] = fn
             self.copies[key] = copy
         else:
@@ -1541,6 +1547,7 @@ class Parser:
         if copy not in self.signatures:
             self.signatures[copy] = "cpu", *self.signatures[name][1:]
             self.writable[copy] = frozenset()
+            self.origins[copy] = self.origins.get(name, (name, {}))
             self.work.append(copy)
         return copy
 

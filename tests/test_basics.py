@@ -456,6 +456,60 @@ gpu void twice(auto& dst, auto x) {
 gpu void run() { twice(&data,data[0]); }
 cpu void main() { run(); for (int i=0; i<4; ++i) print(data[i]); }
 """, [50, 30, 35, 40]
+# An expanded call sees its arguments as they were at the call, and evaluates each of them.
+CALLED = """Array<int> a = {3,1,4,1,5}; Array<int> b(5); int n = 2;
+gpu int at(Array<int> u, int i) { return u[i]; } gpu int half(int x) { return x/2; } gpu int dbl(int x) { return 2*x; }
+gpu int plus(int x, int k) { return x+k; } gpu bool big(int x) { return x > 1; }
+gpu int ofArray(int x) { return x+a[0]; } gpu int ofGlobal(int x) { return x+n; }
+gpu void scale(Array<int>& x, int k) { FILLx[i] = x[i]*k; FILLx[i] = x[i]+k; }
+gpu void fill(auto& y, int k) { parallel for (int i : range(k)) y[i] = k; }
+gpu void set(auto& y, auto k) { n = 50; FILLy[i] = k+n; }
+gpu void swap(auto s, auto& x, auto& y) { FILLx[i] = x[i]*10; n = 50; FILLy[i] = s[i]; }
+gpu void after(auto s, auto& x, auto& y) { y = s; x = map(x,dbl); n = 9; }
+gpu void hidden(auto s, auto& y) { a = map(a,dbl); y = s; }
+gpu void lane(auto s, auto& x, auto& y) { FILL{ x[i] = 7; y[i] = s[i]; } }
+gpu void own(auto s, auto& x) { FILLx[i] = s[4-i]; }
+gpu void both(auto s, auto& x) { x = map(s,x,plus); }
+gpu void twice(auto s, auto& x, auto& y) { swap(map(s,plus,n),&x,&y); swap(s,&y,&x); }
+gpu void nothing(auto s, auto k) { FILLb[i] = s[i]; }
+gpu void run(Array<int> c, int j) { BODY }
+cpu void main() { Array<int> c = {1,1,1,1,1}; run(c,6); for (int i=0; i<5; ++i) { print(a[i]); print(b[i]); } print(n); }
+""".replace("FILL", "parallel for (int i : range(5)) ")
+for _name, (_body, _a, _b, _n) in {
+        "helper": ("scale(&a,at(a,0));", [12, 6, 15, 6, 18], [0]*5, 2),
+        "helper as length": ("fill(&b,at(a,2)); fill(&a,half(j));", [3, 3, 3, 1, 5], [4, 4, 4, 4, 0], 2),
+        "global": ("set(&b,n+1);", [3, 1, 4, 1, 5], [53]*5, 50),
+        "global written by the caller": ("fill(&b,n+1); n = 7; fill(&a,n-5);", [2, 2, 4, 1, 5], [3, 3, 3, 0, 0], 7),
+        "bool": ("nothing(a,true); set(&b,a[0] > 2 ? n : 0);", [3, 1, 4, 1, 5], [52]*5, 50),
+        "stream": ("swap(map(a,dbl),&a,&b);", [30, 10, 40, 10, 50], [6, 2, 8, 2, 10], 50),
+        "element in a stream": ("swap(map(c,plus,a[0]),&a,&b);", [30, 10, 40, 10, 50], [4]*5, 50),
+        "global in a stream": ("swap(map(c,plus,n),&a,&b);", [30, 10, 40, 10, 50], [3]*5, 50),
+        "reader before the write": ("after(map(c,ofArray),&a,&b);", [6, 2, 8, 2, 10], [4]*5, 9),
+        "array that the callee names": ("hidden(a,&b);", [6, 2, 8, 2, 10], [3, 1, 4, 1, 5], 2),
+        "stream that the callee names": ("hidden(map(a,dbl),&b);", [6, 2, 8, 2, 10], [6, 2, 8, 2, 10], 2),
+        "write in the same iteration": ("lane(map(a,dbl),&a,&b);", [7]*5, [6, 2, 8, 2, 10], 2),
+        "write in the same loop": ("own(map(a,dbl),&a);", [10, 2, 8, 2, 6], [0]*5, 2),
+        "input under two names": ("both(a,&a); both(map(a,dbl),&a);", [18, 6, 24, 6, 30], [0]*5, 2),
+        "nested": ("twice(map(a,dbl),&a,&b);", [6, 2, 8, 2, 10], [80, 40, 100, 40, 120], 50)}.items():
+    PROGRAMS["argument: " + _name] = CALLED.replace("BODY", _body), [*(v for pair in zip(_a, _b) for v in pair), _n]
+FAULTS["unused argument of an expanded call"] = CALLED.replace("BODY", "nothing(a,at(a,j));"), "E0201"
+LATE = {"array": "swap(map(c,ofArray),&a,&b);", "global": "swap(map(c,ofGlobal),&a,&b);", "nested": "twice(map(c,ofArray),&a,&b);"}
+PROGRAMS["arguments as lengths of two axes"] = """Array<int,2> m(3,4); Array<int,2> w(3,4);
+gpu int one(int x) { return x+1; }
+gpu void fill(Array<int,2>& m, int h, int w) { parallel for (int y, int x : range(h,w)) m[y,x] = 1; }
+gpu void early(auto s, auto& x, auto& y) { y = map(s,one); x = map(x,one); parallel for (int i : range(s.length(1))) y[0,i] = 5; }
+gpu void run() { fill(&m,m.length(0)-1,m.length(1)-1); early(m,&m,&w); }
+cpu void main() { run(); print(m[1,2]); print(m[2,2]); print(m[1,3]); print(w[0,3]); print(w[1,1]); }""", [2, 1, 1, 5, 2]
+SHRUNK = """Array<int> a = {3,1,4,1,5}; Array<int> b(5); gpu bool pos(int x) { return x > 1; }
+gpu int f(int x) { return x*10+b[AT]; } gpu void run() { b = USE; }
+cpu void main() { b[AT] = 7; run(); print(b.length()); print(b[2]); b = a; print(b[4]); }"""
+PROGRAMS["map reads its shorter result"] = SHRUNK.replace("AT", "0").replace("USE", "map(filter(a,pos),f)"), [3, 57, 5]
+PROGRAMS["map reads past its shorter result"] = SHRUNK.replace("AT", "4").replace("USE", "map(filter(a,pos),f)"), [3, 57, 5]
+PROGRAMS["scan reads its shorter result"] = SHRUNK.replace("AT", "0").replace("USE", "scan(map(filter(a,pos),f))"), [3, 141, 5]
+VECTORS["vector argument"] = """vec4 v = vec4(1,2,3,4); Array<vec4> out(2);
+gpu void fill(auto& y, auto c, auto m) { parallel for (int i : range(2)) y[i] = m*c; parallel for (int i : range(2)) y[i] += c; }
+gpu void run() { fill(&out,-v,mat4(v,v,v,v)); fill(&out,out[1]*0+v,mat4(v,v,v,v)); }
+cpu void main() { run(); print(out[1].x); print(out[1].w); }""", [11.0, 44.0]
 PROGRAMS["reads of the own write"] = """Array<int> b(6);
 gpu int own(int i) { return b[i]; }
 gpu void grow() { parallel for (int i : range(b.length())) { b[i] = 3; b[i] += own(i); b[i] += own(i); } }
@@ -493,12 +547,23 @@ gpu void run() {{ parallel for (int i : range(1)) out[i] = {_text}; }}
 cpu void show(vec4 v) {{ print(v.x); print(v.y); print(v.z); print(v.w); }}
 cpu void main() {{ vec4 here = {_text}; run(); show(g); show(here); show(out[0]); }}""", _lanes*3
 REJECTED = {
+    **{f"auto function that {name}": (f"int n = 0; cpu int count() {{ n = n+1; return n; }} gpu auto f(auto x) {{ {body} }} "
+                                      "cpu void main() { print(f(1)); }", message)
+       for name, body, message in (("calls the CPU", "return x+count();", "require the CPU"),
+                                   ("writes a global", "n = x; return x;", "Cannot assign to n"),
+                                   ("writes its parameter", "x = x+3; return x;", "Cannot assign to x"))},
+    "recursion through an auto function": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? g(x-1) : 0; } "
+                                                "gpu auto g(auto x) { return f(x); }"), "Recursive GPU helper"),
+    "recursion": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? f(x-1) : 0; }"), "Recursive GPU helper"),
     "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "cannot call functions"),
     "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
     "variables stay integers": (loop("float x = 1.5; b[i] = int(max(x,a[i]));"), "invalid arguments for max"),
     "arms": (loop("float x = i > 1 ? n : 0.5;"), "Invalid conditional"),
     "break": (loop("break;"), "break requires a sequential loop"),
     "fragment": (DRAWN.replace("f.emit(", "{ if (f.p.x > 0) continue; f.emit(").replace("xyz);", "xyz); }"), "Use discard"),
+    "position in a helper": (DRAWN.replace("gpu void draw", "gpu auto shade(auto f) { return vec3(f.pixel,0); } gpu void draw")
+                             .replace("f.emit((paint*(f.tint*vec4(0,0,0,1))).xyz)", "f.emit(shade(f))"),
+                             "Unknown field pixel on Corner.*Pass f.pixel as an argument"),
     "grid list": ("cpu void main() { Array<int,2> a = {1,2}; }", "one-dimensional"),
     "empty list": ("cpu void main() { Array<int> a = {}; }", "at least one"),
     "text target": ('cpu void main() { string s = "a"; s[0] = 1; }', "Invalid assignment"),
@@ -536,7 +601,7 @@ REJECTED = {
     "auto function and its call": (loop("b[i] = f(i);", helpers="gpu auto f(auto x) { return x.w; }"),
                                    "Unknown field w on i32(?s:.*)expanded from <source>:4.* in run"),
     "stream on the CPU": ("gpu auto f(auto x) { return map(x,g); } gpu int g(int x) { return x; } Array<int> a(2); "
-                          "cpu void main() { Array<int> b = f(a); }", "map expects"),
+                          "cpu void main() { Array<int> b = f(a); }", "Cannot call a shader helper"),
     "sampler": ("""cpu void main() { Depth z(1); print(shadowTest(z,mat4(vec4(1),vec4(1),vec4(1),vec4(1)),vec3(1),vec3(1))); }""",
                 "shader helper from the CPU"),
 }
@@ -668,6 +733,12 @@ cpu void main() {{ lift(); }}"""
         for target in APPLICATIONS:
             with self.subTest(target=target):
                 check("basics " + name, source, target, {})
+
+    def test_late_readers(self):
+        """No copy can give a function in a stream the old value of what it reads itself."""
+        for name, body in LATE.items():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "E0103(?s:.*)before its last call of of"):
+                demo.parse(CALLED.replace("BODY", body))
 
     def test_rejected(self):
         for name, (source, message) in REJECTED.items():

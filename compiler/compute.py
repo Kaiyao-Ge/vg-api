@@ -57,8 +57,8 @@ def dispatch_shape(program, batch):
         return count, () if checks else dispatch_arrays(program, batch, loop), checks, None
     dst = loop.body[-1].args[0] if loop.op != "reduce" else None
     # A live output acquires a new length, independent of its previous value.
-    if dst and dst.name in program.live(batch.function):
-        checks = [size for size in checks if size.args[0] != dst]
+    if dst and (name := batch.origin(dst.name)) in program.live(batch.function):
+        checks = [size for size in checks if size.args[0].name != name]
     return count, None, checks, dst
 
 
