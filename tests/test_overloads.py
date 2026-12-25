@@ -77,6 +77,31 @@ cpu void main() {
     for (int i=0; i<4; ++i) { print(turned[i].x); print(turned[i].y); print(turned[i].z); }
 }"""
 
+USES = """struct Own {{ float x; }}; struct Corner {{ vec2 p; }}; {}
+Mesh<Corner> tri = {{ {{vec2(-1,-1)}}, {{vec2(3,-1)}}, {{vec2(-1,3)}} }};
+gpu bool odd(int x) {{ return x%2 == 1; }}
+gpu vec4 put(Corner c) {{ return vec4(c.p,0.5,1); }}
+gpu vec4 moved(Corner c, vec2 o) {{ return vec4(c.p+o,0.5,1); }}
+gpu void go(Images<float> m, Image<float> im, Array<int> a, Array<int>& r) {{ {gpu} }}
+gpu void paint(Image<vec4>& c, Array<vec2> at) {{ parallel for (auto f : rasterize({draw},target(c))) f.emit(vec4(1)); }}
+gpu void spread(Image<vec4>& c, Array<vec2> at) {{
+    parallel for (auto f : coverage(map(tri.vertices,moved,instance(at)),tri.vertices,target(c))) f.emit(vec4(1));
+}}
+cpu void main() {{
+    Images<float> m(6,4,4); Image<float> im(4,4); Array<int> a(16); Array<int> r(16); go(m,im,a,&r);
+    Image<vec4> c(4,4); Array<vec2> at(2); paint(&c,at); spread(&c,at); Array<Corner> v(3); {cpu}
+}}"""
+LANGUAGE = {
+    "sample": ({"gpu": "parallel for (int i : range(1)) r[i] = int(sample(m[1],vec2(0.5),0)+sample(im,vec2(0.5),0));"},),
+    "tile": ({"gpu": "parallel for (int i : range(1)) r[i] = int(tile(m[1],vec2(0.5),0));"},),
+    "cube": ({"gpu": "parallel for (int i : range(1)) r[i] = int(cube(m,vec3(1,0,0),0));"},),
+    "sum": ({"gpu": "int s = sum(a);"},), "max": ({"gpu": "int s = max(a);"},), "dot": ({"gpu": "int s = dot(a,a);"},),
+    "scan": ({"gpu": "r = scan(a);"},), "filter": ({"gpu": "Array<int> k = filter(a,odd);"},),
+    "map": ({"gpu": "r = map(a,abs);"},), "reshape": ({"cpu": "Array<int,2> z = reshape(a,2,8);"},),
+    "flatten": ({"cpu": "Array<int,2> q(2,8); Array<int> z = flatten(q);"},), "mesh": ({"cpu": "Mesh<Corner> z = mesh(v);"},),
+    "mipmaps": ({"cpu": "Image<float> z = mipmaps(im);"},), "front": ({"draw": "front(tri),put"},),
+    "back": ({"draw": "back(tri),put"},), "coverage": ({},), "instance": ({},), "rasterize": ({},)}
+
 
 def program(values):
     prints = "".join(f"    print({x});\n" for x in values)
@@ -136,6 +161,31 @@ gpu int largest(Array<int> x) { return max(x); }
 cpu void main() { print(largest(a)); print(max(A{1})); }"""
         self.assertEqual(evaluate(source), ([5, 1], None))
         self.assertEqual(self.compute(source), ["5", "1"])
+
+    @each({
+        "fil(&a);": ("E0101 .*Unknown function fil",),
+        "two(&a);": (r"E0101 .*No two takes \(Array<f32>\). There is two\(Array<vec2>\) at \S+:2, two\(Array<i32>\) at",),
+        "one(&a);": ("E0101 .*Expected Array<i32>, got Array<f32>",),
+        "one(&b,&b);": ("E0101 .*Wrong argument count for one",),
+        "one(b);": ("E0103 .*one: pass &x for parameter x",),
+        "sum(&a);": (r"E0101 .*No sum takes \(Array<f32>\). There is sum\(Array<i32>\) at \S+:4. "
+                    "In the language: sum over an array requires a GPU function",),
+        "Array<int,2> c = reshape(&b,2,2);": ("E0103 .*Unexpected writable argument",)})
+    def test_writable_argument(self, call, message):
+        """The mark hides neither an unknown function nor one that does not fit."""
+        functions = "".join(f"gpu void {name}({kind}& x) {{ parallel for (int i : range(1)) x[i] = {kind[6:-1]}(1); }}\n"
+                            for name, kind in (("one", "Array<int>"), ("two", "Array<vec2>"), ("two", "Array<int>"),
+                                               ("sum", "Array<int>")))
+        with self.assertRaisesRegex(ValueError, message):
+            demo.analyze(functions + f"cpu void main() {{ Array<float> a(4); Array<int> b(4); {call} }}")
+
+    @each(LANGUAGE)
+    def test_the_language_comes_last(self, name, use):
+        """Another function of the program with this name, which does not fit, changes nothing."""
+        for own in ("gpu int {}() {{ return 3; }}", "gpu int {}(Own x) {{ return 3; }}",
+                    "gpu void {}(Array<vec3>& x) {{ parallel for (int i : range(x.length())) x[i] = vec3(1); }}"):
+            with self.subTest(own):
+                demo.analyze(USES.format(own.format(name), **{"gpu": "r = a;", "cpu": "", "draw": "tri,put"} | use))
 
     def test_duplicates(self):
         first = "gpu int f(int x) { return x; }\n"

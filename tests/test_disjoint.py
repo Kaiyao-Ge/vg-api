@@ -42,6 +42,7 @@ SEPARATE = {
     "flat previous row": ("int i : range(w)", "f[d*w+i] = f[(d-1)*w+i] + f[(d-2)*w+i];"),
     "flat box": ("int z, int y, int x : range(2,m,w)", "f[(z*m+y)*w+x] = f[z*m*w+y*w+x] + z;"),
     "flat rows": (I, "for (int j=0; j<w; ++j) f[i*w+j] += i > 0 ? j : 1;"),
+    "flat rows from the second element": (I, "for (int j=1; j<w; ++j) f[i*w+j-1] += f[i*w+j];"),
     "flat columns": (I, "for (int j=0; j<w; ++j) f[j*m+i] += j;"),
     "flat triangle": (I, "for (int j=0; j<i; ++j) f[i*m+j] += j;"),
     "records": (YX, "for (int c=0; c<3; ++c) f[(y*w+x)*3+c] = f[(y*w+x)*3+2-c] + c;"),
@@ -59,6 +60,7 @@ MEETING = {
     "row shorter than its range": ("int y, int x : range(m,w)", "if (x < 4) f[y*m+x] += y;"),
     "counters of the same name": (
         I, "for (int j=0; j<w; ++j) f[i*w+j] += j; for (int j=0; j<2*w; ++j) t[i,0] += f[i*w+j];"),
+    "flat rows from before the first element": (I, "for (int j=1; j<w; ++j) if (i*w+j > 1) f[i*w+j-2] += f[i*w+j];"),
     "next flat row": (YX, "f[y*w+x] = f[(y+1)*w+x] + 1;"),
 }
 CONFLICTS = {
@@ -82,7 +84,7 @@ def generate(r):
     """A loop as text, and its accesses as functions of the values that the names have."""
     lanes, count = r.choice([("i", "m"), ("y x", "h w"), ("y x", "h w")])
     lanes, count = lanes.split(), count.split()
-    limit = r.choice(["w", "3", "h", lanes[0]])
+    limit, start = r.choice(["w", "3", "h", lanes[0]]), r.choice(["0", "0", "1", "2"])
     rank = r.choice([1, 1, 2])
 
     def index():
@@ -97,13 +99,13 @@ def generate(r):
     a, size = ("t", "Array<int,2>") if rank == 2 else ("f", "Array<int>")
     p, q = r.choice(["d+1", lanes[0], "o[d]+1", "2*" + lanes[-1]]), r.choice(["0", "0", f"{a}[{','.join('0' * rank)}]"])
     body = (f"int p = {p}; int q = {q}; int s = 0; s += {lanes[0]}; int sum = 0; "
-            f"for (int j=0; j<{limit}; ++j) {{ {' '.join(f'sum += {a}[' + ','.join(l) + '];' for l in loads)} "
+            f"for (int j={start}; j<{limit}; ++j) {{ {' '.join(f'sum += {a}[' + ','.join(l) + '];' for l in loads)} "
             f"{a}[{','.join(store)}] = sum; }}")
     head = f"{', '.join('int ' + v for v in lanes)} : range({','.join(count)})"
     source = (f"gpu void run(int d, int m, int h, int w, Array<int> o, {size}& {a}) {{\n"
               f"    parallel for ({head}) {{ {body} }}\n}}\n"
               f"cpu void main() {{ Array<int> o(9); {size} {a}({','.join(['64'] * rank)}); run(1,2,3,4,o,&{a}); }}")
-    return source, lanes, count, limit, p, store, loads + [["0"] * rank] * (q != "0")
+    return source, lanes, count, (start, limit), p, store, loads + [["0"] * rank] * (q != "0")
 
 
 def collision(r, lanes, count, limit, p, store, loads):
@@ -118,7 +120,7 @@ def collision(r, lanes, count, limit, p, store, loads):
         for lane in product(*(range(same[n]) for n in count)):
             names = same | dict(zip(lanes, lane)) | {"q": 0, "s": lane[0]}
             names["p"] = eval(p, names)
-            for names["j"] in range(eval(limit, names)):
+            for names["j"] in range(*(eval(n, names) for n in limit)):
                 if owner.setdefault(at(store, names), lane) != lane:
                     return same
                 touched += [(at(l, names), lane) for l in loads]

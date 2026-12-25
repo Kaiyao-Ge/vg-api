@@ -52,6 +52,19 @@ def infer_lengths(program, declared, declarations, reached, used):
         known = sizes - {None}
         return max(known, default=None) if a not in program.functions[function].params or known == sizes else None
 
+    def unsized(a, seen=()):
+        """The array that leaves the capacity of this one open. None if nothing defines it."""
+        source = next((sized.get(a, s.args[1]) for _, fn in entries for s in fn.body
+                       if s.op in ("map", "filter", "scan") and s.args[0] == a != s.args[1]), None)
+        if source and (None, source.name) in inferred and source not in seen:
+            return unsized(source, (*seen, a)) or source
+        return source
+
+    def needs_number(a):
+        name = names.get(a.name, a.name)
+        return (f"The length of {name} is only known when the program runs. "
+                f"This needs an array created with a number, as in {name}(16)")
+
     # Definitions may appear after consumers. Each bound grows only to an
     # existing source capacity. A selection creates a fresh extent.
     previous = None
@@ -80,8 +93,8 @@ def infer_lengths(program, declared, declarations, reached, used):
     for key, (_, size) in arrays.items():
         if not size and key in used:
             code, message = "E0202", f"Cannot infer capacity for {names.get(key, key)}: expected a bounded input"
-            if key in names:
-                message += ", or an array that the CPU creates and passes with &"
+            if source := unsized(Op("var", arrays[key][0], name=key)):
+                message = needs_number(source)
             if key.startswith("vgInput_"):
                 code, message = "E0103", f"Unknown capacity: save the input of {key[8:]} in CPU scope first"
             raise ValueError(diagnostic(code, message, declarations.get(key)))
@@ -106,9 +119,7 @@ def infer_lengths(program, declared, declarations, reached, used):
         checks, origin = {}, {}
         for step in body:
             if step.op == "filter" and name in reached and not bound(name, step.args[1]):
-                dst = step.args[0].name
-                message = f"Cannot prove input capacity for {names.get(dst, dst)}"
-                raise ValueError(diagnostic("E0202", message, step.site))
+                raise ValueError(diagnostic("E0202", needs_number(step.args[1]), step.site))
             if step.op == "reduce" and name in reached and step.name != "sum" and any(
                     variable(name, a.name) for a in step.args[1:-1]):
                 raise ValueError(diagnostic("E0202", f"{step.name} requires fixed-length arrays", step.site))

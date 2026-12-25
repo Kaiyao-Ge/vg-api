@@ -69,10 +69,15 @@ struct Launch {
     const auto most = across ? Index(device.mostItems(1, down), device.mostItems(0, across)) : Index(frames.maxItems);
     if (loop.kind == "kernel")
       frames.fit(shape, most);
-    for (const auto& arg : args)
-      if (arg.view.image() && arg.access != AccessMode::Read &&
-          images.target(arg.view).resolved.format == colorFormat)
+    for (const auto& arg : args) {
+      if (!arg.view.image()) continue;
+      const auto& t = images.target(arg.view);
+      if (arg.access != AccessMode::Read && t.resolved.format == colorFormat)
         frames.fail("VG E0102  A loop cannot write " + arg.view.storage->name + ", which is stored as srgb8", nullptr);
+      if (t.kind == Surface::Depth)
+        frames.fail("VG E0102  Cannot read " + t.ref->name +
+                    ", which has four samples per pixel. Create it with a height and a width", nullptr);
+    }
     // Only the legacy implicit targets carry initialization on the first write.
     for (const auto& [name, mode] : batch.effects) {
       if (mode != AccessMode::Write)
@@ -127,9 +132,12 @@ struct Launch {
         frames.fail("VG E0202  Targets have different sizes (" + std::to_string(extent.height) + " x " +
                     std::to_string(extent.width) + " vs " + std::to_string(mine.height) + " x " +
                     std::to_string(mine.width) + ")", nullptr);
-      if (count != rate && !loop.smooth)
-        frames.fail("VG E0102  Cannot draw into " + t.ref->name + " together with a target of the other kind",
-                    nullptr);
+      if (count != rate && !loop.smooth) {
+        auto four = t.ref->name, one = images.target(resolved(loop.colors.front())).ref->name;
+        if (count == Samples::e1) std::swap(four, one);
+        frames.fail("VG E0102  " + four + " has four samples per pixel and " + one +
+                    " has one. Create " + four + " with a height and a width too", nullptr);
+      }
       return &v;
     };
     for (const auto& name : loop.colors) {

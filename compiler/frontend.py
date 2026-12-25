@@ -176,6 +176,7 @@ class Parser:
         self.externals = {}
         self.reads = []  # Functions in stream arguments, with what changes before their last call.
         self.results = set()
+        self.result = VOID
         self.region_call = None  # Where a call stands alone in a GPU entry.
         self.stage = "cpu"
         self.fragment = None
@@ -235,6 +236,8 @@ class Parser:
         name = self.identifier()
         if name in self.state and (container or stage != "cpu"):
             self.fail("Records containing arrays require CPU scope")
+        if container == "Images" and name == "Depth":
+            self.fail("There are no lists of depth images, use Images<float>")
         if name not in NUMERIC and name not in self.records and name != "mat4":
             self.fail(f"Unknown type {name}")
         rank = {"Image": 2, "Images": 3}.get(container, 1)
@@ -734,7 +737,8 @@ class Parser:
                 for resource, site in access.pixels.items():
                     site = site or loop.site
                     if resource in targets:
-                        self.fail(f"{resource} feedback in the same draw", site=site)
+                        self.fail(f"The draw reads its own target {resource}. Pass the image a second time, "
+                                  "to a parameter without &", site=site)
                     elif resource in self.images and len(entries) == 1 and resource not in written:
                         self.fail(f"{resource} read before first write", site=site)
                 written.update(targets)
@@ -1418,11 +1422,14 @@ class Parser:
 
     def argument(self, kinds):
         """One argument for a parameter of one of these types."""
-        images = [k for k in kinds if k.image]
+        images = [k for k in kinds if k.image or k == SAMPLED]
         new = (self.token.isidentifier() and self.tokens[self.pos + 1][0] in (",", ")")
                and self.token not in ("true", "false", *self.vars, *self.meshes) and not self.visible(self.token))
         if self.stage == "gpu" and images and (new or len(images) == len(kinds)):
             return self.image_argument(images[0])
+        if SAMPLED in kinds and self.token in self.vars and self.vars[self.token].type.image:
+            value = self.variable(self.take())  # A layer only counts here, a pixel can start any expression.
+            return value if value.type.image else self.operators(self.fields(value))
         if self.token == "{" and kinds:
             lists = [k for k in kinds if k.array or k.name in self.records] or kinds
             if len(lists) > 1:
@@ -1448,17 +1455,15 @@ class Parser:
             self.renamed(name, self.pos - 2)
         params = [self.signatures[f][1] for f in functions]
         args, marks = [], []
-        if not functions and name in SAMPLES:
-            if self.stage != "gpu":
-                self.fail(f"{name} requires GPU code")
-            image = self.image_argument(SAMPLED)
-            self.take(",")
         while self.token != ")":
             borrow, place = self.accept("&"), self.site()
             if borrow:
                 self.check_writable(self.token)
             marks.append((borrow, place))
-            args.append(self.argument(list(dict.fromkeys(p[len(args)].type for p in params if len(args) < len(p)))))
+            kinds = [p[len(args)].type for p in params if len(args) < len(p)]
+            if name in SAMPLES and self.stage == "gpu" and not args:
+                kinds.insert(0, SAMPLED)
+            args.append(self.argument(list(dict.fromkeys(kinds))))
             if borrow and not location(args[-1]):
                 borrow_error("Borrow a variable or field, not an element or temporary", site)
             if not self.accept(","):
@@ -1466,92 +1471,105 @@ class Parser:
         self.take(")")
         args = tuple(args)
         known = self.resolve(functions, args)
-        nearest = known or (functions[0] if len(functions) == 1 else None)
-        for k, (borrow, place) in enumerate(marks):
-            param = self.signatures[nearest][1][k:k+1] if nearest else ()
-            required = any(p.name in self.writable[nearest] for p in param)
-            if borrow and not param:
-                borrow_error("Unexpected writable argument", place)
+        if not known:
+            if value := self.language(name, args, site, functions):
+                if place := next((place for borrow, place in marks if borrow), None):
+                    borrow_error("Unexpected writable argument", place)
+                return value
+            if not functions:
+                self.fail(f"Unknown function {name}")
+            if len(functions) > 1:
+                self.unfit(functions, args)
+            known = functions[0]  # Its own checks say what is wrong.
+        for (borrow, place), param in zip(marks, self.signatures[known][1]):
+            required = param.name in self.writable[known]
             if required != borrow:
-                hint = "pass &" + param[0].name if required else "remove &"
-                borrow_error(f"{name}: {hint} for parameter {param[0].name}", place)
-        if known:
-            return self.known_call(known, args, output, kind, site, region)
+                hint = "pass &" + param.name if required else "remove &"
+                borrow_error(f"{name}: {hint} for parameter {param.name}", place)
+        return self.known_call(known, args, output, kind, site, region)
+
+    def language(self, name, args, site, functions):
+        """A call of a function of the language, None if it has none of this name. Others can have it as well."""
+        def fail(message, site=None):
+            if functions:
+                self.unfit(functions, args, f". In the language: {message}")
+            self.fail(message, site=site)
+
         if name in NUMERIC or name in ("ivec2", "mat4"):
-            return constructor(NUMERIC.get(name) or Type(name), args, self.fail)
+            return constructor(NUMERIC.get(name) or Type(name), args, fail)
         if name in ("clear", "present"):
             if self.stage != "cpu" or len(args) != (2 if name == "clear" else 1):
-                self.fail(f"Invalid CPU {name} call")
+                fail(f"Invalid CPU {name} call")
             if name == "present":
                 self.convert(args[0], COLOR)
             else:
                 if not args[0].type.image:
-                    self.fail("clear expects an image")
+                    fail("clear expects an image")
                 args = args[0], self.convert(args[1], args[0].type.element)
             return Op(name, args=args)
         if name == "publish" and self.library():
             if len(args) != 2 or not args[0].type.array or args[1].type != I32:
-                self.fail("publish expects an output and an integer length")
+                fail("publish expects an output and an integer length")
             return Op("publish", args=args)
         if name == "merge" and self.library():
             return Op("merge", args=args)
         if name == "print":
             if len(args) != 1 or args[0].type not in (I32, F32, BOOL, STRING) or self.stage != "cpu":
-                self.fail("print expects a CPU scalar")
+                fail("print expects a CPU scalar")
             return Op("call", VOID, args, name)
         if self.stage == "cpu" and name in CPU:
             if args:
-                self.fail(f"{name} takes no arguments")
+                fail(f"{name} takes no arguments")
             return Op("builtin", CPU[name], args, name)
         streams = name in ("sum", "scan", "filter", "map") or name in ("max", "dot") and any(a.type.array for a in args)
         if streams and self.stage == "cpu":
-            self.fail(f"{name} over an array requires a GPU function", site=site)
+            fail(f"{name} over an array requires a GPU function", site=site)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
             if (self.result not in (VOID, AUTO) or len(args) != 1
                     or not (args[0].type.array or args[0].op in ("stream", "filter"))):
-                self.fail(f"{name} expects one Array stream")
+                fail(f"{name} expects one Array stream")
             origins, (value,) = self.stream_inputs(args)
             if origins[0].type.name == "Mesh" or value.type not in (I32, F32):
-                self.fail(f"{name} requires int or float elements")
+                fail(f"{name} requires int or float elements")
             if name == "scan" and origins[0].type.rank > 1:
-                self.fail("scan expects a one-dimensional Array")
+                fail("scan expects a one-dimensional Array")
             return Op("aggregate", Type("Aggregate", value.type), (*origins, value), name)
         if name == "dot" and len(args) == 2 and (args[0].type.array or args[0].op == "stream"):
             return self.standard("vgArrayDot", args)
         if name == "instance":
             if self.fragment or self.stage != "gpu" or self.result not in (VOID, AUTO):
-                self.fail("instance requires a vertex expression")
+                fail("instance requires a vertex expression")
             if len(args) != 1 or not args[0].type.array or args[0].type.rank > 1:
-                self.fail("instance expects a one-dimensional Array")
+                fail("instance expects a one-dimensional Array")
             return Op("instance", args[0].type.element, args)
         if name == "filter":
             if (len(args) < 2 or not args[0].type.array
                     or args[1].op != "function" or any(a.type.element for a in args[2:])):
-                self.fail("filter expects an Array, a GPU predicate and optional values")
+                fail("filter expects an Array, a GPU predicate and optional values")
             src = args[0]
             if src.type.rank > 1:
-                self.fail("filter expects a one-dimensional Array")
+                fail("filter expects a one-dimensional Array")
             predicate = self.applied(args[1], (stream(src).args[-1], *args[2:]), site)
             if predicate.type != BOOL:
-                self.fail("filter predicate must return bool")
+                fail("filter predicate must return bool")
             return Op("filter", Type("Stream", src.type.element), (src, predicate))
         if name == "map":
             pos = next((i for i, a in enumerate(args) if a.op == "function"), -1)
             if pos < 1:
-                self.fail("map expects a stream and a GPU function")
+                fail("map expects a stream and a GPU function")
             origins, elements = self.stream_inputs(args[:pos])
             values = args[pos + 1:]
             if any(a.type.element for a in values):
-                self.fail("map expects streams before the function and values after it")
+                fail("map expects streams before the function and values after it")
             mapped = self.applied(args[pos], elements + values, site)
             if mapped.type not in (*NUMERIC.values(), MAT4) and mapped.type.name not in self.records:
-                self.fail(f"Invalid map result {mapped.type}")
+                fail(f"Invalid map result {mapped.type}")
             return Op("stream", Type("Stream", mapped.type), (*origins, mapped))
         if name in ("reshape", "flatten") and self.stage == "cpu":
             sizes = args[1:]
             if (not args or args[0].type.name != "Array" or any(n.type != I32 for n in sizes)
                     or (args[0].type.rank == 1 or sizes if name == "flatten" else len(sizes) not in (2, 3))):
-                self.fail(f"Invalid {name} arguments")
+                fail(f"Invalid {name} arguments")
             kind = replace(args[0].type, rank=len(sizes) or 1)
             var = self.temporary("vgShaped", None, kind)
             view = Op("let", args=(var, Op("reshape", kind, args, site=site)))
@@ -1560,37 +1578,36 @@ class Parser:
             source, *indices = [a.type for a in args] or [VOID]
             if (source.name != "Array" or source.rank > 1 or source.element.name not in self.records
                     or indices not in ([], [Type("Array", I32)])):
-                self.fail("mesh expects an Array of vertex records and an optional Array<int>")
+                fail("mesh expects an Array of vertex records and an optional Array<int>")
             return Op("build", Type("Mesh", source.element), args)
         if name in ("front", "back") and self.stage == "gpu":
             if len(args) != 1 or args[0].op != "mesh":
-                self.fail(f"{name} expects a mesh")
+                fail(f"{name} expects a mesh")
             return Op(name, args[0].type, args)
         if name == "coverage":
             return self.coverage(args)
         if name in CPU:
-            self.fail(f"{name} requires CPU")
+            fail(f"{name} requires CPU")
         if name in SAMPLES:
+            if self.stage != "gpu":
+                fail(f"{name} requires GPU code")
+            fits = 2 <= len(args) <= 3 and args[0].type.image
             if name == "cube":
-                if image.op == "layer" or image.type.rank < 3 or not 1 <= len(args) <= 2:
-                    self.fail("cube expects Images, a direction and an optional level")
-            elif image.type.rank > 2 or not 1 <= len(args) <= 2 or name == "tile" and image.type == DEPTH:
-                self.fail(f"{name} expects an image, a position and an optional level")
+                if not fits or args[0].op == "layer" or args[0].type.rank < 3:
+                    fail("cube expects Images, a direction and an optional level")
+            elif not fits or args[0].type.rank > 2 or name == "tile" and args[0].type == DEPTH:
+                fail(f"{name} expects an image, a position and an optional level")
+            image, *args = args
             args = tuple(map(self.convert, args, (VEC3 if name == "cube" else VEC2, F32)))
             return Op("sample", image.type.element, (image, *args), name)
         if name == "mipmaps" and self.stage == "cpu":
             if len(args) != 1 or not args[0].type.image or args[0].type == DEPTH:
-                self.fail("mipmaps expects an image")
+                fail("mipmaps expects an image")
             return Op("mipmaps", args[0].type, args)
-        if nearest:  # Its own checks say what is wrong.
-            return self.known_call(nearest, args, output, kind, site, region)
-        if functions:
-            self.unfit(functions, args)
-        self.fail(f"Unknown function {name}")
 
-    def unfit(self, functions, args):
+    def unfit(self, functions, args, more=""):
         self.fail(f"No {self.title(functions[0])} takes ({', '.join(str(a.type) for a in args)}). There is "
-                  + ", ".join(map(self.described, functions)))
+                  + ", ".join(map(self.described, functions)) + more)
 
     def known_call(self, function, args, output, kind, site, region):
         library = self.library(self.signatures[function][3]) and self.title(function)
@@ -1656,7 +1673,7 @@ class Parser:
         self.uses.append(Call(name, actual, site, uses))
         if not inline:
             if self.stage == "gpu" and any(a.type.resource and a.op not in ("var", "image") for a in actual):
-                self.fail("Expected the name of an array")
+                self.fail("Expected the name of an array or image")
             if hosted:
                 name = self.hosted(name, site)
             elif self.library(start) and name not in self.functions and name not in self.work:

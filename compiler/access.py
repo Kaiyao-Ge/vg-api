@@ -182,11 +182,11 @@ def counter(loop):
 
 
 def counted_range(loop):
-    """At body entry, 0 <= i < bound. Callers must check bound invariance."""
+    """i, bound and start: at body entry, 0 <= start <= i < bound. Callers must check bound invariance."""
     start, test = loop.args[0].args[1], loop.args[1]
     i, change = counter(loop)
     if change == 1 and start.op == "literal" and int(start.name) >= 0 and test.op == "<" and test.args[0] == i:
-        return test.args
+        return *test.args, int(start.name)
 
 
 def bounds(loop):
@@ -353,8 +353,9 @@ def check_access(program, reference=False):
         i = linear(i)
         return i, combine(combine(linear(n), i, -1), {None: 1}, -1)
 
-    def assume(facts, i, n):
-        return facts + tuple(f for f in inside(i, n) if f)
+    def assume(facts, i, n, start=0):
+        low, high = inside(i, n)
+        return facts + tuple(f for f in (combine(low, {None: start}, -1), high) if f)
 
     def implied(facts, test, holds):
         test = resolve(test)

@@ -774,8 +774,8 @@ def prefetch_bounds(loop, access, records, abi):
     """The index, bound and chunk width of a loop that only reads small records."""
     if loop.op != "for" or loop.args[0].op != "let" or not (bounds := counted_range(loop)):
         return
-    index, bound = bounds
-    if bound.op != "length" or int(loop.args[0].args[1].name) != 0:
+    index, bound, start = bounds
+    if bound.op != "length" or start:
         return
     array, = bound.args
     kind = array.type.element

@@ -1,7 +1,7 @@
 """Do two iterations of a loop ever touch the same element?"""
 from dataclasses import replace
 from itertools import product
-from math import gcd
+from math import gcd, prod
 
 from .access import combine, counted_range, linear_forms
 from .shapes import axes
@@ -45,13 +45,13 @@ class Limits:
     def __init__(self):
         self.least, self.most = {}, {}
 
-    def counted(self, x, n):
-        """0 <= x < n, so n is positive. A limit only contains factors that were there before."""
+    def counted(self, x, n, start=0):
+        """0 <= start <= x < n, so n is above start. A limit only contains factors that were there before."""
         if n is None or any(y >= x for t in n for y in t):
             return
-        self.least[x], self.most[x] = 0, combine(n, {(): 1}, -1)
+        self.least[x], self.most[x] = start, combine(n, {(): 1}, -1)
         if [*n.values()] == [1] and len(t := next(iter(n))) == 1:
-            self.least[t[0]] = 1
+            self.least[t[0]] = max(self.least.get(t[0], 0), start + 1)
 
     def positive(self, form):
         """Certainly above zero? Replace what is subtracted by its limits, the innermost first."""
@@ -63,7 +63,7 @@ class Limits:
             rest = times({without(part, x): form[part]}, self.most[x])
             form = combine({t: k for t, k in form.items() if t != part}, rest, 1)
         return (all(not t or k > 0 and known(t) for t, k in form.items())
-                and sum(k * all(self.least[x] for x in t) for t, k in form.items()) > 0)
+                and sum(k * prod(self.least[x] for x in t) for t, k in form.items()) > 0)
 
     def split(self, form):
         """Equations that follow from form == 0. If w*a + b is zero and b is between -w and w, both a and b are zero."""
@@ -139,9 +139,9 @@ def disjoint(loop, array, steady, loads):
 
         indices = []
         for side, (node, loops) in enumerate(pair):
-            for i, n in (*zip(axes(lane), axes(count)), *loops):
+            for i, n, *start in (*zip(axes(lane), axes(count)), *loops):
                 n = number(n, side)
-                limits.counted(factor(i, side), n)
+                limits.counted(factor(i, side), n, *start)
             indices.append([number(x, side) for x in axes(node.args[1])])
         rows = [row for x, y in zip(*indices) if (form := combine(x, y, -1)) is not None for row in limits.split(form)]
         return solvable(rows, [{(factor(i, 0),): 1, (factor(i, 1),): -1} for i in axes(lane)])

@@ -342,6 +342,20 @@ cpu void main() { sel(3); run(a); show(b); int m = 3; Array<int> r(m); run(r); }
                 with self.subTest(target=target, options=options):
                     self.assertEqual(observe(source, target, options), expected)
 
+    def test_unknown_length(self):
+        """The message names the array whose length is open, not the one that receives the result."""
+        for body, name in (("kept = filter(all,odd);", "all"), ("exclusive(all,&kept);", "all"),
+                           ("Array<int> t = map(all,half); kept = scan(t);", "all"),
+                           ("Array<int> t(all.length()); kept = map(t,half);", "all"),
+                           ("Array<int> t = scan(all); Array<int> u = scan(t); kept = u;", "all")):
+            source = """gpu bool odd(int x) { return x%2 == 1; } gpu int half(int x) { return x/2; }
+gpu void pick(Array<int> all, Array<int>& kept) { BODY }
+cpu void main() { int n = 4; Array<int> a(n*n); Array<int> b(n*n); pick(a,&b); }""".replace("BODY", body)
+            with self.subTest(body):
+                with self.assertRaisesRegex(ValueError, rf"E0202 .*The length of {name} .* as in {name}\(16\)"):
+                    parse(source)
+                parse(source.replace("n*n", "16"))
+
     def test_compare_once(self):
         """Compared arrays share the checked count, in any order."""
         for calls, code in (("go(b,c)", ORDERS), ("go(b,c,b)", PAIRS)):

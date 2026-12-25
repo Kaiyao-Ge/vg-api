@@ -268,7 +268,7 @@ REJECTED = {
     "statement after the output": (BRANCH + "{ f.emit(vec4(1)); float k = 2.0; }", PATH),
     "only discard": (BRANCH + "discard;", PATH),
     "mixed outputs": (BRANCH + "if (f.pixel.x < 2.0) f.emit(vec3(1)); else f.add(vec3(1));", "only one of emit"),
-    "helper reads its target": (draw("left", "middle", "a", "emit(first(a))"), "a feedback in the same draw"),
+    "helper reads its target": (draw("left", "middle", "a", "emit(first(a))"), "reads its own target a.*without &"),
     "wrong field": (draw("left", "middle", "a,b", "emit(Two{vec4(1),vec3(1)})"),
                     "emit expects .vec4, vec4., got .vec4, vec3."),
     "one value for two": (draw("left", "middle", "a,b", "emit(vec4(1))"), "emit expects"),
@@ -283,9 +283,9 @@ REJECTED = {
     "layers": (draw("left", "middle", "m", "emit(vec3(1))"), "Expected an image, got Images.vec4."),
     "twice": (draw("left", "middle", "a,a", "emit(vec3(1))"), "named twice"),
     "half smooth": (draw("left", "middle", "smooth(a),b", "emit(vec3(1))"), "all colors smooth or none"),
-    "reads its target": (draw("left", "middle", "a", "emit(a[0,0].rgb)"), "a feedback in the same draw"),
-    "samples its target": (draw("left", "middle", "a", "emit(sample(a,f.p).rgb)"), "a feedback in the same draw"),
-    "reads its depth": (draw("left", "middle", "a,z", "emit(vec3(z[0,0]))"), "z feedback in the same draw"),
+    "reads its target": (draw("left", "middle", "a", "emit(a[0,0].rgb)"), "reads its own target a.*without &"),
+    "samples its target": (draw("left", "middle", "a", "emit(sample(a,f.p).rgb)"), "reads its own target a.*without &"),
+    "reads its depth": (draw("left", "middle", "a,z", "emit(vec3(z[0,0]))"), "reads its own target z"),
 }
 
 

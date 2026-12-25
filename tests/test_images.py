@@ -625,15 +625,36 @@ class ImagesTest(GpuTest):
         self.close(observe(looks(FLAT, "1,0,1", "1,0,0-1", "0,1,1"), "vulkan", {}),
                    ([3.0]*4 + [3.5]*4 + [4.0]*4, None))
 
-    def test_cube_name(self):
-        """A program may still have its own function cube."""
+    def test_own_names(self):
+        """A program may have its own functions of these names. They come first, a layer or an image starts either."""
         source = SHOW + """
+struct Z { float x; };
+gpu float sample(Image<float> a) { return a[0,0]+100.0; }
+gpu float sample(vec2 p, float k) { return p.x*k; }
+gpu float sample(float p) { return -p; }
+gpu float tile(Z z) { return z.x; }
 gpu float cube(float x) { return x*x*x; }
-gpu void see() { parallel for (int i : range(2)) out[i] = cube(float(i+2)); }
-cpu void main() { see(); show(2); }
+gpu void see(Images<float> m, Image<float> a) {
+    parallel for (int i : range(1)) {
+        out[0] = sample(a);
+        out[1] = sample(a,vec2(0.5));
+        out[2] = sample(m[1],vec2(0.5),0)*2.0;
+        out[3] = sample(a[0,0]*2);
+        out[4] = sample(vec2(a[0,0],1),7);
+        out[5] = tile(Z{4}) + tile(a,vec2(0.5));
+        out[6] = cube(2) + cube(m,vec3(1,0,0),0);
+        out[7] = sample(m[2][0,0]);
+    }
+}
+cpu void main() { Images<float> m(6,4,4); clear(m,2); Image<float> a(4,4); clear(a,3); see(m,a); show(8); }
 """
-        self.assertEqual(evaluate(source), ([8.0, 27.0], None))
-        self.assertEqual(observe(source, "vulkan", {}), ([8.0, 27.0], None))
+        expected = [103.0, 3.0, 4.0, -6.0, 21.0, 7.0, 10.0, -2.0], None
+        self.assertEqual(evaluate(source), expected)
+        self.assertEqual(observe(source, "vulkan", {}), expected)
+        with self.assertRaisesRegex(ValueError, "E0101.*Expected the name of an array or image"):
+            demo.parse(source.replace("sample(a);", "sample(m[1]);"))
+        with self.assertRaisesRegex(ValueError, "E0101.*no lists of depth images, use Images<float>"):
+            demo.parse("cpu void main() { Images<Depth> z(4,8,8); }")
 
     def test_limits(self):
         # Both counts fit an int. No device has an image axis this long.
@@ -950,7 +971,12 @@ cpu void main() {
             self.assertEqual(list(image[:4]), [255, 0, 0, 255])
             with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(log):
                 demo.render(source.replace("SIZE", "1080,1440"), Path(tmp), self.device, source_path=path, headless=True)
-        self.assertIn("VG E0102  Cannot draw into z together with a target of the other kind", log.getvalue())
+            unread = source.replace("SIZE", "vec4(0)").replace("present(color)", "read(z); present(color)").replace(
+                "cpu void main", "gpu void read(Depth z) { parallel for (int i : range(1)) pixels[0,0] = vec4(z[0,0]); }\ncpu void main")
+            with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(log):
+                demo.render(unread, Path(tmp), self.device, source_path=path, headless=True)
+        self.assertIn("VG E0102  z has four samples per pixel and color has one. Create z with a height", log.getvalue())
+        self.assertRegex(log.getvalue(), r"VG E0102  Cannot read z, which has four samples per pixel.*\n.*\n.* in main\(\)")
 
     def test_fragments(self):
         source = """

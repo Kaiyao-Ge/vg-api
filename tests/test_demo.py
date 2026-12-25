@@ -532,9 +532,9 @@ parallel for (auto f : rasterize(scene, eye, target(outColor,z))) { f.emit(readP
             pixels = demo.render(code, Path(tmp), self.device)
             self.assertEqual(max(pixels[0::4]), 255)
             self.assertIn("host_waits=1", log.getvalue())
-        with self.assertRaisesRegex(ValueError, "feedback"):
+        with self.assertRaisesRegex(ValueError, "reads its own target"):
             demo.parse(code.replace("outColor", "pic"))
-        with self.assertRaisesRegex(ValueError, "feedback"):  # The first draw uses eye too.
+        with self.assertRaisesRegex(ValueError, "reads its own target"):  # The first draw uses eye too.
             demo.parse(code.replace("return view *", "vec3 c = previous(); return view *"))
 
     def test_static_array_in_fragment_helper_gpu(self):
@@ -943,7 +943,7 @@ gpu void paint() {
             demo.lower(self.source.replace("depthOnly(shadow)", "depthOnly(unused)"))
 
     def test_feedback_and_missing_output(self):
-        with self.assertRaisesRegex(ValueError, "pic.*feedback"):
+        with self.assertRaisesRegex(ValueError, "reads its own target pic"):
             demo.lower(EYE + DRAW + COPY.replace("result", "pic"))
         with self.assertRaisesRegex(ValueError, "target"):
             demo.lower(SCENE + BLACK)
