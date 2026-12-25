@@ -67,7 +67,7 @@ def array_uses(program):
     def keys(fn, name):
         return set(reach(flow.sources, flow.variables(fn, name)))
 
-    gpu, host, traversed, merged = (set() for _ in range(4))
+    gpu, host, merged = set(), set(), set()
     for batch in program.plan:
         for name, _, mode in batch.arrays:
             if mode != "size":
@@ -91,14 +91,12 @@ def array_uses(program):
                 if node.op == "build":
                     gpu.update(*(keys(fn, a.name) for a in node.args))
                     host.update(*(keys(fn, a.name) for a in node.args[1:]))  # The indices are checked once.
-                if node.op == "for" and (span := continuous(node)):
-                    traversed.update(keys(fn, span[0].name))
 
     def use(fn, name):
         objects = keys(fn, name)
         if objects & merged:
             return "Gpu"  # Every atomic on mapped memory would cross the bus.
-        if not objects <= gpu or objects & traversed:
+        if not objects <= gpu:
             return "Host"
         return "Shared" if objects & host else "Gpu"
 

@@ -309,6 +309,86 @@ def generate_values(seed):
                          infer=r.choice([f"scan({base})", f"map({base},twice)"]))
 
 
+TRANSFERS = """struct Pair { int n; int m; };
+Array<int> a(N);
+Array<int> b(N);
+Array<int,2> g(W,7);
+Array<Pair> p(N);
+Array<int> f;
+gpu bool chosen(int x, int k) { return (x & 7) < k; }
+gpu void fill(Array<int>& x, int k) { parallel for (int i : range(x.length())) x[i] = i*k & 1023; }
+gpu void patch(Array<int>& x, int k) { parallel for (int i : range(x.length())) { if (i%5 == k) x[i] = k; } }
+gpu void add(Array<int> x, Array<int>& y, int k) { parallel for (int i : range(y.length())) y[i] += x[i] + k; }
+gpu void grid(int k) { parallel for (int y, int x : range(W,7)) g[y,x] += y*k + x; }
+gpu void pairs(int k) { parallel for (int i : range(N)) p[i].m = p[i].n + a[i]*k; }
+gpu void pick(Array<int> x, int k) { f = filter(x,chosen,k); }
+gpu void beyond(Array<int>& x, int k) { parallel for (int i : range(N)) x[i+k] = i; }
+gpu int total(Array<int> x) { return sum(x); }
+cpu int mix(int h, int x) { return (h*31 + x) & 1048575; }
+cpu void main() {
+    int h = 1;
+    int at = 1;
+    pick(a,0);
+    BODY
+    for (int i=0; i<N; ++i) h = mix(h,a[i] + 3*b[i]);
+    for (int i=0; i<N; ++i) h = mix(h,p[i].n - p[i].m);
+    for (int x=0; x<7; ++x) for (int y=0; y<W; ++y) h = mix(h,g[y,x]);
+    print(h);
+}
+"""
+
+
+def generate_transfers(seed, sizes=(5, 40, 300, 1000)):
+    """Mix loops of the CPU in every order with launches, copies, live lengths and storage that is used again."""
+    r = random.Random(seed)
+    n = r.choice(sizes)
+    w = max(1, n//7)
+    names = iter(range(1000))
+
+    def step(nested=True):
+        if nested and r.random() < 0.25:
+            return f"for (int k=0; k<3; ++k) {{ {step(False)} {step(False)} }}"
+        between = step(False) if nested else ""
+        x, y = r.sample("ab", 2)
+        k, few = r.randint(0, 7), r.randint(1, 12)
+        i = r.randrange(n)
+        jump = f"at = (at*1103 + {r.randint(1, 999)})%N;"
+        name = f"c{next(names)}"
+        return r.choice([
+            # Launches
+            f"fill(&{x},{k});", f"patch(&{x},{k%5});", f"add({y},&{x},{k});", f"grid({k});", f"pairs({k});",
+            f"pick({x},{k});", f"print(total({x}));", f"print(total(f)); print(f.length());",
+            # Single elements
+            f"{x}[{i}] = {k};", f"{x}[{i}] += {k};", f"print({x}[{i}]);", f"p[{i}].n = {k}; print(p[{i}].m);",
+            f"print({x}[{i}]); print({x}[{r.randrange(n)}]); {x}[{r.randrange(n)}] = {k}; print({x}[{i}]);",
+            # Loops in order, backwards, over neighbours, columns and random places
+            f"for (int i={r.randrange(n)}; i<N; ++i) {x}[i] = i*{k};",
+            f"for (int i=N-1; i>={r.randrange(n)}; --i) {x}[i] = {r.choice([x, y])}[i] + {k};",
+            f"for (int i=0; i<N; i+={few}) {x}[i] += {k};",
+            f"for (int i=1; i<N; ++i) {x}[i] = ({x}[i-1] + {y}[N-i]) & 1023;",
+            f"for (int i=N/2; i<N; ++i) {{ {x}[i-N/2] = {x}[i] + {k}; h = mix(h,{y}[i]); }}",
+            f"for (int x=0; x<7; ++x) for (int y=0; y<W; ++y) g[y,x] = {r.choice(['g[y,x]*2 & 1023', 'x*y'])};",
+            f"for (int y=1; y<W; ++y) for (int x=0; x<7; ++x) h = mix(h,g[y,x] - g[y-1,6-x]);",
+            f"for (int j=0; j<{10*few}; ++j) {{ {jump} {x}[at] = {r.choice(['j', x + '[N-1-at] + 1'])}; }}",
+            f"for (int j=0; j<{10*few}; ++j) {{ {jump} h = mix(h,{x}[at]); }}",
+            f"for (int i=0; i<N; i+={few}) p[i].{r.choice('nm')} += {x}[i];",
+            f"for (int i=0; i<f.length(); ++i) h = mix(h,f[f.length()-1-i]); print(h);",
+            f"for (int i=0; i<f.length(); i+={few}) f[i] = {k};",
+            # Copies and storage that another array had before
+            f"{x} = {y};", f"{x} = {y}; {y}[{i}] = {k}; print({x}[{i}]);",
+            f"if (h >= 0) {{ Array<int> {name} = {x}; {between} {name}[{i}] += 1; h = mix(h,{name}[{n-1-i}]); "
+            f"{r.choice([x, y])} = {name}; }}",
+            f"if (h >= 0) {{ Array<int> {name}(N); {r.choice([f'{name}[{i}] = 7;', f'add({x},&{name},1);', ''])} "
+            f"for (int i=0; i<N; i+={few}) h = mix(h,{name}[i]); }}",
+        ])
+
+    lines = [step() for _ in range(r.randint(8, 16))]
+    if seed%8 == 7:  # The next observation reports it, wherever the bytes of the array are.
+        lines.insert(r.randrange(len(lines)), f"beyond(&{r.choice('ab')},{r.randint(1, n)}); a[0] = 1;")
+    source = TRANSFERS.replace("BODY", "\n    ".join(lines))
+    return re.sub(r"\bW\b", str(w), re.sub(r"\bN\b", str(n), source))
+
+
 def variants(target, extended):
     yield {}
     if target == "native":
@@ -406,13 +486,15 @@ def check(name, source, target, options):
     return len(expected[0])
 
 
-def cases(seeds, shapes=(), values=()):
+def cases(seeds, shapes=(), values=(), transfers=()):
     for seed in seeds:
         yield "seed" + str(seed), generate(seed)
     for seed in shapes:
         yield "shapes" + str(seed), generate_shapes(seed)
     for seed in values:
         yield "values" + str(seed), generate_values(seed)
+    for seed in transfers:
+        yield "transfers" + str(seed), generate_transfers(seed)
     from .test_access import HEAT, STEP
     from .test_composition import RETURNS
     from .test_domains import SUM, ZIP
@@ -447,10 +529,11 @@ def main():
     cli.add_argument("--seeds", nargs="+", type=int, default=list(range(8)))
     cli.add_argument("--shapes", nargs="+", type=int, default=[], help="seeds of two and three dimensional programs")
     cli.add_argument("--values", nargs="+", type=int, default=[], help="seeds of programs that copy and filter arrays")
+    cli.add_argument("--transfers", nargs="+", type=int, default=[], help="seeds of CPU loops between launches")
     cli.add_argument("--extended", action="store_true", help="also test Vulkan auto/reference and device modes")
     args = cli.parse_args()
     runs = observations = 0
-    for name, source in cases(args.seeds, args.shapes, args.values):
+    for name, source in cases(args.seeds, args.shapes, args.values, args.transfers):
         for target in args.targets:
             for options in variants(target, args.extended):
                 observations += check(name, source, target, options)

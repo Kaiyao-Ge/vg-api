@@ -119,14 +119,19 @@ struct Device {
     limits = gpu.getProperties().limits;
   }
 
+  std::optional<uint32_t> memoryType(uint32_t types, vk::MemoryPropertyFlags flags) const {
+    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
+      if ((types & (1u << i)) && (memory.memoryTypes[i].propertyFlags & flags) == flags)
+        return i;
+    return {};
+  }
+
   vk::UniqueDeviceMemory allocate(vk::MemoryRequirements req, vk::MemoryPropertyFlags flags, bool local = false) {
     if (local) req.memoryTypeBits &= deviceOnlyTypes;
-    for (uint32_t i = 0; i < memory.memoryTypeCount; ++i)
-      if ((req.memoryTypeBits & (1u << i)) &&
-          (memory.memoryTypes[i].propertyFlags & flags) == flags) {
-        allocated += req.size;
-        return dev.allocateMemoryUnique({.allocationSize = req.size, .memoryTypeIndex = i});
-      }
+    if (auto type = memoryType(req.memoryTypeBits, flags)) {
+      allocated += req.size;
+      return dev.allocateMemoryUnique({.allocationSize = req.size, .memoryTypeIndex = *type});
+    }
     if (local)
       return vk::UniqueDeviceMemory{};  // ArrayStore can retry mapped storage in auto mode.
     throw std::runtime_error("No compatible Vulkan memory type");
@@ -136,6 +141,10 @@ struct Device {
     auto b = dev.createBufferUnique({.size = size, .usage = usage});
     auto flags = local ? Mem::eDeviceLocal : Mem::eHostVisible | Mem::eHostCoherent;
     auto req = dev.getBufferMemoryRequirements(*b);
+    // The CPU reads what the GPU only copies to. Reading memory without a cache takes several times longer.
+    const auto cached = flags | Mem::eHostCached;
+    if (usage == vk::BufferUsageFlagBits::eTransferDst && memoryType(req.memoryTypeBits, cached))
+      flags = cached;
     auto mem = allocate(req, flags, local);
     if (!mem)
       return Buffer{};

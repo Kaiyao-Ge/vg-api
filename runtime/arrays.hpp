@@ -11,9 +11,13 @@ struct Buffer {
 
 // One allocation per live object. All aliases see the same pending writes.
 // A fresh device allocation denotes zero until a command actually needs it.
+// The CPU remembers one run of bytes per device array, so a loop over elements needs few transfers.
 class ArrayStore {
   // Bound mapped temporaries independently of command-buffer batching.
   static constexpr size_t pendingLimit = 8;
+  static constexpr size_t block = 65536;  // Vulkan updates at most this much with one command.
+  static constexpr size_t submit = 8 * block, command = block / 4;  // The bytes that take as long as one of these.
+  static constexpr size_t mostWhole = size_t(64) << 20;  // The CPU knows larger arrays in short runs only.
   using Usage = vk::BufferUsageFlagBits;
   using Factory = std::function<Buffer(size_t, vk::BufferUsageFlags, bool)>;
   struct Allocation {
@@ -21,10 +25,18 @@ class ArrayStore {
     Buffer buffer;
     std::byte* mapped = nullptr;
     bool zero = true;
+    std::vector<std::byte> known{};  // The bytes from offset on, as this writer left them.
     size_t offset = 0;
-    std::vector<std::byte> pending{};
-    uint64_t lengthWriter = 0;
-    int length = 0;
+    uint64_t writer = 0;
+    size_t from = 0, to = 0;  // The part of them that the device lacks.
+    size_t misses = 0;  // Reads outside since the GPU last wrote the array.
+    size_t jumps = 0;  // Writes that did not follow the one before, since the GPU last used the array.
+    bool dirty() const { return from < to; }
+    bool knows(size_t begin, size_t end) const { return begin >= offset && end <= offset + known.size(); }
+    size_t bytes() const { return size_t(view.count) * view.stride; }
+    // After so many single transfers the whole array would have cost less. A write needs it down and up again.
+    bool readWhole() const { return bytes() <= mostWhole && misses * submit >= bytes(); }
+    bool writeWhole() const { return bytes() <= mostWhole && jumps * command >= 2 * (submit + bytes()); }
   };
   struct Traffic {
     size_t calls = 0, bytes = 0;
@@ -66,8 +78,7 @@ class ArrayStore {
     if (n <= 0 || size_t(n) > limit / stride)
       throw std::runtime_error("VG E0202  Array exceeds device storage buffer limit");
     // Mixed policies alternate by logical allocation, never by use or pool slot.
-    // Dense CPU traversals favor mapping. Keep large GPU workspaces local even
-    // when the CPU occasionally patches an element. Forced policies override this.
+    // Large arrays that both use stay local, because CPU loops see them in long runs. Forced policies override this.
     const bool overwrite = use == ArrayUse::Overwrite;
     // On mapped-only devices, reserve a reusable mapped slot before trim().
     const bool local = policy == "auto" ? hasDeviceOnly && role != ArrayRole::Diagnostic &&
@@ -140,7 +151,6 @@ class ArrayStore {
     if (a.mapped && !overwrite)
       std::memset(a.mapped, 0, bytes);
     a.view = {a.view.storage, n, stride, role};
-    a.lengthWriter = 0;
     replace(a);
     a.zero = !overwrite;
     return a.view;
@@ -157,64 +167,85 @@ class ArrayStore {
   // Every byte gets a new value. Drop the zeros and host writes that wait for the first use.
   static void replace(Allocation& a) {
     a.zero = false;
-    a.pending.clear();
-    a.offset = 0;
+    a.from = a.to = a.jumps = 0;
+    forget(a);
+  }
+  static void forget(Allocation& a) {
+    a.known.clear();
+    a.misses = 0;
+    a.writer = a.view.storage->access.writer;
   }
 
   void flush(Allocation& a) {
-    if (a.mapped || (!a.zero && a.pending.empty()))
+    if (a.mapped || (!a.zero && !a.dirty()))
       return;
     // Write alone doesn't prove full coverage. Initialize only the gaps
     // around the first patch. Later patches leave every other byte intact.
     transfer(a, AccessMode::Write, [&](vk::CommandBuffer cmd, size_t) {
       const auto dst = *a.buffer.buffer;
+      const size_t patch = a.to - a.from;
       if (a.zero) {
-        size_t bytes = size_t(a.view.count) * a.view.stride;
-        size_t end = a.offset + a.pending.size();
-        if (a.offset)
-          cmd.fillBuffer(dst, 0, a.offset, 0);
-        if (end < bytes)
-          cmd.fillBuffer(dst, end, bytes - end, 0);
-        cleared += bytes - a.pending.size();
+        if (a.from)
+          cmd.fillBuffer(dst, 0, a.from, 0);
+        if (a.to < a.bytes())
+          cmd.fillBuffer(dst, a.to, a.bytes() - a.to, 0);
+        cleared += a.bytes() - patch;
       }
-      if (!a.pending.empty()) {
-        // vkCmdUpdateBuffer takes its own copy during recording.
-        cmd.updateBuffer(dst, a.offset, a.pending.size(), a.pending.data());
-        count(a.view).upload.add(a.pending.size());
-      }
+      // vkCmdUpdateBuffer takes its own copy during recording.
+      for (size_t at = a.from; at < a.to; at += block)
+        cmd.updateBuffer(dst, at, std::min(block, a.to - at), a.known.data() + (at - a.offset));
+      if (patch)
+        count(a.view).upload.add(patch);
     });
-    replace(a);
+    a.zero = false;
+    a.from = a.to = a.jumps = 0;
+    a.writer = a.view.storage->access.writer;  // The CPU still knows these bytes.
+  }
+
+  // Every GPU write advances the writer and so ends what the CPU knows, even if it stores the same values.
+  Allocation& current(const ArrayView& v) {
+    auto& a = pool.at(v.storage->slot);
+    if (a.writer != v.storage->access.writer)
+      forget(a);
+    return a;
   }
 
   void write(const ArrayView& v, size_t at, std::span<const std::byte> src) {
-    auto& a = pool.at(v.storage->slot);
-    a.lengthWriter = 0;
+    auto& a = current(v);
     if (a.mapped) {
       jobs.wait(v.storage->access.lastUse);
       std::memcpy(a.mapped + at, src.data(), src.size());
       return;
     }
-    // Keep one contiguous interval, bounded by the Vulkan update limit.
-    constexpr size_t maxUpdate = 65536;
     if ((at | src.size()) % 4)
       throw std::runtime_error("Invalid array update size");
-    while (src.size() > maxUpdate) {
-      write(v, at, src.first(maxUpdate));
-      at += maxUpdate;
-      src = src.subspan(maxUpdate);
+    while (src.size() > block) {
+      write(v, at, src.first(block));
+      at += block;
+      src = src.subspan(block);
     }
-    if (!a.pending.empty() && (at < a.offset || at > a.offset + a.pending.size() ||
-                               at + src.size() - a.offset > maxUpdate))
+    // One run is known and one part of it waits, both without gaps.
+    const size_t end = at + src.size();
+    const bool apart = !a.knows(at, at) || (!a.knows(at, end) && end - a.offset > block);
+    if (a.dirty() && (apart || std::max(end, a.to) - std::min(at, a.from) > (a.writeWhole() ? mostWhole : block))) {
+      const size_t jumps = a.jumps + (at != a.to);
       flush(a);
-    if (a.pending.empty())
+      a.jumps = jumps;
+    }
+    if (apart && a.writeWhole()) {
+      learn(a, 0, a.bytes());
+    } else if (apart) {
+      a.known.clear();
       a.offset = at;
-    size_t start = at - a.offset;
-    a.pending.resize(std::max(a.pending.size(), start + src.size()));
-    std::memcpy(a.pending.data() + start, src.data(), src.size());
+    }
+    a.known.resize(std::max(a.known.size(), end - a.offset));
+    std::memcpy(a.known.data() + (at - a.offset), src.data(), src.size());
+    a.from = a.dirty() ? std::min(at, a.from) : at;
+    a.to = std::max(end, a.to);
   }
 
   void read(const ArrayView& v, size_t at, std::span<std::byte> dst) {
-    auto& a = pool.at(v.storage->slot);
+    auto& a = current(v);
     if (v.role != ArrayRole::Diagnostic)
       hostReads += std::max(size_t(1), dst.size() / v.stride);
     if (a.mapped) {
@@ -222,27 +253,37 @@ class ArrayStore {
       std::memcpy(dst.data(), a.mapped + at, dst.size());
       return;
     }
-    if (at >= a.offset && at + dst.size() <= a.offset + a.pending.size()) {
-      std::memcpy(dst.data(), a.pending.data() + (at - a.offset), dst.size());
+    if (a.knows(at, at + dst.size())) {
+      std::memcpy(dst.data(), a.known.data() + (at - a.offset), dst.size());
       return;
     }
     if (a.zero) {
       // No GPU producer yet. Overlay any partial host write on the initial zero.
       std::memset(dst.data(), 0, dst.size());
-      auto from = std::max(at, a.offset);
-      auto to = std::min(at + dst.size(), a.offset + a.pending.size());
+      auto from = std::max(at, a.from);
+      auto to = std::min(at + dst.size(), a.to);
       if (from < to)
-        std::memcpy(dst.data() + (from - at), a.pending.data() + (from - a.offset), to - from);
-      return;
-    }
-    // All aliases of a variable-length array share this dispatch packet.
-    // A GPU rewrite advances its writer even if the new length happens to match.
-    const bool length = v.role == ArrayRole::Control && at == 3 * sizeof(int) && dst.size() == sizeof(int);
-    if (length && a.lengthWriter && a.lengthWriter == v.storage->access.writer) {
-      std::memcpy(dst.data(), &a.length, sizeof(int));
+        std::memcpy(dst.data() + (from - at), a.known.data() + (from - a.offset), to - from);
       return;
     }
     flush(a);
+    if (dst.size() >= block)
+      return fetch(a, at, dst);
+    // A single result costs its own bytes.
+    const size_t size = a.readWhole() ? a.bytes() : a.misses ? std::min(block, a.bytes()) : dst.size();
+    ++a.misses;
+    learn(a, std::min(at - std::min(at, (size - dst.size()) / 2), a.bytes() - size), size);
+    std::memcpy(dst.data(), a.known.data() + (at - a.offset), dst.size());
+  }
+
+  void learn(Allocation& a, size_t at, size_t size) {
+    std::vector<std::byte> run(size);
+    fetch(a, at, run);
+    a.known = std::move(run);
+    a.offset = at;
+  }
+
+  void fetch(Allocation& a, size_t at, std::span<std::byte> dst) {
     // A host observation waits for the copy, so one staging buffer suffices.
     if (scratchBytes < dst.size()) {
       auto next = make(dst.size(), Usage::eTransferDst, false);
@@ -256,11 +297,7 @@ class ArrayStore {
     auto data = dev.mapMemory(*scratch.memory, 0, VK_WHOLE_SIZE);
     std::memcpy(dst.data(), data, dst.size());
     dev.unmapMemory(*scratch.memory);
-    if (length) {
-      std::memcpy(&a.length, dst.data(), sizeof(int));
-      a.lengthWriter = v.storage->access.writer;
-    }
-    count(v).download.add(dst.size());
+    count(a.view).download.add(dst.size());
   }
 
   void snapshot(const ArrayView& src, const ArrayView& dst, size_t offset) {

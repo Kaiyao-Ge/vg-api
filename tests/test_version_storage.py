@@ -241,9 +241,9 @@ cpu void main() {
             gpu = self.counters(run(exe, "vulkan", "--storage", storage, root/"result"), 3, storage)
             self.assertEqual((gpu["array_allocations"], gpu["dispatches"]), (2, 1))
             self.assertEqual((gpu["copies"], gpu["copy_bytes"]), (1, 16))
-            # Only x[0] was patched. Read back b for the file and a[0] for print.
+            # Only x[0] was patched. Reading b for the file also tells a[0] for print.
             self.assertEqual((gpu["uploads"], gpu["upload_bytes"], gpu["downloads"], gpu["download_bytes"]),
-                             (1, 4, 2, 20) if storage == "device" else (0, 0, 0, 0))
+                             (1, 4, 1, 16) if storage == "device" else (0, 0, 0, 0))
             self.assertEqual((root/"result.bin").read_bytes(), bytes.fromhex("0000c040") + bytes(12))
 
     def test_replaced_source_is_written_in_place(self):
