@@ -29,8 +29,8 @@ CODES = {
     "SLessThanEqual": 179, "FOrdEqual": 180, "FUnordNotEqual": 183, "FOrdLessThan": 184, "FOrdGreaterThan": 186,
     "FOrdLessThanEqual": 188, "FOrdGreaterThanEqual": 190, "ShiftRightArithmetic": 195, "ShiftLeftLogical": 196,
     "BitwiseOr": 197, "BitwiseXor": 198, "BitwiseAnd": 199, "Not": 200, "ControlBarrier": 224,
-    "AtomicCompareExchange": 230, "AtomicIAdd": 234, "Phi": 245, "LoopMerge": 246, "SelectionMerge": 247,
-    "Label": 248, "Branch": 249, "BranchConditional": 250, "Kill": 252, "Return": 253, "ReturnValue": 254,
+    "AtomicLoad": 227, "AtomicCompareExchange": 230, "AtomicIAdd": 234, "Phi": 245, "LoopMerge": 246,
+    "SelectionMerge": 247, "Label": 248, "Branch": 249, "BranchConditional": 250, "Kill": 252, "Return": 253, "ReturnValue": 254,
     "Unreachable": 255, "CopyLogical": 400}
 TERMINATORS = {"Branch", "BranchConditional", "Kill", "Return", "ReturnValue", "Unreachable"}
 BINARY = {
@@ -574,9 +574,13 @@ class Module:
             kind, site, i0, n0, *rest = params
             iteration, row = self.origin
             words = (site, i0, n0, iteration, builtin("vgTicket"), row, *rest)
-            old = self.exchange(self.locate(element(fault, number(0))), self.value(kind))
-            self.branch(self.op("IEqual", BOOL, old, self.constant(I32, 0)), lambda: [
-                self.write(element(fault, number(k)), word) for k, word in enumerate(words, 2)])
+            place = self.locate(element(fault, number(0)))
+            free = lambda old: self.op("IEqual", BOOL, old, self.constant(I32, 0))
+            # Later failures only read. A long loop of exchanges can outlast the watchdog of the driver.
+            old = self.op("AtomicLoad", I32, self.pointer(self.type(I32), place), self.constant(UINT, 1),
+                          self.constant(UINT, 0))
+            self.branch(free(old), lambda: self.branch(free(self.exchange(place, self.value(kind))), lambda: [
+                self.write(element(fault, number(k)), word) for k, word in enumerate(words, 2)]))
 
         def call():
             zero = self.constant(I32, 0)
