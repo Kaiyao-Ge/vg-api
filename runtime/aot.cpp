@@ -7,7 +7,24 @@
 #include <iostream>
 
 namespace {
-using Object = std::variant<ArrayView, std::string, Ref>;
+
+// Compiled code holds a text by its characters, which end with a zero for native functions.
+// The length stands in front of them. aot.py lays out literals in the same way.
+struct Text {
+  std::string data{};
+  explicit Text(std::string_view a, std::string_view b = {}) {
+    const int length = int(a.size() + b.size());
+    data.reserve(sizeof length + a.size() + b.size());
+    data.append(reinterpret_cast<const char*>(&length), sizeof length).append(a).append(b);
+  }
+  const char* chars() const { return data.data() + sizeof(int); }
+  static std::string_view view(const char* chars) {
+    int length;
+    std::memcpy(&length, chars - sizeof length, sizeof length);
+    return {chars, size_t(length)};
+  }
+};
+using Object = std::variant<ArrayView, Text, Ref>;
 using Span = std::variant<vg::Borrow<int>, vg::Borrow<float>>;
 
 // The part of an array that a CPU loop is walking through.
@@ -56,7 +73,7 @@ void vg_release(State* s, int mark, const void* keep) {
   while (objects.size() > size_t(mark)) {
     auto& obj = objects.back();
     if (keep && (std::get_if<ArrayView>(obj.get()) == keep || std::get_if<Ref>(obj.get()) == keep ||
-                 (std::holds_alternative<std::string>(*obj) && std::get<std::string>(*obj).c_str() == keep)))
+                 (std::holds_alternative<Text>(*obj) && std::get<Text>(*obj).chars() == keep)))
       result = std::move(obj);
     objects.pop_back();
   }
@@ -177,16 +194,16 @@ void vg_collision(State* s, int rank, int i0, int i1, int i2, int previous, int 
 int vg_next(State* s) { return s->f.advance(); }
 float vg_clock(State* s, int delta) { return delta ? s->f.delta : s->f.elapsed; }
 const char* vg_concat(State* s, const char* a, const char* b) {
-  return s->save(std::string(a)+b).c_str();
+  return s->save(Text(Text::view(a), Text::view(b))).chars();
 }
 // A variable owns its copy even when assigned a temporary in a nested scope.
-std::string* vg_text(State* s, const char* value) { return &s->save(std::string(value)); }
-const char* vg_chars(const std::string* text) { return text->c_str(); }
-int vg_text_at(State* s, const char* text, int i, const char* site) { return s->f.textAt(text, i, site); }
-void vg_assign(std::string* text, const char* value) { *text = value; }
+Text* vg_text(State* s, const char* value) { return &s->save(Text(Text::view(value))); }
+const char* vg_chars(const Text* text) { return text->chars(); }
+int vg_text_at(State* s, const char* text, int i, const char* site) { return s->f.textAt(Text::view(text), i, site); }
+void vg_assign(Text* text, const char* value) { *text = Text(Text::view(value)); }
 void vg_print_i32(State* s, int v) { s->f.check(); std::cout << v << '\n'; }
 void vg_print_f32(State* s, float v) { s->f.check(); std::cout << v << '\n'; }
-void vg_print_string(State* s, const char* v) { s->f.check(); std::cout << v << '\n'; }
+void vg_print_string(State* s, const char* v) { s->f.check(); std::cout << Text::view(v) << '\n'; }
 
 // Images and Vulkan launches.
 ArrayView* vg_lookup(State* s, const char* name) { return &s->save(s->f.lookup(name)); }
@@ -275,7 +292,7 @@ void* vg_borrow(State* s, ArrayView* v, int fp, int read, int write) {
 }
 const char* vg_end(State* s, int status, const char* text, int stringResult) {
   s->call->check(status);
-  const char* result = stringResult ? s->save(s->call->copyString(text)).c_str() : nullptr;
+  const char* result = stringResult ? s->save(Text(s->call->copyString(text))).chars() : nullptr;
   for (auto& span : s->spans) std::visit([](auto& a) { a.commit(); }, span);
   s->spans.clear();
   s->call.reset();

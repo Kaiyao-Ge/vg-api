@@ -97,6 +97,15 @@ class Code:
             self.strings[text] = g.gep([zero, zero])
         return self.strings[text]
 
+    def text(self, value):
+        """A literal like the texts of runtime/aot.cpp, with its length in front of the characters."""
+        key = STRING, value
+        if key not in self.strings:
+            chars = data(value)
+            parts = ir.Constant.literal_struct([i32(len(chars.constant) - 1), chars])
+            self.strings[key] = constant(self.module, f"text.{len(self.strings)}", parts).gep([zero, one, zero])
+        return self.strings[key]
+
     def origin(self, node):
         return self.string(node.site.show()) if node.site else null
 
@@ -245,7 +254,7 @@ class Code:
             return self.rt("slot", ptr) if node.type.array else ir.Constant(ty, None)
         if op == "literal":
             if ty == ptr:
-                return self.string(name)
+                return self.text(name)
             if ty == fp:
                 return fp(float(name.rstrip("fF")))
             return ty(int(name=="true") if ty==i1 else int(name))
@@ -338,7 +347,7 @@ class Code:
             if name == "nextFrame":
                 return b.icmp_signed("!=", self.rt("next", i32), zero)
             if name == "textLength":
-                return b.trunc(self.call("strlen", i64, *args), i32)
+                return b.load(b.gep(b.bitcast(args[0], i32.as_pointer()), [i32(-1)]))
             if name == "textAt":
                 return self.rt("text_at", i32, *args, self.origin(node))
             if name in ("deltaTime", "seconds"):

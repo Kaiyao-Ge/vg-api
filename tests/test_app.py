@@ -1,6 +1,7 @@
 """Build and move a real application. No compiler or project directory at run time."""
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,13 +30,13 @@ def build(root, source, target, *flags):
     return moved / (source.stem + demo.EXE.suffix)
 
 
-def run(exe, target, *args):
+def run(exe, target, *args, timeout=None):
     device = ["--device", DEVICE or "RTX"] if target == "vulkan" else []
     env = dict(os.environ, PATH=os.path.join(os.environ.get("SystemRoot", ""), "System32") if os.name == "nt" else "")
     for key in ("VG_PYTHON", "VULKAN_SDK"):
         env.pop(key, None)
     return subprocess.run([exe, *device, *args], cwd=exe.parent.parent, env=env,
-                          capture_output=True, text=True, encoding="utf8", errors="replace")
+                          capture_output=True, text=True, encoding="utf8", errors="replace", timeout=timeout)
 
 
 NATIVE = r"""
@@ -143,6 +144,34 @@ cpu void main() {
                 result = run(exe, "cpu-ref", file)
                 self.assertNotEqual(result.returncode, 0, bad)
                 self.assertIn("VG E0301  extern readText", result.stderr)
+
+    @each(APPLICATIONS)
+    def test_every_text_knows_its_length(self, target):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, file = root/"length.vg", root/"long.txt"
+            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + """
+cpu string twice(string s) { s += s; return s; }
+cpu string either(int n, string s) { if (n > 0) return s; return "é\\n"; }
+cpu void show(string s) { print(s.length()); if (s.length() > 0) print(s[s.length()-1]); }
+cpu void main() {
+    show("né"); show(""); show(argument(1)); show("a" + argument(1)); show(twice("né")); show(twice(""));
+    show(either(1,"abc")); show(either(0,"abc")); show(argumentCount() > 5 ? "x" : intString(-120));
+    print(parseInt("4" + intString(2))); print(startsWith(twice("ab"),"aba"));
+    string s = "old and longer"; string kept = s; s = "new"; show(s); show(kept); s = s; show(s);
+    string text = readText(argument(0));
+    int n = 0;
+    for (int i=0; i<text.length(); ++i) n += text[i];
+    print(text.length()); print(n);
+}
+""", encoding="utf8")
+            text = "4 é\n" * 110000
+            file.write_text(text, encoding="utf8")
+            result = run(build(root, src, target), target, file, "文字", timeout=20)  # One look at each byte.
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([int(x) for x in re.findall(r"(?m)^-?\d+$", result.stdout)],
+                             [3, 169, 0, 6, 151, 7, 151, 6, 169, 0, 3, 99, 3, 10, 4, 48, 42, 1, 3, 119, 14, 114, 3, 119,
+                              550000, sum(text.encode())])
 
     @each(BACKENDS)
     def test_cpp_calls_vg_calls_native_and_failure_does_not_publish(self, target):
