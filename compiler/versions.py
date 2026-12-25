@@ -2,7 +2,7 @@
 from dataclasses import dataclass, replace
 from itertools import chain
 
-from .ir import BOOL, I32, VOID, Op, attachments, diagnostic, inspect, step_first, updates
+from .ir import BOOL, I32, PARTS, VOID, Op, attachments, diagnostic, inspect, step_first, updates
 from .access import affine, fault_buffer
 from .disjoint import disjoint
 from .shapes import axes, shape
@@ -18,6 +18,8 @@ def location(value):
         return (value.name,)
     if value.op == "member" and (base := location(value.args[0])):
         return (*base, value.name)
+    if value.op in PARTS:
+        return location(value.args[0])
     return ()
 
 
@@ -223,7 +225,7 @@ def bind_values(parser, functions):
             continue
         for stmt in fn.body:
             for x in stmt.walk():
-                if x.op in ("store", "insert", "merge", "map", "scan", "filter", "assign", "clear"):
+                if x.op in ("store", "merge", "map", "scan", "filter", "assign", "clear"):
                     written = [x.args[0]]
                 elif x.op == "vertices" and updates(x):
                     written = [x.args[1]]
@@ -237,7 +239,7 @@ def bind_values(parser, functions):
                     continue
                 for a in written:
                     if (key := location(a)) and key[0] in readonly:
-                        borrow_error(f"{name}: {a.name} is read-only, mark the parameter and argument with &",
+                        borrow_error(f"{name}: {key[-1]} is read-only, mark the parameter and argument with &",
                                      x.site or stmt.site)
 
 
@@ -276,29 +278,65 @@ def share_values(program):
         if x.op == "select":
             test, yes, no = x.args
             return replace(x, args=(test, share(yes), share(no)))
-        if x.op in ("var", "mesh"):
+        if x.op == "sequence":
+            return replace(x, args=tuple(map(share, x.args)))
+        if x.op in ("var", "mesh", *PARTS):
             return Op("share", x.type, (x,), site=x.site)
         return x
+
+    def named(x, before):
+        """A part points to the handle of its image, so both need a name."""
+        if x.op == "var":
+            return x
+        if x.op in PARTS:
+            x = replace(x, args=(named(x.args[0], before), x.args[1]))
+        var = program.temporary("vgPart", None, x.type)
+        before.append(Op("let", args=(var, x)))
+        return var
+
+    def place(x, changed):
+        """Name the parts among the operands once all others are known. What a call reads must stay as it is."""
+        if not any(a.op in PARTS for a in x.args):
+            return x
+        before, args = [], list(x.args)
+        for i, a in enumerate(args):
+            if a.op not in PARTS and any(n.op == "call" for n in a.walk()):
+                args[i] = program.temporary("vgArg", None, a.type)
+                before.append(Op("let", args=(args[i], a)))
+        args = [named(a, before) if a.op in PARTS else a for a in args]
+        for i, a in enumerate(x.args):
+            if a.op in PARTS and i not in changed:
+                before += (Op("apart", args=(args[i], args[j])) for j in changed
+                           if x.args[j].op in PARTS and location(a) == location(x.args[j]))
+        return Op("sequence", x.type, (replace(x, args=tuple(args)),), body=tuple(before))
 
     def rewrite(x):
         if not (x.args or x.body):
             return x
         args = list(map(rewrite, x.args))
         if x.op in ("let", "assign", "return") and args[-1].type.value:
-            if x.op != "return" or args[-1].name not in allocated:
+            copied = x.op == "assign" and args[0].op in PARTS
+            if not copied and (x.op != "return" or args[-1].name not in allocated):
                 args[-1] = share(args[-1])
         if x.op in ("reshape", "build"):
             # C++ copies the chosen handle, so the callee can only mark that copy.
             args = [share(a) if a.op == "select" and a.type.array else a for a in args]
         if x.op == "call" and x.name in program.functions:
             fn = program.functions[x.name]
+            changed = [i for i, p in enumerate(fn.params) if p.name in fn.writable]
             if fn.external is None:
-                borrowed = set() if pointwise(fn) else {a for p,a in zip(fn.params, args) if p.name in fn.writable}
+                borrowed = set() if pointwise(fn) else {location(args[i])[0] for i in changed if location(args[i])}
+                parts = {location(args[i])[0] for i in changed if args[i].op in PARTS}
                 for i, (p,a) in enumerate(zip(fn.params, args)):
+                    # Two parts may meet. The launch compares their numbers.
+                    kept = borrowed - parts if a.op in PARTS else borrowed
                     if p.type.value and p.name not in fn.writable and (fn.stage == "cpu" and a.op == "select" or any(
-                            v in borrowed or v.name in globals_written[x.name] for v in a.walk() if v.type.value)):
+                            v.name in kept or v.name in globals_written[x.name] for v in a.walk() if v.type.value)):
                         args[i] = share(a)
-        return replace(x, args=tuple(args), body=tuple(map(rewrite, x.body)))
+        x = replace(x, args=tuple(args), body=tuple(map(rewrite, x.body)))
+        if x.op == "call" and x.name in program.functions:
+            return place(x, changed)
+        return place(x, ()) if x.op in ("assign", "clear") else x
 
     def unshare(body):
         """Let a copy own the storage when the source is replaced before its next use."""

@@ -292,7 +292,8 @@ struct Swapchain {
     return false;
   }
 
-  void present(vk::Queue queue, vk::CommandBuffer cmd, vk::Image source, vk::Extent2D size) {
+  void present(vk::Queue queue, vk::CommandBuffer cmd, vk::Image source,
+               const vk::ImageSubresourceLayers& part, vk::Extent2D size) {
     using Access = vk::AccessFlagBits;
     using Stage = vk::PipelineStageFlagBits;
     using Layout = vk::ImageLayout;
@@ -306,7 +307,8 @@ struct Swapchain {
         .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
     cmd.pipelineBarrier(Stage::eTransfer, Stage::eTransfer, {}, {}, {}, barrier);
     vk::ImageBlit blit{};
-    blit.srcSubresource = blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+    blit.srcSubresource = part;
+    blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
     blit.srcOffsets[1] = vk::Offset3D{int(size.width), int(size.height), 1};
     const auto [corner, area] = fit(size, extent);
     blit.dstOffsets[0] = vk::Offset3D{corner.x, corner.y, 0};

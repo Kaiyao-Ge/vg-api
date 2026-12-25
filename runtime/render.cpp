@@ -96,7 +96,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     program(frames);
     presenter.finishFrame();
     if (!device.live && !device.computeOnly) {
-      if (!presenter.presented && presenter.implicit)
+      if (!presenter.presented && presenter.implicit.storage)
         presenter.observe(presenter.implicit);
       if (presenter.output.empty())
         throw std::runtime_error("CPU main finished without presenting an image");

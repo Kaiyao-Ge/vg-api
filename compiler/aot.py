@@ -13,8 +13,7 @@ from .codegen import complete, control_arrays, drawn_targets, hidden_axes, launc
 from .collectives import GROUP_SIZE
 from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
-                 step_first)
+from .ir import (BOOL, F32, I32, I64, MAT4, PARTS, STRING, VEC4, VOID, Op, Type, branches, diagnostic, step_first)
 from .shapes import unfold
 from .vgtypes import LIMITS, WIDTH
 
@@ -27,7 +26,7 @@ INTEGER = {"%": "srem", "&": "and_", "|": "or_", "^": "xor", "<<": "shl", ">>": 
 
 VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.ArrayType(fp, 4), 4)}
 HANDLES = {"allocate", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
-           "mipmaps"}
+           "mipmaps", *PARTS}
 
 # Values of the enumerations in frames.hpp.
 SURFACE = {name: k for k, name in enumerate(
@@ -282,13 +281,16 @@ class Code:
                                  use=hint[0].name.split("::")[1] if hint else "Host")
         if op == "clear":
             return self.rt("clear", void, self.expr(a[0]), self.color(a[1]))
-        if op == "insert":
-            array, i, image = map(self.expr, a)
-            return self.rt("insert", void, array, i, image, self.origin(node))
+        if op in PARTS:
+            return self.rt("image_" + op, ptr, *map(self.expr, a), self.origin(node))
+        if op == "levels":
+            return self.call("vg_image_levels", i32, self.expr(a[0]))
+        if op == "apart":
+            return self.rt("apart", void, *map(self.expr, a))
         if op == "mipmaps":
             return self.rt("mipmaps", ptr, self.expr(a[0]))
         if op == "present":
-            return self.rt("present", void, self.storage(a[0]), self.origin(node))
+            return self.rt("present", void, self.expr(a[0]), self.origin(node))
         if op == "snapshot":
             return self.snapshot(node)
         if op == "packet":
@@ -408,10 +410,6 @@ class Code:
     def sized(self, kind, name, shape, form, site=null):
         return self.rt("image", ptr, self.string(name), i32(SURFACE[form[9:]]), *pack(shape),
                        i32(WIDTH.get(kind.element, 1)), site)
-
-    def storage(self, node):
-        """What a draw or a presentation names."""
-        return self.call("vg_storage", ptr, self.expr(node))
 
     def color(self, node):
         value = self.expr(node)
@@ -599,6 +597,15 @@ class Code:
                 self.rt("release", void, mark, null)
         self.slots = saved
 
+    def condition(self, test):
+        """Handles made here end before the branch, so a write after it finds unshared storage."""
+        if not self.creates((test,)):
+            return self.expr(test)
+        mark = self.rt("mark", i32)
+        result = self.expr(test)
+        self.rt("release", void, mark, null)
+        return result
+
     def loop(self, test, body):
         b = self.b
         cond, work, done = (b.append_basic_block() for _ in range(3))
@@ -664,14 +671,18 @@ class Code:
         elif op == "assign" and args[0].type == STRING:
             self.call("vg_assign", void, self.var(args[0].name), self.expr(args[1]))
         elif op == "assign" and args[0].type.resource:
-            self.call("vg_rebind", void, self.expr(args[0]), self.expr(args[1]))
+            self.rt("rebind", void, self.expr(args[0]), self.expr(args[1]), self.origin(s))
         elif op == "assign":
             b.store(self.expr(args[1]), self.address(args[0]))
         elif op == "block":
             self.scope(s.body)
+        elif op == "sequence":
+            for stmt in s.body:
+                self.stmt(stmt)
+            self.step(args[0])
         elif op == "if":
             left = []
-            with b.if_else(self.expr(args[0])) as arms:
+            with b.if_else(self.condition(args[0])) as arms:
                 for arm, body in zip(arms, branches(s)):
                     with arm:
                         self.scope(body)
@@ -690,14 +701,7 @@ class Code:
             if op=="for":
                 self.stmt(args[0])
             test = args[1 if op=="for" else 0]
-            def condition():
-                if not self.creates((test,)):
-                    return self.expr(test)
-                mark = self.rt("mark", i32)
-                result = self.expr(test)
-                self.rt("release", void, mark, null)
-                return result
-            self.loop(condition, iteration)
+            self.loop(lambda: self.condition(test), iteration)
         elif op == "return":
             if not args:
                 self.rt("release", void, self.mark, null)
@@ -855,7 +859,7 @@ class Code:
 
     def commit(self, batch):
         for key, (prev, _) in batch.versions.items():
-            self.call("vg_commit", void, self.var(prev), self.var(key))
+            self.rt("rebind", void, self.var(prev), self.var(key), null)
 
     # Vulkan: the runtime gets the number of a shader, its arrays, its images and its push constants.
     def launches(self, name, fn):
@@ -935,9 +939,8 @@ class Code:
             site = self.origin(loop)
             if loop.op in ("parallel", "reduce", "scan"):
                 n, command = self.count(batch, loop, site)
-            for key, place in access.cubes.items():
-                self.rt("cube", void, self.var(key), self.string(place.show()))
             self.conflicts(access, n, null)
+        cubes = {key: place for access in batch.accesses for key, place in access.cubes.items()}
         loop = batch.loops[0]
         count = loop.args[1]
         if ticket is not None:
@@ -952,15 +955,16 @@ class Code:
                                                  n, i32(GROUP_SIZE)))
             for key, _, mode in batch.arrays:
                 self.rt("bind", void, self.var(key), i32(ACCESS[mode]), i32(int(key in batch.accesses[0].writes_each)))
+                if key in cubes:
+                    self.rt("cube", void, self.string(cubes[key].show()))
             for target in drawn_targets(batch):
                 self.rt("edit", void, self.expr(target), i32(-1))
-            drawn = {name: Op("var", kind, name=name) for name, (kind, _) in p.arrays.items() if kind.image}
-            drawn.update((resource_name(q), q) for q in fn.params if q.type.resource)
+            drawn = {name for name, (kind, _) in p.arrays.items() if kind.image}
+            drawn.update(q.name for q in fn.params if q.type.image)
             for key in batch.resources:
-                if key.endswith(".vertices"):
-                    self.rt("bind_mesh", void, self.string(key), self.var(key.removesuffix(".vertices")))
-                elif key in drawn:
-                    self.rt("bind_image", void, self.string(key), self.storage(drawn[key]))
+                name = key.removesuffix(".vertices")
+                if name != key or name in drawn:
+                    self.rt("bind_name", void, self.string(key), self.var(name))
             kernel = i32(number)
             if batch.fast:
                 safe = i1(1)

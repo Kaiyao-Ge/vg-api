@@ -5,8 +5,8 @@ import json
 
 from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, F32, I32, I64, NUMERIC, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
-                 helpers, resource_name, step_first)
+from .ir import (BOOL, F32, I32, I64, NUMERIC, PARTS, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
+                 helpers, step_first)
 from .layout import PUSH_BYTES, globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE, TILE
 from .native import wrapper
@@ -27,8 +27,6 @@ ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "
 def typename(kind):
     if kind.name == "Mesh":
         return "ArrayView"
-    if kind.resource and not kind.array:
-        return "Ref"
     if kind.array:
         return f"Array<{typename(kind.element)}>"
     return NAMES.get(kind.name, "T_" + kind.name)
@@ -36,11 +34,6 @@ def typename(kind):
 
 def function_name(name):
     return name if name in ("main", "print") else "fn_" + name
-
-
-def handle(node):
-    """The storage a draw or a presentation names."""
-    return emit(node, HOST) + (".view.storage" if node.type.array else "")
 
 
 def origin(node):
@@ -118,7 +111,7 @@ def emit(node, language):
     if op in ("clear", "present"):
         if op == "clear":
             return f"vg.clear({args[0]}, {args[1]})"
-        return f"vg.present({handle(node.args[0])}, {origin(node)})"
+        return f"vg.present({args[0]}.view, {origin(node)})"
     if op in ("var", "global", "image", "mesh", "partials"):
         return "v_" + node.name
     if op in ("builtin_var", "break", "continue"):
@@ -157,9 +150,9 @@ def emit(node, language):
     if op == "fits":
         limit = args[1] if node.name == "equal" else f"{{{args[1]}}}"
         return f"vg.{'mapSize' if node.name == 'equal' else 'range'}({args[0]}, {limit}, {origin(node)})"
-    if op == "insert" or op == "snapshot" and len(args) == 2:
+    if op in PARTS or op == "snapshot" and len(args) == 2:
         args.append(origin(node))
-    if op in ("pack", "snapshot", "share", "insert", "mipmaps"):
+    if op in ("pack", "snapshot", "share", "mipmaps", "levels", "apart", *PARTS):
         return f"vg.{op == 'share' and node.name or op}({', '.join(args)})"
     if op == "unshare":
         return f"{args[0]}.view.version.reset()"
@@ -216,6 +209,8 @@ def emit(node, language):
         field = ("" if kind in WIDTH else "m_") + node.name if node.name else ""
         element = f"{args[0]}[{args[1]}]" + ("." + field if field else "")
         return element if op == "load" else f"{element} = {args[2]}"
+    if op == "assign" and node.args[0].type.image:
+        return f"vg.assign({args[0]}, {args[1]}, {origin(node)})"
     if op in ("let", "assign"):
         prefix = typename(node.args[0].type) + " " if op == "let" else ""
         return f"{prefix}{args[0]} = {args[1]}"
@@ -396,7 +391,7 @@ def level_loop(loop, dst):
 
 def commit_versions(batch):
     for n, (a, _) in batch.versions.items():
-        yield f"vg.commit(v_{a}.view, v_{n}.view);"
+        yield f"vg.assign(v_{a}.view, v_{n}.view);"
 
 
 def fetched(batch):
@@ -611,9 +606,11 @@ def host_code(program, overrides=None):
             if batch.function != name or batch.tests:
                 continue
             args = []
+            cubes = {n: place for access in batch.accesses for n, place in access.cubes.items()}
             for n, _, access in batch.arrays:
                 whole = ", true" if n in batch.accesses[0].writes_each else ""
-                args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
+                view = f"vg.cube(v_{n}.view, {json.dumps(cubes[n].show())})" if n in cubes else f"v_{n}.view"
+                args.append(f"{{{view}, AccessMode::{ACCESS[access]}{whole}}}")
             if layout.tickets[batch_id] is not None:
                 count = batch.loops[0].args[1]
                 place = emit(replace(count, op="index"), HOST) if count.op == "range" else ""
@@ -648,14 +645,12 @@ def host_code(program, overrides=None):
             if batch.fast:
                 quick = batches[batch.fast]
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
-            refs = {n: handle(Op("var", kind, name=n)) for n, (kind, _) in program.arrays.items() if kind.image}
-            refs.update((p.name, handle(p)) for p in fn.params if p.type.image)
-            drawn = ", ".join([f'{{"{n}", {refs[n]}}}' for n in batch.resources if n in refs]
-                              + [f'{{"{n}", v_{m}.storage, v_{m}}}' for n in batch.resources
+            images = {n for n, (kind, _) in program.arrays.items() if kind.image}
+            images.update(p.name for p in fn.params if p.type.image)
+            drawn = ", ".join([f'{{"{n}", v_{n}.view}}' for n in batch.resources if n in images]
+                              + [f'{{"{n}", v_{m}}}' for n in batch.resources
                                  if (m := n.removesuffix(".vertices")) != n])
             methods.extend(f"vg.detach(v_{t.name});" for t in drawn_targets(batch))
-            methods.extend(f"vg.cube(v_{n}.view, {json.dumps(place.show())});"
-                           for access in batch.accesses for n, place in access.cubes.items())
             methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
                            f'{{{drawn}}}, "{name}");')
             methods.extend(commit_versions(batch))

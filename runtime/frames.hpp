@@ -83,13 +83,22 @@ struct ArrayView {
   mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
   Index shape{};  // Used when the rank is above one.
   std::shared_ptr<ArrayView> indices{};  // The corners of the triangles, if this is an indexed mesh.
+  // The part of the stored images. The shape tells the number of layers.
+  int layer = 0, level = 0, levels = 1;
+  ArrayView* whole = nullptr;  // The variable that a part belongs to. A write goes there.
   bool image() const { return role == ArrayRole::Image; }
+  int layers() const { return image() && shape.rank > 2 ? shape.at[0] : 1; }
 };
+// Do these share a layer of a level?
+inline bool overlap(const ArrayView& a, const ArrayView& b) {
+  auto meet = [](int i, int n, int j, int m) { return i < j + m && j < i + n; };
+  return a.storage == b.storage && meet(a.level, a.levels, b.level, b.levels) &&
+         meet(a.layer, a.layers(), b.layer, b.layers());
+}
 // An image, or the vertices of a mesh.
 struct Binding {
   std::string_view name;
-  Ref storage;
-  ArrayView mesh{};
+  ArrayView view;
 };
 using Bindings = List<Binding>;
 struct ArrayBinding {
@@ -106,7 +115,7 @@ inline void checkOutputs(Arrays arrays) {
   for (auto a = arrays.begin(); a != arrays.end(); ++a)
     if (writes(a->access))
       for (auto b = arrays.begin(); b != a; ++b)
-        if (writes(b->access) && a->view.storage == b->view.storage)
+        if (writes(b->access) && overlap(a->view, b->view))
           throw std::runtime_error("Array arguments have overlapping outputs");
 }
 struct DeviceRange {
@@ -167,10 +176,10 @@ struct Frames {
   std::function<ArrayView(const std::string&)> lookup{};
   std::function<ArrayView(const std::string&, Surface, Index, int)> surface{};
   std::function<ArrayView(const ArrayView&, bool)> nextImage{};
-  std::function<void(const ArrayView&, int, const ArrayView&)> setLayer{};
-  std::function<ArrayView(const ArrayView&)> levels{};
-  std::function<void(const Ref&, Color)> reset{};
-  std::function<void(const Ref&, const char*)> present{};
+  std::function<void(const ArrayView&, const ArrayView&, const char*)> copyImage{};
+  std::function<ArrayView(const ArrayView&)> smaller{};
+  std::function<void(const ArrayView&, Color)> reset{};
+  std::function<void(const ArrayView&, const char*)> present{};
   std::function<void(size_t, DispatchSize, Arrays, Bindings, std::string_view)> launch{};
   float elapsed = 0, delta = 0;
 
@@ -180,7 +189,9 @@ struct Frames {
     readBytes(src, 0, bytes);
     writeBytes(dst, 0, bytes);
   }
+  // A part cannot outlive the next write to its image, so it is copied at once.
   ArrayView share(const ArrayView& src) const {
+    if (src.whole) return nextImage(src, true);
     if (!src.version) src.version = std::make_shared<char>();
     auto dst = src;
     if (src.length) {
@@ -199,8 +210,12 @@ struct Frames {
     return dst;
   }
   template<class T> Array<T> share(const Array<T>& src) const { return {share(src.view)}; }
-  ArrayView successor(const ArrayView& src, bool preserve) const {
-    if (src.role == ArrayRole::Image) return nextImage(src, preserve);
+  ArrayView successor(ArrayView src, bool preserve) const {
+    src.levels = 1;
+    return replacement(src, preserve);
+  }
+  ArrayView replacement(const ArrayView& src, bool preserve) const {
+    if (src.image()) return nextImage(src, preserve);
     auto dst = allocate(src.count, src.stride, src.role, ArrayUse::Overwrite);
     dst.length = src.length;
     dst.shape = src.shape;
@@ -208,14 +223,34 @@ struct Frames {
     if (preserve) copyArray(src, dst);
     return dst;
   }
-  static void commit(ArrayView& src, ArrayView& dst) {
-    // Saved values keep their own references. Otherwise the previous storage
-    // is immediately available to the pool, including its queue history.
-    src = std::move(dst);
+  // A part stays where it is and takes the pixels.
+  void assign(ArrayView& dst, const ArrayView& src, const char* site = nullptr) const {
+    if (!dst.whole) {
+      // Saved values keep their own references. Otherwise the previous storage
+      // is immediately available to the pool, including its queue history.
+      dst = src;
+      return;
+    }
+    if (dst.shape.at != src.shape.at)
+      fail("VG E0202  The part is " + dst.shape.show() + ", the image is " + src.shape.show(), site);
+    detach(dst);
+    if (!overlap(src, dst)) copyImage(src, dst, site);  // Of one size, they can only be the same place.
   }
+  template<class T> void assign(Array<T>& dst, const Array<T>& src, const char* site) const {
+    assign(dst.view, src.view, site);
+  }
+  // Prepare a write. The smaller levels no longer belong to an image after it. One level alone has none.
   void detach(ArrayView& a, bool discard = false) const {
-    if (!a.version) return;
-    if (a.version.use_count() > 1) a = successor(a, !discard);
+    for (auto* v = &a; v && v->levels > 1; v = v->whole) v->levels = 1;
+    own(a, discard);
+  }
+  void own(ArrayView& a, bool discard) const {
+    if (a.whole) {
+      own(*a.whole, false);
+      a.storage = a.whole->storage;
+    } else if (a.version && a.version.use_count() > 1) {
+      a = replacement(a, !discard);
+    }
     a.version.reset();
   }
   template<class T> Array<T>& detach(Array<T>& a) const {
@@ -223,22 +258,54 @@ struct Frames {
     return a;
   }
 
-  void insert(ArrayView& a, int i, const ArrayView& image, const char* site) const {
+  // The variable that owns the pixels of a part.
+  static const ArrayView& root(const ArrayView& a) { return a.whole ? root(*a.whole) : a; }
+  // A place inside the image of a variable, which has to outlive it.
+  ArrayView part(ArrayView& a) const {
+    auto dst = a;
+    dst.whole = &a;
+    dst.version.reset();
+    // While others share the pixels, a write to any of them must leave these alone.
+    if (const auto& version = root(a).version; version.use_count() > 1) dst.version = version;
+    return dst;
+  }
+  ArrayView layer(ArrayView& a, int i, const char* site) const {
     index(i, a.shape.at[0], site);
-    const Index size{a.shape.at[1], a.shape.at[2]};
-    if (size.at != image.shape.at)
-      fail("VG E0202  The layers are " + size.show() + ", the image is " + image.shape.show(), site);
-    detach(a);
-    setLayer(a, i, image);
+    auto dst = part(a);
+    dst.layer += i;
+    dst.shape = {a.shape.at[1], a.shape.at[2]};
+    dst.count = dst.shape.at[0] * dst.shape.at[1];
+    return dst;
   }
-  template <typename T> void insert(Array<T>& a, int i, const Array<T>& image, const char* site) const {
-    insert(a.view, i, image.view, site);
+  ArrayView level(ArrayView& a, int k, const char* site) const {
+    index(k, a.levels, site);
+    auto dst = part(a);
+    dst.level += k;
+    dst.levels = 1;
+    dst.count = a.layers();
+    for (int axis = a.shape.rank - 2; axis < a.shape.rank; ++axis)
+      dst.count *= dst.shape.at[axis] = std::max(a.shape.at[axis] >> k, 1);
+    return dst;
   }
-  template <typename T> Array<T> mipmaps(const Array<T>& a) const { return {levels(a.view)}; }
+  template <typename T> Array<T> layer(const Array<T>& a, int i, const char* site) const {
+    return {layer(const_cast<ArrayView&>(a.view), i, site)};
+  }
+  template <typename T> Array<T> level(const Array<T>& a, int k, const char* site) const {
+    return {level(const_cast<ArrayView&>(a.view), k, site)};
+  }
+  // An argument keeps its pixels while the call writes another part of the same image.
+  void apart(ArrayView& a, const ArrayView& written) const {
+    if (overlap(a, written)) a = share(a);
+  }
+  template <typename T, typename U> void apart(Array<T>& a, const Array<U>& written) const {
+    apart(a.view, written.view);
+  }
+  template <typename T> int levels(const Array<T>& a) const { return a.view.levels; }
+  template <typename T> Array<T> mipmaps(const Array<T>& a) const { return {smaller(a.view)}; }
 
   void clear(ArrayView& a, const Color& color) const {
     detach(a, true);
-    reset(a.storage, color);
+    reset(a, color);
   }
   template <typename T> void clear(Array<T>& a, const std::type_identity_t<T>& value) const {
     Color color{};
@@ -433,10 +500,13 @@ struct Frames {
     if (a.shape.at != b.shape.at)
       fail("VG E0202  map requires equal array shapes (" + a.shape.show() + " vs " + b.shape.show() + ")", site);
   }
-  void cube(const ArrayView& a, const char* site) const {
+  // Vulkan makes cubes only of images whose first level is square. A square level of others is copied.
+  ArrayView cube(const ArrayView& a, const char* site) const {
     const auto& n = a.shape.at;
     if (n[0] != 6 || n[1] != n[2])
       fail("VG E0202  cube expects six square images, got " + a.shape.show(), site);
+    const auto& stored = root(a).shape.at;
+    return stored[1] == stored[2] ? a : share(a);
   }
   // A device limits the iterations of one dispatch.
   void fit(Index n, Index most, const char* site = nullptr) const {

@@ -23,23 +23,24 @@ struct Presenter {
   size_t frame = 0, imageCopies = 0, imageCopyBytes = 0;
   vk::Extent2D shown{width, height};
   bool active = false, presented = false, finished = false;
-  Ref implicit{};
+  ArrayView implicit{};
   std::string output{};
 
-  void observe(const Ref& source) {
+  void observe(const ArrayView& source) {
     frames.check();
-    auto& target = images.targets.at(source->slot);
-    output = source->name;
-    shown = target.resolved.extent;
+    auto& target = images.target(source);
+    const auto range = target.range(source);
+    output = source.storage->name;
+    shown = size(source);
     if (live) {
       jobs.flush();  // The swapchain submits directly to the same queue.
       if (!device.swapchain->acquire())
         return;
       dev.resetCommandPool(*commands);
       presentCmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
-      auto& color = images.readable(presentCmd, target);
-      images.use(presentCmd, color, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-      device.swapchain->present(device.queue, presentCmd, *color.image, shown);
+      auto& color = images.readable(presentCmd, source);
+      images.copyFrom(presentCmd, color, range);
+      device.swapchain->present(device.queue, presentCmd, *color.image, level(range), shown);
       device.queue.waitIdle();
       return;
     }
@@ -52,33 +53,24 @@ struct Presenter {
     }
     // A blit encodes linear pixels as sRGB.
     const bool encode = target.resolved.format != colorFormat;
-    const auto ref = encode ? images.acquire("shown", Surface::Srgb8, shown, colorFormat) : source;
+    const auto result = encode ? frames.surface("shown", Surface::Srgb8, source.shape, 4) : source;
     auto serial = jobs.submit(jobs.issued, [&](vk::CommandBuffer cmd, size_t) {
-      auto& result = images.targets.at(ref->slot);
+      auto& color = images.target(result).resolved;
+      const auto drawn = images.target(result).range(result);
       if (encode) {
-        auto& linear = images.readable(cmd, images.targets.at(source->slot));
-        images.use(cmd, linear, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-        images.use(cmd, result.resolved, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-        const vk::Offset3D end{int(shown.width), int(shown.height), 1};
-        vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, 0, 0, 1},
-                           .srcOffsets = {{vk::Offset3D{}, end}},
-                           .dstSubresource = {Aspect::eColor, 0, 0, 1},
-                           .dstOffsets = {{vk::Offset3D{}, end}}};
-        cmd.blitImage(*linear.image, linear.layout, *result.resolved.image, result.resolved.layout, blit,
-                      vk::Filter::eNearest);
-        result.readable = true;
+        images.copy(cmd, images.readable(cmd, source), range, color, drawn);
+        images.target(result).define(drawn);
       }
-      auto& color = images.readable(cmd, result);
-      images.use(cmd, color, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-      vk::BufferImageCopy copy{.imageSubresource = {Aspect::eColor, 0, 0, 1},
+      images.copyFrom(cmd, images.readable(cmd, result), drawn);
+      vk::BufferImageCopy copy{.imageSubresource = level(drawn),
                                .imageExtent = {shown.width, shown.height, 1}};
       cmd.copyImageToBuffer(*color.image, Layout::eTransferSrcOptimal, *readback.buffer, copy);
       ++imageCopies;
       imageCopyBytes += bytes;
     });
-    source->access.record(AccessMode::Read, serial);
+    source.storage->access.record(AccessMode::Read, serial);
     if (encode)
-      ref->access.record(AccessMode::Write, serial);
+      result.storage->access.record(AccessMode::Write, serial);
   }
   void finishFrame() {
     if (!active)
@@ -88,17 +80,17 @@ struct Presenter {
     images.frameStart = jobs.issued;
     active = false;
     ++frame;
-    if (live && !presented && implicit)
+    if (live && !presented && implicit.storage)
       observe(implicit);
   }
 
   void bind() {
-    frames.present = [&](const Ref& ref, const char* site) {
+    frames.present = [&](const ArrayView& image, const char* site) {
       if (!active || presented)
         frames.fail("Expected one present per active frame", site);
-      observe(ref);
+      observe(image);
       presented = true;
-      implicit.reset();
+      implicit = {};
     };
     frames.next = [&] {
       finishFrame();
@@ -128,7 +120,7 @@ struct Presenter {
           live ? std::chrono::duration<float>(Clock::now() - start).count() : float(frame) / 60.0f;
       frames.delta = frame ? elapsed - frames.elapsed : 0.0f;
       frames.elapsed = frame ? elapsed : 0.0f;
-      implicit.reset();
+      implicit = {};
       presented = false;
       active = true;
       return true;

@@ -156,6 +156,9 @@ class Parser:
                     axis = None if self.peek() == ")" else int(self.take())
                     self.take(")")
                     node = ("len", node, axis)
+                elif field in ("level", "levels") and self.eat("("):
+                    node = (field, node, *([self.expr()] if field == "level" else []))
+                    self.take(")")
                 else:
                     node = ("field", node, field)
         while self.precedence.get(self.peek(), -1) >= priority:
@@ -330,6 +333,7 @@ class Array:
     shape: tuple
     levels: tuple = ()  # Smaller images after mipmaps().
     capacity: float = None
+    place: bool = False  # Part of another image, so it keeps its size and format.
 
     def __post_init__(self):
         if self.capacity is None:
@@ -357,6 +361,13 @@ def layer(a, i):
         raise Fault("E0201")
     n = math.prod(a.shape[1:])
     return Array(a.kind, a.items[i*n:(i+1)*n], a.shape[1:], tuple(layer(b, i) for b in a.levels))
+
+
+def level(a, k):
+    if not 0 <= k <= len(a.levels):
+        raise Fault("E0201")
+    a = a.levels[k-1] if k else a
+    return Array(a.kind, a.items.copy(), a.shape)
 
 
 def lerp(a, b, t):
@@ -549,6 +560,32 @@ class Machine:
                 raise Fault("E0203")
         return i
 
+    def part(self, node, env):
+        """A layer or a level of an image, with its numbers already known. Otherwise None."""
+        op, *args = node
+        if op == "item" and len(args[1]) == 1 or op == "level":
+            base = self.part(args[0], env) or args[0]
+            a = self.value(base, env)
+            if isinstance(a, Array) and ":" in a.kind and (op == "level" or len(a.shape) == 3):
+                return op, base, [("known", self.value(args[1][0] if op == "item" else args[1], env))]
+
+    def store(self, node, x, env):
+        """Put a changed part back into its image. An image without its smaller levels takes them from all layers."""
+        op, base, [(_, i)] = node
+        a = self.value(base, env)
+        if op == "level":
+            if i:
+                a.levels = (*a.levels[:i-1], x, *a.levels[i:])
+            else:
+                a.items = x.items
+        else:
+            a.levels = a.levels if x.levels else ()
+            for whole, layer in zip((a, *a.levels), (x, *x.levels)):
+                n = len(layer.items)
+                whole.items[i*n:(i+1)*n] = layer.items
+        if base[0] in ("item", "level"):
+            self.store(base, a, env)
+
     def element(self, a, i):
         return self.changes.get((a, i), a.items[i]) if self.accesses is not None else a.items[i]
 
@@ -595,6 +632,11 @@ class Machine:
             if len(at) < len(a.shape):
                 return layer(a, *at)
             return self.element(a, self.check(a, at, False))
+        if op == "level":
+            k = args[1][0] if type(args[1]) is list else args[1]
+            return level(get(args[0]), get(k))
+        if op == "levels":
+            return 1 + len(get(args[0]).levels)
         if op == "new":
             kind, sizes, least = args
             t = kind.split("[")[0]
@@ -635,10 +677,16 @@ class Machine:
                 if bins[0] != "borrow" or id(get(bins[1])) in self.readonly:
                     raise Fault("E0103")
                 return self.scatter(get(keys), get(values), get(bins[1]))
+            if name == "clear" and (part := self.part(actual[0], env)):
+                color = get(actual[1])
+                x = get(part)
+                self.changed(part, env)
+                self.call(name, [x, color])
+                return self.store(part, x, env)
             if name not in self.functions:
                 read = self.captured if name in ("map", "filter") else self.value
                 return self.call(name, [read(a, env) for a in actual])
-            values, saved, active = [], set(), set()
+            values, saved, active, places = [], set(), set(), []
             read = self.captured if self.streams(name) else self.value
             for (_, mut, _), arg in zip(self.functions[name][0],actual,strict=True):
                 if mut != (arg[0] == "borrow"):
@@ -646,6 +694,15 @@ class Machine:
                 start = len(self.modified)
                 if mut:
                     arg = arg[1]
+                    if part := self.part(arg, env):
+                        x = self.value(part, env)
+                        x.place = True
+                        values.append(x)
+                        places.append((part, x))
+                        if active.intersection([self.changed(part, env)]):
+                            raise Fault("E0103")
+                        active.add(self.modified.pop())
+                        continue
                     if arg[0] != "var" and not (arg[0] == "field" and arg[1][0] == "var"):
                         raise Fault("E0103")
                 x = read(arg, env)
@@ -659,13 +716,28 @@ class Machine:
                     saved.update(parts(x))
                 # Within a parallel loop the callee only reads, and must see what this lane wrote.
                 values.append(x if mut or self.accesses is not None else deepcopy(x))
+            for part, x in places:  # A later argument may have written it.
+                now = self.value(part, env)
+                x.items, x.levels = now.items, now.levels
             self.modified.extend(active)
             outer = self.borrowed
             self.borrowed = outer | active
             result = self.call(name, values)
             self.borrowed = outer
+            for part, x in places:
+                self.store(part, x, env)
             return result
         return binary(op, get(args[0]), get(args[1]))
+
+    def changed(self, node, env):
+        """Note a change of the image that a part belongs to."""
+        while node[0] in ("item", "level"):
+            node = node[1]
+        a = id(self.value(node, env))
+        if a in self.readonly:
+            raise Fault("E0103")
+        self.modified.append(a)
+        return a
 
     def streams(self, name):
         """Is the result of this function a stream? Then its arguments belong to the stream."""
@@ -718,7 +790,7 @@ class Machine:
             if id(a) in self.readonly:
                 raise Fault("E0103")
             self.modified.append(id(a))
-            a.items = [cast(a.kind, value)] * len(a.items)
+            a.items, a.levels = [cast(a.kind, value)] * len(a.items), ()
             return None
         if name == "cube":
             images, direction, *level = args
@@ -797,6 +869,11 @@ class Machine:
             return Array(a.kind, prefix, a.shape) if name == "scan" else total
         raise NotImplementedError(name)
 
+    def replace(self, a, image):
+        if a.shape != image.shape:
+            raise Fault("E0202")
+        a.items, a.levels = [cast(a.kind, x) for x in image.items], ()
+
     def loop(self, test, body, step, env):
         while self.value(test, env):
             try:
@@ -826,15 +903,11 @@ class Machine:
                 root, fields = dst, []
                 while root[0] == "field":
                     root, fields = root[1], [root[2], *fields]
-                if dst[0] == "item" and len(dst[2]) == 1 and len((a := get(dst[1])).shape) == 3 and ":" in a.kind:
-                    if id(a) in self.readonly:
-                        raise Fault("E0103")
-                    i, image = get(dst[2][0]), get(expr)
-                    if image.shape != layer(a, i).shape:
-                        raise Fault("E0202")
-                    self.modified.append(id(a))
-                    n = len(image.items)
-                    a.items[i*n:(i+1)*n], a.levels = [cast(a.kind, x) for x in image.items], ()
+                if part := self.part(dst, env):
+                    self.changed(part, env)
+                    image, x = get(expr), get(part)
+                    self.replace(x, image)
+                    self.store(part, x, env)
                 elif root[0] == "item":
                     a, at, i = self.address(root, env, True)
                     old = reduce(member, fields, self.element(a, i))
@@ -854,6 +927,9 @@ class Machine:
                     if isinstance(old, Mesh):
                         self.modified.append(id(old))
                         old.vertices = deepcopy(rhs.vertices)
+                    elif isinstance(old, Array) and old.place:
+                        self.modified.append(id(old))
+                        self.replace(old, rhs)
                     elif isinstance(old, Array):
                         self.modified.append(id(old))
                         # A whole-array operation writes into its target. Any other value replaces it.

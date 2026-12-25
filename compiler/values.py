@@ -2,7 +2,7 @@
 from dataclasses import replace
 
 from .access import fault_buffer, publish_count
-from .ir import BOOL, F32, I32, Function, Op, Type, diagnostic
+from .ir import BOOL, F32, I32, PARTS, Function, Op, Type, diagnostic
 from .streams import ONE, ZERO, single, substitute
 from .versions import location
 
@@ -12,11 +12,16 @@ def order_values(functions, temporary, state):
     def calls(node):
         return any(x.op == "call" or x.name == "nextFrame" for x in node.walk())
 
+    def part(arg):
+        """The part of an image that this names, perhaps after the calls for its numbers."""
+        return part(arg.args[0]) if arg.op == "sequence" else arg if arg.op in PARTS else None
+
     def order(node):
         if not (node.args or node.body):
             return node
         node = replace(node, args=tuple(map(order, node.args)), body=tuple(map(order, node.body)))
-        if len(node.args) < 2 or node.op in ("let", "assign", "for", "select"):
+        if (not node.args or node.op in ("let", "for", "select", "return")
+                or node.op == "assign" and not part(node.args[0])):
             return node
 
         def settled(arg):
@@ -24,6 +29,19 @@ def order_values(functions, temporary, state):
             if arg.type.value:
                 return location(arg) and node.op not in ("construct", "reshape", "build")
             return arg.op in ("literal", "var") and arg.type.name not in state
+
+        def place(arg):
+            """A name stays in the expression, but the numbers of a part are evaluated in their turn."""
+            if arg.op not in PARTS:
+                return arg
+            base, index = arg.args
+            base = place(base)
+            return replace(arg, args=(base, index if settled(index) else bind(index)))
+
+        def bind(arg):
+            var = temporary("vgArg", None, arg.type)
+            before.append(Op("let", args=(var, arg)))
+            return var
 
         args, before = list(node.args), []
         # Keep the sequence inside its expression, including in a conditional
@@ -33,16 +51,18 @@ def order_values(functions, temporary, state):
         # C++ may evaluate the operands that stay in one expression in any order.
         if calls(args[last]) and not all(map(settled, args[last+1:])):
             last += 1
-        for i, arg in enumerate(args[:last]):
+        for i, arg in enumerate(args):
+            if arg.op == "sequence" and part(arg):
+                before += arg.body
+                arg = args[i] = arg.args[0]  # The operation has to see which part it is.
+            if i >= last:
+                continue
             if node.op == "call" and node.name in functions:
                 fn = functions[node.name]
                 if fn.params[i].name in fn.writable or fn.external and "write" in fn.external[i]:
+                    args[i] = place(arg)
                     continue
-            if settled(arg):
-                continue
-            var = temporary("vgArg", None, arg.type)
-            before.append(Op("let", args=(var, arg)))
-            args[i] = var
+            args[i] = place(arg) if settled(arg) else bind(arg)
         if not before:
             return node
         return Op("sequence", node.type, (replace(node, args=tuple(args)),), body=tuple(before))

@@ -1,6 +1,7 @@
 #pragma once
 #include "device.hpp"
 #include <bit>
+#include <map>
 
 // One, two or four components of each storage format. sRGB encodes colors, so it always has four.
 inline vk::Format pixelFormat(Surface kind, int channels) {
@@ -15,40 +16,105 @@ inline vk::Format pixelFormat(Surface kind, int channels) {
   return formats[int(kind) - int(Surface::Half)][channels / 2];
 }
 
+using Range = vk::ImageSubresourceRange;
+
 struct Image {
+  // The last use of one layer of one level.
+  struct Use {
+    Layout layout = Layout::eUndefined;
+    vk::PipelineStageFlags stage = Stage::eTopOfPipe;
+    vk::AccessFlags access{};
+    bool operator==(const Use&) const = default;
+  };
   vk::UniqueDeviceMemory memory;
   vk::UniqueImage image;
-  vk::UniqueImageView view, first;  // All levels, and level 0 alone.
-  std::array<vk::UniqueImageView, 2> cubes{};  // The same, as the faces of a cube. Made at the first use.
-  vk::ImageSubresourceRange range;
+  Range all;
   vk::Extent2D extent;
   vk::Format format;
   Samples rate;
   size_t bytes;
   uint32_t layers;  // Zero without a layer axis.
-  bool filtered = false;  // The other levels match level 0.
-  Layout layout = Layout::eUndefined;
-  vk::PipelineStageFlags stage = Stage::eTopOfPipe;
-  vk::AccessFlags access{};
+  std::vector<Use> uses{all.levelCount * all.layerCount};
+  std::map<std::pair<Range, vk::ImageViewType>, vk::UniqueImageView> views{};  // Made at the first use.
+
+  size_t at(uint32_t level, uint32_t layer) const { return level * all.layerCount + layer; }
+  size_t at(const Range& r) const { return at(r.baseMipLevel, r.baseArrayLayer); }
+  Layout layout(const Range& r) const { return uses[at(r)].layout; }
+  vk::Extent3D size(uint32_t level) const {
+    return {std::max(extent.width >> level, 1u), std::max(extent.height >> level, 1u), 1};
+  }
+  std::array<vk::Offset3D, 2> corners(uint32_t level) const {
+    const auto n = size(level);
+    return {vk::Offset3D{}, vk::Offset3D{int(n.width), int(n.height), 1}};
+  }
+  // Visit every layer of every level.
+  void each(const Range& r, auto&& visit) const {
+    for (uint32_t k = 0; k < r.levelCount; ++k)
+      for (uint32_t i = 0; i < r.layerCount; ++i) visit(at(r.baseMipLevel + k, r.baseArrayLayer + i));
+  }
+  // Split a range where the key changes. What has no key is left out.
+  std::vector<Range> blocks(const Range& r, auto&& key) const {
+    std::vector<Range> found;
+    for (uint32_t k = r.baseMipLevel; k < r.baseMipLevel + r.levelCount; ++k) {
+      for (uint32_t i = r.baseArrayLayer; i < r.baseArrayLayer + r.layerCount; ++i) {
+        const auto mine = key(at(k, i));
+        if (!mine) continue;
+        auto* last = found.empty() ? nullptr : &found.back();
+        if (last && last->baseMipLevel == k && last->baseArrayLayer + last->layerCount == i && key(at(*last)) == mine)
+          ++last->layerCount;
+        else
+          found.push_back({r.aspectMask, k, 1, i, 1});
+      }
+      if (found.size() < 2) continue;
+      auto &above = found.end()[-2], &below = found.back();
+      if (above.baseMipLevel + above.levelCount == k && below.baseMipLevel == k && key(at(above)) == key(at(below)) &&
+          above.baseArrayLayer == below.baseArrayLayer && above.layerCount == below.layerCount) {
+        ++above.levelCount;
+        found.pop_back();
+      }
+    }
+    return found;
+  }
 };
+
+inline vk::Extent2D size(const ArrayView& v) {
+  const int k = v.shape.rank - 2;
+  return {uint32_t(v.shape.at[k + 1]), uint32_t(v.shape.at[k])};
+}
+inline vk::ImageSubresourceLayers level(const Range& r, uint32_t k = 0) {
+  return {r.aspectMask, r.baseMipLevel + k, r.baseArrayLayer, r.layerCount};
+}
 
 // A depth image can be tested and read in one draw.
 inline Layout sampledLayout(const Image& img) {
   return img.format == depthFormat ? Layout::eDepthStencilReadOnlyOptimal : Layout::eShaderReadOnlyOptimal;
 }
 
+// What one layer of one level holds.
+struct Pixels {
+  std::optional<Color> initial{};
+  bool readable = false;
+};
+
 struct Target {
   Ref ref;
   Surface kind;
   Image resolved, samples;
-  std::optional<Color> initial{};
-  bool readable = false;
+  std::vector<Pixels> pixels{};
 
   size_t bytes() const { return resolved.bytes + samples.bytes; }
+  Range range(const ArrayView& v) const {
+    return {resolved.all.aspectMask, uint32_t(v.level), uint32_t(v.levels), uint32_t(v.layer), uint32_t(v.layers())};
+  }
+  Pixels& at(const ArrayView& v) { return pixels[resolved.at(range(v))]; }
+  // Only the first level of an image created from a color has four samples.
+  bool sampled(const ArrayView& v) const { return kind <= Surface::Depth && !v.level; }
   // Its pixels are defined. Samples are not, so they still need the initial value.
-  void define() {
-    readable = true;
-    if (!samples.image) initial.reset();
+  void define(const Range& r) {
+    resolved.each(r, [&](size_t i) {
+      pixels[i].readable = true;
+      if (!samples.image || i) pixels[i].initial.reset();
+    });
   }
 };
 
@@ -101,20 +167,19 @@ struct ImagePool {
     imageBytes += req.size;
     ++allocations;
     dev.bindImageMemory(*img, *mem, 0);
-    vk::ImageSubresourceRange range{fmt == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, 1, 0,
-                                    std::max(layers, 1u)};
-    auto view = [&] {
-      return dev.createImageViewUnique({.image = *img,
-                                        .viewType = layers ? vk::ImageViewType::e2DArray : vk::ImageViewType::e2D,
-                                        .format = fmt,
-                                        .subresourceRange = range});
-    };
-    auto first = view();
-    range.levelCount = levels;
-    auto all = view();
-    return Image{std::move(mem), std::move(img), std::move(all), std::move(first), {}, range, {w, h}, fmt,
-                 samples, size_t(req.size), layers};
+    const Range all{fmt == depthFormat ? Aspect::eDepth : Aspect::eColor, 0, levels, 0, std::max(layers, 1u)};
+    return Image{std::move(mem), std::move(img), all, {w, h}, fmt, samples, size_t(req.size), layers};
   }
+
+  vk::ImageView view(Image& img, const Range& range, vk::ImageViewType type = vk::ImageViewType::e2D) const {
+    auto& view = img.views[{range, type}];
+    if (!view)
+      view = dev.createImageViewUnique(
+          {.image = *img.image, .viewType = type, .format = img.format, .subresourceRange = range});
+    return *view;
+  }
+
+  Target& target(const ArrayView& v) { return targets.at(v.storage->slot); }
 
   // Free idle images that no job issued after this serial has used.
   void dropImages(uint64_t serial) {
@@ -132,7 +197,7 @@ struct ImagePool {
     for (auto& target : targets) {
       if (target.ref.use_count() == 1 && target.kind == kind && target.resolved.extent == extent &&
           target.resolved.format == format && target.resolved.layers == layers &&
-          target.resolved.range.levelCount == levels) {
+          target.resolved.all.levelCount == levels) {
         target.ref->name = name;
         return target.ref;
       }
@@ -176,52 +241,137 @@ struct ImagePool {
       usage |= Usage::eStorage;
     const auto rate = kind == Surface::Samples ? Samples::e4 : kind == Surface::Depth ? samples : Samples::e1;
     t.resolved = image(extent.width, extent.height, format, usage, rate, layers, levels);
+    t.pixels.resize(t.resolved.uses.size());
     t.ref = ref;
     return ref;
   }
 
-  // Track the last use of each physical image. Only consecutive reads need no barrier.
-  void use(vk::CommandBuffer cmd, Image& img, Layout after, vk::PipelineStageFlags to,
+  // Only consecutive reads need no barrier.
+  void use(vk::CommandBuffer cmd, Image& img, const Range& range, Layout after, vk::PipelineStageFlags to,
            vk::AccessFlags dst) {
-    if (img.layout == after && after == sampledLayout(img))
-      return;
-    vk::ImageMemoryBarrier barrier{.srcAccessMask = img.access,
-                                   .dstAccessMask = dst,
-                                   .oldLayout = img.layout,
-                                   .newLayout = after,
-                                   .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                   .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                   .image = *img.image,
-                                   .subresourceRange = img.range};
-    cmd.pipelineBarrier(img.stage, to, {}, {}, {}, barrier);
-    img.layout = after;
-    img.stage = to;
-    img.access = dst;
+    std::vector<vk::ImageMemoryBarrier> barriers;
+    vk::PipelineStageFlags from{};
+    for (const auto& part : img.blocks(range, [&](size_t i) {
+           const auto& last = img.uses[i];
+           const bool ready = last.layout == after && after == sampledLayout(img);
+           return ready ? std::nullopt : std::optional(last);
+         })) {
+      const auto& last = img.uses[img.at(part)];
+      from |= last.stage;
+      barriers.push_back({.srcAccessMask = last.access,
+                          .dstAccessMask = dst,
+                          .oldLayout = last.layout,
+                          .newLayout = after,
+                          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                          .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                          .image = *img.image,
+                          .subresourceRange = part});
+    }
+    if (barriers.empty()) return;
+    cmd.pipelineBarrier(from, to, {}, {}, {}, barriers);
+    img.each(range, [&](size_t i) { img.uses[i] = {after, to, dst}; });
+  }
+  void copyFrom(vk::CommandBuffer cmd, Image& img, const Range& range) {
+    use(cmd, img, range, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
+  }
+  void copyTo(vk::CommandBuffer cmd, Image& img, const Range& range) {
+    use(cmd, img, range, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
   }
 
-  void read(vk::CommandBuffer cmd, Image& img) {
+  void read(vk::CommandBuffer cmd, Image& img, const Range& range) {
     if (img.format == depthFormat && !computeOnly)
-      use(cmd, img, sampledLayout(img), shaders | tests, Access::eShaderRead | Access::eDepthStencilAttachmentRead);
+      use(cmd, img, range, sampledLayout(img), shaders | tests,
+          Access::eShaderRead | Access::eDepthStencilAttachmentRead);
     else
-      use(cmd, img, sampledLayout(img), shaders, Access::eShaderRead);
+      use(cmd, img, range, sampledLayout(img), shaders, Access::eShaderRead);
   }
+  void read(vk::CommandBuffer cmd, const ArrayView& v) { read(cmd, readable(cmd, v), target(v).range(v)); }
 
   // A clear can be folded into the next loadOp. A sample or presentation may
   // be the first observer instead. Preserve the initial value for MSAA loads.
-  Image& readable(vk::CommandBuffer cmd, Target& t) {
+  Image& readable(vk::CommandBuffer cmd, const ArrayView& v) {
+    auto& t = target(v);
     if (t.kind == Surface::Depth)
       throw std::runtime_error("Cannot sample camera depth " + t.ref->name);
     auto& img = t.resolved;
-    if (!t.readable) {
-      use(cmd, img, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
+    for (const auto& part : img.blocks(t.range(v), [&](size_t i) {
+           return t.pixels[i].readable ? std::nullopt : std::optional(t.pixels[i].initial.value());
+         })) {
+      const auto value = *t.pixels[img.at(part)].initial;
+      copyTo(cmd, img, part);
       if (img.format != depthFormat)
-        cmd.clearColorImage(*img.image, img.layout, vk::ClearColorValue{t.initial.value()},
-                            img.range);
+        cmd.clearColorImage(*img.image, Layout::eTransferDstOptimal, vk::ClearColorValue{value}, part);
       else
-        cmd.clearDepthStencilImage(*img.image, img.layout, {t.initial.value()[0], 0}, img.range);
-      t.define();
+        cmd.clearDepthStencilImage(*img.image, Layout::eTransferDstOptimal, {value[0], 0}, part);
+      t.define(part);
     }
     return img;
+  }
+
+  // Copy the common levels of two images of the same size. A blit also converts between formats.
+  void copy(vk::CommandBuffer cmd, Image& a, const Range& from, Image& b, const Range& to) {
+    copyFrom(cmd, a, from);
+    copyTo(cmd, b, to);
+    for (uint32_t k = 0; k < from.levelCount; ++k) {
+      const auto src = level(from, k), dst = level(to, k);
+      if (a.format == b.format) {
+        cmd.copyImage(*a.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal,
+                      vk::ImageCopy{.srcSubresource = src, .dstSubresource = dst, .extent = a.size(src.mipLevel)});
+      } else {
+        blit(cmd, a, src, b, dst, vk::Filter::eNearest);
+      }
+    }
+  }
+  static void blit(vk::CommandBuffer cmd, Image& a, const vk::ImageSubresourceLayers& src, Image& b,
+                   const vk::ImageSubresourceLayers& dst, vk::Filter filter) {
+    vk::ImageBlit blit{.srcSubresource = src, .srcOffsets = {{a.corners(src.mipLevel)}},
+                       .dstSubresource = dst, .dstOffsets = {{b.corners(dst.mipLevel)}}};
+    cmd.blitImage(*a.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal, blit, filter);
+  }
+
+  // Give one image the values of another. Where the source waits for its initial value, so does the result,
+  // unless a copy has to convert it.
+  void transfer(const ArrayView& src, const ArrayView& dst) {
+    auto &from = target(src), &to = target(dst);
+    auto range = from.range(src);
+    range.levelCount = uint32_t(std::min(src.levels, dst.levels));
+    const auto first = to.range(dst);
+    auto same = [&](Range r) {
+      r.baseMipLevel += first.baseMipLevel - range.baseMipLevel;
+      r.baseArrayLayer += first.baseArrayLayer - range.baseArrayLayer;
+      return r;
+    };
+    const bool convert = from.resolved.format != to.resolved.format;
+    const auto parts = from.resolved.blocks(range, [&](size_t i) {
+      return from.pixels[i].initial && !convert ? std::nullopt : std::optional(true);
+    });
+    for (uint32_t k = 0; k < range.levelCount; ++k)
+      for (uint32_t i = 0; i < range.layerCount; ++i) {
+        auto value = from.pixels[from.resolved.at(range.baseMipLevel + k, range.baseArrayLayer + i)].initial;
+        if (convert) value.reset();
+        to.pixels[to.resolved.at(first.baseMipLevel + k, first.baseArrayLayer + i)] = {value, !value};
+      }
+    if (parts.empty()) return;
+    const bool four = from.samples.image && to.samples.image && !src.level && !dst.level && parts[0].baseMipLevel == 0;
+    record(src, dst, [&](vk::CommandBuffer cmd) {
+      if (convert) readable(cmd, src);
+      size_t texels = 0;
+      auto move = [&](Image& a, Image& b, const Range& part) {
+        copy(cmd, a, part, b, same(part));
+        for (uint32_t k = 0; k < part.levelCount; ++k) {
+          const auto n = a.size(part.baseMipLevel + k);
+          texels += size_t(n.width) * n.height * part.layerCount * size_t(a.rate);
+        }
+      };
+      for (const auto& part : parts) move(from.resolved, to.resolved, part);
+      if (four) move(from.samples, to.samples, from.samples.all);
+      arrays.imageCopy(texels * dst.stride);
+    });
+  }
+  void record(const ArrayView& src, const ArrayView& dst, auto&& commands) {
+    schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::ReadWrite}}, {}, [&](uint64_t dependency, auto&&) {
+      return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) { commands(cmd); });
+    });
   }
 
   void bind(Frames& frames) {
@@ -230,117 +380,69 @@ struct ImagePool {
       auto ref = acquire(name, kind, {uint32_t(w), uint32_t(h)}, pixelFormat(kind, channels), uint32_t(layers));
       auto& t = targets.at(ref->slot);
       const bool depth = t.resolved.format == depthFormat;
-      t.initial = Color{depth ? 1.0f : 0.0f};
-      t.readable = false;
+      std::ranges::fill(t.pixels, Pixels{Color{depth ? 1.0f : 0.0f}});
       const bool full = depth || kind == Surface::Float;
       const size_t texel = channels * (full ? 4 : kind == Surface::Half ? 2 : 1);
       return ArrayView{ref, std::max(layers, 1) * h * w, texel, ArrayRole::Image, {}, {}, shape};
     };
-    // An image of the same kind. If the source waits for its initial value, so does the new one.
-    auto another = [&](const ArrayView& src, uint32_t levels = 1) {
-      const auto slot = src.storage->slot;
-      const auto& img = targets.at(slot).resolved;
+    // Storage of its own for an image like this one.
+    auto another = [&](const ArrayView& src, int levels) {
+      const auto& t = target(src);
+      const auto kind = t.kind == Surface::Color && !t.sampled(src) ? Surface::Srgb8 : t.kind;
       auto dst = src;
       dst.version.reset();
-      dst.storage = acquire(src.storage->name, targets.at(slot).kind, img.extent, img.format, img.layers, levels);
-      auto& to = targets.at(dst.storage->slot);
-      to.initial = targets.at(slot).initial;
-      to.readable = !to.initial;
+      dst.whole = nullptr;
+      dst.layer = dst.level = 0;
+      dst.levels = levels;
+      dst.storage = acquire(src.storage->name, kind, size(src), t.resolved.format,
+                            src.shape.rank > 2 ? uint32_t(src.layers()) : 0, uint32_t(levels));
+      std::ranges::fill(target(dst).pixels, Pixels{{}, true});
       return dst;
     };
-    // Copy level 0 of all layers and the samples, then record more work on the new image.
-    auto copy = [&](const ArrayView& src, const ArrayView& dst, auto finish) {
-      schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {}, [&](uint64_t dependency, auto&&) {
-        return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
-          auto& from = targets.at(src.storage->slot);
-          auto& to = targets.at(dst.storage->slot);
-          size_t texels = 0;
-          auto move = [&](Image& a, Image& b) {
-            use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-            use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-            const vk::ImageSubresourceLayers all{a.range.aspectMask, 0, 0, a.range.layerCount};
-            vk::ImageCopy region{.srcSubresource = all, .dstSubresource = all,
-                                 .extent = {a.extent.width, a.extent.height, 1}};
-            cmd.copyImage(*a.image, a.layout, *b.image, b.layout, region);
-            texels += size_t(src.count) * size_t(a.rate);
-          };
-          if (!from.readable)
-            readable(cmd, from);
-          move(from.resolved, to.resolved);
-          if (from.samples.image && !from.initial)
-            move(from.samples, to.samples);
-          finish(cmd, to.resolved);
-          arrays.imageCopy(texels * src.stride);
-        });
-      });
-    };
-    frames.nextImage = [&, another, copy](const ArrayView& src, bool preserve) {
-      auto dst = another(src);
-      if (preserve && !targets.at(dst.storage->slot).initial)
-        copy(src, dst, [](vk::CommandBuffer, Image&) {});
+    frames.nextImage = [&, another](const ArrayView& src, bool preserve) {
+      auto dst = another(src, src.levels);
+      if (preserve) transfer(src, dst);
       return dst;
     };
-    frames.setLayer = [&](const ArrayView& dst, int i, const ArrayView& src) {
-      schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::ReadWrite}}, {},
-                      [&](uint64_t dependency, auto&&) {
-        return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
-          auto& a = readable(cmd, targets.at(src.storage->slot));
-          auto& b = readable(cmd, targets.at(dst.storage->slot));
-          use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-          use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-          const vk::Offset3D end{int(a.extent.width), int(a.extent.height), 1};
-          // A blit also converts between formats.
-          vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, 0, 0, 1},
-                             .srcOffsets = {{vk::Offset3D{}, end}},
-                             .dstSubresource = {Aspect::eColor, 0, uint32_t(i), 1},
-                             .dstOffsets = {{vk::Offset3D{}, end}}};
-          cmd.blitImage(*a.image, a.layout, *b.image, b.layout, blit, vk::Filter::eNearest);
-          b.filtered = false;
-          arrays.imageCopy(size_t(src.count) * dst.stride);
-        });
-      });
+    frames.copyImage = [&](const ArrayView& src, const ArrayView& dst, const char* site) {
+      auto &from = target(src), &to = target(dst);
+      // Colors are resolved when they are drawn, but depths with four samples are not.
+      if (from.sampled(src) != to.sampled(dst) && (to.sampled(dst) || to.kind == Surface::Depth32))
+        frames.fail("VG E0102  Cannot copy " + from.ref->name + " into a part of " + to.ref->name +
+                    ", because only one of them has four samples per pixel", site);
+      transfer(src, dst);
     };
-    frames.levels = [&, another, copy](const ArrayView& src) {
-      const auto size = targets.at(src.storage->slot).resolved.extent;
-      const auto levels = uint32_t(std::bit_width(std::max(size.width, size.height)));
-      auto dst = another(src, levels);
-      targets.at(dst.storage->slot).define();
-      copy(src, dst, [&](vk::CommandBuffer cmd, Image& b) {
-        const auto layers = b.range.layerCount;
-        auto side = [&](uint32_t k) {
-          return vk::Offset3D{int(std::max(size.width >> k, 1u)), int(std::max(size.height >> k, 1u)), 1};
-        };
-        for (uint32_t k = 1; k <= levels; ++k) {
-          vk::ImageMemoryBarrier done{.srcAccessMask = Access::eTransferWrite,
-                                      .dstAccessMask = Access::eTransferRead,
-                                      .oldLayout = Layout::eTransferDstOptimal,
-                                      .newLayout = Layout::eTransferSrcOptimal,
-                                      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                      .image = *b.image,
-                                      .subresourceRange = {Aspect::eColor, k - 1, 1, 0, layers}};
-          cmd.pipelineBarrier(Stage::eTransfer, Stage::eTransfer, {}, {}, {}, done);
-          if (k == levels)
-            break;
-          vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, k - 1, 0, layers},
-                             .srcOffsets = {{vk::Offset3D{}, side(k - 1)}},
-                             .dstSubresource = {Aspect::eColor, k, 0, layers},
-                             .dstOffsets = {{vk::Offset3D{}, side(k)}}};
-          cmd.blitImage(*b.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal, blit,
-                        vk::Filter::eLinear);
-        }
-        b.layout = Layout::eTransferSrcOptimal;
-        b.access = Access::eTransferRead;
-        b.filtered = true;
+    frames.smaller = [&, another](const ArrayView& src) {
+      const auto [w, h] = size(src);
+      auto dst = another(src, std::bit_width(std::max(w, h)));
+      auto first = src;
+      first.levels = 1;
+      transfer(first, dst);
+      auto& t = target(dst);
+      auto& img = t.resolved;
+      auto top = img.all;
+      top.levelCount = 1;
+      const auto parts = img.blocks(
+          top, [&](size_t i) { return t.pixels[i].initial ? std::nullopt : std::optional(true); });
+      for (size_t i = img.all.layerCount; i < t.pixels.size(); ++i) t.pixels[i] = t.pixels[i - img.all.layerCount];
+      if (parts.empty() || dst.levels == 1) return dst;
+      record(dst, dst, [&](vk::CommandBuffer cmd) {
+        for (auto part : parts)
+          for (; part.baseMipLevel + 1 < img.all.levelCount; ++part.baseMipLevel) {
+            auto next = part;
+            ++next.baseMipLevel;
+            copyFrom(cmd, img, part);
+            copyTo(cmd, img, next);
+            blit(cmd, img, level(part), img, level(next), vk::Filter::eLinear);
+          }
       });
       return dst;
     };
-    frames.reset = [&](const Ref& ref, Color initial) {
-      auto& t = targets.at(ref->slot);
+    frames.reset = [&](const ArrayView& v, Color initial) {
+      auto& t = target(v);
       if (t.resolved.format == depthFormat && !(initial[0] >= 0 && initial[0] <= 1))
         throw std::runtime_error("Initial depth must be in [0,1]");
-      t.initial = initial;
-      t.readable = false;
+      t.resolved.each(t.range(v), [&](size_t i) { t.pixels[i] = {initial}; });
     };
   }
 };

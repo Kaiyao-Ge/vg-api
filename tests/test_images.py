@@ -399,6 +399,138 @@ PROGRAMS["sides named size"] = """cpu void show(int size, int shadowSize) {
 cpu void main() { show(4,3); }""", [4, 1, 3, 4, 8, 4]
 PROGRAMS["clamped layer in a range"] = WIDTHS.format("m[clamp(k,0,1)].length(1)", "17"), [17]
 FAULTS["clamped layer in a range"] = WIDTHS.format("m[clamp(w[k],0,1)].length(1)", "17"), "E0201"
+# Layers and levels stand where image variables can. Each program shows all that it wrote.
+PARTS = SHOW + """
+gpu void set(Image<float>& a, float v) {
+    parallel for (int y, int x : range(a.length(0), a.length(1))) a[y,x] = v + float(10*y+x);
+}
+gpu void add(Image<float> a, Image<float>& b) {
+    parallel for (int y, int x : range(b.length(0), b.length(1)))
+        b[y,x] = a[a.length(0)-1-y%a.length(0),x%a.length(1)] + 1.0;
+}
+gpu void half(Image<float> a, Image<float>& b) {
+    parallel for (int y, int x : range(b.length(0), b.length(1)))
+        b[y,x] = (a[2*y,2*x] + a[2*y,2*x+1] + a[2*y+1,2*x] + a[2*y+1,2*x+1])*0.25;
+}
+cpu void see(Image<float> a) { print(a.levels()); lane(a); show(a.length()); }
+cpu void all(Images<float> m) { for (int i=0; i<m.length(0); ++i) for (int k=0; k<m.levels(); ++k) see(m[i].level(k)); }
+cpu void both(Images<float>& m, int i, float v) { set(&m[i], v); inner(&m[i].level(0), v); }
+cpu void inner(Image<float>& a, float v) {
+    add(a, &a);
+    Image<float> b(a.length(0),a.length(1));
+    set(&b, v);
+    if (v > 50.0) a = b;
+}
+Array<int> n(1);
+cpu int next() { n[0] += 1; return n[0]-1; }
+cpu Image<float> pick(Images<float> m, int i) { return m[i]; }
+cpu Image<float> top(Image<float> a) { return a.level(0); }
+cpu Image<float> made(float v) { Images<float> m(2,2,2); set(&m[1], v); return m[1]; }
+cpu int say(int i) { print(i); return i; }
+cpu int same(Images<float> m, Image<float>& a) { return m.levels() > 0 ? 1 : 0; }
+cpu float wipe(Images<float>& m) { clear(m, 9); return 1; }
+gpu void column(Image<float>& a, float v) { parallel for (int y : range(a.length(0))) a[y,1] = v; }
+gpu void look(Images<float> m, vec3 d) { parallel for (int i : range(1)) out[i] = cube(m,d); }
+"""
+
+
+def parts(body):
+    return PARTS + f"cpu void main() {{ {body} }}"
+
+
+THREE = "Images<float> m(3,2,2); for (int i=0; i<3; ++i) set(&m[i], 100*i);"
+
+
+def square(v):
+    """What set writes into two rows of two pixels, below the number of levels."""
+    return [1, v, v+1.0, v+10.0, v+11.0]
+
+
+for name, (body, expected) in {
+        "layers": (THREE + "all(m);", square(0.0) + square(100.0) + square(200.0)),
+        "copy of a layer": (THREE + "Image<float> a = m[1]; set(&m[1], 5); see(a); see(m[1]);"
+                            "a = m[2]; clear(m, 0); see(a);",
+                            square(100.0) + square(5.0) + square(200.0)),
+        "layer of a layer value": (THREE + "Image<float> a = pick(m,2); see(a); see(pick(m,1));",
+                                   square(200.0) + square(100.0)),
+        "layer to layer": (THREE + "m[0] = m[2]; m[1] = m[1]; all(m);", square(200.0) + square(100.0) + square(200.0)),
+        "saved layers": (THREE + "Images<float> old = m; clear(m[1], 7); set(&m[2], 1); all(old); all(m);",
+                         square(0.0) + square(100.0) + square(200.0) + square(0.0) + [1] + [7.0]*4 + square(1.0)),
+        "other layer": (THREE + "add(m[2], &m[0]); see(m[0]); see(m[2]);",
+                        [1, 211.0, 212.0, 201.0, 202.0] + square(200.0)),
+        "same layer": (THREE + "add(m[1], &m[1]); int i = 2; add(m[i], &m[2]); all(m);",
+                       square(0.0) + [1, 111.0, 112.0, 101.0, 102.0, 1, 211.0, 212.0, 201.0, 202.0]),
+        "through functions": (THREE + "both(&m, 1, 3); both(&m, 2, 60); all(m);",
+                              square(0.0) + [1, 14.0, 15.0, 4.0, 5.0] + square(60.0)),
+        "order of the numbers": (THREE + "add(m[next()], &m[next()]); m[next()] = m[n[0]-2]; all(m);",
+                                 square(0.0) + [1, 11.0, 12.0, 1.0, 2.0]*2),
+        "new image with levels": ("Image<float> a(1,4); a = mipmaps(a); print(a.levels());"
+                                  "for (int k=0; k<a.levels(); ++k) set(&a.level(k), k);"
+                                  "for (int k=0; k<a.levels(); ++k) see(a.level(k));",
+                                  [3, 1, 0.0, 1.0, 2.0, 3.0, 1, 1.0, 2.0, 1, 2.0]),
+        "next level": ("Image<float> a(4,4); a = mipmaps(a); set(&a.level(0), 0);"
+                       "for (int k=1; k<a.levels(); ++k) half(a.level(k-1), &a.level(k));"
+                       "Image<float> b(4,4); set(&b, 0); b = mipmaps(b);"
+                       "for (int k=1; k<3; ++k) { see(a.level(k)); see(b.level(k)); }",
+                       [1, 5.5, 7.5, 25.5, 27.5]*2 + [1, 16.5]*2),
+        "same level": ("Image<float> a(2,2); a = mipmaps(a); set(&a.level(1), 3); add(a.level(1), &a.level(1));"
+                       "add(a.level(0), &a.level(1)); see(a.level(1)); print(a.levels());", [1, 1.0, 2]),
+        "layer and level": ("Images<float> m(2,2,2); m = mipmaps(m); set(&m[1].level(1), 3); set(&m.level(0)[0], 5);"
+                            "Images<float> old = m; set(&m.level(1)[0], 9); all(m); all(old);",
+                            square(5.0) + [1, 9.0, 1] + [0.0]*4 + [1, 3.0] +
+                            square(5.0) + [1, 0.0, 1] + [0.0]*4 + [1, 3.0]),
+        "write drops the levels": ("Images<float> m(2,2,2); m = mipmaps(m); Images<float> old = m;"
+                                   "print(m[1].levels()); set(&m[1], 0); print(m.levels()); print(old.levels());"
+                                   "print(m[1].levels()); m = old; clear(m[1], 0); print(m.levels());",
+                                   [2, 1, 2, 1, 1]),
+        "clear a level": ("Images<float> m(2,2,2); m = mipmaps(m); clear(m.level(1), 3); clear(m[1].level(0), 4);"
+                          "all(m);",
+                          [1] + [0.0]*4 + [1, 3.0, 1] + [4.0]*4 + [1, 3.0]),
+        "levels of a level": ("Image<float> a(4,4); set(&a, 0); a = mipmaps(a); Image<float> b = mipmaps(a.level(1));"
+                              "print(b.levels()); see(b.level(1)); print(b.length(1));", [2, 1, 16.5, 2]),
+        "swapped": ("Images<float> a(2,1,1); Images<float> b(2,1,1); for (int i=0; i<4; ++i) {"
+                    "add(a[i%2], &b[i%2]); Images<float> t = a; a = b; b = t; } all(a); all(b);",
+                    [1, 0.0, 1, 1.0, 1, 1.0, 1, 0.0]),
+        "part or variable": (THREE + "int i = 1; Image<float> a = i > 0 ? m[2] : m[0];"
+                             "m[0] = i > 1 ? m[2] : m[1]; see(a); see(m[0]);",
+                             square(200.0) + square(100.0)),
+        "returned": (THREE + "Image<float> a = pick(m,1); set(&m[1], 5); a = top(a); a = top(a); Image<float> b = top(a);"
+                     "set(&a, 7); see(a); see(b); see(m[1]); a = made(1); b = made(2); see(a); see(b);",
+                     square(7.0) + square(100.0) + square(5.0) + square(1.0) + square(2.0)),
+        "calls in every operand": (THREE + "set(&m[say(1)], say(2)); clear(m[say(0)], float(say(3)));"
+                                   "m[say(2)] = made(say(4)); column(&m[1], wipe(&m)); all(m);"
+                                   "add(m.level(say(0))[say(1)], &m.level(say(0))[say(1)]);"
+                                   "Image<float> a = m.level(say(0))[say(1)]; set(&m[1], 5); see(a);",
+                                   [1, 2, 0, 3, 2, 4, 1] + [9.0]*4 + [1, 9.0, 1.0, 9.0, 1.0, 1] + [9.0]*4 +
+                                   [0, 1, 0, 1, 0, 1, 1] + [10.0, 2.0]*2),
+        "onto itself": ("Image<float> a(2,2); set(&a, 3); a = mipmaps(a); a.level(0) = a; see(a);"
+                        "Images<float> m(2,2,2); set(&m[1], 5); m.level(0) = m; m[1] = m[1]; see(m[1]);",
+                        [2] + square(3.0)[1:] + square(5.0)),
+        "cleared in another format": (
+            "Image<float,unorm8> a(1,1); clear(a, 5); Images<float,f32> m(3,1,1); m[0] = a; clear(a, 0-3); m[1] = a;"
+            "Image<float> b(1,1); clear(b, 0.1); m[2] = b; all(m); a.level(0) = b; see(a);",
+            [1, 1.0, 1, 0.0, 1, 0.0999755859375, 1, 25/255]),
+        "cube of a level": ("Images<float> m(6,1,2); m = mipmaps(m); for (int i=0; i<6; ++i) set(&m[i].level(1), i+1);"
+                            "look(m.level(1), vec3(0,1,0)); show(1); look(m.level(1), vec3(0,0,0-1)); show(1);",
+                            [3.0, 6.0]),
+}.items():
+    PROGRAMS["part: " + name] = parts(body), expected
+for name, (body, code) in {
+        "layer": (THREE + "int i = 3; see(m[i]);", "E0201"), "written layer": (THREE + "set(&m[0-1], 1);", "E0201"),
+        "cleared layer": (THREE + "clear(m[3], 1);", "E0201"), "length": (THREE + "print(m[3].length());", "E0201"),
+        "level": (THREE + "see(m[0].level(1));", "E0201"),
+        "written level": (THREE + "set(&m[0].level(0-1), 1);", "E0201"),
+        "assigned level": ("Image<float> a(2,2); Image<float> b(1,1); a.level(1) = b;", "E0201"),
+        "size": ("Image<float> a(2,2); a = mipmaps(a); a.level(1) = a.level(0);", "E0202"),
+}.items():
+    FAULTS["part: " + name] = parts(body), code
+for name, (body, helper) in {
+        "parameter": ("f(m);", "cpu void f(Images<float> m) { set(&m[0], 1); }"),
+        "level of a parameter": ("f(m[0]);", "cpu void f(Image<float> a) { clear(a.level(0), 1); }"),
+        "two writes": ("f(&m[0], &m[1]);", "cpu void f(Image<float>& a, Image<float>& b) { set(&a, 1); set(&b, 1); }"),
+        "part and image": ("f(&m, &m[1]);", "cpu void f(Images<float>& m, Image<float>& b) { set(&b, 1); }"),
+}.items():
+    FAULTS["part: " + name] = parts(THREE + body) + helper, "E0103"
 RUN = "gpu void run() {{ {} }} cpu void main() {{ run(); }}"
 REJECTED = {
     "three components": ("Image<vec3> a(2,2); cpu void main() {}", "E0101.*float, vec2 or vec4"),
@@ -410,7 +542,10 @@ REJECTED = {
     "one index": ("Image<float> a(2,2);" + RUN.format("parallel for (int i : range(2)) a[i] = 1.0;"), "E0101"),
     "write a layer": ("Images<float> a(2,2,2);" + RUN.format("parallel for (int i : range(2)) a[i][0,0] = 1.0;"),
                       "E0101.*created with two lengths, not a"),
-    "layer as a value": ("Images<float> m(2,2,2); cpu void main() { Image<float> a = m[0]; }", "E0101.*Sample m"),
+    "level on the GPU": ("Image<float> a(2,2);" + RUN.format("parallel for (int i : range(2)) a.level(0)[i,i] = 1.0;"),
+                         "E0101.*level requires CPU code"),
+    "pixel of a layer": ("Images<float> m(2,2,2); cpu void main() { print(m[0][1,1]); }",
+                         "E0101.*CPU code cannot index an image"),
     "layer argument": ("Images<float> m(2,2,2); gpu float f(Image<float> b) { return b[0,0]; } Array<float> x(2);" +
                        RUN.format("parallel for (int i : range(2)) x[i] = f(m[i]);"), "E0101.*got a layer"),
     "sample layers": ("Images<float> m(2,2,2); Array<float> x(2);" +
@@ -582,6 +717,24 @@ cpu void main() {
                 _, stats = self.run_program(source.replace("BODY", body))
                 self.assertEqual((stats["copies"], stats["copy_bytes"]), (copies, copies*4*8*8))
 
+    def test_parts_are_copied_only_when_they_meet(self):
+        source = PARTS + """cpu void main() {
+    Images<float> m(2,4,4); m = mipmaps(m);
+    set(&m[0].level(0), 0); set(&m[1].level(0), 0); set(&m[0].level(1), 0); set(&m[1].level(1), 0);
+    BODY print(m.levels());
+}"""
+        for body, copies in (("half(m[0].level(0), &m[0].level(1));", 0), ("add(m[0].level(1), &m[1].level(1));", 0),
+                             ("add(m[1].level(1), &m[1].level(1));", 1), ("m[0].level(1) = m[1].level(1);", 1),
+                             # A value that only lived during a call or a condition is no reason to copy later.
+                             ("same(m, &m[0]); set(&m[1].level(0), 1);", 0),
+                             ("if (same(m, &m[0]) > 0) set(&m[1].level(0), 1);", 0),
+                             ("while (same(m, &m[0]) > 1) print(1); set(&m[1].level(0), 1);", 0),
+                             ("m[1].level(0) = m[1].level(0); m[1].level(0) = m[1];", 0),
+                             ("Images<float> old = m; set(&m[1].level(2), 1); set(&m[1].level(2), 2); all(old);", 1)):
+            with self.subTest(body):
+                _, stats = self.run_program(source.replace("BODY", body))
+                self.assertEqual(stats["copies"], copies)
+
     def test_grid_is_copied_only_when_values_remain(self):
         source = SHOW + """
 gpu void all(KIND& a, int h, int w) {
@@ -657,6 +810,29 @@ cpu void main() { while (nextFrame()) { draw(); present(color); } }
         for (y, x), color in (((0, 0), [0, 0, 255, 255]), ((0, 4), [255, 0, 255, 255]),
                               ((2, 0), [0, 188, 255, 255])):  # 0.5 is 188 in sRGB.
             self.assertPixel(image[4*(5*y+x):][:4], color)
+
+    def test_present_a_part(self):
+        """Each frame draws into another layer, reads the last one, and swaps two images with levels."""
+        source = SHOW + """
+Array<float> last(1);
+gpu void step(Image<vec4> old, Image<vec4>& c, float r) {
+    parallel for (int y, int x : range(c.length(0),c.length(1))) c[y,x] = vec4(r,old[0,0].x,x == 0 ? 1.0 : 0.0,1.0);
+}
+cpu void main() {
+    Images<vec4> now(2,4,8); now = mipmaps(now); Images<vec4> next = now;
+    for (int i = 0; nextFrame(); ++i) {
+        step(now[i%2].level(1), &next[(i+1)%2].level(1), i%2);
+        Images<vec4> t = now; now = next; next = t;
+        present(now[(i+1)%2].level(1));
+    }
+}
+"""
+        for frames, color in ((1, [0, 0]), (2, [255, 0]), (3, [0, 255]), (4, [255, 0])):
+            with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
+                image = demo.render(source, Path(tmp), self.device, frames=frames, headless=True)
+                size = struct.unpack_from("<II", (Path(tmp) / "frame.rgba").read_bytes())
+            self.assertNotRegex(log.getvalue(), "SYNC-HAZARD|VUID-|Validation Error")
+            self.assertEqual((size, list(image[:8])), ((4, 2), [*color, 255, 255, *color, 0, 255]), frames)
 
     def test_frames_without_a_picture(self):
         """The last picture stays. The loop may also end before it draws."""
@@ -840,9 +1016,9 @@ cpu void main() {
             self.assertPixel(image[4*(1440*y+x):][:3], color)
 
     def run_app(self, source, folder):
-        p = subprocess.run([sys.executable, "-B", demo.HERE / "vg.py", "run", source, "--out", folder / "app", "--",
-                            "--device", self.device, "--headless"], cwd=folder, stdout=subprocess.PIPE,
-                           stderr=subprocess.STDOUT, encoding="utf8")
+        p = subprocess.run([sys.executable, "-B", demo.HERE / "vg.py", "run", source, "--out",
+                            folder / source.stem, "--", "--device", self.device, "--headless"], cwd=folder,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8")
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertNotRegex(p.stdout, "SYNC-HAZARD|VUID-|Validation Error")
         return p.stdout
@@ -866,6 +1042,14 @@ cpu void main() {{
             for x, y in zip(shown, (1.0, 0.502886, 3.0, 128/255), strict=True):
                 self.assertAlmostEqual(x, y, delta=5e-4)
             self.assertEqual(self.pixels(path/"out.png"), pixels)
+            # A level has a size of its own.
+            (path/"level.vg").write_text(f"""
+import "{(demo.HERE/'lib'/'image.vg').as_posix()}";
+cpu void main() {{
+    Image<vec4> a(4,6); a = mipmaps(a); a.level(1) = readImage("in.png"); writePng("level.png", a.level(1));
+}}""")
+            self.run_app(path/"level.vg", path)
+            self.assertEqual(self.pixels(path/"level.png"), pixels)
             # 16 bits per channel hold the same sRGB values, although the file does not say so.
             demo.save_png(path/"in.png", 3, 2, bytes(x for value in pixels for x in (value, value)), depth=16)
             self.run_app(path/"copy.vg", path)

@@ -34,18 +34,18 @@ struct Launch {
   // Four samples per pixel only live during the draw. The images hold their average.
   std::vector<Ref> scratch{};
   // The targets of a draw, all of one size.
-  std::vector<Target*> colors{};
+  std::vector<const ArrayView*> colors{};
   std::vector<vk::Format> formats{};
-  Target* depth = nullptr;
+  const ArrayView* depth = nullptr;
   vk::Extent2D extent{};
   Samples rate = Samples::e1;
   // The job that is being recorded.
   vk::CommandBuffer cmd{};
   size_t slot = 0;
 
-  const Ref& resolved(const std::string& name) const { return schedule.resolve(bindings, name); }
+  const ArrayView& resolved(const std::string& name) const { return schedule.resolve(bindings, name); }
   const ArrayView& mesh(const Loop& op) const {
-    return std::ranges::find(bindings, op.source + ".vertices", &Binding::name)->mesh;
+    return std::ranges::find(bindings, op.source + ".vertices", &Binding::name)->view;
   }
   uint32_t corners(const Loop& op) const {
     const auto& m = mesh(op);
@@ -71,26 +71,26 @@ struct Launch {
       frames.fit(shape, most);
     for (const auto& arg : args)
       if (arg.view.image() && arg.access != AccessMode::Read &&
-          targets.at(arg.view.storage->slot).resolved.format == colorFormat)
+          images.target(arg.view).resolved.format == colorFormat)
         frames.fail("VG E0102  A loop cannot write " + arg.view.storage->name + ", which is stored as srgb8", nullptr);
     // Only the legacy implicit targets carry initialization on the first write.
     for (const auto& [name, mode] : batch.effects) {
       if (mode != AccessMode::Write)
         continue;
-      auto& ref = schedule.globals[name];
+      auto& image = schedule.globals[name];
       const bool color = name == batch.output;
-      if (!ref)
-        ref = batch.output.empty()
-                  ? images.acquire(name, Surface::Depth32, {shadowSize, shadowSize}, depthFormat)
-                  : images.acquire(name, color ? Surface::Color : Surface::Depth, {width, height},
-                                   color ? colorFormat : depthFormat);
-      frames.reset(ref, {color ? 0.f : 1.f});
+      if (!image.storage)
+        image = batch.output.empty()
+                    ? frames.surface(name, Surface::Depth32, {int(shadowSize), int(shadowSize)}, 1)
+                    : frames.surface(name, color ? Surface::Color : Surface::Depth, {int(height), int(width)},
+                                     color ? 4 : 1);
+      frames.reset(image, {color ? 0.f : 1.f});
     }
     findTargets();
     arrays.prepare(args, count);
     for (const auto& binding : bindings)
-      if (binding.mesh.storage)
-        arrays.prepare(binding.mesh);
+      if (!binding.view.image())
+        arrays.prepare(binding.view);
     schedule.submit(batch, args, bindings, [&](uint64_t dependency, auto&&) {
       return jobs.submit(dependency, [&](vk::CommandBuffer buffer, size_t index) {
         cmd = buffer;
@@ -104,34 +104,36 @@ struct Launch {
 
   void findTargets() {
     auto multisampled = [&](const std::string& name) {
-      const auto& pixels = targets.at(schedule.resolve(bindings, name)->slot);
-      if (pixels.kind <= Surface::Depth)
+      const auto& v = resolved(name);
+      const auto& t = images.target(v);
+      if (t.sampled(v))
         frames.fail("VG E0102  smooth expects images created with lengths, not " + name, nullptr);
-      scratch.push_back(images.acquire("samples", Surface::Samples, pixels.resolved.extent, pixels.resolved.format));
+      scratch.push_back(images.acquire("samples", Surface::Samples, size(v), t.resolved.format));
     };
     if (loop.smooth) {
       std::ranges::for_each(loop.colors, multisampled);
       if (!loop.depth.empty()) multisampled(loop.depth);
     }
     auto attach = [&](const std::string& name) {
-      auto& t = targets.at(schedule.resolve(bindings, name)->slot);
-      const auto size = t.resolved.extent;
-      const auto count = t.kind <= Surface::Depth ? images.samples : Samples::e1;
+      const auto& v = resolved(name);
+      const auto& t = images.target(v);
+      const auto mine = size(v);
+      const auto count = t.sampled(v) ? images.samples : Samples::e1;
       if (!extent.width) {
-        extent = size;
+        extent = mine;
         rate = loop.smooth ? Samples::e4 : count;
       }
-      if (size != extent)
+      if (mine != extent)
         frames.fail("VG E0202  Targets have different sizes (" + std::to_string(extent.height) + " x " +
-                    std::to_string(extent.width) + " vs " + std::to_string(size.height) + " x " +
-                    std::to_string(size.width) + ")", nullptr);
+                    std::to_string(extent.width) + " vs " + std::to_string(mine.height) + " x " +
+                    std::to_string(mine.width) + ")", nullptr);
       if (count != rate && !loop.smooth)
         frames.fail("VG E0102  Cannot draw into " + t.ref->name + " together with a target of the other kind",
                     nullptr);
-      return &t;
+      return &v;
     };
     for (const auto& name : loop.colors) {
-      auto& t = *colors.emplace_back(attach(name));
+      const auto& t = images.target(*colors.emplace_back(attach(name)));
       formats.push_back(t.resolved.format);
       if (loop.kind != "color" && !(device.gpu.getFormatProperties(formats.back()).optimalTilingFeatures &
                                     vk::FormatFeatureFlagBits::eColorAttachmentBlend))
@@ -144,10 +146,10 @@ struct Launch {
       depth = attach(loop.depth);
   }
 
-  void checkFeedback(const Ref& ref) const {
-    const bool written = std::ranges::any_of(colors, [&](auto* t) { return t->ref == ref; });
-    if (written || (depth && depth->ref == ref && !loop.tested))
-      throw std::runtime_error(std::string(function) + ": image feedback on " + ref->name);
+  void checkFeedback(const ArrayView& v) const {
+    const bool written = std::ranges::any_of(colors, [&](auto* t) { return overlap(*t, v); });
+    if (written || (depth && overlap(*depth, v) && !loop.tested))
+      throw std::runtime_error(std::string(function) + ": image feedback on " + v.storage->name);
   }
 
   void record() {
@@ -159,16 +161,16 @@ struct Launch {
     for (const auto& arg : args) {
       if (!arg.view.image())
         continue;
-      auto& t = targets.at(arg.view.storage->slot);
-      if (arg.writesEach && arg.access == AccessMode::Write && count && *count == arg.view.count)
-        t.define();  // Every pixel gets a new value.
-      auto& img = images.readable(cmd, t);
       if (arg.access == AccessMode::Read) {
-        images.read(cmd, img);
+        images.read(cmd, arg.view);
         continue;
       }
-      img.filtered = false;
-      images.use(cmd, img, Layout::eGeneral, images.shaders, Access::eShaderRead | Access::eShaderWrite);
+      auto& t = images.target(arg.view);
+      const auto range = t.range(arg.view);
+      if (arg.writesEach && arg.access == AccessMode::Write && count && *count == arg.view.count)
+        t.define(range);  // Every pixel gets a new value.
+      images.use(cmd, images.readable(cmd, arg.view), range, Layout::eGeneral, images.shaders,
+                 Access::eShaderRead | Access::eShaderWrite);
     }
     if (loop.colors.empty() && loop.depth.empty())
       dispatch();
@@ -178,7 +180,7 @@ struct Launch {
 
   void fetch(const Loop& op) {
     for (const auto& name : op.reads)
-      images.read(cmd, images.readable(cmd, targets.at(resolved(name)->slot)));
+      images.read(cmd, resolved(name));
   }
 
   // A recording slot is safe to update after its previous submission completes.
@@ -195,19 +197,12 @@ struct Launch {
     // The compiler numbers the bindings of each kind in this order.
     uint32_t index = pipelines.arrayBase, fetched = pipelines.storageSlots;
     uint32_t stored = fetched + plan.maxReads;
-    auto bindImage = [&](const Ref& ref, bool read, bool cube = false) {
-      auto& img = targets.at(ref->slot).resolved;
-      auto& faces = img.cubes[img.filtered];
-      if (cube && !faces) {
-        auto range = img.range;
-        if (!img.filtered) range.levelCount = 1;
-        faces = device.dev.createImageViewUnique({.image = *img.image,
-                                                 .viewType = vk::ImageViewType::eCube,
-                                                 .format = img.format,
-                                                 .subresourceRange = range});
-      }
-      vk::DescriptorImageInfo info{{}, cube ? *faces : img.filtered ? *img.view : *img.first,
-                                   read ? sampledLayout(img) : Layout::eGeneral};
+    auto bindImage = [&](const ArrayView& v, bool read, bool cube = false) {
+      using View = vk::ImageViewType;
+      auto& t = images.target(v);
+      const auto kind = cube ? View::eCube : v.shape.rank > 2 ? View::e2DArray : View::e2D;
+      vk::DescriptorImageInfo info{{}, images.view(t.resolved, t.range(v), kind),
+                                   read ? sampledLayout(t.resolved) : Layout::eGeneral};
       vk::WriteDescriptorSet write{.dstSet = set,
                                    .dstBinding = read ? fetched++ : stored++,
                                    .descriptorCount = 1,
@@ -217,14 +212,14 @@ struct Launch {
     };
     for (const auto& arg : args) {
       if (arg.view.image())
-        bindImage(arg.view.storage, arg.access == AccessMode::Read);
+        bindImage(arg.view, arg.access == AccessMode::Read);
       else
         pipelines.bindStorage(set, index++, arrays.buffer(arg.view.storage->slot), arg.view.count * arg.view.stride);
     }
     for (const auto& name : loop.reads)
       bindImage(resolved(name), true);
     for (auto i : loop.cubes)
-      bindImage(args.begin()[i].view.storage, true, true);
+      bindImage(args.begin()[i].view, true, true);
     if (loop.smooth) {
       for (const auto& name : loop.colors)
         bindImage(resolved(name), true);
@@ -297,32 +292,32 @@ struct Launch {
     cmd.pipelineBarrier(Stage::eTransfer, Stage::eDrawIndirect, {}, ready, {}, {});
   }
 
-  static vk::RenderingAttachmentInfo attachment(Target& t, const Image& img) {
-    vk::RenderingAttachmentInfo result{.imageView = *img.first,
-                                       .imageLayout = img.layout,
-                                       .loadOp = t.initial ? vk::AttachmentLoadOp::eClear
-                                                           : vk::AttachmentLoadOp::eLoad,
+  vk::RenderingAttachmentInfo attachment(Pixels& pixels, Image& img, const Range& range) const {
+    auto& initial = pixels.initial;
+    vk::RenderingAttachmentInfo result{.imageView = images.view(img, range),
+                                       .imageLayout = img.layout(range),
+                                       .loadOp = initial ? vk::AttachmentLoadOp::eClear
+                                                         : vk::AttachmentLoadOp::eLoad,
                                        .storeOp = vk::AttachmentStoreOp::eStore};
-    if (t.initial) {
+    if (initial) {
       if (img.format != depthFormat)
-        result.clearValue.color = vk::ClearColorValue{*t.initial};
+        result.clearValue.color = vk::ClearColorValue{*initial};
       else
-        result.clearValue.depthStencil = vk::ClearDepthStencilValue{(*t.initial)[0], 0};
-      t.initial.reset();
+        result.clearValue.depthStencil = vk::ClearDepthStencilValue{(*initial)[0], 0};
     }
-    t.readable = true;
+    pixels = {{}, true};
     return result;
   }
 
-  void write(Image& img) {
-    img.filtered = false;
+  void write(Image& img, const Range& range) {
     // Resolving a depth image is a color output for synchronization.
     const auto output = Stage::eColorAttachmentOutput;
     const auto color = Access::eColorAttachmentRead | Access::eColorAttachmentWrite;
     if (img.format != depthFormat)
-      images.use(cmd, img, Layout::eColorAttachmentOptimal, output, color);
+      images.use(cmd, img, range, Layout::eColorAttachmentOptimal, output, color);
     else
-      images.use(cmd, img, Layout::eDepthStencilAttachmentOptimal, loop.smooth ? images.tests | output : images.tests,
+      images.use(cmd, img, range, Layout::eDepthStencilAttachmentOptimal,
+                 loop.smooth ? images.tests | output : images.tests,
                  Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite |
                      (loop.smooth ? color : vk::AccessFlags{}));
   }
@@ -341,14 +336,15 @@ struct Launch {
   }
 
   // Unless every image was just cleared, its pixels are the starting value of all samples.
-  void loadSamples(const std::vector<Target*>& all, const std::array<vk::DescriptorSet, 2>& sets) {
+  void loadSamples(const std::vector<const ArrayView*>& all, const std::array<vk::DescriptorSet, 2>& sets) {
     std::vector<vk::RenderingAttachmentInfo> outputs;
     vk::RenderingAttachmentInfo zOut{};
     for (size_t i = 0; i < all.size(); ++i) {
-      images.read(cmd, images.readable(cmd, *all[i]));
-      write(sample(i));
-      outputs.push_back({.imageView = *sample(i).view,
-                         .imageLayout = sample(i).layout,
+      auto& img = sample(i);
+      images.read(cmd, *all[i]);
+      write(img, img.all);
+      outputs.push_back({.imageView = images.view(img, img.all),
+                         .imageLayout = img.layout(img.all),
                          .loadOp = vk::AttachmentLoadOp::eDontCare,
                          .storeOp = vk::AttachmentStoreOp::eStore});
     }
@@ -373,42 +369,44 @@ struct Launch {
       auto& draw = loops[i];
       if (draw.instances && items(draw).length)
         writePacket(draw);
-      for (const auto& name : draw.reads) {
-        const auto& ref = resolved(name);
-        checkFeedback(ref);
-      }
+      for (const auto& name : draw.reads)
+        checkFeedback(resolved(name));
       fetch(draw);
     }
     for (const auto& arg : args)
-      checkFeedback(arg.view.storage);
+      checkFeedback(arg.view);
     std::vector<std::array<vk::DescriptorSet, 2>> sets;
     for (auto j = batch.begin; j < batch.end; ++j)
       sets.push_back(bindingsFor(loops[j]));
-    std::vector<Target*> all = colors;
+    auto all = colors;
     if (depth)
       all.push_back(depth);
-    if (loop.smooth && (loop.tested || !std::ranges::all_of(all, [](auto* t) { return t->initial.has_value(); })))
+    if (loop.smooth && (loop.tested || !std::ranges::all_of(all, [&](auto* v) {
+          return images.target(*v).at(*v).initial.has_value();
+        })))
       loadSamples(all, sets[0]);
     std::vector<vk::RenderingAttachmentInfo> outputs;
     vk::RenderingAttachmentInfo zOut{};
     for (size_t i = 0; i < all.size(); ++i) {
-      auto& t = *all[i];
+      auto& t = images.target(*all[i]);
+      const auto range = t.range(*all[i]);
       const bool color = t.resolved.format != depthFormat;
       if (t.kind == Surface::Depth32 && loop.tested && !loop.smooth) {
-        images.read(cmd, images.readable(cmd, t));
-        zOut = attachment(t, t.resolved);
+        images.read(cmd, *all[i]);
+        zOut = attachment(t.at(*all[i]), t.resolved, range);
         zOut.storeOp = vk::AttachmentStoreOp::eNone;
         continue;
       }
-      auto* samples = loop.smooth ? &sample(i) : t.samples.image ? &t.samples : nullptr;
+      auto* samples = loop.smooth ? &sample(i) : t.samples.image && t.sampled(*all[i]) ? &t.samples : nullptr;
       auto& img = samples ? *samples : t.resolved;
-      write(img);
-      auto result = attachment(t, img);
+      const auto drawn = samples ? img.all : range;
+      write(img, drawn);
+      auto result = attachment(t.at(*all[i]), img, drawn);
       if (samples && (color || !loop.tested)) {
-        write(t.resolved);
+        write(t.resolved, range);
         result.resolveMode = color ? vk::ResolveModeFlagBits::eAverage : vk::ResolveModeFlagBits::eSampleZero;
-        result.resolveImageView = *t.resolved.first;
-        result.resolveImageLayout = t.resolved.layout;
+        result.resolveImageView = images.view(t.resolved, range);
+        result.resolveImageLayout = t.resolved.layout(range);
       }
       if (loop.smooth)
         result.storeOp = vk::AttachmentStoreOp::eDontCare;

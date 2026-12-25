@@ -110,7 +110,7 @@ statement  = local ";" | update ";" | call ";" | "return" [ initializer ] ";"
            | parallel | "discard" ";" | id "." ( "emit" | "over" | "add" ) "(" [expr] ")" ";" ;
 local      = (type | "bool") id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
            | sized id "(" exprs ")" | "string" id "=" expr ;
-update     = lvalue ("=" | "+=" | "-=" | "*=" | "/=") initializer
+update     = part "=" initializer | lvalue ("=" | "+=" | "-=" | "*=" | "/=") initializer
            | ("++" | "--") lvalue ;
 parallel   = "parallel" "for" "(" ( "int" id { "," "int" id } ":" "range" "(" exprs ")"
            | "auto" id ":" expr ) ")" body ;
@@ -118,12 +118,14 @@ initializer= expr | "{" initializer { "," initializer } "}" ;
 expr       = primary | ("-" | "!" | "~") expr | expr binary expr | expr "?" expr ":" expr ;
 primary    = number | stringLiteral | lvalue | call | "(" expr ")" | recordName "{" expr { "," expr } "}"
            | id { "." id } "." "length" "(" [ number ] ")" | id "." "vertices"
+           | part [ "." ( "length" "(" [ number ] ")" | "levels" "(" ")" ) ]
            | primary "." id [ "[" exprs "]" | "." "length" "(" [ number ] ")" ] ;
 lvalue     = id { "." id } { "[" exprs "]" } { "." id } ;
+part       = id { "[" expr "]" | "." "level" "(" expr ")" } ;
 exprs      = expr { "," expr } ;
 call       = id "(" [ arguments ] ")" ;
 arguments  = argument { "," argument } ;
-argument   = initializer | "&" id { "." id } ;
+argument   = initializer | "&" ( id { "." id } | part ) ;
 binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">=" | "==" | "!="
            | "&" | "^" | "|" | "&&" | "||" ;
 ```
@@ -186,7 +188,7 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 | `Array<int> b = selectItems(a);` | 若 `selectItems` 是返回整组结果的 GPU 函数，每次调用产生独立的可观察结果 |
 | `return a;` | CPU 返回当前数组值，调用方可以独立修改 |
 
-普通数组形参只读。签名写 `Array<int>& dst`，调用写 `f(&a)`，表示在调用期间借用变量并允许修改。可写位置只限变量和可独立寻址的字段，不支持 `&a[i]`、临时表达式或存储、返回借用本身。含数组的 CPU 记录逐字段遵守值规则。
+普通数组形参只读。签名写 `Array<int>& dst`，调用写 `f(&a)`，表示在调用期间借用变量并允许修改。可写位置只限变量和可独立寻址的字段，图像的层和级别见第 5.4 节。不支持数组元素 `&a[i]`、临时表达式或存储、返回借用本身。含数组的 CPU 记录逐字段遵守值规则。
 
 ```cpp
 struct State { Array<int> data; int count; };
@@ -302,13 +304,27 @@ cpu void main() {
 - 深度图像的 `sample` 取最近的像素，返回 `float`，不能 `tile`。像素也可直接读取，写 `z[y,x]`。
 - 插值的精度由设备决定。需要准确的像素时用 `a[y,x]`。`f32` 图像的线性插值是 Vulkan 的可选能力。
 
-**级别。** CPU 函数 `mipmaps(a)` 返回带有全部较小级别的同一图像，每级边长减半，像素取上一级的平均。边长为奇数时取平均的方式由设备决定。级别属于值。写入这类图像后，新的值只有第 0 级，写入前保存的值不变。
+**级别。** CPU 函数 `mipmaps(a)` 返回带有全部较小级别的同一图像，每级边长减半，像素取上一级的平均。边长为奇数时取平均的方式由设备决定。级别属于值，`a.levels()` 是级别数，没有较小级别时为 1。写入整张图像或它的一层后，新的值只有第 0 级，写入前保存的值不变。
 
 **多层图像。** `Images<vec4> m(n,h,w);` 是 `n` 张尺寸和格式都相同的图像，格式写法与 `Image` 相同，全局声明要写出三个长度。它是一个值，规则与 `Image` 相同。
 
 - GPU 代码写 `sample(m[i],uv)`、`m[i][y,x]` 和 `m[i].length(k)`。每个片元的 `i` 可以不同，越界为 `E0201`。`m.length(0)` 是层数。
-- CPU 代码写 `m[i] = a;` 复制一层，像素转为 `m` 的格式。这是把循环算出的图像存为 `srgb8` 的方法。尺寸不同为 `E0202`，下标越界为 `E0201`。
-- `m[i]` 不能赋给变量或作为实参，循环也不能写它的像素。`mipmaps(m)` 逐层计算。
+- `mipmaps(m)` 逐层计算。
+
+**图像的一部分。** 在 CPU 代码中，层 `m[i]`、级别 `a.level(k)` 和两者的组合 `m[i].level(k)` 可以写在图像变量能出现的位置，包括 `&` 实参和赋值的左侧。函数得到的是普通的 `Image`，循环、`clear` 和绘制都不必改动。
+
+```cpp
+cpu void smaller(Image<vec4>& a) {
+    a = mipmaps(a);  // 先得到全部级别，再逐级改写
+    for (int k = 1; k < a.levels(); ++k) shrink(a.level(k-1), &a.level(k));
+}
+```
+
+- 第 `k` 级的边长是第 0 级除以 2 的 `k` 次方，向零截断，至少为 1。层和级别越界为 `E0201`。`m.level(k)` 是各层的第 `k` 级，类型仍为 `Images`。
+- `Image<float> b = m[i];` 复制这一部分。`m[i] = a;` 写入这一部分，像素转为 `m` 的格式，尺寸不同为 `E0202`。用颜色创建的图像只有第 0 级带四个样本，不能把没有四个样本的图像赋给这一级，否则为 `E0102`。这也是把循环算出的图像存为 `srgb8` 的方法。
+- 写 `a.level(k)` 不影响其他级别。新图像要有级别时也写 `a = mipmaps(a);`，全部像素相同的图像不需要计算。
+- 同一次调用可以读一部分并写另一部分，不产生复制。两部分重叠时，只读形参保持调用时的内容。同一图像的两部分不能同时作为 `&` 实参，否则为 `E0103`。
+- GPU 代码只能按上文采样或读取像素，不能把 `m[i]` 传给函数。
 
 **立方体图像。** `cube(m,dir)` 把 `Images` 的六层当作立方体的六个面，沿 `vec3` 方向 `dir` 采样。方向不必归一化，但不能为零。它在像素之间线性插值，越过棱时与相邻的面混合。级别的规则与 `sample` 相同，`cube(m,dir,level)` 指定级别。
 

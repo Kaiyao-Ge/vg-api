@@ -227,7 +227,7 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app app.vg scale bump nextValue order scatter total corner basics)
+vg_add_module(app app.vg scale bump nextValue order scatter total corner pieces basics)
 """)
             (root / "app.vg").write_text("""
 import "ops.vg";
@@ -282,11 +282,34 @@ cpu float corner(int n) {
     m = mipmaps(m);
     lookLayer(m);
     float layer = seen[0];
-    Images<float> sky(6,1,1);
-    clear(sky,3);
-    lookUp(sky);
+    Images<float> sky(6,1,2);
+    sky = mipmaps(sky);
+    clear(sky.level(1),3);
+    lookUp(sky.level(1));
     return 100*before+layer+1000*seen[0]+white-black;
 }
+gpu void below(Image<float> a, Image<float>& b) {
+    parallel for (int y, int x : range(b.length(0),b.length(1))) b[y,x] = a[a.length(0)-1-y,x]+1;
+}
+cpu int second() { return 1; }
+cpu float pieces() {
+    Images<float> m(3,2,3);
+    m = mipmaps(m);
+    ramp(&m[second()].level(0));
+    Images<float> old = m;
+    below(m[1].level(0), &m.level(second()-1)[second()]);
+    m[2].level(0) = m[1].level(0);
+    clear(m[2].level(1), 5);
+    m[0].level(1) = m[2].level(second());
+    below(m[0].level(1), &m[1].level(1));
+    look(m[2].level(0));
+    float sum = seen[0];
+    look(old.level(second()-1)[second()]);
+    sum += 100*seen[0];
+    lookSmall(m[1].level(1));
+    return sum + 1000*seen[0] + 10000*m.levels();
+}
+gpu void lookSmall(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[0,0]; }
 gpu void scatter(Array<int>& x, int k) {
     parallel for(int i:range(1)) { x[0]=99; x[k]=77; }
 }
@@ -326,7 +349,8 @@ int main(int argc, char** argv) try {
         catch(const std::exception&) { std::cout << "overlap\n"; }
         try { app.scale(x, std::span(x).first(0),1.f); }
         catch(const std::exception&) { std::cout << "empty\n"; }
-        std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\nbasics=" << app.basics(2) << "\n";
+        std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\npieces=" << app.pieces();
+        std::cout << "\nbasics=" << app.basics(2) << "\n";
         std::cout << "order=" << app.order() << "\n";
     });
 } catch (const std::exception& e) {
@@ -342,8 +366,8 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\ncorner=3109\nbasics=68.75\norder=779\n", log)
-                self.assertIn("dispatches=14 ", log)
+                self.assertIn("sum=32\ncorner=3109\npieces=27203\nbasics=68.75\norder=779\n", log)
+                self.assertIn("dispatches=20 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("escaped", p.stdout)

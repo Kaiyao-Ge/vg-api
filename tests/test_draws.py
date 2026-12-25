@@ -181,6 +181,60 @@ Array<Item> q(4);
 gpu float shade(int i) { Item v = q[i]; return v.w > 0.5 ? float(v.k%30) : 7.0; }
 """), [7, 0, 1, 7]
 
+# A draw writes one layer or one level like any other image.
+PAINT = """
+gpu void paint(Mesh<Corner> m, Image<vec4>& c, float v) {
+    parallel for (auto f : rasterize(m, middle, target(c))) f.emit(vec4(v,v,v,1));
+}
+gpu void deep(Mesh<Corner> m, Image<vec4>& c, Depth& d, float v) {
+    parallel for (auto f : rasterize(m, middle, target(c,d))) f.emit(vec4(v));
+}
+gpu void behind(Image<vec4>& c, Depth& d) {
+    parallel for (auto f : rasterize(screen, back, target(c,d))) f.emit(vec4(9));
+}
+gpu void soften(Image<vec4>& c) { parallel for (auto f : rasterize(part, middle, target(smooth(c)))) f.emit(vec4(4)); }
+gpu void brighter(Image<vec4> old, Image<vec4>& c) {
+    parallel for (auto f : rasterize(screen, middle, target(c))) f.emit(old[0,int(f.pixel.x)] + vec4(1));
+}
+cpu void see(Image<vec4> c) { reds(c); show(c.length(1)); }
+cpu void paintAll(Images<vec4>& m, float v) { for (int i=0; i<m.length(0); ++i) paintOne(&m[i], v+i); }
+cpu void paintOne(Image<vec4>& c, float v) { paint(left, &c, v); }
+"""
+for name, (body, expected) in {
+        "layers": ("Images<vec4> m(3,1,4); clear(m, vec4(7)); paintAll(&m, 1); Images<vec4> old = m;"
+                   "paint(screen, &m[1], 5); for (int i=0; i<3; ++i) see(m[i]); see(old[1]);",
+                   [1, 1, 7, 7, 5, 5, 5, 5, 3, 3, 7, 7, 2, 2, 7, 7]),
+        "levels": ("Image<vec4> c(1,4); clear(c, vec4(8)); c = mipmaps(c); Depth d(1,2); clear(d, 1);"
+                   "deep(left, &c.level(1), &d, 2); behind(&c.level(1), &d); paint(left, &c.level(0), 3);"
+                   "for (int k=0; k<3; ++k) see(c.level(k));",
+                   [3, 3, 8, 8, 2, 9, 8]),
+        "smooth level": ("Image<vec4> c(1,8); c = mipmaps(c); soften(&c.level(1)); see(c.level(1)); see(c.level(2));",
+                         [4, 4, 1, 0, 0, 0]),
+        "same part": ("Images<vec4> m(2,1,2); brighter(m[1], &m[0]); brighter(m[0], &m[0]);"
+                      "brighter(m[0], &m[1]); see(m[0]); see(m[1]);",
+                      [2, 2, 3, 3]),
+        "level below": ("Image<vec4> c(1,4); c = mipmaps(c); paint(left, &c.level(0), 1);"
+                        "for (int k=1; k<c.levels(); ++k) brighter(c.level(k-1), &c.level(k));"
+                        "see(c.level(1)); see(c.level(2));",
+                        [2, 2, 3]),
+        "depth": ("Image<vec4> c(1,4); deep(left, &c, &z.level(0), 1); behind(&c, &z); print(z.levels());"
+                  "see(c); depths(z.level(0)); show(4);",
+                  [1, 1, 1, 9, 9, 0.5, 0.5, 0.75, 0.75]),
+        "formats": ("Images<vec4,srgb8> m(2,1,4); paint(left, &m[1], 1); Images<vec4,f32> n(2,1,4); n[0] = m[1];"
+                    "paint(left, &n[1], 300); see(m[1]); see(n[0]); see(n[1]);",
+                    [1, 1, 0, 0, 1, 1, 0, 0, 300, 300, 0, 0]),
+        "made from a color": ("Image<vec4> c(vec4(0)); Depth d(1); deep(left, &c.level(0), &d, 1); c = mipmaps(c);"
+                              "print(c.levels()); paint(left, &c.level(1), 0); paint(right, &c.level(1), 1);"
+                              "paint(right, &c.level(0), 1); ends(c.level(0)); ends(c.level(1));"
+                              "Image<vec4> kept = c.level(0); paint(left, &c, 0); ends(kept); ends(c);",
+                              [11, 1, 1, 0, 1, 1, 1, 0, 1]),
+}.items():
+    PROGRAMS["part: " + name] = SHAPES + PAINT + """
+Mesh<Corner> right = { {vec2(0,-1)}, {vec2(1,-1)}, {vec2(0,1)}, {vec2(1,-1)}, {vec2(1,1)}, {vec2(0,1)} };
+gpu void two(Image<vec4> c) { parallel for (int i : range(2)) out[i] = c[0,i*(c.length(1)-1)].x; }
+cpu void ends(Image<vec4> c) { two(c); show(2); }
+""" + f"cpu void main() {{ {body} present(a); }}", expected
+
 ANY = "Image<vec4> b(1,4); Images<vec4> m(2,1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"\
     "gpu vec4 first(Image<vec4> c) { return c[0,0]; }"
 FAULTS = {
@@ -192,6 +246,9 @@ gpu void paint(Image<vec4> c) { parallel for (auto f : rasterize(left, middle, t
 """).replace("gpu void draw() {  }\n", ""), "E0103"),
     "loop writes an image made from a color": (draws("parallel for (int i : range(2)) c[i,i] = vec4(1);", "draw();",
                                                      "Image<vec4> c(vec4(0));"), "E0102"),
+    "part without samples": (SHAPES + "cpu void main() { Image<vec4> c(vec4(0)); Image<vec4> d(1080,1440);"
+                             "d.level(0) = c; c.level(0) = d; }", "E0102"),
+    "depth with samples": (SHAPES + "cpu void main() { Depth c(1); Depth d(1080,1440); d.level(0) = c; }", "E0102"),
     "smooth image of fixed size": (draws(draw("left", "middle", "smooth(c)", "emit(vec3(1))"), "draw();",
                                          "Image<vec4> c(vec4(0));"), "E0102"),
 }
@@ -255,6 +312,20 @@ class DrawsTest(GpuTest):
                 demo.parse(draws(body, "draw();", ANY))
         with self.assertRaisesRegex(ValueError, "E0101.*mipmaps expects an image"):
             demo.parse(draws(draw("left", "middle", "a", "emit(vec3(1))"), "z = mipmaps(z);"))
+
+    def test_faces(self):
+        """Drawing into a layer gives what drawing into an image and copying it gives, without the copy."""
+        source = SHAPES + PAINT + """
+gpu float side(int i, int k) { return i/2 == k ? 1.0-2.0*float(i%2) : 0.0; }
+gpu void look(Images<vec4> m) {
+    parallel for (int i : range(6)) out[i] = cube(m, vec3(side(i,0),side(i,1),side(i,2))).x;
+}
+cpu void main() { Images<vec4> m(6,8,8); Image<vec4> c(8,8);
+    for (int i=0; i<6; ++i) { BODY } look(m); for (int i=0; i<6; ++i) print(int(out[i])); present(a); }"""
+        for body, copies in (("paint(screen, &c, i+1); m[i] = c;", 6), ("paint(screen, &m[i], i+1);", 0)):
+            with self.subTest(body):
+                values, stats = self.run_program(source.replace("BODY", body))
+                self.assertEqual((values, stats["copies"]), ([1, 2, 3, 4, 5, 6], copies))
 
     def test_copies(self):
         source = draws(draw("left", "middle", "a", "emit(vec3(1))"), "clear(a, vec4(2)); BODY reds(a); print(1);")

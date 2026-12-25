@@ -24,7 +24,7 @@ struct Text {
     return {chars, size_t(length)};
   }
 };
-using Object = std::variant<ArrayView, Text, Ref>;
+using Object = std::variant<ArrayView, Text>;
 using Span = std::variant<vg::Borrow<int>, vg::Borrow<float>>;
 
 // The part of an array that a CPU loop is walking through.
@@ -47,7 +47,7 @@ struct State {
   Window window{};
   // The next launch.
   std::vector<ArrayBinding> arrays{};
-  std::vector<Binding> images{};
+  std::vector<Binding> names{};
   std::vector<ArrayView> levels{};
 
   template<typename T> T& save(T value) {
@@ -72,7 +72,7 @@ void vg_release(State* s, int mark, const void* keep) {
   std::unique_ptr<Object> result;
   while (objects.size() > size_t(mark)) {
     auto& obj = objects.back();
-    if (keep && (std::get_if<ArrayView>(obj.get()) == keep || std::get_if<Ref>(obj.get()) == keep ||
+    if (keep && (std::get_if<ArrayView>(obj.get()) == keep ||
                  (std::holds_alternative<Text>(*obj) && std::get<Text>(*obj).chars() == keep)))
       result = std::move(obj);
     objects.pop_back();
@@ -114,12 +114,11 @@ ArrayView* vg_mesh(State* s, ArrayView* vertices, ArrayView* indices, const char
   return &s->save(s->f.mesh(*vertices, indices ? *indices : none, site));
 }
 void vg_unshare(ArrayView* v) { v->version.reset(); }
-void vg_rebind(ArrayView* dst, ArrayView* src) { *dst = *src; }
+void vg_rebind(State* s, ArrayView* dst, ArrayView* src, const char* site) { s->f.assign(*dst, *src, site); }
 void vg_edit(State* s, ArrayView* v, int extent) { s->f.detach(*v, v->count == extent); }
 ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
   return &s->save(s->f.successor(*v, preserve));
 }
-void vg_commit(ArrayView* a, ArrayView* result) { Frames::commit(*a, *result); }
 #ifdef VG_COMPUTE
 void* vg_address(ArrayView* v, int length) {
   if (length && !v->length) return nullptr;
@@ -178,7 +177,6 @@ int vg_extent(State* s, int rank, int n0, int n1, int n2, const char* site) {
   return s->f.range(subscript(rank, n0, n1, n2), site);
 }
 void vg_same_shape(State* s, ArrayView* a, ArrayView* b, const char* site) { s->f.sameShape(*a, *b, site); }
-void vg_cube(State* s, ArrayView* v, const char* site) { s->f.cube(*v, site); }
 void vg_range(State* s, int n, int limit, int equal, const char* site) {
   if (equal) s->f.mapSize(n,limit,site);
   else s->f.range(n,{limit},site);
@@ -213,13 +211,13 @@ ArrayView* vg_image(State* s, const char* name, int kind, int rank, int n0, int 
   s->f.capacity(shape, site);
   return &s->save(s->f.surface(name, Surface(kind), shape, channels));
 }
-void vg_insert(State* s, ArrayView* v, int i, ArrayView* image, const char* site) {
-  s->f.insert(*v, i, *image, site);
-}
-ArrayView* vg_mipmaps(State* s, ArrayView* v) { return &s->save(s->f.levels(*v)); }
-Ref* vg_storage(ArrayView* v) { return &v->storage; }
+ArrayView* vg_image_layer(State* s, ArrayView* v, int i, const char* site) { return &s->save(s->f.layer(*v, i, site)); }
+ArrayView* vg_image_level(State* s, ArrayView* v, int k, const char* site) { return &s->save(s->f.level(*v, k, site)); }
+int vg_image_levels(ArrayView* v) { return v->levels; }
+void vg_apart(State* s, ArrayView* v, ArrayView* written) { s->f.apart(*v, *written); }
+ArrayView* vg_mipmaps(State* s, ArrayView* v) { return &s->save(s->f.smaller(*v)); }
 void vg_clear(State* s, ArrayView* v, const Color* value) { s->f.clear(*v, *value); }
-void vg_present(State* s, Ref* ref, const char* site) { s->f.present(*ref, site); }
+void vg_present(State* s, ArrayView* v, const char* site) { s->f.present(*v, site); }
 
 void vg_check_size(State* s, int bytes) { s->f.checkSize(bytes); }
 void vg_load(State* s, int offset, int size, void* value) { std::memcpy(value, &s->f.values[offset], size); }
@@ -268,14 +266,18 @@ ArrayView* vg_level(State* s, int below) { return &s->save(s->levels.end()[-1 - 
 void vg_drop_level(State* s) { s->levels.pop_back(); }
 
 void vg_bind(State* s, ArrayView* v, int mode, int whole) { s->arrays.push_back({*v, AccessMode(mode), whole != 0}); }
-void vg_bind_image(State* s, const char* name, Ref* ref) { s->images.push_back({name, *ref}); }
-void vg_bind_mesh(State* s, const char* name, ArrayView* v) { s->images.push_back({name, v->storage, *v}); }
+// The array that was bound last is read as a cube.
+void vg_cube(State* s, const char* site) {
+  auto& a = s->arrays.back().view;
+  a = s->f.cube(a, site);
+}
+void vg_bind_name(State* s, const char* name, ArrayView* v) { s->names.push_back({name, *v}); }
 void vg_launch(State* s, int kernel, int n, ArrayView* src, ArrayView* dst, const char* function) {
   DispatchSize size = n;
   if (src) size = DeviceRange{src->storage->slot, dst->storage->slot};
-  s->f.launch(kernel, size, s->arrays, s->images, function);
+  s->f.launch(kernel, size, s->arrays, s->names, function);
   s->arrays.clear();
-  s->images.clear();
+  s->names.clear();
 }
 
 vg_context* vg_begin(State* s, const char* name) {

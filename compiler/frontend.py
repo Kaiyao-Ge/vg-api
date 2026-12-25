@@ -504,6 +504,7 @@ class Parser:
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           merge=fuse, source=functions.copy(),
                           exports=public, files=self.files, shapes=self.shapes, formats=self.formats, names=self.names,
+                          reserved=self.reserved,
                           startup=tuple(s for s in (*self.clears, *setup) if s.args[0].name in used))
         infer_lengths(program, self.declared, self.array_sites, reached, used)
         program.functions, program.source = ({n: f for n, f in table.items() if n in reached}
@@ -525,7 +526,6 @@ class Parser:
                     region, = self.invoke("vgScan" if loop.op == "scan" else "vgSum", (src, dst))
                     program.sequential[loop.op] = src, dst, region
         share_values(program)
-        program.reserved = self.reserved
         self.check_images(program)
         return program
 
@@ -1063,10 +1063,9 @@ class Parser:
             value = Op("layer", Type("Image", kind.element, 2), (value, self.convert(self.expr(), I32)),
                        site=self.site(start))
             self.take("]")
-            return value if self.stage == "cpu" else self.array_suffix(value, start)
-        if kind.image and self.token in ("[", "."):
-            if self.stage == "cpu" and self.token == "[":
-                self.fail("CPU code cannot index an image, copy the pixels to an array first")
+            return self.array_suffix(value, start)
+        if kind.image and self.stage == "cpu" and self.token == "[":
+            self.fail("CPU code cannot index an image, copy the pixels to an array first")
         if kind != STRING and self.accept("["):
             items = [self.expr()]
             while self.accept(","):
@@ -1081,13 +1080,25 @@ class Parser:
             index = items[0] if len(items) == 1 else Op("index", Type("@index", None, len(items)), tuple(items))
             return Op("load", kind.element, (value, index), site=self.site(start))
         if (kind.array or kind.image) and self.accept("."):
-            self.take("length")
+            word = self.take()
+            if kind.image and word in ("level", "levels"):
+                if self.stage != "cpu":
+                    self.fail(f"{word} requires CPU code", self.pos - 1)
+                self.take("(")
+                if word == "levels":
+                    self.take(")")
+                    return Op("levels", I32, (value,))
+                value = Op("level", kind, (value, self.convert(self.expr(), I32)), site=self.site(start))
+                self.take(")")
+                return self.array_suffix(value, start)
+            if word != "length":
+                self.fail(f"Expected length, got {word}", self.pos - 1)
             self.take("(")
             axis = "" if self.token == ")" else self.take()
             if axis and axis not in tuple("012"[:kind.rank]):
                 self.fail(f"{value.name} has no axis {axis}", self.pos - 1)
             self.take(")")
-            if value.op == "layer":
+            if value.op == "layer" and self.stage == "gpu":
                 # The second argument is a layer to check. Its sides are those of every layer.
                 site = self.site(start)
                 sides = [Op("axis", I32, value.args, str(k), site=site) for k in (1, 2)]
@@ -1203,7 +1214,7 @@ class Parser:
                 self.fail(f"{token} has no return value")
         else:
             value = self.variable(token)
-            if value.op == "layer":
+            if value.op == "layer" and self.stage == "gpu":
                 self.fail(f"Sample {value.args[0].name}[i] or read its pixels")
         value = self.fields(value)
         while PREC.get(self.token, 0) >= minimum:
@@ -1656,12 +1667,9 @@ class Parser:
             return self.emission()
         self.check_writable(name)
         base = self.variable(name)
-        if base.op == "layer" and self.stage == "cpu":
-            self.take("=")
-            return Op("insert", args=(*base.args, self.convert(self.expr(), base.type)), site=base.site)
         target = self.fields(base)
         if self.stage == "cpu" and target.type.value and self.accept("="):
-            return Op("assign", args=(target, self.initializer(target.type)))
+            return Op("assign", args=(target, self.initializer(target.type)), site=target.site)
         if target.type.resource or target.op == "builtin" or base.op not in ("var", "global", "load", "member"):
             self.fail("Invalid assignment target")
         swizzle = target.name if target.op == "member" and target.args[0].type in WIDTH else ""

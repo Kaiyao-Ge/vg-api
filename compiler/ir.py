@@ -129,8 +129,11 @@ class Mesh:
     path: str = ""
 
 
+PARTS = "layer", "level"  # Both name a place inside an image.
+
+
 def resource_name(value):
-    if value.op in ("share", "layer"):
+    if value.op in ("share", *PARTS):
         return resource_name(value.args[0])
     return value.name + (".vertices" if value.type.name == "Mesh" else "")
 
@@ -187,9 +190,9 @@ def step_first(body, step):
 
 
 def assigned_variable(node):
-    """The variable that an assignment changes, perhaps only in one field."""
+    """The variable that an assignment changes, perhaps only in one field or one part."""
     target = node.args[0]
-    while target.op == "member":
+    while target.op in ("member", *PARTS):
         target = target.args[0]
     return target
 
@@ -242,10 +245,8 @@ def inspect(root, functions):
             access.lengths[bindings.get(key, key)] = None
         if node.op == "axis":
             args = args[1:]  # One axis reaches a kernel as an integer.
-        if node.op == "insert":
-            mark(bindings.get(args[0].name, args[0].name), "read_write")
         if node.op in ("clear", "present"):
-            name = args[0].name
+            name = resource_name(args[0])
             mark(bindings.get(name, name), "write" if node.op == "clear" else "read")
         elif node.op == "filter" and node.type != VOID:
             src = args[0].name
@@ -291,7 +292,7 @@ def inspect(root, functions):
         elif node.op == "assign":
             dest = assigned_variable(node)
             if dest.op == "global" or dest.type.array:
-                mark(bindings.get(dest.name,dest.name), "write")
+                mark(bindings.get(dest.name,dest.name), "read_write" if node.args[0].op in PARTS else "write")
             args = args[1:]
         elif node.op in ("vertices", "coverage"):
             mesh = resource_name(args[1])

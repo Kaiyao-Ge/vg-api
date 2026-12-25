@@ -15,7 +15,7 @@ struct Batch {
 
 struct Schedule {
   std::vector<Batch> batches;
-  std::map<std::string, Ref> globals;
+  std::map<std::string, ArrayView> globals;
 
   void readBatch(std::istringstream& fields, size_t loopCount) {
     size_t begin = batches.empty() ? 0 : batches.back().end;
@@ -36,10 +36,10 @@ struct Schedule {
     batches.push_back(std::move(batch));
   }
 
-  const Ref& resolve(Bindings bindings, const std::string& name) const {
+  const ArrayView& resolve(Bindings bindings, const std::string& name) const {
     for (const auto& entry : bindings)
       if (entry.name == name)
-        return entry.storage;
+        return entry.view;
     auto it = globals.find(name);
     if (it == globals.end())
       throw std::runtime_error(name + " read before first write");
@@ -47,14 +47,14 @@ struct Schedule {
   }
 
   void submit(const Batch& batch, Arrays arrays, Bindings bindings, auto&& enqueue) {
-    auto resolved = [&](const std::string& name) -> const Ref& { return resolve(bindings, name); };
+    auto resolved = [&](const std::string& name) -> const ArrayView& { return resolve(bindings, name); };
     checkOutputs(arrays);
     auto visit = [&](auto&& apply) {
       for (const auto& [name, mode] : batch.effects)
-        apply(resolved(name)->access, mode);
+        apply(resolved(name).storage->access, mode);
       for (const auto& entry : bindings)
-        if (entry.mesh.indices)
-          apply(entry.mesh.indices->storage->access, AccessMode::Read);
+        if (entry.view.indices)
+          apply(entry.view.indices->storage->access, AccessMode::Read);
       for (const auto& arg : arrays) {
         apply(arg.view.storage->access, arg.access);
         if (arg.view.length)
