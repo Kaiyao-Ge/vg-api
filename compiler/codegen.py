@@ -7,20 +7,17 @@ from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, F32, I32, I64, NUMERIC, PARTS, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
                  helpers, step_first)
+from .instructions import instruction
 from .layout import PUSH_BYTES, globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE, TILE
 from .native import wrapper
 from .spirv import BUFFER, PUSH, compute_shader, fragment_shader, load_shaders, vertex_shader
-from .vgtypes import WIDTH
+from .vgtypes import WIDTH, components
 
 HOST, KERNEL = "host", "kernel"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
     "bool": "bool", "string": "std::string",
     "mat4": "mat4", "void": "void", "@index": "Index"}
-FLOAT_NAMES = {"exp": "expf", "sqrt": "sqrtf", "abs": "fabsf", "floor": "floorf", "tan": "tanf", "log": "logf",
-               "pow": "powf", "clamp": "std::clamp<float>", "min": "std::min<float>", "max": "std::max<float>",
-               **{name: "glm::" + name for name in ("fract", "mix", "mod", "step", "smoothstep", "radians")}}
-INTEGER_NAMES = {"abs": "std::abs", "min": "std::min<int>", "max": "std::max<int>", "clamp": "std::clamp<int>"}
 ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "Size"}
 
 
@@ -172,6 +169,8 @@ def emit(node, language):
     if op == "indirect":
         return f"DeviceRange{{{args[0]}.view.storage->slot, {args[1]}.view.storage->slot}}"
     if op == "member":
+        if node.type in WIDTH and node.args[0].type in WIDTH:
+            return f"swizzled<{', '.join(map(str, components(node.name)))}>({args[0]})"
         prefix = "" if node.args[0].type in WIDTH else "m_"
         return f"{args[0]}.{prefix}{node.name}"
     if op in ("cast", "construct"):
@@ -192,10 +191,8 @@ def emit(node, language):
         return f"vg.textAt({', '.join(args)}, {origin(node)})"
     if op in ("call", "builtin"):
         name = function_name(node.name) if op == "call" else node.name
-        if op == "builtin" and node.type == F32:
-            name = ("atan2f" if args[1:] else "atanf") if name == "atan" else FLOAT_NAMES.get(name, name)
-        elif op == "builtin" and node.type == I32:
-            name = INTEGER_NAMES.get(name, name)
+        if op == "builtin" and node.type not in WIDTH and (entry := instruction(node)):  # GLM has the vectors.
+            name = entry.cpp
         call = f"{name}({', '.join(args)})"
         if language == HOST and op == "call" and name != "print" and node.site:
             return f"vg.diag.call({json.dumps(node.site.label())}, [&]() {{ return {call}; }})"

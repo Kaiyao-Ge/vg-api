@@ -381,24 +381,18 @@ def check_access(program, reference=False):
         value = resolve(x)
         if linear(x) is not None:
             return x
-        if value.op == "builtin" and value.name in ("min", "max", "clamp"):
+        if value.op == "builtin" and value.name in ("min", "max"):
             return replace(value, args=tuple(map(named, value.args)))
         return Op("unknown", I32, name=str(next(fresh)))
 
     def arms(x, facts):
         value = resolve(x)
-        if value.op == "builtin" and value.name in ("min", "max", "clamp"):
-            value = replace(value, args=tuple(map(named, value.args)))
         if value.op == "builtin" and value.name in ("min", "max"):
-            test = Op("<=" if value.name == "min" else ">=", BOOL, value.args)
-            value = Op("select", I32, (test, *value.args))
-        if value.op == "builtin" and value.name == "clamp":
-            # A limit may be beyond the other one, so nothing more is known when it is the result.
-            i, low, high = value.args
-            for limit in (low, high):
-                yield from arms(limit, facts)
-            facts = implied(facts, Op(">=", BOOL, (i, low)), True)
-            yield from arms(i, implied(facts, Op("<=", BOOL, (i, high)), True))
+            for a, known in arms(named(value.args[0]), facts):
+                for b, known in arms(named(value.args[1]), known):
+                    test = Op("<=" if value.name == "min" else ">=", BOOL, (a, b))
+                    yield a, implied(known, test, True)
+                    yield b, implied(known, test, False)
         elif value.op == "select":
             test, yes, no = value.args
             yield from arms(yes, implied(facts, test, True))

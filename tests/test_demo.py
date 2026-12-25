@@ -11,7 +11,7 @@ from compiler.collectives import GROUP_SIZE
 from compiler.ir import COLOR
 from compiler.spirv import BINDING, LOCATION, READONLY, WRITEONLY
 from .gpu import GpuTest
-from .shaders import calls, instructions, marked, names, operand
+from .shaders import calls, instructions, marked, names, operand, steps
 
 
 SCENE = """struct Vertex { vec3 position; vec3 normal; vec3 albedo; };
@@ -107,7 +107,7 @@ cpu void main() {
         plan, shaders, *_ = demo.codegen.lower(program)
         self.assertEqual(len(shaders), 1)
         self.assertIn("arrays 2", plan)
-        self.assertEqual(calls(shaders["0.comp"]), ["times", "plus"])
+        self.assertEqual(steps(shaders["0.comp"]), ["FMul", "FAdd"])
         used = operand(shaders["0.comp"], "AccessChain", 2)
         self.assertEqual((used.count("v_a"), used.count("v_b")), (1, 1))
         self.assertEqual(len(demo.parse(self.source, fuse=False).batches()), 2)
@@ -137,7 +137,7 @@ cpu void main() { paint(); }
         self.assertEqual(program.effects(batch.loops[0]), {"data": "read", "colors": "write"})
         _, shaders, _, _, host = demo.codegen.lower(program)
         self.assertEqual(host.count("vg.array<"), 2)
-        self.assertEqual(calls(shaders["0.comp"]), ["halfValue", "grey"])
+        self.assertEqual(steps(shaders["0.comp"]), ["ConvertSToF", "FMul", "CompositeConstruct"])
         for change, error in [("Array<vec3> colors(7)", "length"), ("Array<float> colors(8)", "vec3")]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
                 demo.lower(code.replace("Array<vec3> colors(8)", change))
@@ -326,8 +326,7 @@ cpu void main() { run(); }
         self.assertEqual(len(program.batches()), 1)
         self.assertEqual(list(program.arrays), ["a", "b", "result"])
         nested = self.join.replace("result = map(x, y, add);", "result = map(map(x, twice), y, add);")
-        order = calls(demo.lower(nested)[1]["0.comp"])
-        self.assertEqual((order[:2], order[-1]), (["twice", "twice"], "add"))
+        self.assertEqual(steps(demo.lower(nested)[1]["0.comp"]), ["FMul", "FMul", "FAdd"])
         with self.assertRaisesRegex(ValueError, "length"):
             demo.parse(self.join.replace("y(65)", "y(66)"))
 
@@ -449,7 +448,7 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         code = SCENE + "gpu vec4 eye(Vertex v) { return vec4(v.position,1); }\n" + DRAW
         with self.assertRaisesRegex(ValueError, "rasterize"):
             demo.parse(code, library="")
-        user = """gpu auto view(auto m, auto position, auto dst) {
+        user = """import "math.vg"; gpu auto view(auto m, auto position, auto dst) {
             return coverage(map(m.vertices, position), m.vertices, dst);
         }"""
         self.assertEqual(demo.parse(code).dump(),

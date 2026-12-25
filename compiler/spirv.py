@@ -6,10 +6,11 @@ from .access import counted_range
 from .collectives import GROUP_SIZE, TILE
 from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VOID, Op, Type, attachments, branches, colors, helpers,
                  resource_name, step_first)
+from .instructions import instruction
 from .layout import constant
 from .shapes import axes, unfold
 from .streams import substitute
-from .vgtypes import IVEC2, WIDTH, member
+from .vgtypes import IVEC2, WIDTH, components, member
 
 CODES = {
     "Name": 5, "String": 7, "Line": 8, "ExtInstImport": 11, "ExtInst": 12, "MemoryModel": 14, "EntryPoint": 15,
@@ -28,7 +29,7 @@ CODES = {
     "SGreaterThan": 173, "SGreaterThanEqual": 175, "ULessThan": 176, "SLessThan": 177, "ULessThanEqual": 178,
     "SLessThanEqual": 179, "FOrdEqual": 180, "FUnordNotEqual": 183, "FOrdLessThan": 184, "FOrdGreaterThan": 186,
     "FOrdLessThanEqual": 188, "FOrdGreaterThanEqual": 190, "ShiftRightArithmetic": 195, "ShiftLeftLogical": 196,
-    "BitwiseOr": 197, "BitwiseXor": 198, "BitwiseAnd": 199, "Not": 200, "ControlBarrier": 224,
+    "BitwiseOr": 197, "BitwiseXor": 198, "BitwiseAnd": 199, "Not": 200, "DPdx": 207, "DPdy": 208, "ControlBarrier": 224,
     "AtomicLoad": 227, "AtomicCompareExchange": 230, "AtomicIAdd": 234, "Phi": 245, "LoopMerge": 246,
     "SelectionMerge": 247, "Label": 248, "Branch": 249, "BranchConditional": 250, "Kill": 252, "Return": 253, "ReturnValue": 254,
     "Unreachable": 255, "CopyLogical": 400}
@@ -41,12 +42,6 @@ BINARY = {
     "&": ("BitwiseAnd",), "|": ("BitwiseOr",), "^": ("BitwiseXor",), "<<": ("ShiftLeftLogical",),
     ">>": ("ShiftRightArithmetic",)}
 UNARY = {"!": "LogicalNot", "~": "Not"}
-BUILTINS = {"dot": "Dot", "mod": "FMod", "transpose": "Transpose", "mat4": "CompositeConstruct"}
-EXTENDED = {"abs": 4, "floor": 8, "fract": 10, "radians": 11, "sin": 13, "cos": 14, "tan": 15, "atan": 18,
-            "pow": 26, "exp": 27, "log": 28, "sqrt": 31, "inverse": 34, "min": 37, "max": 40, "clamp": 43, "mix": 46,
-            "step": 48, "smoothstep": 49, "length": 66, "cross": 68, "normalize": 69, "reflect": 71}
-ATAN2 = 25
-INTEGER = {"abs": 5, "min": 39, "max": 42, "clamp": 45}
 LOD = 2  # The image operand of an explicit level.
 SAMPLERS = {"sample": 0, "tile": 1, "nearest": 2}  # Bindings of set 1 in runtime/pipelines.hpp.
 INPUTS = {"gl_NumWorkGroups": 24, "gl_WorkGroupID": 26, "gl_LocalInvocationID": 27, "gl_GlobalInvocationID": 28}
@@ -337,11 +332,7 @@ class Module:
 
     def field(self, node):
         kind = node.args[0].type
-        return self.lanes(node.name)[0] if kind in WIDTH else list(self.records[kind.name]).index(node.name)
-
-    def lanes(self, name):
-        group = next(g for g in ("xyzw", "rgba", "stpq") if set(name) <= set(g))
-        return [group.index(c) for c in name]
+        return components(node.name)[0] if kind in WIDTH else list(self.records[kind.name]).index(node.name)
 
     def pointer(self, kind, place):
         variable, storage, path = place
@@ -358,7 +349,7 @@ class Module:
         """Find the target once, then evaluate the value. Components a swizzle omits stay untouched."""
         lanes = ()
         if target.op == "member" and target.args[0].type in WIDTH:
-            lanes, target = self.lanes(target.name), target.args[0]
+            lanes, target = components(target.name), target.args[0]
         kind, place, value = target.type, self.locate(target), self.value(value)
         stored = place[1] == BUFFER
         if lanes:
@@ -457,7 +448,7 @@ class Module:
             return self.op(UNARY[op], kind, *values)
         if op == "member":
             if first in WIDTH and len(node.name) > 1:
-                return self.op("VectorShuffle", kind, *values * 2, *self.lanes(node.name))
+                return self.op("VectorShuffle", kind, *values * 2, *components(node.name))
             return self.op("CompositeExtract", kind, *values, self.field(node))
         if op == "%" and not node.name:
             # Vulkan leaves SRem and SMod undefined for negative operands.
@@ -471,11 +462,10 @@ class Module:
             return self.construct(kind, values, [a.type for a in args])
         if op == "call":
             return self.op("FunctionCall", kind, self.calls[node.name], *values)
-        if op == "builtin" and node.name in BUILTINS:
-            return self.op(BUILTINS[node.name], kind, *values)
-        if op == "builtin" and node.name in EXTENDED:
-            code = INTEGER[node.name] if first == I32 else ATAN2 if node.name == "atan" and args[1:] else EXTENDED[node.name]
-            return self.op("ExtInst", kind, self.extended, code,
+        if op == "builtin" and (entry := instruction(node)):
+            if isinstance(entry.spirv, str):
+                return self.op(entry.spirv, kind, *values)
+            return self.op("ExtInst", kind, self.extended, entry.spirv,
                            *(self.splat(v, a.type, first) for v, a in zip(values, args)))
         raise ValueError(f"No SPIR-V for {node.dump()}")
 

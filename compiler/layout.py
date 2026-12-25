@@ -2,13 +2,14 @@
 from ctypes import c_float, c_int32
 from dataclasses import dataclass
 from functools import partial, reduce
-from math import atan2, cos, exp, floor, isfinite, log, pi, pow, sin, sqrt, tan
+from math import isfinite
 from operator import add, and_, eq, ge, gt, invert, le, lt, mul, ne, neg, not_, or_, sub, truediv, xor
 from pathlib import Path
 import struct
 
 from .ir import BOOL, F32, I32, MAT4, STRING, VEC2, VEC3, VEC4, Type
-from .vgtypes import IVEC2, LIMITS, WIDTH
+from .instructions import instruction
+from .vgtypes import IVEC2, WIDTH
 
 PUSH_BYTES = 128  # Every device has this many bytes of push constants. runtime/pipelines.hpp uses the same limit.
 
@@ -52,21 +53,22 @@ def power(n):
 RULES = {
     "+": add, "-": sub, "*": mul, "/": truediv, "%": lambda x, y: x - y*truncated(x/y), "neg": neg,
     "==": eq, "!=": ne, "<": lt, "<=": le, ">": gt, ">=": ge, "!": not_,
-    "&": and_, "|": or_, "^": xor, "~": invert, "<<": lambda x, n: x*power(n), ">>": lambda x, n: x//power(n),
-    "cast": lambda x: x, "construct": lambda x: x,
-    "exp": exp, "sqrt": sqrt, "floor": floor, "sin": sin, "cos": cos, "tan": tan, "log": log, "pow": pow,
-    "atan": lambda y, x=1.0: atan2(y, x), "radians": lambda x: x*c_float(pi/180).value,
-    **{name: rule for name, (_, rule) in LIMITS.items()}}
+    "&": and_, "|": or_, "^": xor, "~": invert,
+    "<<": lambda x, n: c_int32(x*power(n)).value, ">>": lambda x, n: x//power(n),
+    "cast": lambda x: x, "construct": lambda x: x}
 
 
-def step(kind, op, *args):
+def rule(node):
+    """How a constant expression computes this operation, None if it cannot."""
+    entry = node.op == "builtin" and instruction(node)
+    return entry.value if entry else RULES.get(node.op)
+
+
+def step(kind, rule, *args):
     """One operation at run time: 32 bits for every result, and an error where the language defines none."""
-    if (op == "clamp" and args[1] > args[2] or op == "atan" and args == (0, 0)
-            or op == "pow" and (args[0] < 0 or args[0] == 0 >= args[1])):
-        raise ValueError(f"outside the domain of {op}")
-    value = RULES[op](*args)
+    value = rule(*args)
     if kind == I32:
-        return c_int32(value).value if op in ("abs", "<<") else truncated(value)
+        return truncated(value)
     if kind == F32 and not isfinite(value := c_float(value).value):
         raise OverflowError("outside the range of float")
     return value
@@ -75,31 +77,32 @@ def step(kind, op, *args):
 def constant(node):
     """The value of a constant expression. Vectors, matrices and records are tuples."""
     # An arm that is not chosen may have no value, but it is a constant expression as well.
-    if any((n.name if n.op == "builtin" else n.op) not in (*RULES, "literal", "select", "mat4")
-           or n.type in (IVEC2, STRING) for n in node.walk()):
+    if any(n.op not in ("literal", "select") and not rule(n) or n.type in (IVEC2, STRING) for n in node.walk()):
         raise ValueError("expected a constant expression")
     return evaluate(node)
 
 
 def evaluate(node):
-    op, kind, args = node.name if node.op == "builtin" else node.op, node.type, node.args
+    op, kind, args = node.op, node.type, node.args
     if op == "literal":
         text = node.name.rstrip("fF")
-        return node.name == "true" if kind == BOOL else step(kind, "cast", int(text) if kind == I32 else float(text))
+        if kind == BOOL:
+            return text == "true"
+        return step(kind, RULES["cast"], int(text) if kind == I32 else float(text))
     if op == "select":
         test, yes, no = args
         return evaluate(yes if evaluate(test) else no)
     values = [evaluate(a) for a in args]
     if op == "*" and args[0].type == MAT4:
-        columns = [[step(F32, "*", x, scale) for x in column] for column, scale in zip(*values)]
-        return tuple(reduce(partial(step, F32, "+"), row) for row in zip(*columns))
+        columns = [[step(F32, mul, x, scale) for x in column] for column, scale in zip(*values)]
+        return tuple(reduce(partial(step, F32, add), row) for row in zip(*columns))
     if kind in WIDTH:
         if op == "construct":
             lanes = sum((v if isinstance(v, tuple) else (v,) for v in values), ())
             values = [lanes if lanes[1:] else lanes[0]]
         rows = zip(*(v if isinstance(v, tuple) else (v,)*WIDTH[kind] for v in values))
-        return tuple(step(F32, op, *row) for row in rows)
-    return step(kind, op, *values) if kind in (BOOL, I32, F32) else tuple(values)
+        return tuple(step(F32, rule(node), *row) for row in rows)
+    return step(kind, rule(node), *values) if kind in (BOOL, I32, F32) else tuple(values)
 
 
 def pack(node, abi):

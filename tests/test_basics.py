@@ -223,10 +223,10 @@ LEAST = "(-2147483647-1)"
 # A step without a value, or a call in an arm that is not chosen.
 NOT_CONSTANT = {
     "int": ["2147483647+1", "65536*65537", f"-{LEAST}", f"{LEAST}-1", f"{LEAST}/-1", f"{LEAST}%-1", "1<<32", "1<<-1", "1/0",
-            "int(3e9)", "clamp(2,3,1)", "true?7:f()", "false?f():7", "true||f()>0?3:4", "true?7:1+(true?f():0)"],
+            "int(3e9)", "true?7:f()", "false?f():7", "true||f()>0?3:4", "true?7:1+(true?f():0)"],
     "float": ["float(2147483647+1)", "(2147483647+1)/2.0", "pow(-2.0,2.0)", "pow(0.0,0.0)", "pow(0.0,-1.0)", "atan(0.0,0.0)",
-              "clamp(2.0,3.0,1.0)", "exp(100.0)", "sqrt(-1.0)", "log(0.0)", "true?1.0:fract(1.0)"],
-    "vec4": ["pow(vec4(1,1,-1,1),vec4(2))", "clamp(vec4(1),vec4(1),vec4(1,1,0,1))",
+              "exp(100.0)", "sqrt(-1.0)", "log(0.0)", "true?1.0:smoothstep(0.0,1.0,0.5)"],
+    "vec4": ["pow(vec4(1,1,-1,1),vec4(2))",
              "mat4(vec4(3e38),vec4(0),vec4(0),vec4(0))*vec4(2)"],
 }
 
@@ -578,7 +578,6 @@ REJECTED = {
     "lone dot": ("cpu void main() { float a = . ; }", ""),
     "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "cannot call functions"),
     "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
-    "variables stay integers": (loop("float x = 1.5; b[i] = int(max(x,a[i]));"), "invalid arguments for max"),
     "arms": (loop("float x = i > 1 ? n : 0.5;"), "Invalid conditional"),
     "break": (loop("break;"), "break requires a sequential loop"),
     "fragment": (DRAWN.replace("f.emit(", "{ if (f.p.x > 0) continue; f.emit(").replace("xyz);", "xyz); }"), "Use discard"),

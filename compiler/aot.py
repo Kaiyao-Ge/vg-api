@@ -15,7 +15,8 @@ from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, F32, I32, I64, MAT4, PARTS, STRING, VEC4, VOID, Op, Type, branches, diagnostic, step_first)
 from .shapes import unfold
-from .vgtypes import LIMITS, WIDTH
+from .instructions import instruction
+from .vgtypes import WIDTH
 
 i1, i8, i32, i64 = map(ir.IntType, (1, 8, 32, 64))
 fp, void = ir.FloatType(), ir.VoidType()
@@ -341,10 +342,8 @@ class Code:
         if node.type.name not in self.p.records and (ty in VECTORS or any(self.type(x.type) in VECTORS for x in a)):
             return self.vector(node)
         args = [self.expr(x) for x in a]
-        if op == "builtin" and ty == i32 and name in LIMITS:
-            return self.limit(name, *args)
-        if op == "builtin" and node.type == F32 and name in SCALAR_MATH:
-            return SCALAR_MATH[name](self, *args)
+        if op == "builtin" and (entry := instruction(node)):
+            return self.apply(entry, ty, args)
         if op == "builtin":
             if name == "nextFrame":
                 return b.icmp_signed("!=", self.rt("next", i32), zero)
@@ -352,13 +351,7 @@ class Code:
                 return b.load(b.gep(b.bitcast(args[0], i32.as_pointer()), [i32(-1)]))
             if name == "textAt":
                 return self.rt("text_at", i32, *args, self.origin(node))
-            if name in ("deltaTime", "seconds"):
-                return self.rt("clock", fp, i32(int(name=="deltaTime")))
-            if name in ("tan", "atan"):
-                return self.call({1: name, 2: "atan2"}[len(args)] + "f", fp, *args)
-            if name == "clamp":
-                return self.call("llvm.minnum.f32", fp, self.call("llvm.maxnum.f32", fp, *args[:2]), args[2])
-            return self.call("llvm."+("fabs" if name=="abs" else name)+".f32", fp, *args)
+            return self.rt("clock", fp, i32(int(name=="deltaTime")))
         if op == "construct" and node.type.name in self.p.records:
             value = ty(None)
             for j, item in enumerate(args):
@@ -386,12 +379,8 @@ class Code:
             return getattr(b, INTEGER[op])(*args)
         raise ValueError(diagnostic("E0102", f"Unsupported native operation {op}", node.site))
 
-    def limit(self, name, x, *bounds):
-        if name == "abs":
-            return self.call("llvm.abs.i32", i32, x, i1(0))
-        if name != "min":
-            x = self.call("llvm.smax.i32", i32, x, bounds[0])
-        return x if name == "max" else self.call("llvm.smin.i32", i32, x, bounds[-1])
+    def apply(self, entry, ty, args):
+        return self.call(entry.cpu, ty, *args) if isinstance(entry.cpu, str) else entry.cpu(self, *args)
 
     def allocate(self, kind, shape, site=null, role="Data", use="Host"):
         layout = self.layout[kind.element]
@@ -446,48 +435,30 @@ class Code:
             total = self.b.fadd(total, part)
         return total
 
-    def norm(self, x):
-        return self.call("llvm.sqrt.f32", fp, self.dot(x, x))
+    def transpose(self, matrix):
+        ty = matrix.type
+        return self.join(ty, [self.join(ty.element, row) for row in zip(*map(self.parts, self.parts(matrix)))])
 
     def vector(self, node):
-        b, op, name, ty = self.b, node.op, node.name, self.type(node.type)
+        b, op, ty = self.b, node.op, self.type(node.type)
         args = [self.expr(x) for x in node.args]
+        if node.type == MAT4 and op == "construct":
+            return self.join(ty, args)
         if op == "construct":
             values = [p for x in args for p in (self.parts(x) if x.type in VECTORS else [self.cast(x, fp)])]
             return self.join(ty, values if len(values) > 1 else values*ty.count)
-        if name == "mat4":
-            return self.join(ty, args)
-        if name == "transpose":
-            return self.join(ty, [self.join(ty.element, row) for row in zip(*map(self.parts, self.parts(args[0])))])
-        if name == "inverse":
-            return self.inverse(ty, args[0])
+        if op == "builtin" and instruction(node).whole:
+            return self.apply(instruction(node), ty, args)
         if op == "*" and node.args[0].type == MAT4:
             rows = zip(*map(self.parts, self.parts(args[0])))
             return self.join(ty, [self.dot(self.join(ty, row), args[1]) for row in rows])
-        if name == "dot":
-            return self.dot(*args)
-        if name == "length":
-            return self.norm(*args)
-        if name == "normalize":
-            scale = b.fdiv(fp(1), self.norm(*args))
-            return self.lanes(ty, b.fmul, [args[0], scale])
-        if name == "reflect":
-            twice = b.fmul(fp(2), self.dot(*args))
-            return self.lanes(ty, lambda x, n: b.fsub(x, b.fmul(twice, n)), args)
-        if name == "cross":
-            x, y = map(self.parts, args)
-            return self.join(ty, [b.fsub(b.fmul(x[i], y[j]), b.fmul(y[i], x[j])) for i, j in ((1,2), (2,0), (0,1))])
-        if name == "rotateY":
-            (x, y, z), angle = self.parts(args[0]), SCALAR_MATH["radians"](self, args[1])
-            c, s = (self.call(f"llvm.{f}.f32", fp, angle) for f in ("cos", "sin"))
-            return self.join(ty, [b.fadd(b.fmul(c, x), b.fmul(s, z)), y, b.fsub(b.fmul(c, z), b.fmul(s, x))])
         # Every other operation works on each component as on scalars.
         return self.lanes(ty, lambda *row: self.expr(replace(node, type=F32, args=tuple(
             Op("value", F32, name=x) for x in row))), args)
 
-    def inverse(self, ty, matrix):
+    def inverse(self, matrix):
         """The adjugate divided by the determinant. LLVM shares the repeated products."""
-        b, m = self.b, [self.parts(column) for column in self.parts(matrix)]
+        b, ty, m = self.b, matrix.type, [self.parts(column) for column in self.parts(matrix)]
 
         def minor(rows, columns):
             total, (row, *rest) = None, rows
@@ -1074,31 +1045,6 @@ class Code:
             b.store(b.load(acc), output)
         self.finish()
         return func
-
-
-def fract(code, x):
-    return code.b.fsub(x, code.call("llvm.floor.f32", fp, x))
-
-
-def pick(relation):
-    return lambda code, x, y: code.b.select(code.b.fcmp_ordered(relation, y, x), y, x)
-
-
-def smoothstep(code, low, high, x):
-    b = code.b
-    t = b.fdiv(b.fsub(x, low), b.fsub(high, low))
-    t = pick("<")(code, pick(">")(code, t, fp(0)), fp(1))
-    return b.fmul(b.fmul(t, t), b.fsub(fp(3), b.fmul(fp(2), t)))
-
-
-# Definitions from the GLSL specification.
-SCALAR_MATH = {
-    "fract": fract, "min": pick("<"), "max": pick(">"), "smoothstep": smoothstep,
-    "radians": lambda code, x: code.b.fmul(x, fp(0.01745329251994329577)),
-    "mix": lambda code, x, y, t: code.b.fadd(code.b.fmul(x, code.b.fsub(fp(1), t)), code.b.fmul(y, t)),
-    "mod": lambda code, x, y: code.b.fsub(x, code.b.fmul(y, code.call("llvm.floor.f32", fp, code.b.fdiv(x, y)))),
-    "step": lambda code, edge, x: code.b.select(code.b.fcmp_ordered("<", x, edge), fp(0), fp(1)),
-}
 
 
 def undefined(data):

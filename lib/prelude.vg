@@ -1,2 +1,3 @@
+import "math.vg";
 import "graphics.vg";
 import "streams.vg";

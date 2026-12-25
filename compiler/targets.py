@@ -27,20 +27,17 @@ def check_compute(program):
                     objects.add(n.name)
                 kind = n.type.element if n.type.array else n.type
                 types.add(kind.name)
-                if n.op == "call" and n.name in program.functions:
-                    visit(n.name)
                 if n.op in ("coverage", "vertices", "sample", "present", "clear") or n.type.image:
                     message = f"{program.target}: {entry} requires graphics ({name})"
-                    raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
-                if n.op == "builtin" and n.name not in (
-                        "seconds", "deltaTime", "nextFrame", "exp", "abs", "sqrt", "floor", "sin", "cos", "tan",
-                        "atan", "log", "pow", "clamp", "min", "max", "textLength", "textAt"):
-                    message = f"{program.target}: {entry} uses unsupported builtin {n.name}"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
                 fields = program.records.get(kind.name, {})
                 if any(t.name in ("vec2", "vec3", "vec4", "mat4", "Mesh") for t in (kind, *fields.values())):
                     message = f"{program.target}: {entry} uses unsupported type {kind}"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
+
+        # First what this function does itself, so that an error names the call and not the library.
+        for n in (n for stmt in fn.body for n in stmt.walk() if n.op == "call" and n.name in program.functions):
+            visit(n.name)
 
     for entry in program.exports or ["main" if "main" in program.functions else ""]:
         visit(entry)

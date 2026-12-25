@@ -50,6 +50,7 @@ class Site:
     text: str
     function: str = ""
     expanded: tuple[str, ...] = ()
+    inside: str = ""  # The place in the library that this call reached.
 
     def label(self):
         owner = f" in {self.function}()" if self.function else ""
@@ -62,7 +63,8 @@ class Site:
         start = max(0, column - 64)
         code = text[start:start+128]
         detail = f"{self.label()}{reason}\n    {code}\n    {' ' * (column-start)}^"
-        return detail + "".join(f"\n  expanded from {s}" for s in reversed(self.expanded))
+        reached = f"\n  inside {self.inside}" if self.inside else ""
+        return detail + reached + "".join(f"\n  expanded from {s}" for s in reversed(self.expanded))
 
 
 def diagnostic(code, message, site):

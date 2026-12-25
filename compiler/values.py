@@ -1,10 +1,65 @@
 """A CPU call may forward a device scalar without observing its contents."""
+from collections import Counter
 from dataclasses import replace
 
 from .access import fault_buffer, publish_count
 from .ir import BOOL, F32, I32, PARTS, Function, Op, Type, diagnostic
+from .layout import RULES
 from .streams import ONE, ZERO, single, substitute
 from .versions import location
+
+
+FORMULA = {"literal", "var", "member", "select", "builtin", *RULES}
+
+
+def inline_calls(functions, state):
+    """Replace a call of a one-line formula by the formula, as long as this evaluates every argument once.
+
+    Proofs, constants and the shaders then see through functions such as clamp.
+    """
+    formulas = {}
+
+    def formula(name):
+        """The body, itself without such calls. None if it is more than arithmetic with the parameters."""
+        if name not in formulas:
+            fn, formulas[name] = functions[name], None
+            if len(fn.body) == 1 and fn.body[0].op == "return" and fn.body[0].args:
+                value = rewrite(fn.body[0].args[0], fn.stage)
+                # An array or a record with arrays is a copy in the callee.
+                if all(n.op in FORMULA and not n.type.value and n.type.name not in state for n in value.walk()):
+                    # How often each parameter occurs, and how often no arm of a condition can skip it.
+                    formulas[name] = value, *(Counter(n for n in walk if n.op == "var")
+                                              for walk in (value.walk(), certain(value)))
+        return formulas[name]
+
+    def rewrite(node, stage):
+        if not (node.args or node.body):
+            return node
+        node = replace(node, args=tuple(rewrite(a, stage) for a in node.args),
+                       body=tuple(rewrite(s, stage) for s in node.body))
+        found = formula(node.name) if node.op == "call" and node.name in functions else None
+        # A call among the arguments of CPU code can change the other arguments.
+        if not found or stage == "cpu" and any(n.op in ("call", "sequence") for a in node.args for n in a.walk()):
+            return node
+        values = dict(zip(functions[node.name].params, node.args))
+        value, uses, always = found
+        if any(a.op not in ("literal", "var") and (uses[p] != 1 or always[p] != 1) for p, a in values.items()):
+            return node
+
+        def fill(n):
+            return values.get(n) or replace(n, args=tuple(map(fill, n.args)), site=node.site)
+
+        return fill(value)
+
+    for name, fn in functions.items():
+        functions[name] = replace(fn, body=tuple(rewrite(s, fn.stage) for s in fn.body))
+
+
+def certain(node):
+    """What is evaluated whichever arms the conditions choose."""
+    yield node
+    for a in node.args[:1 if node.op == "select" else None]:
+        yield from certain(a)
 
 
 def order_values(functions, temporary, state):

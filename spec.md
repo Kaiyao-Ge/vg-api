@@ -62,7 +62,7 @@ cpu void main() {
 ### 2.1　词法与名称
 
 - 源文件采用 UTF-8。换行和空白可分隔词。`//` 注释到行尾，`/* … */` 不嵌套。导入文件和网格路径使用双引号，不解释转义。CPU 表达式中的字符串文字按 JSON 字符串解释转义，支持中文、反斜杠、双引号、换行和 Unicode 转义。禁止未配对代理项、未转义控制字符和 NUL。
-- 可移植标识符以英文字母或下划线开始，后接字母、数字或下划线，大小写敏感。不能占用关键字。编译器生成的名称不会与程序中的名称冲突。程序的函数可以与标准库的函数同名，但不能叫 `print`、`clear`、`present`、`target`、`depthOnly`、`nextFrame`、`seconds`、`deltaTime`、`rotateY` 或数值类型的名称，否则为 `E0101`。
+- 可移植标识符以英文字母或下划线开始，后接字母、数字或下划线，大小写敏感。不能占用关键字。编译器生成的名称不会与程序中的名称冲突。程序的函数可以与标准库的函数同名，但不能叫 `print`、`clear`、`present`、`target`、`depthOnly`、`nextFrame`、`seconds`、`deltaTime` 或数值类型的名称，否则为 `E0101`。
 - 整数文字为十进制无符号数字串，取负通过一元 `-` 表示。带小数点、指数或 `f`、`F` 后缀的数为浮点数。例如 `0.5`、`.5`、`2e-3`、`2f`。没有十六进制或隐式八进制。
 - `import "path.vg";` 只能位于文件开头。相对路径从写下该语句的文件所在目录解析。依赖先展开，同一解析路径只引入一次。循环导入、文件缺失和重名声明报错。标准库入口 [prelude.vg](lib/prelude.vg) 自动引入。
 - 一个编译单元共享顶层名称。结构体必须先声明再使用。函数签名先收集，允许向后引用。同名函数按第 4 节区分。形参在函数内绑定，块内局部变量离开块后不可见。同一可见作用域内不得重复声明局部名称或用迭代变量遮蔽已有变量。为保证可移植性，调用关系应无递归环。
@@ -154,12 +154,12 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 
 ### 3.1　计算与转换
 
-1. 两个整数的加减乘除产生整数，除法向零截断。例如 `-7/2` 得 `-3`。比较产生 `bool`。标量混合运算先将整数转成浮点。允许从 `int` 隐式转换到 `float`，反向须显式写 `int(x)`。需要 `float` 的位置写整数文字即可，例如 `max(x,0)`、`x > 1 ? 1 : 0.5`。整数变量在内建函数和条件表达式中仍须写 `float(n)`。浮点转整数向零截断。显式数值转换将布尔假、真分别映射为 0、1。
+1. 两个整数的加减乘除产生整数，除法向零截断。例如 `-7/2` 得 `-3`。比较产生 `bool`。标量混合运算先将整数转成浮点。允许从 `int` 隐式转换到 `float`，反向须显式写 `int(x)`。需要 `float` 的位置可以写整数，例如 `max(x,0)`。条件表达式的两侧只有整数文字会转换，例如 `x > 1 ? 1 : 0.5`，整数变量须写 `float(n)`。浮点转整数向零截断。显式数值转换将布尔假、真分别映射为 0、1。
    整数还支持 `%`、`&`、`|`、`^`、`~`、`<<`、`>>`，两侧都必须是 `int`。余数的符号跟随被除数，`-7 % 3` 得 `-1`，与浮点的 `mod` 不同。移位数须在 0 到 31 之间，`<<` 丢弃移出的高位，`>>` 保留符号。
 2. 可移植整数计算要求每一步以及归约允许的中间和都在表示范围内。除数不得为零，`INT_MIN / -1`、`INT_MIN % -1`、最小值取负、溢出和超范围转换均在定义域外。编译器拒绝越界整数字面量。当前没有一般的运行时算术陷阱，也不承诺回绕、饱和或跨平台相同的溢出结果。参考解释器在测试越界时中止该样本。
 3. 可移植浮点测试使用有限值、有限中间量和有定义的函数输入。不要依赖 NaN 载荷、有符号零的位模式、次正规数保留，也不要依赖除法和超越函数的末位一致。允许目标指令融合和归约重分组。依赖近似浮点结果的分支或筛选临界值必须另作稳定性分析。第 11 节的比较阈值只用于给定样本。
 4. 同宽向量或向量与标量的加减乘除按分量进行。单标量构造复制到所有分量，多参数构造按次序填满。`v.xy`、`v.rgb` 等分量选择来自同一套字母，长度 1 到 4，分量必须存在。也可以给几个不重复的分量赋值，例如 `v.zx = vec2(1,2);`。选择可以连写，`v.zy.x` 就是 `v.z`。`mat4` 由四列 `vec4` 构造，支持矩阵乘 `vec4`。
-5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格的初值是常量表达式，由文字、转换、构造、运算符、条件表达式以及 `exp`、`sqrt`、`floor`、`sin`、`cos`、`tan`、`atan`、`log`、`pow`、`radians`、`abs`、`min`、`max`、`clamp` 组成，不能调用程序中的函数。每一步与运行时一样取 32 位结果。只计算条件表达式选中的一侧，但两侧都要是常量表达式。算到的某一步没有定义或超出范围时报 `E0101`，例如 `1/0` 和 `int(3e9)`。全局值不写初值时全部为零，例如 `mat4 camera;`。
+5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格的初值是常量表达式，由文字、转换、构造、分量、运算符、条件表达式和函数调用组成。能调用的是函数体只有一条 `return` 的 `gpu` 函数，如 `radians(90)`，以及第 8.2 节的数值指令，`smoothstep` 和导数除外。每一步与运行时一样取 32 位结果。只计算条件表达式选中的一侧，但两侧都要是常量表达式。算到的某一步没有定义或超出范围时报 `E0101`，例如 `1/0` 和 `int(3e9)`。全局值不写初值时全部为零，例如 `mat4 camera;`。
 6. 一维数组可以写成元素列表，例如 `Array<int> a = {1,2,3};` 和 `Array<P> p = { {1,0.5}, {2,1} };`，长度即元素个数，不能为空。列表可用于全局数组、CPU 局部数组、赋值、返回值和 CPU 中的函数实参，例如 `total({1,2,3})`。全局列表的元素不能调用程序中的函数。
 
 <a id="s4"></a>
@@ -448,11 +448,13 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | 作用 | 接口与约束 |
 |---|---|
 | CPU 时间与输出 | `nextFrame()`、`seconds()`、`deltaTime()`、`print(x)`、`clear(image,value)`、`present(image)` |
-| 数值与向量 | `sin`、`cos`、`tan`、`atan`、`log`、`pow`、`fract`、`floor`、`exp`、`abs`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`。遵循目标提供的浮点或分量形式，例如 `mix(a,b,t)` 按 `(1-t)a+tb` 插值 |
-| 几何 | `dot`、`length`、`normalize`、`cross`、`reflect`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
+| 数值与向量 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`log`、`pow`、`fract`、`floor`、`ceil`、`round`、`exp`、`abs`、`sign`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`，以及片元中的 `dFdx`、`dFdy`、`fwidth` |
+| 几何 | `dot`、`length`、`distance`、`normalize`、`cross`、`reflect`、`refract`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
 | 采样 | `sample`、`tile`、`cube`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
-以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。内建调用按参数类型匹配，要求 `float` 的位置可写整数文字，整数变量须显式转换。
+数值与几何函数都声明在 [math.vg](lib/math.vg) 中。`extern gpu` 声明一条硬件指令，只有标准库可以这样写。其余是普通的 VG 函数。
+
+以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。调用按第 4 节的规则选择函数，要求 `float` 的位置可以写整数。
 
 | 签名 | 结果和定义域 |
 |---|---|
@@ -461,17 +463,21 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `abs(int)`、`min(int,int)`、`max(int,int)`、`clamp(int,int,int)` | 返回 `int`。`abs` 对最小值回绕，结果仍为最小值。`clamp(x,low,high)` 要求 `low≤high` |
 | `clamp(F,F,F)`、`clamp(V,float,float)` | 与第一实参同型，即 `min(max(x,low),high)`，要求 `low≤high` |
 | `min(F,F)`、`max(F,F)`、`min(V,float)`、`max(V,float)` | 返回与第一实参同型的逐分量极值，标量可广播 |
-| `mix(F,F,F)`、`mix(V,V,float)`、`smoothstep(F,F,F)` | 与第一实参同型。平滑阶跃要求每个下边界小于相应上边界，将归一化位置夹在 [0,1] 得 `t`，结果为 `t*t*(3-2*t)` |
+| `ceil(F)`、`round(F)`、`sign(float)`、`asin(float)`、`acos(float)` | 向上取整、取最近的整数（一半时向上）、符号 −1、0 或 1、反正弦和反余弦。反三角函数的输入在 −1 到 1 之间 |
+| `dFdx(F)`、`dFdy(F)`、`fwidth(F)` | 相邻像素之间的差：向右、向下、以及两者绝对值之和。只能在绘制的片元中调用，在别处报 `E0101` |
+| `mix(F,F,F)`、`mix(V,V,float)`、`smoothstep(F,F,F)` | 与第一实参同型。`mix(a,b,t)` 为 `a+(b-a)*t`。平滑阶跃要求每个下边界小于相应上边界，将归一化位置夹在 [0,1] 得 `t`，结果为 `t*t*(3-2*t)` |
 | `radians(float)`、`mod(float,float)`、`step(float,float)` | 返回 `float`。分别为度转弧度、`x-y*floor(x/y)`（`y≠0`）、`step(edge,x)` 在 `x<edge` 时为 0，其余为 1 |
 | `length(V)`、`dot(V,V)`、`normalize(V)`、`cross(vec3,vec3)` | 前两者返回浮点长度和内积。归一化要求非零向量并保持类型。叉乘返回 `vec3` |
+| `distance(V,V)` | 两点的距离 |
 | `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
+| `refract(V,V,float)` | 单位向量 `v` 穿过法线为 `n` 的表面后的方向，第三个实参为两侧折射率之比。全反射时为零向量 |
 | `transpose(mat4)`、`inverse(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵、逆矩阵和绕 Y 轴旋转指定度数的向量。求逆要求矩阵可逆 |
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
 | `linear(vec3)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 | `cube(images,vec3)`、`cube(images,vec3,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 
-`vulkan`、`cpu-ref` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。向量和矩阵的数学函数在 `vulkan` 的 CPU 代码中也可调用。`cpu-ref` 和 `native` 没有向量，遇到时报 `E0102`。接口的参数类型和构造规则见 [vgtypes.py](compiler/vgtypes.py)。
+`vulkan`、`cpu-ref` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。向量和矩阵的数学函数在 `vulkan` 的 CPU 代码中也可调用。`cpu-ref` 和 `native` 没有向量，遇到时报 `E0102`。指令在各目标上的实现见 [instructions.py](compiler/instructions.py)。
 
 ### 8.3　帧
 

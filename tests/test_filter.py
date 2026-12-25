@@ -30,7 +30,7 @@ class FilterTest(unittest.TestCase):
                 keep, publish = scatter.body
                 store, = keep.body
                 self.assertEqual(store.args[0].name, "transformed")
-                self.assertEqual(store.args[2].name, "transform")
+                self.assertEqual(store.args[2].op, "+")  # The formula of transform.
                 count = publish.body[-1].args[0]
                 self.assertEqual(program.effects(scatter)[count.name], "write")
                 self.assertEqual(program.effects(scatter)["objects"], "read")

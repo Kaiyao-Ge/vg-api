@@ -1,5 +1,6 @@
 """Parse VG into a single typed program for the CPU and GPU."""
 from dataclasses import replace
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
@@ -12,12 +13,12 @@ from .streams import STREAM_OPS, ZERO, element, lower_streams, overwritten, rena
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import check_access
+from .instructions import instruction
 from .layout import constant
 from .shapes import axes, shape
 from .versions import Call, bind_values, borrow_error, check_borrows, check_recursion, location, share_values
-from .values import order_values
-from .vgtypes import (CPU, FORMATS, IVEC2, LIMITS, REPLACED, SAMPLES, SIGNATURES, WIDTH, builtin, constructor, member,
-                      filled, surface, whole)
+from .values import inline_calls, order_values
+from .vgtypes import CPU, FORMATS, IVEC2, REPLACED, SAMPLES, WIDTH, constructor, member, filled, surface, whole
 
 NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?")
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
@@ -49,7 +50,12 @@ def parse(source, *, target="vulkan", reference=False, **options):
     return specialize(analyze(source, reference=reference, **options), target, reference)
 
 
+@lru_cache(32)
 def tokenize(source):
+    return tuple(words(source))
+
+
+def words(source):
     source = source.removeprefix("\ufeff")  # Some editors start a UTF-8 file with a byte order mark.
     line = 1
     lines = source.split("\n")
@@ -89,6 +95,16 @@ def module_tokens(path, source, files, active=()):
         yield "", (path, *loc)
 
 
+@lru_cache
+def shipped(path):
+    return path.parent == LIB
+
+
+@lru_cache
+def shown(path, folder):
+    return (path.relative_to(folder) if path.is_relative_to(folder) else path).as_posix()
+
+
 def skips(body):
     """Does a continue of the enclosing loop occur here?"""
     return any(s.op == "continue" or s.op in ("if", "else") and skips(s.body) for s in body)
@@ -110,18 +126,21 @@ class Parser:
         if library is None:
             library = PRELUDE.read_text(encoding="utf8")
         self.tokens = list(module_tokens(PRELUDE, library, self.files))[:-1]
-        self.library_end = len(self.tokens)
         self.root = Path(source_path or "<source>").resolve()
         self.tokens.extend(module_tokens(self.root, source, self.files))
         self.expanding = set()
         self.context = ()
         self.callers = ()  # The calls that asked for the function being parsed.
+        self.entry = None  # The call of the program that led into the library.
+        self.entries = {}  # That call for each function that exists because of it.
         self.copies = {}
         self.origins = {}  # The function in the source of each copy, and the functions among its arguments.
         self.functions = {}
         self.overloads = {}, {}  # The functions of the program, then of the library, by the name in the source.
         self.titles = {}  # That name for every function that needed another one here.
         self.function = ""
+        self.instructions = set()  # Those that the program calls.
+        self.constant = True  # Outside functions every expression is one.
         self.reserved = {token for token, _ in self.tokens}
         self.hosted_prefix = HOSTED
         while any(token.startswith(self.hosted_prefix) for token in self.reserved):
@@ -133,7 +152,7 @@ class Parser:
         self.names = {}
         self.declared = set()  # The temporaries of GPU entries that have a length of their own.
         self.values = {}
-        self.vars = {}
+        self.vars, self.globals = {}, {}
         self.records, self.meshes, self.images = {}, {}, {}
         self.clears = []
         self.signatures = {}
@@ -148,6 +167,7 @@ class Parser:
         self.region_call = None  # Where a call stands alone in a GPU entry.
         self.stage = "cpu"
         self.fragment = None
+        self.readonly = set()
         self.outputs = ()
         self.looping = False
 
@@ -157,18 +177,17 @@ class Parser:
 
     def site(self, pos=None):
         path, line, column, text = self.tokens[self.pos if pos is None else pos][1]
-        file = path.relative_to(self.root.parent).as_posix() if path.is_relative_to(self.root.parent) else path.as_posix()
-        return Site(file, line, column, text, self.title(self.function), self.context)
+        site = Site(shown(path, self.root.parent), line, column, text, self.title(self.function), self.context)
+        # A library is not at fault for what it was given.
+        return replace(self.entry, inside=site.label()) if self.entry else site
 
     def title(self, function):
         return self.titles.get(function, function)
 
     def fail(self, message, pos=None, *, site=None):
-        pos = self.pos if pos is None else pos
-        origin = "VG library " if pos < self.library_end else ""
         site = site or self.site(pos)
         site = replace(site, expanded=self.callers + site.expanded)
-        raise ValueError(diagnostic("E0101", origin + message, site))
+        raise ValueError(diagnostic("E0101", message, site))
 
     def accept(self, token):
         if self.token != token:
@@ -228,9 +247,9 @@ class Parser:
     def declaration(self, function=False):
         name = self.identifier()
         if (any(name in table for table in (self.arrays, self.values, self.records, self.meshes))
-                or not function and name in self.overloads[self.library(self.pos)]):
+                or not function and name in self.overloads[self.library()]):
             self.fail(f"Duplicate declaration {name}")
-        if name in self.signatures and self.library(self.signatures[name][3]) and not self.library(self.pos):
+        if name in self.signatures and self.library(self.signatures[name][3]) and not self.library():
             # The program keeps its names. A function of the library steps aside.
             new = self.separate(name)
             for table in (self.signatures, self.writable, self.externals):
@@ -240,8 +259,8 @@ class Parser:
             family[family.index(name)] = new
         return name
 
-    def library(self, pos):
-        return pos < self.library_end
+    def library(self, pos=None):
+        return shipped(self.tokens[self.pos if pos is None else pos][1][0])
 
     def separate(self, name):
         """Another name for a function that shares its own."""
@@ -251,10 +270,10 @@ class Parser:
 
     def overload(self, name, stage, params, single):
         """Functions with one name differ in the types of their parameters. Only the first keeps the name here."""
-        family = self.overloads[self.library(self.pos)].setdefault(name, [])
+        family = self.overloads[self.library()].setdefault(name, [])
         for other in family:
             its_stage, its_params, *_ = self.signatures[other]
-            if (single or its_stage != stage or other in self.externals
+            if (single or its_stage != stage or stage == "cpu" and other in self.externals
                     or [p.type for p in its_params] == [p.type for p in params]):
                 self.fail(f"Duplicate declaration {name}, see {self.described(other)}")
         family.append(self.separate(name) if family else name)
@@ -412,7 +431,7 @@ class Parser:
                 self.take(";")
                 continue
             external = self.accept("extern")
-            stage = self.take("cpu" if external else None)
+            stage = self.take("cpu" if external and not self.library() else None)
             modes = []
             if stage == "gpu" and self.accept("auto"):
                 result = AUTO
@@ -432,7 +451,8 @@ class Parser:
                 if external:
                     if kind.array != bool(mode):
                         self.fail("Only extern array parameters require in, out or inout")
-                    supported = kind.element in (I32, F32) if kind.name == "Array" else kind in (I32, F32, STRING)
+                    supported = stage == "gpu" or (
+                        kind.element in (I32, F32) if kind.name == "Array" else kind in (I32, F32, STRING))
                     if not supported:
                         self.fail(f"Unsupported extern parameter {kind}")
                     modes.append(mode)
@@ -450,12 +470,14 @@ class Parser:
                 if not self.accept(","):
                     break
             self.take(")")
-            if not self.library(self.pos) and (name in RESERVED or external and name == "main"):
+            if not self.library() and (name in RESERVED or external and name == "main"):
                 self.fail(f"Reserved function name {name}")
-            name = self.overload(name, stage, params.values(), external or name == "main")
+            name = self.overload(name, stage, params.values(), external and stage == "cpu" or name == "main")
             self.writable[name] = frozenset(writable)
             if external:
-                if result not in (VOID, I32, F32, STRING):
+                if stage == "gpu" and not instruction(Op("builtin", result, tuple(params.values()), self.title(name))):
+                    self.fail(f"Unknown instruction {self.title(name)}")
+                if stage == "cpu" and result not in (VOID, I32, F32, STRING):
                     self.fail(f"Unsupported extern result {result}")
                 self.externals[name] = tuple(modes)
                 self.signatures[name] = (stage, tuple(params.values()), result, self.pos)
@@ -504,12 +526,13 @@ class Parser:
                 self.fail("Expected an array or scalar GPU result", start - 1)
             self.results.add(name)
         functions = self.functions
-        self.work = list(self.signatures)
+        self.work = [name for name, (*_, start) in self.signatures.items() if not self.library(start)]
         for name in self.work:
             stage, params, result, start = self.signatures[name]
             if name in self.externals:
-                functions[name] = Function(stage, params, (), result, self.externals[name],
-                                           provided=self.title(name) * (LIB in self.tokens[start][1][0].parents))
+                if stage == "cpu":
+                    functions[name] = Function(stage, params, (), result, self.externals[name],
+                                               provided=self.title(name) * self.library(start))
                 continue
             if result == AUTO or any(p.type == AUTO for p in params):
                 continue  # Specialize generic helpers at the call site.
@@ -523,6 +546,7 @@ class Parser:
             setup = []
         check_recursion(self)
         check_borrows(self, functions)
+        inline_calls(functions, self.state)
         # Sequence arguments while a CPU record is still one operand.
         order_values(functions, self.temporary, self.state)
         bind_values(self, functions)
@@ -565,10 +589,12 @@ class Parser:
                         and loop.body[-1].args[-1].type == I32 and loop.op not in program.sequential):
                     src, dst = (Op("var", Type("Array", I32), name=n) for n in ("@items", "@out"))
                     self.stage, self.result = "gpu", VOID
-                    region, = self.standard("vgScan" if loop.op == "scan" else "vgSum", (src, dst))
+                    region, = self.standard("vgScan" if loop.op == "scan" else "vgSum", (src, dst), loop.site)
                     program.sequential[loop.op] = src, dst, region
         share_values(program)
         self.check_images(program)
+        if any(not i.cpu for i in self.instructions):
+            self.check_derivatives(program)
         return program
 
     def enter(self, name):
@@ -576,7 +602,8 @@ class Parser:
         self.stage, params, self.result, self.pos = self.signatures[name]
         self.function, functions = self.origins.get(name, (name, {}))
         self.uses = self.body_uses.setdefault(name, [])
-        self.vars = {} if self.pos < self.library_end else self.globals.copy()
+        self.constant, self.entry = False, self.entries.get(name)
+        self.vars = {} if self.library() else self.globals.copy()
         # A helper expanded in this body still means the global that a parameter hides.
         own = {p.name: self.temporary(p.name, None, p.type).name if p.name in self.globals or p.name in self.meshes
                else p.name for p in params}
@@ -608,9 +635,9 @@ class Parser:
         # The arrays of a function that are used whole, and "parallel" if it starts a loop.
         uses, whole = [], set()
         for name, (stage, params, result, pos) in self.signatures.items():
-            if stage == "cpu":
+            if stage == "cpu" or name in self.externals:
                 continue
-            names = {n: n for n, v in self.globals.items() if v.type.name == "Array" and pos >= self.library_end}
+            names = {n: n for n, v in self.globals.items() if v.type.name == "Array" and not self.library(pos)}
             names |= {p.name: k for k, p in enumerate(params)}
             if result == VOID or result.array:
                 whole.update((name, k) for k in ("parallel", *names.values()))
@@ -695,6 +722,22 @@ class Parser:
         if (self.images or "" in program.functions) and "color" not in self.images.values() and not any(
                 t.type != DEPTH for fn in entries for s in fn.body for t in attachments(s)):
             self.fail("Expected a target(color, depth) for output")
+
+    def check_derivatives(self, program):
+        """Only a fragment has neighbours. Find the calls elsewhere that reach such an instruction."""
+        found = set()
+
+        def reaches(node):
+            return node.name in found if node.op == "call" else node.op == "builtin" and (
+                entry := instruction(node)) and not entry.cpu
+
+        while new := {name for name, fn in program.functions.items() if name not in found and not fn.entry
+                      and any(reaches(n) for s in fn.body for n in s.walk())}:
+            found |= new
+        for fn in program.functions.values():
+            for root in (s.args[2] if s.op == "coverage" else s for s in fn.body if fn.entry or fn.stage == "cpu"):
+                for n in filter(reaches, root.walk()):
+                    self.fail(f"{self.title(n.name)} requires a fragment of a draw", site=n.site or root.site)
 
     def image(self, role):
         name = self.identifier()
@@ -842,7 +885,7 @@ class Parser:
         yield step
 
     def compact(self, steps, live, count_only):
-        selected, src, predicate = steps[0].args
+        (selected, src, predicate), site = steps[0].args, steps[0].site
         dst, expr = selected, element(src)
         if len(steps) > 1:
             dst, _, value = steps[1].args
@@ -851,12 +894,12 @@ class Parser:
         values = Op("stream", Type("Stream", expr.type), (src, expr))
         self.stage, self.result = "gpu", VOID
         if count_only and dst == selected:
-            return self.standard("vgCount", (flags, selected))
-        body = self.standard("vgCompact", (flags, values, dst))
+            return self.standard("vgCount", (flags, selected), site)
+        body = self.standard("vgCompact", (flags, values, dst), site)
         # An increasing inclusive rank assigns one distinct slot per survivor.
         body = tuple(replace(s, name="compact") if s.op == "parallel" else s for s in body)
         if src.name in live:
-            body += self.standard("vgEmpty", (src, dst))
+            body += self.standard("vgEmpty", (src, dst), site)
         if count_only:
             # Both names must retain the count even if one gets reassigned.
             copies = {n: replace(n, args=(selected, *n.args))
@@ -1060,19 +1103,12 @@ class Parser:
         return Op(op, BOOL if PREC[op] < PREC["+"] else kind,
                   (self.convert(left, kind), self.convert(right, kind)))
 
-    def floats(self, name, args):
-        """Integer literals become floats wherever a function expects no integer."""
-        if name in LIMITS and all(a.type == I32 for a in args):
-            return args
-        wanted = SIGNATURES[name][1:] if name in SIGNATURES else (F32,)*len(args)
-        return tuple(self.convert(a, F32) if whole(a) and wanted[i:i+1] == (F32,) else a for i, a in enumerate(args))
-
     def visible(self, name, pos=None):
         """The functions that this name means here."""
         if name in self.vars and self.vars[name].op == "function":
             return self.vars[name].name.split()
         # A library body can only see user functions passed explicitly as arguments.
-        own = [] if self.library(self.pos if pos is None else pos) else self.overloads[False].get(name, [])
+        own = [] if self.library(pos) else self.overloads[False].get(name, [])
         return own + self.overloads[True].get(name, [])
 
     def fit(self, function, args):
@@ -1102,7 +1138,7 @@ class Parser:
             self.pos += 2
             return member(Op("builtin_var", VEC4, name="gl_FragCoord"), "xy", self.records, self.fail)
         if name not in self.vars:
-            if self.pos >= self.library_end and name in self.meshes:
+            if not self.library() and name in self.meshes:
                 self.uses.append(name)
                 return Op("mesh", Type("Mesh", self.meshes[name].vertex), name=name)
             if functions := self.visible(name):
@@ -1399,8 +1435,8 @@ class Parser:
                 borrow_error(f"{name}: {hint} for parameter {param[0].name}", place)
         if known:
             return self.known_call(known, args, output, kind, site, region)
-        if name in NUMERIC or name == "ivec2":
-            return constructor(NUMERIC.get(name, IVEC2), args, self.fail)
+        if name in NUMERIC or name in ("ivec2", "mat4"):
+            return constructor(NUMERIC.get(name) or Type(name), args, self.fail)
         if name in ("clear", "present"):
             if self.stage != "cpu" or len(args) != (2 if name == "clear" else 1):
                 self.fail(f"Invalid CPU {name} call")
@@ -1411,19 +1447,20 @@ class Parser:
                     self.fail("clear expects an image")
                 args = args[0], self.convert(args[1], args[0].type.element)
             return Op(name, args=args)
-        if name == "publish" and self.library(self.pos):
+        if name == "publish" and self.library():
             if len(args) != 2 or not args[0].type.array or args[1].type != I32:
                 self.fail("publish expects an output and an integer length")
             return Op("publish", args=args)
-        if name == "merge" and self.library(self.pos):
+        if name == "merge" and self.library():
             return Op("merge", args=args)
         if name == "print":
             if len(args) != 1 or args[0].type not in (I32, F32, BOOL, STRING) or self.stage != "cpu":
                 self.fail("print expects a CPU scalar")
             return Op("call", VOID, args, name)
         if self.stage == "cpu" and name in CPU:
-            args = self.floats(name, args)
-            return Op("builtin", builtin(name, args, self.fail), args, name)
+            if args:
+                self.fail(f"{name} takes no arguments")
+            return Op("builtin", CPU[name], args, name)
         streams = name in ("sum", "scan", "filter", "map") or name in ("max", "dot") and any(a.type.array for a in args)
         if streams and self.stage == "cpu":
             self.fail(f"{name} over an array requires a GPU function", site=site)
@@ -1437,13 +1474,8 @@ class Parser:
             if name == "scan" and origins[0].type.rank > 1:
                 self.fail("scan expects a one-dimensional Array")
             return Op("aggregate", Type("Aggregate", value.type), (*origins, value), name)
-        if name == "dot" and args:
-            if args[0].type.array or args[0].op == "stream":
-                if len(args) != 2:
-                    self.fail("dot expects two Array streams")
-                return self.standard("vgArrayDot", args)
-            if len(args) == 2 and all(a.type in (I32, F32) for a in args):
-                return self.binary("*", *args)
+        if name == "dot" and len(args) == 2 and (args[0].type.array or args[0].op == "stream"):
+            return self.standard("vgArrayDot", args)
         if name == "instance":
             if self.fragment or self.stage != "gpu" or self.result not in (VOID, AUTO):
                 self.fail("instance requires a vertex expression")
@@ -1512,8 +1544,7 @@ class Parser:
             return self.known_call(nearest, args, output, kind, site, region)
         if functions:
             self.unfit(functions, args)
-        args = self.floats(name, args)
-        return Op("builtin", builtin(name, args, self.fail), args, name)
+        self.fail(f"Unknown function {name}")
 
     def unfit(self, functions, args):
         self.fail(f"No {self.title(functions[0])} takes ({', '.join(str(a.type) for a in args)}). There is "
@@ -1521,8 +1552,8 @@ class Parser:
 
     def known_call(self, function, args, output, kind, site, region):
         library = self.library(self.signatures[function][3]) and self.title(function)
-        if not self.library(self.pos) and library in PRIVATE:
-            self.fail(f"{library} is private to the stream library")
+        if not self.library() and library in PRIVATE:
+            self.fail(f"{library} is private to the stream library", site=site)
         if library == "scatterAdd":
             return self.scatter(args, site)
         if function not in self.results:
@@ -1554,35 +1585,49 @@ class Parser:
             self.fail("GPU entry calls require the CPU")
         if self.stage == "gpu" and name in self.results and output is None:
             self.fail("Calls returning storage require a whole GPU entry")
-        hosted = self.stage == "cpu" and stage == "gpu" and result != VOID and name not in self.results
+        # A constant expression is evaluated before the functions exist, so it needs the formula.
+        formula = self.constant and stage == "gpu" and self.tokens[start][0] == "return"
+        hosted = (self.stage == "cpu" and stage == "gpu" and result != VOID and name not in self.results
+                  and not formula)
         if len(args) != len(params):
             self.fail(f"Wrong argument count for {self.title(name)}")
         actual = tuple(a if p.type == AUTO else self.convert(a, p.type) for a, p in zip(args, params))
-        copy = self.typed(name, actual, site) if result == AUTO else None
+        if stage == "gpu" and name in self.externals:
+            node = Op("builtin", result, actual, self.title(name), site=site)
+            self.instructions.add(instruction(node))
+            return node
+        copy = self.typed(name, actual, site) if result == AUTO and not formula else None
         if hosted and (result == AUTO and not copy or any(a.type.image for a in actual)):
             self.fail("Cannot call a shader helper from the CPU")
         if copy:
             name, result = copy, self.signatures[copy][2]
             actual = tuple(a for a in actual if a.op != "function")
-        inline = result == AUTO or region
+        inline = result == AUTO or region or formula
         uses = [] if inline else self.body_uses.setdefault(name, [])  # Each expansion has its own callbacks.
         self.uses.append(Call(name, actual, site, uses))
         if not inline:
             if self.stage == "gpu" and any(a.type.resource and a.op not in ("var", "image") for a in actual):
                 self.fail("Expected the name of an array")
-            return Op("call", result, actual, self.hosted(name) if hosted else name)
+            if hosted:
+                name = self.hosted(name, site)
+            elif self.library(start) and name not in self.functions and name not in self.work:
+                self.work.append(name)
+            return Op("call", result, actual, name)
         if name in self.expanding:
             self.fail(f"Recursive GPU helper {name}")
         # Specialize with typed arguments, never substitute source text.
         self.expanding.add(name)
-        saved = self.pos, self.vars, self.fragment, self.readonly, self.uses
+        saved = self.pos, self.vars, self.fragment, self.readonly, self.uses, self.entry
         caller, context = self.function, self.context
-        if start >= self.library_end:
+        if self.library(start):
+            self.entry = self.entry or site or self.site(self.pos - 1)
+        else:
             self.context = (*context, (site or self.site(self.pos - 1)).label())
+            self.entry = None
         self.function = name
         self.uses = uses
         self.pos = start
-        self.vars = {} if start < self.library_end else self.globals.copy()
+        self.vars = {} if self.library() else self.globals.copy()
         self.vars.update((p.name, a) for p, a in zip(params, actual))
         if region:
             before, private = [], {}
@@ -1597,10 +1642,10 @@ class Parser:
             value = (*before, *self.release(name, steps, private, site))
         else:
             self.take("return")
-            value = self.expr()
+            value = self.expr() if result == AUTO else self.initializer(result)
             self.take(";")
             self.take("}")
-        self.pos, self.vars, self.fragment, self.readonly, self.uses = saved
+        self.pos, self.vars, self.fragment, self.readonly, self.uses, self.entry = saved
         self.function, self.context = caller, context
         self.expanding.remove(name)
         return value
@@ -1675,7 +1720,10 @@ class Parser:
         self.writable[copy] = self.writable[name]
         self.origins[copy] = name, {p.name: a for p, a in zip(params, args) if a.op == "function"}
         caller = self.__dict__.copy()
-        self.callers += *self.context, (site or self.site(self.pos - 1)).label()
+        if self.library(start):
+            self.entries[copy] = self.entry or site or self.site(self.pos - 1)
+        else:
+            self.callers += *self.context, (site or self.site(self.pos - 1)).label()
         self.context, self.expanding, self.looping = (), set(), False
         fn = self.definition(name, *self.enter(copy))
         self.__dict__.update(caller)
@@ -1688,13 +1736,15 @@ class Parser:
             self.copies[key] = None
         return self.copies[key]
 
-    def hosted(self, name):
+    def hosted(self, name, site):
         """The CPU gets its own copy of a GPU helper, checked by the rules for CPU code."""
         copy = self.hosted_prefix + name
         if copy not in self.signatures:
             self.signatures[copy] = "cpu", *self.signatures[name][1:]
             self.writable[copy] = frozenset()
             self.origins[copy] = self.origins.get(name, (name, {}))
+            if self.library(self.signatures[name][3]):
+                self.entries[copy] = self.entry or site or self.site(self.pos - 1)
             self.work.append(copy)
         return copy
 
@@ -1709,9 +1759,7 @@ class Parser:
             self.fail("scatterAdd expects int keys, int values and int bins, each from one Array", site=site)
         *before, loop = self.standard("vgScatterOne" if single_value else "scatterAdd", args, site)
         lengths = (Op("length", I32, (a,)) for a in origins[1:] if a != origins[0])
-        # The library loop runs over the keys. Report its errors at the call.
-        body = tuple(replace(s, site=site) for s in loop.body)
-        return (*before, replace(loop, args=(*loop.args, *lengths), body=body, site=site))
+        return (*before, replace(loop, args=(*loop.args, *lengths)))
 
     def coverage(self, args):
         if (len(args) != 3 or args[0].op != "stream" or args[1].op != "stream"
@@ -1734,7 +1782,7 @@ class Parser:
         return Op("coverage", Type("Fragments", payload.type), (mesh, vertex, *targets))
 
     def check_writable(self, name):
-        if (self.pos >= self.library_end and self.function in self.expanding
+        if (not self.library() and self.function in self.expanding
                 and name not in self.writable[self.function]
                 and any(p.name == name for p in self.signatures[self.function][1])
                 and self.vars[name].type.value):

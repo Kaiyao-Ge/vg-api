@@ -26,7 +26,7 @@ class ModuleTest(unittest.TestCase):
         path.write_text(code, encoding="utf8")
 
     def test_diamond_imports_and_multiple_roots(self):
-        self.put("math/add.vg", "cpu int add(int x) { return x+1; }")
+        self.put("math/add.vg", "cpu int add(int x) { x += 1; return x; }")
         self.put("math/a.vg", 'import "add.vg"; cpu int a() { return add(3); }')
         self.put("b.vg", 'import "math/add.vg"; cpu int b() { return add(4); }')
         src = 'import "math/a.vg"; import "b.vg"; // import "missing.vg";'

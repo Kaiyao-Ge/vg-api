@@ -20,6 +20,11 @@ def opcodes(module):
     return [op for op, _ in instructions(module)]
 
 
+def steps(module):
+    """The arithmetic in its order. A call of a one-line function leaves only its formula."""
+    return [op for op in opcodes(module) if op in ("FAdd", "FMul", "ConvertSToF", "CompositeConstruct")]
+
+
 def labels(module):
     """The names of functions and variables by their numbers."""
     return {args[0]: struct.pack(f"<{len(args)-1}I", *args[1:]).rstrip(b"\0").decode()

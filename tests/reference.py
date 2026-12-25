@@ -484,9 +484,33 @@ class Continue(Exception):
     pass
 
 
+def along(x, n):
+    return sum(a*b for a, b in zip(x, n))
+
+
+def bent(v, n, eta):
+    c = along(n, v)
+    k = 1 - eta*eta*(1 - c*c)
+    return tuple(0.0 if k < 0 else eta*a - (eta*c + math.sqrt(k))*b for a, b in zip(v, n))
+
+
+def smooth(low, high, x):
+    t = min(max((x - low)/(high - low), 0), 1)
+    return t*t*(3 - 2*t)
+
+
+# Of numbers. Vectors use them for each component.
 FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor, "sin": math.sin, "cos": math.cos,
              "tan": math.tan, "log": math.log, "pow": math.pow, "atan": lambda y, x=1.0: math.atan2(y, x),
-             "radians": lambda x: x*number(math.pi/180), "min": min, "max": max, "clamp": lambda x, low, high: min(max(x, low), high)}
+             "radians": lambda x: x*number(math.pi/180), "min": min, "max": max,
+             "clamp": lambda x, low, high: min(max(x, low), high), "ceil": math.ceil, "asin": math.asin,
+             "acos": math.acos, "round": lambda x: math.floor(x + 0.5), "fract": lambda x: x - math.floor(x),
+             "sign": lambda x: (x > 0) - (x < 0), "mod": lambda x, y: x - y*math.floor(x/y),
+             "step": lambda edge, x: x >= edge, "mix": lambda a, b, t: a + (b - a)*t, "smoothstep": smooth}
+GEOMETRY = {"length": lambda v: math.hypot(*v), "distance": math.dist,
+            "normalize": lambda v: tuple(x/math.hypot(*v) for x in v),
+            "cross": lambda a, b: tuple(a[i]*b[j] - a[j]*b[i] for i, j in ((1, 2), (2, 0), (0, 1))),
+            "reflect": lambda v, n: tuple(x - 2*along(n, v)*y for x, y in zip(v, n)), "refract": bent}
 
 
 def parts(value):
@@ -845,7 +869,13 @@ class Machine:
         if name in ("abs", "min", "max", "clamp") and args[-1:] and all(type(x) is int for x in args):
             return wrap(FUNCTIONS[name](*args))
         if name in FUNCTIONS and not isinstance(args[0], Array):
-            return number(float(FUNCTIONS[name](*args)))
+            wide = max((len(a) for a in args if isinstance(a, tuple)), default=0)
+            rows = zip(*(a if isinstance(a, tuple) else (a,)*max(wide, 1) for a in args))
+            lanes = tuple(number(float(FUNCTIONS[name](*row))) for row in rows)
+            return lanes if wide else lanes[0]
+        if name in GEOMETRY:
+            result = GEOMETRY[name](*args)
+            return tuple(map(number, result)) if isinstance(result, tuple) else number(result)
         if name == "mat4":
             return cast(name, tuple(args))
         if name in ("int", "float", "vec2", "vec3", "vec4"):
@@ -885,8 +915,9 @@ class Machine:
             return Array(kind_of(items[0]) if kind == "auto" and items else kind, items, shape)
         if name == "max":
             return max(args[0].items)
-        if name == "dot" and isinstance(args[0], tuple):
-            return reduce(partial(binary, "+"), map(partial(binary, "*"), *args))
+        if name == "dot" and not isinstance(args[0], Array):
+            pairs = zip(*args) if isinstance(args[0], tuple) else [args]
+            return reduce(partial(binary, "+"), (binary("*", *pair) for pair in pairs))
         if name in ("dot", "sum", "scan"):
             a = args[0]
             items = a.items

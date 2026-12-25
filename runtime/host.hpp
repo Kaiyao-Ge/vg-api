@@ -15,11 +15,15 @@ using glm::mat4;
 using glm::vec2;
 using glm::vec3;
 using glm::vec4;
-inline vec3 rotateY(vec3 p, float degreesY) {
-  const float a = glm::radians(degreesY);
-  return {cos(a) * p.x + sin(a) * p.z, p.y, cos(a) * p.z - sin(a) * p.x};
+template <int... i, class V>
+auto swizzled(const V& v) {
+  return glm::vec<sizeof...(i), float>(v[i]...);
 }
 #endif
+inline float smoothstep(float low, float high, float x) {
+  const float t = std::min(std::max((x - low) / (high - low), 0.0f), 1.0f);
+  return t * t * (3 - 2 * t);
+}
 
 struct Host {
   Frames& vg;

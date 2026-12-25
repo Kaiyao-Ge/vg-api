@@ -478,7 +478,7 @@ Vulkan 的计算着色器每组运行 128 个线程，沿最后一维连续取�
 [编译器](compiler/spirv.py)直接写出全部计算、顶点和片元着色器的 SPIR-V，并附上 VG 文件名和行号，不需要 `glslc`。
 
 - [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 参考目标](compiler/compute.py) 生成 C++ 循环，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。[LLVM 后端](compiler/aot.py) 为 `vulkan` 和 `native` 生成 CPU 机器码。
-- [lib/](lib/) 用 VG 实现数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、按键累加 `scatterAdd(keys, values, &bins)`、相机投影、光栅化接口和实例绘制。
+- [lib/](lib/) 用 VG 实现数学函数（[math.vg](lib/math.vg)）、数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、按键累加 `scatterAdd(keys, values, &bins)`、相机投影、光栅化接口和实例绘制。
 - [运行时](runtime/) 管理宿主会话和实参绑定。各目标负责存储、执行和同步。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
 - [tests/](tests/) 覆盖编译器语义、GPU 计算、图像结果和生命周期。
