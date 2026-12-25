@@ -49,6 +49,34 @@ ERRORS = {
     "linear(B{1})": r"No linear takes \(B\). There is linear\(A\) at \S+:17, linear\(f32\) at graphics.vg:\d+",
     "one({1})": "The type of this list is not clear"}
 
+OPERATORS = """struct Dual { float v; float d; };
+gpu Dual operator+(Dual a, Dual b) { return Dual{a.v+b.v, a.d+b.d}; }
+gpu Dual operator*(Dual a, Dual b) { return Dual{a.v*b.v, a.v*b.d+a.d*b.v}; }
+gpu Dual operator*(float a, Dual b) { return Dual{a*b.v, a*b.d}; }
+gpu Dual operator-(Dual a) { return -1*a; }
+gpu Dual operator-(Dual a, Dual b) { return a + -b; }
+gpu auto operator/(Dual a, auto b) { return (1.0/b)*a; }
+Array<Dual> duals(4); Array<vec3> turned(4);
+gpu void run(mat3 m) {
+    parallel for (int i : range(4)) {
+        Dual x = {float(i), 1};
+        x *= x;
+        x += 3*x - x/2;
+        duals[i] = -(x*x);
+        mat3 t = tangentFrame(normalize(vec3(i,1,1-i)));
+        turned[i] = m*(transpose(t)*t*vec3(1,2,3));
+    }
+}
+cpu void main() {
+    mat3 m = {vec3(0,1,0), vec3(-1,0,0), vec3(0,0,2)};
+    run(m);
+    m = m*m;
+    vec3 column = m*vec3(1,2,3);
+    Dual two = duals[2]-duals[1];
+    print(column.x); print(column.y); print(column.z); print(two.v); print(two.d);
+    for (int i=0; i<4; ++i) { print(turned[i].x); print(turned[i].y); print(turned[i].z); }
+}"""
+
 
 def program(values):
     prints = "".join(f"    print({x});\n" for x in values)
@@ -71,6 +99,36 @@ class OverloadTest(GpuTest):
         path = demo.EXAMPLES/"live.vg"
         source = path.read_text(encoding="utf8") + "\nstruct A { float x; }; gpu int shadowTest(A x) { return 1; }"
         self.assertEqual(demo.parse(source, source_path=path).images["shadow"], "depth")
+
+    def test_operators(self):
+        """x+3x-x/2 is 3.5x, and here x is the square of i with its derivative."""
+        expected = [-1, -2, 12, 12.25*(1 - 16), 12.25*(4 - 32), *[-2, 1, 6]*4]
+        for results in (evaluate(OPERATORS)[0], map(float, self.compute(OPERATORS))):
+            for result, value in zip(results, expected, strict=True):
+                self.assertAlmostEqual(result, value, delta=1e-4)
+
+    @each({
+        "gpu A operator+(A a, A b) { return a; }\ncpu void main() { A a = {1}; A b = a*a; }":
+            (2, r"No operator\* takes \(A, A\). There is operator\*\(mat3, vec3\) at math.vg"),
+        "\ncpu void main() { A a = {1}; A b = a+a; }": (2, r"Invalid operands of \+"),
+        "\ncpu void main() { A a = {1}; A b = -a; }": (2, "Expected number|No operator-"),
+        "gpu float operator+(float a, float b) { return 1; }": (1, "at least one of them a struct"),
+        "gpu A operator+(A a) { return a; }": (1, "expects a GPU function of two operands"),
+        "gpu A operator-(A a, A b, A c) { return a; }": (1, "expects a GPU function of two operands"),
+        "cpu A operator-(A a) { return a; }": (1, "expects a GPU function"),
+        "gpu A operator%(A a, A b) { return a; }": (1, r"Expected \(, got %")})
+    def test_operator_error(self, source, line, message):
+        with self.assertRaisesRegex(ValueError, f"E0101  <source>:{line}:.*" + message):
+            demo.analyze("struct A { float x; }; " + source)
+
+    def test_records_of_the_library(self):
+        """A program may give their names to anything of its own."""
+        for own in ("struct mat3 { float a; float b; };", "gpu mat3 mat3(vec3 x) { return mat3{x,x,x}; }",
+                    "vec3 mat3 = vec3(1);", "Array<int> mat3(3);"):
+            body = "print((tangentFrame(vec3(0,0,1))*vec3(1,2,3)).y);"
+            with self.subTest(own):
+                self.assertEqual(self.compute(f"{own}\ncpu void main() {{ {body} }}"), ["2"])
+                self.assertEqual(self.compute(f"cpu void main() {{ {body} }}\n{own}"), ["2"])
 
     def test_the_language_has_the_name_too(self):
         source = """struct A { float x; }; gpu int max(A a) { return 1; } Array<int> a = {3,5,4};

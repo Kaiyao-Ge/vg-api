@@ -206,7 +206,7 @@ foreach ($target in 'cpu-ref', 'vulkan') {
 
 ### 在自己的工程中使用
 
-在 `.vg` 文件开头用 `import "diffusion.vg";` 复用[扩散函数](examples/thermal/diffusion.vg)。路径相对写出导入语句的文件解析。每个文件只导入一次，所有声明共用一个名字空间。循环导入和重复声明会报错。形参类型不同的函数可以同名，也可以与库函数同名：程序中有 `gpu Material mix(Material a, Material b, float t)` 时，`mix` 对其他类型仍是原来的函数。只涉及 `float` 的 `gpu` 函数可以直接用于向量，逐分量计算。内置库的入口是 [prelude.vg](lib/prelude.vg)。
+在 `.vg` 文件开头用 `import "diffusion.vg";` 复用[扩散函数](examples/thermal/diffusion.vg)。路径相对写出导入语句的文件解析。每个文件只导入一次，所有声明共用一个名字空间。循环导入和重复声明会报错。形参类型不同的函数可以同名，也可以与库函数同名：程序中有 `gpu Material mix(Material a, Material b, float t)` 时，`mix` 对其他类型仍是原来的函数。只涉及 `float` 的 `gpu` 函数可以直接用于向量，逐分量计算。`gpu Dual operator*(Dual a, Dual b)` 这样的函数为自己的结构体定义 `+`、`-`、`*`、`/`。内置库的入口是 [prelude.vg](lib/prelude.vg)。
 
 像[示例工程](examples/thermal/CMakeLists.txt)一样，用 CMake 指定 C++ 可以调用的函数。以下例子假设 `VG_ROOT` 指向仓库根目录。
 

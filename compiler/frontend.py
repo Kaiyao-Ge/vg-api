@@ -105,6 +105,11 @@ def shown(path, folder):
     return (path.relative_to(folder) if path.is_relative_to(folder) else path).as_posix()
 
 
+def structs(tokens):
+    """The names of the records that these tokens declare."""
+    return {name for (word, _), (name, _) in zip(tokens, tokens[1:]) if word == "struct"}
+
+
 def skips(body):
     """Does a continue of the enclosing loop occur here?"""
     return any(s.op == "continue" or s.op in ("if", "else") and skips(s.body) for s in body)
@@ -125,9 +130,10 @@ class Parser:
         self.files = set()
         if library is None:
             library = PRELUDE.read_text(encoding="utf8")
-        self.tokens = list(module_tokens(PRELUDE, library, self.files))[:-1]
+        library = list(module_tokens(PRELUDE, library, self.files))[:-1]
         self.root = Path(source_path or "<source>").resolve()
-        self.tokens.extend(module_tokens(self.root, source, self.files))
+        program = list(module_tokens(self.root, source, self.files))
+        self.tokens = library + program
         self.expanding = set()
         self.context = ()
         self.callers = ()  # The calls that asked for the function being parsed.
@@ -142,6 +148,12 @@ class Parser:
         self.instructions = set()  # Those that the program calls.
         self.constant = True  # Outside functions every expression is one.
         self.reserved = {token for token, _ in self.tokens}
+        self.library_records = structs(library)
+        # The program keeps its names. A record of the library steps aside.
+        aside = {name: temporary(self.reserved, {}, name, None, VOID).name
+                 for name in self.library_records & structs(program)}
+        if aside:
+            self.tokens = [(aside.get(t, t) if shipped(loc[0]) else t, loc) for t, loc in self.tokens]
         self.hosted_prefix = HOSTED
         while any(token.startswith(self.hosted_prefix) for token in self.reserved):
             self.hosted_prefix += "_"
@@ -246,7 +258,10 @@ class Parser:
 
     def declaration(self, function=False):
         name = self.identifier()
-        if (any(name in table for table in (self.arrays, self.values, self.records, self.meshes))
+        if function and name == "operator" and self.token in ("+", "-", "*", "/"):
+            return name + self.take()
+        own = self.records.keys() - self.library_records
+        if (any(name in table for table in (self.arrays, self.values, own, self.meshes))
                 or not function and name in self.overloads[self.library()]):
             self.fail(f"Duplicate declaration {name}")
         if name in self.signatures and self.library(self.signatures[name][3]) and not self.library():
@@ -264,7 +279,7 @@ class Parser:
 
     def separate(self, name):
         """Another name for a function that shares its own."""
-        new = self.temporary(name, None).name
+        new = self.temporary(name.rstrip("+-*/"), None).name
         self.titles[new] = name
         return new
 
@@ -276,7 +291,7 @@ class Parser:
             if (single or its_stage != stage or stage == "cpu" and other in self.externals
                     or [p.type for p in its_params] == [p.type for p in params]):
                 self.fail(f"Duplicate declaration {name}, see {self.described(other)}")
-        family.append(self.separate(name) if family else name)
+        family.append(self.separate(name) if family or not name.isidentifier() else name)
         return family[-1]
 
     def described(self, function):
@@ -470,6 +485,10 @@ class Parser:
                 if not self.accept(","):
                     break
             self.take(")")
+            if not name.isidentifier() and (
+                    stage == "cpu" or len(params) != 2 and (len(params) != 1 or name != "operator-")
+                    or not any(p.type.name in self.records for p in params.values())):
+                self.fail(f"{name} expects a GPU function of two operands, at least one of them a struct")
             if not self.library() and (name in RESERVED or external and name == "main"):
                 self.fail(f"Reserved function name {name}")
             name = self.overload(name, stage, params.values(), external and stage == "cpu" or name == "main")
@@ -1075,7 +1094,15 @@ class Parser:
             return Op("cast", target, (value,))
         self.fail(f"Expected {target}, got {value.type}")
 
+    def operator(self, name, *args):
+        """The function that a struct has for this operator, None for the types that the language knows."""
+        if any(a.type.name in self.records for a in args) and (functions := self.visible("operator" + name)):
+            known = self.resolve(functions, args)
+            return self.invoke(known, args, site=self.site(self.pos - 1)) if known else self.unfit(functions, args)
+
     def binary(self, op, left, right):
+        if value := self.operator(op, left, right):
+            return value
         a, b = left.type, right.type
         if op in ("&&", "||"):
             if a != BOOL or b != BOOL:
@@ -1295,9 +1322,10 @@ class Parser:
             self.take(")")
         elif token == "-":
             value = self.expr(PREC["*"] + 1)
-            if value.type not in (I32, F32) and value.type not in WIDTH:
+            own = self.operator("-", value)
+            if not own and value.type not in (I32, F32) and value.type not in WIDTH:
                 self.fail("Expected number")
-            value = Op("neg", value.type, (value,))
+            value = own or Op("neg", value.type, (value,))
         elif token in ("!", "~"):
             kind = BOOL if token == "!" else I32
             value = Op(token, kind, (self.expr(PREC["*"] + 1),))

@@ -23,7 +23,7 @@ class Parser:
                   "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 
     def __init__(self, source):
-        self.records, self.functions, self.kinds = {}, {}, {}
+        self.records, self.functions, self.kinds = {"mat3": [("vec3", c) for c in "xyz"]}, {}, {}
         self.least = 1
         pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|\S")
@@ -90,6 +90,8 @@ class Parser:
                 continue
             self.least = int(self.take() == "cpu")  # A temporary of a GPU function can be empty.
             result, name = self.kind(), self.take()
+            if name == "operator":
+                name += self.take()
             self.take("(")
             params = []
             while self.peek() != ")":
@@ -120,7 +122,7 @@ class Parser:
             node = self.expr()
             self.take(")")
         elif w == "-":
-            node = ("-", ("lit", 0), self.expr(11))
+            node = ("neg", self.expr(11))
         elif w in ("!", "~"):
             node = (w, self.expr(11))
         elif w[0].isdigit() or w.startswith("."):
@@ -524,6 +526,23 @@ GEOMETRY = {"length": lambda v: math.hypot(*v), "distance": math.dist,
             "reflect": lambda v, n: tuple(x - 2*along(n, v)*y for x, y in zip(v, n)), "refract": bent}
 
 
+def turned(m, v):
+    """The product of a matrix with a vector or, column by column, with another matrix."""
+    if isinstance(v[0], tuple):
+        return tuple(turned(m, column) for column in v)
+    return tuple(number(along(row, v)) for row in zip(*m))
+
+
+def frame(n):
+    s = -1 if n[2] < 0 else 1
+    a = 1/(s + n[2])
+    x, y = (1 - s*a*n[0]*n[0], -s*a*n[0]*n[1], -s*n[0]), (-a*n[0]*n[1], s - a*n[1]*n[1], -n[1])
+    return tuple(map(number, x)), tuple(map(number, y)), n
+
+
+MATRIX = {"operator*": turned, "transpose": lambda m: tuple(zip(*m)), "tangentFrame": frame}
+
+
 def parts(value):
     if isinstance(value, (dict, Array, Mesh)):
         yield id(value)
@@ -795,7 +814,13 @@ class Machine:
             for part, x in places:
                 self.store(part, x, env)
             return result
-        return binary(op, get(args[0]), get(args[1]))
+        if op == "neg":
+            x = get(args[0])
+            return self.call("operator-", [x]) if isinstance(x, Record) else binary("-", 0, x)
+        return self.binary(op, get(args[0]), get(args[1]))
+
+    def binary(self, op, a, b):
+        return self.call("operator" + op, [a, b]) if Record in (type(a), type(b)) else binary(op, a, b)
 
     def changed(self, node, env):
         """Note a change of the image that a part belongs to."""
@@ -887,6 +912,10 @@ class Machine:
             rows = zip(*(a if isinstance(a, tuple) else (a,)*max(wide, 1) for a in args))
             lanes = tuple(number(float(FUNCTIONS[name](*row))) for row in rows)
             return lanes if wide else lanes[0]
+        if name in MATRIX and isinstance(args[0], Record) or name == "tangentFrame":
+            columns = [tuple(a.values()) if isinstance(a, Record) else a for a in args]
+            result = MATRIX[name](*columns)
+            return Record("mat3", zip("xyz", result)) if isinstance(result[0], tuple) else result
         if name in GEOMETRY:
             result = GEOMETRY[name](*args)
             return tuple(map(number, result)) if isinstance(result, tuple) else number(result)
@@ -990,7 +1019,7 @@ class Machine:
                     old = reduce(member, fields, self.element(a, i))
                     rhs = get(expr)
                     i = self.check(a, at, True)
-                    rhs = binary(update, old, rhs) if update else rhs
+                    rhs = self.binary(update, old, rhs) if update else rhs
                     value = deepcopy(self.updated(a.kind, self.element(a, i), fields, rhs))
                     if self.accesses is not None:
                         self.changes[a,i] = value
@@ -1018,12 +1047,12 @@ class Machine:
                             raise Fault("E0202")
                         old.kind, old.items, old.shape, old.levels = rhs.kind, deepcopy(rhs.items), rhs.shape, rhs.levels
                     elif isinstance(old, dict):
-                        old.update(deepcopy(rhs))
+                        old.update(deepcopy(self.binary(update, old, rhs) if update else rhs))
                     elif dst[0] == "field":
                         base = get(dst[1])
                         if id(base) in self.readonly:
                             raise Fault("E0103")
-                        rhs = binary(update, old, rhs) if update else rhs
+                        rhs = self.binary(update, old, rhs) if update else rhs
                         if isinstance(base, tuple):
                             self.run([("write", dst[1], "", ("known", replaced(base, dst[2], rhs)))], env)
                         else:
@@ -1032,7 +1061,7 @@ class Machine:
                         key = dst[1]
                         scope = env if key in env else self.globals
                         kind = scope[key][0]
-                        scope[key] = kind, cast(kind, binary(update, old, rhs) if update else rhs)
+                        scope[key] = kind, cast(kind, self.binary(update, old, rhs) if update else rhs)
             elif op == "parallel":
                 keys, counts, statements = args
                 counts = [get(n) for n in counts]

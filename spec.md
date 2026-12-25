@@ -98,7 +98,7 @@ pixel      = "float" | "vec2" | "vec4" ;
 sizeName   = "size" | "shadowSize" ;
 mesh       = "Mesh" "<" recordName ">" id "="
              ( "load" "(" path ")" | "{" initializer { "," initializer } [","] "}" ) ";" ;
-function   = ("cpu" | "gpu") result id "(" [ param { "," param } ] ")" block ;
+function   = ("cpu" | "gpu") result ( id | "operator" ("+" | "-" | "*" | "/") ) "(" [ param { "," param } ] ")" block ;
 result     = type | "void" | "bool" | "auto" | "string" ;
 param      = (type | "auto" | "string") [ "&" ] id ;
 block      = "{" { statement } "}" ;
@@ -173,6 +173,7 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 - 元素函数可以有数组形参，在函数内读取元素和长度，例如 `gpu Flow at(Array<Flow,2> u, float y, float x)`。GPU 调用处的数组实参必须是数组的名称。返回单个值的 GPU 函数含有 `parallel for`、给整个数组赋值，把整个数组交给 `sum` 等整组运算，或调用另一个整组函数时，是整组函数。整组函数的结果只能是 `int` 或 `float`，每次调用启动一次计算，不能在循环体内调用。区分只看函数本身，与调用位置无关。
 - 同一阶段的函数可以同名，只要形参类型不同。调用先在程序的函数中选择，没有适用的才看标准库。同一范围内，实参类型完全相同的优先，其次是只需把 `int` 转成 `float` 的，再次是逐分量计算的，最后是实参个数相符的 `auto` 函数。同样合适的有两个时报 `E0101`，列出两处声明。函数作为实参时，按它收到的元素选择。标准库里的调用只看标准库，因此程序中的同名函数不改变库的行为。`extern` 函数、`main` 和导出的入口各自只能有一个同名函数。
 - 形参和结果都是 `float` 的 `gpu` 函数也接受同样大小的向量，逐分量计算，结果是向量。其中的 `float` 和 `int` 实参用于每个分量。例如 `clamp(color,0,1)`、`mix(a,b,t)` 和 `pow(color,vec3(2.2))`。每个实参只求值一次。
+- 名为 `operator+`、`operator-`、`operator*`、`operator/` 的 `gpu` 函数定义结构体的运算，例如 `gpu Dual operator*(Dual a, Dual b) { … }`。它有两个形参，取负的 `operator-` 只有一个，其中至少一个是结构体。除了用运算符调用，它与其他函数相同，优先级不变。`a *= b` 即 `a = a*b`。
 - 在 GPU 入口内调用另一个整组函数时，编译器可将其展开。要在调用点固定标量值，不能让后续写入改变已捕获的实参。按值传入的数组和流（如 `map(c,add,a[0])`）同样取调用时的元素：被调函数在最后一次读取之前改写其来源时，编译器先保存旧值，不能保存时（多维数组、图像，或流中的函数自己读取的全局变量）为 `E0103`。资源实参必须能绑定到已有对象。`gpu auto` 函数对每组实参类型各生成一个普通的元素函数，规则与写明类型时相同，CPU 也能调用。结果类型取自第一条 `return`，其余 `return` 须与它一致。实参按原有类型传入，整数文字也是 `int`。结果是流（`map`、`filter`、`sum` 等）或读取 `instance` 的 `gpu auto` 函数在调用处展开，函数体只能是一条 `return`。带 `auto` 形参的 `gpu void` 函数也在调用处展开。流的实参何时求值见第 7 节。这些函数都不能递归。
 - `cpu` 可请求局部存储，`gpu` 不能在每个迭代中动态申请数组。整组临时数组须有可推导的正容量上界。单元素计算可以用局部数值。`print(x)` 接受 CPU 标量或字符串，每次追加换行，布尔值为 0 或 1。诊断和执行统计与程序输出分开解释。
 
@@ -473,6 +474,8 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
 | `refract(V,V,float)` | 单位向量 `v` 穿过法线为 `n` 的表面后的方向，第三个实参为两侧折射率之比。全反射时为零向量 |
 | `transpose(mat4)`、`inverse(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵、逆矩阵和绕 Y 轴旋转指定度数的向量。求逆要求矩阵可逆 |
+| `mat3{x,y,z}`、`mat3*vec3`、`mat3*mat3`、`transpose(mat3)` | 库中的结构体，三个 `vec3` 字段为各列。程序可以声明自己的 `mat3` |
+| `tangentFrame(vec3)` | 返回一个旋转 `mat3`，第三列为给定的单位向量 |
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
 | `linear(F)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |

@@ -54,3 +54,17 @@ gpu auto refract(auto v, auto n, float eta) {
     float k = 1 - eta*eta*(1 - c*c);
     return k < 0 ? 0*v : eta*v - (eta*c + sqrt(max(k, 0)))*n;
 }
+
+struct mat3 { vec3 x; vec3 y; vec3 z; };  // The columns.
+gpu vec3 operator*(mat3 m, vec3 v) { return m.x*v.x + m.y*v.y + m.z*v.z; }
+gpu mat3 operator*(mat3 a, mat3 b) { return mat3{a*b.x, a*b.y, a*b.z}; }
+gpu mat3 transpose(mat3 m) {
+    return mat3{vec3(m.x.x, m.y.x, m.z.x), vec3(m.x.y, m.y.y, m.z.y), vec3(m.x.z, m.y.z, m.z.z)};
+}
+// A rotation that turns the Z axis to this unit vector.
+gpu mat3 tangentFrame(vec3 normal) {
+    float s = normal.z < 0 ? -1 : 1.0;
+    float a = -1/(s + normal.z);
+    float b = normal.x*normal.y*a;
+    return mat3{vec3(1 + s*normal.x*normal.x*a, s*b, -s*normal.x), vec3(b, s + normal.y*normal.y*a, -normal.y), normal};
+}
