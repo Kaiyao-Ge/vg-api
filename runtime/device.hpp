@@ -65,12 +65,15 @@ struct Device {
     if (!gpu)
       throw std::runtime_error("No matching GPU. Set --device to a Vulkan adapter name.");
     auto queues = gpu.getQueueFamilyProperties();
-    vk::QueueFlags needed = vk::QueueFlagBits::eCompute;
-    if (!computeOnly)
-      needed |= vk::QueueFlagBits::eGraphics;
-    while (family < queues.size() && ((queues[family].queueFlags & needed) != needed ||
-                                      (live && !gpu.getSurfaceSupportKHR(family, *surface))))
-      ++family;
+    auto find = [&](vk::QueueFlags needed) {
+      for (family = 0; family < queues.size(); ++family)
+        if ((queues[family].queueFlags & needed) == needed && (!live || gpu.getSurfaceSupportKHR(family, *surface)))
+          return true;
+      return false;
+    };
+    // A program without draws can still clear, copy and scale images, which takes graphics commands.
+    if (!find(vk::QueueFlagBits::eCompute | vk::QueueFlagBits::eGraphics) && computeOnly)
+      find(vk::QueueFlagBits::eCompute);
     if (family == queues.size() || gpu.getProperties().apiVersion < VK_API_VERSION_1_3)
       throw std::runtime_error("Need Vulkan 1.3 and a compatible queue");
     auto formats =

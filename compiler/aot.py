@@ -278,7 +278,7 @@ class Code:
         if op == "mipmaps":
             return self.rt("mipmaps", ptr, self.expr(a[0]))
         if op == "present":
-            return self.rt("present", void, self.storage(a[0]))
+            return self.rt("present", void, self.storage(a[0]), self.origin(node))
         if op == "snapshot":
             return self.snapshot(node)
         if op == "packet":
@@ -306,7 +306,7 @@ class Code:
         if op in ("load", "store"):
             return self.access(node)
         if op == "share":
-            return self.rt("share", ptr, self.expr(a[0]))
+            return self.rt(name or op, ptr, self.expr(a[0]))
         if op == "unshare":
             return self.call("vg_unshare", void, self.expr(a[0]))
         if op == "reshape":

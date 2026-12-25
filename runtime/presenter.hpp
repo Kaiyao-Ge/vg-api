@@ -93,9 +93,9 @@ struct Presenter {
   }
 
   void bind() {
-    frames.present = [&](const Ref& ref) {
+    frames.present = [&](const Ref& ref, const char* site) {
       if (!active || presented)
-        throw std::runtime_error("Expected one present per active frame");
+        frames.fail("Expected one present per active frame", site);
       observe(ref);
       presented = true;
       implicit.reset();

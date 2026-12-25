@@ -373,8 +373,6 @@ struct Launch {
   }
 
   void draw() {
-    if (!presenter.active)
-      throw std::runtime_error("Call raster functions inside nextFrame()");
     ++counts.passes;
     for (size_t i = batch.begin; i < batch.end; ++i) {
       auto& draw = loops[i];
@@ -424,8 +422,12 @@ struct Launch {
       else
         zOut = result;
     }
-    if (!colors.empty() && !presenter.presented && (function.empty() || schedule.globals.contains(batch.output)))
-      presenter.implicit = resolved(batch.output);
+    if (!colors.empty() && (function.empty() || schedule.globals.contains(batch.output))) {
+      if (!presenter.active)
+        frames.fail("Draw into the undeclared image " + batch.output + " inside nextFrame()", nullptr);
+      if (!presenter.presented)
+        presenter.implicit = resolved(batch.output);
+    }
     render(outputs, zOut, [&] {
       for (auto j = batch.begin; j < batch.end; ++j) {
         auto& draw = loops[j];

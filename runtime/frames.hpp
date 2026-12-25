@@ -170,7 +170,7 @@ struct Frames {
   std::function<void(const ArrayView&, int, const ArrayView&)> setLayer{};
   std::function<ArrayView(const ArrayView&)> levels{};
   std::function<void(const Ref&, Color)> reset{};
-  std::function<void(const Ref&)> present{};
+  std::function<void(const Ref&, const char*)> present{};
   std::function<void(size_t, DispatchSize, Arrays, Bindings, std::string_view)> launch{};
   float elapsed = 0, delta = 0;
 
@@ -200,6 +200,11 @@ struct Frames {
     return dst;
   }
   template<class T> Array<T> share(const Array<T>& src) const { return {share(src.view)}; }
+  // What an assignment stores. An image with an identity can change in place, so its pixels are copied now.
+  ArrayView value(const ArrayView& src) const {
+    return src.role == ArrayRole::Target ? nextImage(src, true) : share(src);
+  }
+  template<class T> Array<T> value(const Array<T>& src) const { return {value(src.view)}; }
   ArrayView successor(const ArrayView& src, bool preserve) const {
     if (src.role == ArrayRole::Image) return nextImage(src, preserve);
     auto dst = allocate(src.count, src.stride, src.role, ArrayUse::Overwrite);

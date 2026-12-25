@@ -174,7 +174,8 @@ struct ImagePool {
                          kind == Surface::Samples ? Samples::e4 : Samples::e1, layers, levels);
     } else if (kind == Surface::Shadow)
       t.resolved = image(shadowSize, shadowSize, depthFormat,
-                         Usage::eDepthStencilAttachment | Usage::eSampled | Usage::eTransferDst);
+                         Usage::eDepthStencilAttachment | Usage::eTransferSrc | Usage::eSampled |
+                             Usage::eTransferDst);
     else if (kind == Surface::Color) {
       t.resolved = image(width, height, colorFormat,
                          Usage::eColorAttachment | Usage::eTransferSrc | Usage::eSampled |
@@ -234,8 +235,12 @@ struct ImagePool {
 
   void bind(Frames& frames) {
     frames.surface = [&](const std::string& name, Surface kind, Index shape, int channels) {
-      if (kind <= Surface::Shadow)
-        return ArrayView{acquire(name, kind), int(width * height), 4, ArrayRole::Target, {}, {}, {height, width}};
+      if (kind <= Surface::Shadow) {
+        auto ref = acquire(name, kind);
+        const auto size = targets.at(ref->slot).resolved.extent;
+        const int h = int(size.height), w = int(size.width);
+        return ArrayView{ref, h * w, 4, ArrayRole::Target, {}, {}, {h, w}};
+      }
       const auto [layers, h, w] = shape.rank > 2 ? shape.at : std::array{0, shape.at[0], shape.at[1]};
       auto ref = acquire(name, kind, {uint32_t(w), uint32_t(h)}, pixelFormat(kind, channels), uint32_t(layers));
       auto& t = targets.at(ref->slot);
@@ -245,30 +250,46 @@ struct ImagePool {
       const size_t texel = channels * (full ? 4 : kind == Surface::Half ? 2 : 1);
       return ArrayView{ref, std::max(layers, 1) * h * w, texel, ArrayRole::Image, {}, {}, shape};
     };
-    frames.nextImage = [&](const ArrayView& src, bool preserve) {
+    // An image for the same pixels. It is a value, even if the source has an identity.
+    auto another = [&](const ArrayView& src, uint32_t levels = 1) {
       const auto& from = targets.at(src.storage->slot);
-      const auto initial = from.readable ? std::nullopt : from.initial;
-      ArrayView dst{acquire(src.storage->name, from.kind, from.resolved.extent, from.resolved.format,
-                            from.resolved.layers),
-                    src.count, src.stride, src.role, {}, {}, src.shape};
-      auto& to = targets.at(dst.storage->slot);
-      to.initial = initial;
-      to.readable = !initial;
-      if (!preserve || initial)
-        return dst;
+      if (from.kind == Surface::Depth)
+        frames.fail("VG E0102  Cannot copy camera depth " + src.storage->name, nullptr);
+      const auto kind = from.kind == Surface::Color    ? Surface::Srgb8
+                        : from.kind == Surface::Shadow ? Surface::Depth32
+                                                       : from.kind;
+      auto dst = src;
+      dst.role = ArrayRole::Image;
+      dst.version.reset();
+      dst.storage = acquire(src.storage->name, kind, from.resolved.extent, from.resolved.format,
+                            from.resolved.layers, levels);
+      return dst;
+    };
+    // Copy level 0 of all layers, then record more work on the new image.
+    auto copy = [&](const ArrayView& src, const ArrayView& dst, auto finish) {
       schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {}, [&](uint64_t dependency, auto&&) {
         return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
           auto& a = readable(cmd, targets.at(src.storage->slot));
           auto& b = targets.at(dst.storage->slot).resolved;
           use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
           use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-          vk::ImageCopy copy{.srcSubresource = {a.range.aspectMask, 0, 0, a.range.layerCount},
-                             .dstSubresource = {a.range.aspectMask, 0, 0, a.range.layerCount},
-                             .extent = {a.extent.width, a.extent.height, 1}};
-          cmd.copyImage(*a.image, a.layout, *b.image, b.layout, copy);
+          const vk::ImageSubresourceLayers all{a.range.aspectMask, 0, 0, a.range.layerCount};
+          vk::ImageCopy region{.srcSubresource = all, .dstSubresource = all,
+                               .extent = {a.extent.width, a.extent.height, 1}};
+          cmd.copyImage(*a.image, a.layout, *b.image, b.layout, region);
+          finish(cmd, b);
           arrays.imageCopy(size_t(src.count) * src.stride);
         });
       });
+    };
+    frames.nextImage = [&, another, copy](const ArrayView& src, bool preserve) {
+      auto dst = another(src);
+      const auto& from = targets.at(src.storage->slot);
+      auto& to = targets.at(dst.storage->slot);
+      to.initial = from.readable ? std::nullopt : from.initial;
+      to.readable = !to.initial;
+      if (preserve && to.readable)
+        copy(src, dst, [](vk::CommandBuffer, Image&) {});
       return dst;
     };
     frames.setLayer = [&](const ArrayView& dst, int i, const ArrayView& src) {
@@ -291,54 +312,38 @@ struct ImagePool {
         });
       });
     };
-    frames.levels = [&](const ArrayView& src) {
-      auto& from = targets.at(src.storage->slot);
-      const auto size = from.resolved.extent;
+    frames.levels = [&, another, copy](const ArrayView& src) {
+      const auto size = targets.at(src.storage->slot).resolved.extent;
       const auto levels = uint32_t(std::bit_width(std::max(size.width, size.height)));
-      const auto kind = from.kind == Surface::Color ? Surface::Srgb8 : from.kind;
-      auto dst = src;
-      dst.role = ArrayRole::Image;
-      dst.version.reset();
-      dst.storage = acquire(src.storage->name, kind, size, from.resolved.format, from.resolved.layers, levels);
+      auto dst = another(src, levels);
       targets.at(dst.storage->slot).define();
-      schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {}, [&](uint64_t dependency, auto&&) {
-        return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
-          auto& a = readable(cmd, targets.at(src.storage->slot));
-          auto& b = targets.at(dst.storage->slot).resolved;
-          const auto layers = b.range.layerCount;
-          use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-          use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-          vk::ImageCopy copy{.srcSubresource = {Aspect::eColor, 0, 0, layers},
-                             .dstSubresource = {Aspect::eColor, 0, 0, layers},
-                             .extent = {size.width, size.height, 1}};
-          cmd.copyImage(*a.image, a.layout, *b.image, b.layout, copy);
-          auto side = [&](uint32_t k) {
-            return vk::Offset3D{int(std::max(size.width >> k, 1u)), int(std::max(size.height >> k, 1u)), 1};
-          };
-          for (uint32_t k = 1; k <= levels; ++k) {
-            vk::ImageMemoryBarrier done{.srcAccessMask = Access::eTransferWrite,
-                                        .dstAccessMask = Access::eTransferRead,
-                                        .oldLayout = Layout::eTransferDstOptimal,
-                                        .newLayout = Layout::eTransferSrcOptimal,
-                                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                                        .image = *b.image,
-                                        .subresourceRange = {Aspect::eColor, k - 1, 1, 0, layers}};
-            cmd.pipelineBarrier(Stage::eTransfer, Stage::eTransfer, {}, {}, {}, done);
-            if (k == levels)
-              break;
-            vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, k - 1, 0, layers},
-                               .srcOffsets = {{vk::Offset3D{}, side(k - 1)}},
-                               .dstSubresource = {Aspect::eColor, k, 0, layers},
-                               .dstOffsets = {{vk::Offset3D{}, side(k)}}};
-            cmd.blitImage(*b.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal, blit,
-                          vk::Filter::eLinear);
-          }
-          b.layout = Layout::eTransferSrcOptimal;
-          b.access = Access::eTransferRead;
-          b.filtered = true;
-          arrays.imageCopy(size_t(src.count) * src.stride);
-        });
+      copy(src, dst, [&](vk::CommandBuffer cmd, Image& b) {
+        const auto layers = b.range.layerCount;
+        auto side = [&](uint32_t k) {
+          return vk::Offset3D{int(std::max(size.width >> k, 1u)), int(std::max(size.height >> k, 1u)), 1};
+        };
+        for (uint32_t k = 1; k <= levels; ++k) {
+          vk::ImageMemoryBarrier done{.srcAccessMask = Access::eTransferWrite,
+                                      .dstAccessMask = Access::eTransferRead,
+                                      .oldLayout = Layout::eTransferDstOptimal,
+                                      .newLayout = Layout::eTransferSrcOptimal,
+                                      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                      .image = *b.image,
+                                      .subresourceRange = {Aspect::eColor, k - 1, 1, 0, layers}};
+          cmd.pipelineBarrier(Stage::eTransfer, Stage::eTransfer, {}, {}, {}, done);
+          if (k == levels)
+            break;
+          vk::ImageBlit blit{.srcSubresource = {Aspect::eColor, k - 1, 0, layers},
+                             .srcOffsets = {{vk::Offset3D{}, side(k - 1)}},
+                             .dstSubresource = {Aspect::eColor, k, 0, layers},
+                             .dstOffsets = {{vk::Offset3D{}, side(k)}}};
+          cmd.blitImage(*b.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal, blit,
+                        vk::Filter::eLinear);
+        }
+        b.layout = Layout::eTransferSrcOptimal;
+        b.access = Access::eTransferRead;
+        b.filtered = true;
       });
       return dst;
     };

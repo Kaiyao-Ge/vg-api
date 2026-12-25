@@ -2,7 +2,7 @@
 from dataclasses import replace
 from functools import reduce
 
-from .ir import DEPTH, I32, Op
+from .ir import I32, Op
 
 
 LANE = Op("builtin_var", I32, name="vgIndex")
@@ -34,8 +34,6 @@ def flatten(program, node, params=(), sources={}):
 
     def extent(a, k):
         a = sources.get(a.name, a)
-        if a.type == DEPTH or a.op == "image":
-            return Op("axis", I32, (a,), str(k))  # The shader asks the image itself.
         if a not in params and a.name in program.shapes and (None, a.name) not in program.capacities:
             return Op("literal", I32, name=str(program.shapes[a.name][k]))
         return hidden(Op("axis", I32, (a,), str(k)))

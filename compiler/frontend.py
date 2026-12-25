@@ -28,6 +28,8 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
 SAMPLED = Type("sampled")
+# The height and width of undeclared images, as in runtime/device.hpp.
+FIXED = {"color": (1080, 1440), "camera-depth": (1080, 1440), "depth": (2048, 2048)}
 HOSTED = "vgHost_"
 # A call of one of these always means the language's own function.
 RESERVED = {"print", "clear", "present", "target", "depthOnly", "ivec2", *CPU, *NUMERIC}
@@ -82,9 +84,16 @@ def module_tokens(path, source, files, active=()):
         yield "", (path, *loc)
 
 
-def returns(body):
-    """Every path ends in a return."""
-    return bool(body) and (body[-1].op == "return" or body[-1].op == "if" and all(map(returns, branches(body[-1]))))
+def endings(body):
+    """The last statement of every path, None where a path has none."""
+    if body and body[-1].op == "if":
+        return [s for branch in branches(body[-1]) for s in endings(branch)]
+    return [body[-1] if body else None]
+
+
+def ends(body, *ops):
+    """Every path ends in one of these statements."""
+    return all(s and s.op in ops for s in endings(body))
 
 
 def skips(body):
@@ -542,7 +551,7 @@ class Parser:
             body = []
             while not self.accept("}"):
                 body.append(self.statement())
-        if self.result != VOID and not returns(body):
+        if self.result != VOID and not ends(body, "return"):
             self.fail(f"Missing return from {name}")
         return Function(self.stage, params, tuple(legacy_targets(body)), self.result, writable=writable)
 
@@ -616,10 +625,7 @@ class Parser:
                         if n.op == "instance":
                             self.fail("instance requires a vertex expression", site=n.site or loop.site)
                 targets = {arg.name for arg, use in zip(attachments(loop), loop.args[3:]) if use.op != "in"}
-                for n in loop.walk():
-                    if n.op == "load" and n.args[0].name in targets:
-                        self.fail(f"{n.args[0].name} feedback in the same draw", site=n.site or loop.site)
-                for resource, site in access.samples.items():
+                for resource, site in access.pixels.items():
                     site = site or loop.site
                     if resource in targets:
                         self.fail(f"{resource} feedback in the same draw", site=site)
@@ -634,6 +640,7 @@ class Parser:
         name = self.identifier()
         if name in self.meshes or self.images.setdefault(name, role) != role:
             self.fail(f"conflicting uses of image {name}")
+        self.shapes[name] = FIXED[role]
         return Op("image", DEPTH if role == "depth" else Type(role), name=name)
 
     def target(self):
@@ -905,8 +912,11 @@ class Parser:
             self.check_writable(mesh)
         if targets:
             emits = [node for stmt in body for node in stmt.walk() if node.op == "emit"]
-            if len(emits) != 1:
-                self.fail("Expected one matching emit() or emit(vec3)")
+            last = [s for s in endings(body) if s and s.op == "emit"]
+            if not emits or len(emits) != len(last) or not ends(body, "emit", "discard"):
+                self.fail("Every path through a fragment ends in one emit(), over(), add() or discard")
+            if len({n.name for n in emits}) > 1:
+                self.fail("A draw uses only one of emit(), over() and add()")
             if not self.outputs and body != tuple(emits):
                 self.fail("A draw into depth only supports emit()")
         return Op(op, args=(var, *args), body=body)

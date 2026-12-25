@@ -63,6 +63,13 @@ cpu void main() {{ Image<{kind}> a(1,{len(values)}); store(&a); lane(a); show({l
 """
 
 
+def halves(x):
+    """Both neighbours of a value among the half floats. A device may store either one."""
+    bits, = struct.unpack("H", struct.pack("e", x))
+    near, up, down = (struct.unpack("e", struct.pack("H", bits + i))[0] for i in (0, 1, -1))
+    return near, (up if abs(near) < abs(x) else down)
+
+
 def at(expression, *values, image="a"):
     """Evaluate EXPRESSION with U set to each value, for an image with rows 0 1 2 3 and 10 11 12 13."""
     lines = " ".join(f"if (i == {i}) out[i] = {expression.replace('U', v)};" for i, v in enumerate(values))
@@ -164,7 +171,8 @@ gpu float twice(float v) { return v*2.0; }
 gpu void step(Image<float>& a) { parallel for (int y, int x : range(1,3)) a[y,x] = twice(a[y,x]); }
 cpu void main() { Image<float> a(1,3); ramp(&a); step(&a); lane(a); show(3); }
 """, [0.0, 2.0, 4.0]),
-    "half": (rounded("float", "0.1", "2049.0", "1.0/3.0"), [0.0999755859375, 2048.0, 0.333251953125]),
+    "half": (rounded("float", "0.1", "2049.0", "1.0/3.0", "0.3", "0.0-0.3", "0.5"),
+             [halves(0.1), (2048.0, 2050.0), halves(1/3), halves(0.3), halves(-0.3), 0.5]),
     "f32": (rounded("float,f32", "0.1", "2049.0", "16777215.0"), [0.1, 2049.0, 16777215.0]),
     "unorm8": (rounded("float,unorm8", "0.2", "0.33", "7.0", "0.0-1.0"), [0.2, 84/255, 1.0, 0.0]),
     "four unorm8": (SHOW + """
@@ -439,6 +447,7 @@ class ImagesTest(GpuTest):
         self.assertEqual(actual[1], expected[1])
         self.assertEqual(len(actual[0]), len(expected[0]))
         for x, y in zip(actual[0], expected[0]):
+            y = min(y, key=lambda v: abs(x - v)) if isinstance(y, tuple) else y
             self.assertAlmostEqual(x, y, delta=1e-6*max(1, abs(y)))
 
     def test_faults(self):
@@ -669,6 +678,43 @@ cpu void main() { while (nextFrame()) { draw(); present(color); } }
                 self.assertRaises(subprocess.CalledProcessError):
             demo.render(source.replace("WHEN", "i > 9"), Path(tmp), self.device, frames=2, headless=True)
         self.assertIn("without presenting an image", log.getvalue())
+
+    def test_assigned_fixed_images(self):
+        """An assignment copies the pixels of an image with an identity. An argument is still the same image."""
+        source = """
+import "../lib/graphics.vg";
+struct Corner { vec2 p; };
+Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+Array<int> out(1);
+Image<vec4> color(vec4(0)); Image<vec4> other(vec4(0)); Depth shadow(shadowSize,1); Depth z(1);
+gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
+gpu void draw(Image<vec4> c, float k) { parallel for (auto f : rasterize(screen, project, target(c))) f.emit(vec4(k)); }
+gpu void bake() { parallel for (auto f : rasterize(screen, project, target(shadow))) f.emit(); }
+gpu void red(Image<vec4> c) { parallel for (int i : range(1)) out[i] = int(c[1079,1439].x); }
+gpu void deep(Depth d) { parallel for (int i : range(1)) out[i] = int(4*d[2047,2047]); }
+cpu void see(Image<vec4> c) { red(c); print(out[0]); }
+cpu void through(Image<vec4> c, float k) { draw(c, k); }
+cpu Image<vec4> current() { return color; }
+cpu void main() { BODY present(color); }
+"""
+        path = demo.EXAMPLES / "views.vg"
+        for body, expected, copies in (
+                ("Image<vec4> old(2,2); draw(color,1.0); old = color; draw(color,0.0); see(old); see(color);", [1, 0], 1),
+                ("draw(color,1.0); Image<vec4> old = current(); draw(color,0.0); see(old); print(old.length());",
+                 [1, 1080*1440], 1),
+                # A cleared image has no pixels to copy yet.
+                ("Image<vec4> old = color; clear(color, vec4(1)); see(old); see(color);", [0, 1], 0),
+                ("draw(color,1.0); Image<vec4> old = color; Image<vec4> more = old; draw(color,0.0); see(more);", [1], 1),
+                ("through(out[0] == 0 ? color : other, 1.0); see(color); see(other);", [1, 0], 0),
+                ("Depth none = shadow; bake(); Depth old = shadow; clear(shadow,0); deep(none); print(out[0]);"
+                 "deep(old); print(out[0]);", [4, 2], 1),
+                ("draw(color,1.0); Image<vec4> old = mipmaps(color); draw(color,0.0); see(old);", [1], 1)):
+            with self.subTest(body):
+                _, values, stats = self.execute(source.replace("BODY", body), source_path=path, headless=True)
+                self.assertEqual((values, stats["copies"]), (expected, copies))
+        with redirect_stderr(io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as error:
+            self.execute(source.replace("BODY", "Depth old = z;"), source_path=path, headless=True)
+        self.assertIn("Cannot copy camera depth z", error.exception.stdout)
 
     def test_draws(self):
         # The sampler follows the images that the fragment loop fetches.

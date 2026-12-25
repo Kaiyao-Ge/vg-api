@@ -88,6 +88,7 @@ int vg_length(State* s, ArrayView* v) { return s->f.length(*v); }
 int vg_capacity(ArrayView* v) { return v->count; }
 int vg_axis(ArrayView* v, int k) { return v->shape.at[k]; }
 ArrayView* vg_share(State* s, ArrayView* v) { return &s->save(s->f.share(*v)); }
+ArrayView* vg_value(State* s, ArrayView* v) { return &s->save(s->f.value(*v)); }
 ArrayView* vg_reshape(State* s, ArrayView* v, int rank, int n0, int n1, int n2, const char* site) {
   Array<int> a{s->f.share(*v)};  // Mark the caller's handle, not a copy of it.
   return &s->save((rank ? s->f.reshape(a, subscript(rank, n0, n1, n2), site) : s->f.reshape(a)).view);
@@ -211,7 +212,7 @@ void vg_clear(State* s, ArrayView* v, const Color* value, int borrowed) {
   s->f.own(*v, borrowed, true);
   s->f.reset(v->storage, *value);
 }
-void vg_present(State* s, Ref* ref) { s->f.present(*ref); }
+void vg_present(State* s, Ref* ref, const char* site) { s->f.present(*ref, site); }
 
 void vg_check_size(State* s, int bytes) { s->f.checkSize(bytes); }
 void vg_load(State* s, int offset, int size, void* value) { std::memcpy(value, &s->f.values[offset], size); }

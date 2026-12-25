@@ -21,7 +21,7 @@ CODES = {
     "Store": 62, "AccessChain": 65, "ArrayLength": 68, "Decorate": 71, "MemberDecorate": 72, "VectorShuffle": 79,
     "CompositeConstruct": 80, "CompositeExtract": 81, "Transpose": 84, "SampledImage": 86, "ImageSampleImplicitLod": 87,
     "ImageSampleExplicitLod": 88, "ImageFetch": 95, "ImageRead": 98,
-    "ImageWrite": 99, "ImageQuerySizeLod": 103, "ConvertFToS": 110, "ConvertSToF": 111,
+    "ImageWrite": 99, "ConvertFToS": 110, "ConvertSToF": 111,
     "Bitcast": 124, "SNegate": 126, "FNegate": 127, "IAdd": 128, "FAdd": 129, "ISub": 130, "FSub": 131,
     "IMul": 132, "FMul": 133, "SDiv": 135, "FDiv": 136, "SMod": 139, "FMod": 141, "MatrixTimesVector": 145,
     "Dot": 148, "LogicalOr": 166, "LogicalAnd": 167, "LogicalNot": 168, "Select": 169, "IEqual": 170, "INotEqual": 171,
@@ -408,12 +408,6 @@ class Module:
             return self.pixel(*args)
         if op == "sample":
             return self.sample(node, *args)
-        if op == "axis":
-            image, = args
-            self.capabilities.add(50)
-            source = self.op("Load", image.type, self.places[place_name(image)][0])
-            lanes = self.op("ImageQuerySizeLod", IVEC3 if image.type.rank > 2 else IVEC2, source, self.constant(I32, 0))
-            return self.op("CompositeExtract", I32, lanes, image.type.rank - 1 - int(node.name))
         if place := self.locate(node):
             return self.read(kind, place)
         if (kind == F32 or kind in WIDTH) and (known := folded(node)) is not None:

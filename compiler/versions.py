@@ -254,12 +254,12 @@ def share_values(program):
                 and not any(captured_reads(program,n) for n in loop.walk())
                 and all(n.args[1] == loop.args[0] for n in loop.walk() if n.op in ("load", "store")))
 
-    def share(x):
+    def share(x, name=""):
         if x.op == "select":
             test, yes, no = x.args
-            return replace(x, args=(test, share(yes), share(no)))
+            return replace(x, args=(test, share(yes, name), share(no, name)))
         if x.op in ("var", "mesh"):
-            return Op("share", x.type, (x,), site=x.site)
+            return Op("share", x.type, (x,), name, site=x.site)
         return x
 
     def rewrite(x):
@@ -268,7 +268,7 @@ def share_values(program):
         args = list(map(rewrite, x.args))
         if x.op in ("let", "assign", "return") and args[-1].type.value:
             if x.op != "return" or args[-1].name not in allocated:
-                args[-1] = share(args[-1])
+                args[-1] = share(args[-1], "value")
         if x.op in ("reshape", "build"):
             # C++ copies the chosen handle, so the callee can only mark that copy.
             args = [share(a) if a.op == "select" and a.type.array else a for a in args]

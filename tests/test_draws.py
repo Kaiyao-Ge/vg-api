@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import tempfile
 from unittest.mock import patch
 
@@ -123,13 +124,47 @@ gpu void paint(Image<vec4>& c, Depth& d) {
         draw("part", "front", "smooth(a),in z", "add(vec3(1))") +
         draw("screen", "middle", "smooth(a),z", "add(vec3(8))"),
         "draw(); reds(a); show(4);"), [1.5, 1.5, 8.75, 8.5]),
+    "output on every branch": (draws("""
+        parallel for (auto f : rasterize(screen, middle, target(a))) {
+            float x = f.pixel.x;
+            if (x < 1.0) discard;
+            if (x < 2.0) { float k = 5.0; f.emit(vec4(k)); }
+            else if (x < 3.0) discard;
+            else { if (x > 9.0) discard; else f.emit(vec3(7)); }
+        }""", "clear(a, vec4(3)); draw(); reds(a); show(4);"), [3, 5, 3, 7]),
+    "several outputs on branches": (draws("""
+        parallel for (auto f : rasterize(screen, middle, target(a,s)))
+            if (f.pixel.x < 2.0) f.emit(Out{vec4(1),2.0}); else f.emit(Out{vec4(3),4.0});""",
+        "draw(); reds(a); show(4); lane(s); show(4);", """struct Out { vec4 color; float s; }; Image<float> s(1,4);
+gpu void lane(Image<float> c) { parallel for (int x : range(4)) out[x] = c[0,x]; }"""), [1, 1, 3, 3, 2, 2, 4, 4]),
+    "add on branches": (draws("""
+        parallel for (auto f : rasterize(part, middle, target(smooth(a),z)))
+            if (f.pixel.x < 1.0) f.add(vec3(1)); else f.add(vec3(2));""",
+        "clear(a, vec4(4)); draw(); reds(a); show(4);"), [5, 6, 4.5, 4]),
+    # A length is not a read of the pixels.
+    "length of its targets": (draws(
+        draw("screen", "sized", "a,z", "emit(vec4(z.length(1) + 10*wide(a) + 100*deep(z)))"),
+        "draw(); reds(a); show(2); depths(z); show(2);", """
+gpu vec4 sized(Corner v) { return vec4(v.p, 1.0/float(z.length(1)), 1); }
+gpu int wide(Image<vec4> c) { return c.length(1); }
+gpu int deep(Depth d) { return d.length(1); }"""), [444, 444, 0.25, 0.25]),
+    "length of a camera depth": (draws(
+        "parallel for (int i : range(1)) { out[0] = far.length(0); out[1] = far.length(); }",
+        "draw(); show(2); print(far.length(1));", "Depth far(1);"), [1080, 1080*1440, 1440]),
+    "size of a shadow": (draws(
+        draw("screen", "middle", "shadow", "emit()") + """
+        parallel for (int y, int x : range(shadow.length(0),shadow.length(1))) soft[y,x] = shadow[y,x];
+        parallel for (int i : range(4)) out[i] = soft[100+600*i,100+600*i];""",
+        "draw(); show(4); print(shadow.length(0)); print(shadow.length());",
+        "Depth shadow(shadowSize,1); Image<float> soft(2048,2048);"), [0.5]*4 + [2048, 2048*2048]),
     "smooth outputs": (draws(
         draw("part", "middle", "smooth(a),smooth(b)", "add(Two{vec3(1),vec3(2)})"),
         "clear(b, vec4(1)); draw(); reds(a); show(4); reds(b); show(4);",
         "struct Two { vec3 a; vec3 b; }; Image<vec4,f32> b(1,4);"), [1, 1, 0.25, 0, 3, 3, 1.5, 1]),
 }
 
-ANY = "Image<vec4> b(1,4); Images<vec4> m(2,1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"
+ANY = "Image<vec4> b(1,4); Images<vec4> m(2,1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"\
+    "gpu vec4 first(Image<vec4> c) { return c[0,0]; }"
 FAULTS = {
     "sizes": (draws(draw("left", "middle", "a,b", "emit(Two{vec4(1),vec4(1)})"), "draw();",
                     "struct Two { vec4 a; vec4 b; }; Image<vec4> b(4,1);"), "E0202"),
@@ -140,7 +175,16 @@ gpu void paint(Image<vec4> c) { parallel for (auto f : rasterize(left, middle, t
     "smooth image of fixed size": (draws(draw("left", "middle", "smooth(c)", "emit(vec3(1))"), "draw();",
                                          "Image<vec4> c(vec4(0));"), "E0102"),
 }
+BRANCH = "parallel for (auto f : rasterize(screen, middle, target(a))) "
+PATH = "Every path through a fragment ends in one emit"
 REJECTED = {
+    "path without output": (BRANCH + "if (f.pixel.x < 2.0) f.emit(vec4(1));", PATH),
+    "output in a loop": (BRANCH + "for (int i=0; i<2; ++i) f.emit(vec4(i));", PATH),
+    "two outputs on a path": (BRANCH + "{ if (f.pixel.x < 2.0) f.emit(vec4(1)); f.emit(vec4(2)); }", PATH),
+    "statement after the output": (BRANCH + "{ f.emit(vec4(1)); float k = 2.0; }", PATH),
+    "only discard": (BRANCH + "discard;", PATH),
+    "mixed outputs": (BRANCH + "if (f.pixel.x < 2.0) f.emit(vec3(1)); else f.add(vec3(1));", "only one of emit"),
+    "helper reads its target": (draw("left", "middle", "a", "emit(first(a))"), "a feedback in the same draw"),
     "wrong field": (draw("left", "middle", "a,b", "emit(Two{vec4(1),vec3(1)})"),
                     "emit expects .vec4, vec4., got .vec4, vec3."),
     "one value for two": (draw("left", "middle", "a,b", "emit(vec4(1))"), "emit expects"),
@@ -215,6 +259,31 @@ gpu void test(Image<vec4>& c, Depth d) {
         values, stats = self.run_program(source)
         self.assertEqual(values, [2, 2, 2])
         self.assertEqual((stats["copies"], stats["passes"]), (0, 6))
+
+    def test_outside_frames(self):
+        """Only the output of a frame needs a frame."""
+        source = SHAPES + """
+gpu void draw(Image<vec4>& c) { parallel for (auto f : rasterize(left, near, target(c,z))) f.add(vec3(1)); }
+gpu vec4 near(Corner v) { return vec4(v.p,0.25,1); }
+cpu void main() {
+    int n = 0;
+    draw(&a);
+    while (nextFrame()) { clear(z, 1); draw(&a); clear(z, 1); draw(&a); present(a); n += 1; }
+    clear(z, 1); draw(&a); reds(a); show(4);
+    print(n);
+}
+"""
+        for frames in (1, 3, 12):
+            with self.subTest(frames=frames):
+                _, values, _ = self.execute(source, frames=frames, headless=True)
+                self.assertEqual(values, [2*frames + 2]*2 + [0, 0, frames])
+        implicit = SHAPES + "gpu void draw() {" + draw("left", "middle", "picture,depth", "emit(vec3(1))") + "}"
+        for body, message in (("draw(); while (nextFrame()) draw();", "undeclared image picture inside nextFrame"),
+                              ("draw(); while (nextFrame()) {}", "undeclared image picture inside nextFrame"),
+                              ("present(a); while (nextFrame()) draw();", r"one present per active frame\n  .*:\d+:\d+ ")):
+            with self.subTest(body), self.assertRaises(subprocess.CalledProcessError) as error:
+                self.run_program(implicit + "cpu void main() { " + body + " }", headless=True)
+            self.assertRegex(error.exception.stdout, message)
 
     def test_present_and_sample(self):
         source = SHAPES + """

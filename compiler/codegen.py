@@ -120,7 +120,7 @@ def emit(node, language):
     if op in ("clear", "present"):
         if op == "clear":
             return f"vg.clear({args[0]}.view, {args[1]}, {'false' if node.name else 'true'})"
-        return f"vg.present({handle(node.args[0])})"
+        return f"vg.present({handle(node.args[0])}, {origin(node)})"
     if op in ("var", "global", "image", "mesh", "partials"):
         return "v_" + node.name
     if op in ("builtin_var", "break", "continue"):
@@ -161,7 +161,7 @@ def emit(node, language):
     if op == "insert" or op == "snapshot" and len(args) == 2:
         args.append(origin(node))
     if op in ("pack", "snapshot", "share", "insert", "mipmaps"):
-        return f"vg.{op}({', '.join(args)})"
+        return f"vg.{op == 'share' and node.name or op}({', '.join(args)})"
     if op == "unshare":
         return f"{args[0]}.view.version.reset()"
     if op == "word":

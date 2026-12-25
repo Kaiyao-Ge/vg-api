@@ -203,6 +203,7 @@ def merge(uses, name, mode):
 class Access:
     uses: dict = field(default_factory=dict)
     samples: dict[str, Site | None] = field(default_factory=dict)
+    pixels: dict[str, Site | None] = field(default_factory=dict)  # Images sampled or read by subscript.
     cubes: dict[str, Site | None] = field(default_factory=dict)
     lengths: dict = field(default_factory=dict)
     ordered: bool = False
@@ -224,7 +225,10 @@ def inspect(root, functions):
 
     def visit(node, bindings):
         args = node.args
-        if node.op in ("load", "axis", "length") and (args[0].type == DEPTH or args[0].op == "image"):
+        if node.op in ("load", "sample") and args[0].type.image:
+            image = resource_name(args[0])
+            access.pixels.setdefault(bindings.get(image, image), node.site)
+        if node.op == "load" and (args[0].type == DEPTH or args[0].op == "image"):
             node = replace(node, op="sample")  # These images are always bound whole.
         if node.op in ("instance", "load", "store", "length"):
             key = args[0].name
@@ -309,12 +313,6 @@ def inspect(root, functions):
                         mark(key, mode)
                         access.lengths[key] = None
                 return
-            # Non-inlined shader helpers take real sampler arguments.
-            if fn.stage == "gpu" and not fn.entry:
-                for p in fn.params:
-                    if p.type.image:
-                        sampled.setdefault(actual[p.name], node.site)
-                        mark(actual[p.name], "read")
             key = node.name, tuple(actual.values())
             if key not in visited:
                 visited.add(key)
@@ -528,9 +526,10 @@ class Program:
             drawn = {n.name for loop in batch.loops for n in attachments(loop)}
             for resource, mode in uses.items():
                 kind = scope.get(resource)
+                if mode == "size" and (resource in self.images or kind and kind.image):
+                    continue  # The size of an image reaches the shader as integers.
                 if kind and resource not in drawn:
-                    if not (kind.image and mode == "size"):
-                        batch.arrays.append((resource, kind, mode))
+                    batch.arrays.append((resource, kind, mode))
                     continue
                 if (resource.endswith(".vertices") or resource in self.images
                       or resource in self.initializers or resource in self.arrays

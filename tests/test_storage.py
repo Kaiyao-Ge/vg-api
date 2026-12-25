@@ -202,14 +202,15 @@ cpu void main() {
         self.assertLess(stats["arrays"], 10)
 
     def test_single_element_over_update_limit(self):
-        fields = " ".join(f"vec4 f{i};" for i in range(4097))
+        # 16 bytes more than Vulkan can write into a buffer with one command.
+        fields = " ".join(f"mat4 f{i};" for i in range(1024)) + " vec4 last;"
         source = """
 struct Big { FIELDS };
 Array<Big> a(2);
 cpu void main(){
-    a[1].f4096.x = 9;
+    a[1].last.x = 9;
     a[0] = a[1];
-    print(a[0].f4096.x);
+    print(a[0].last.x);
 }
 """
         self.assertEqual(self.run_program(source.replace("FIELDS", fields))[0], [9])
