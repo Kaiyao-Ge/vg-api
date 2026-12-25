@@ -20,6 +20,13 @@ def location(value):
     return ()
 
 
+def places(value):
+    """Where an array or CPU record comes from if it is passed without a copy."""
+    if value.op == "select":
+        return places(value.args[1]) + places(value.args[2])
+    return [key] if (key := location(value)) else []
+
+
 def overlaps(a, b):
     return a and b and a[:len(b)] == b[:len(a)]
 
@@ -80,9 +87,7 @@ def check_borrows(parser, functions):
                             borrow_error(f"{name}: later argument may modify an earlier array value, "
                                          "save the inner result first", site)
             if (p.type.value or p.type.name in parser.state) and p.name not in parser.writable[name]:
-                saved.extend(location(x) for x in a.walk() if x.type.value and location(x))
-                if a.type.name in parser.state:
-                    saved.append(location(a))
+                saved.extend(places(a))
 
 
 def bind_values(parser, functions):
@@ -393,7 +398,8 @@ def version_loop(program, batch, loop, access, scope):
         direct = all(affine(n.args[1],lane) == (1,0) for n in stores)
         loads = [n for n in nodes if n.op == "load" and n.args[0] == a]
         captured = a.name in access.samples or any(a.name in names for names in reads.values())
-        separate = direct or disjoint(loop, stores)
+        # The library proves that a compaction gives every kept element a place of its own.
+        separate = direct or loop.name == "compact" or disjoint(loop, stores)
         inplace = not captured and (not loads or guarded_updates(stores, loads)
                                     or separate and disjoint(loop, stores + loads))
         if not direct and stores[0].op == "store":
@@ -456,7 +462,13 @@ def version_loop(program, batch, loop, access, scope):
             fn = program.functions[n.name]
             if len(fn.body) != 1 or fn.body[0].op != "return":
                 borrow_error("Read after a parallel store in a helper: pass the element as a value", n.site)
-            return transform(substitute(fn.body[0].args[0], dict(zip(fn.params, n.args))))
+            values, before = {}, []
+            for p, arg in zip(fn.params, map(transform, n.args)):
+                values[p] = program.temporary("vgArg", None, p.type) if arg.args else arg
+                if arg.args:
+                    before.append(Op("let", args=(values[p], arg)))
+            value = transform(substitute(fn.body[0].args[0], values))
+            return Op("sequence", n.type, (value,), body=tuple(before)) if before else value
         if not (n.args or n.body):
             return n
         args = tuple(map(transform, n.args))

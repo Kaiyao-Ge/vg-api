@@ -4,29 +4,41 @@ from dataclasses import replace
 from .access import fault_buffer
 from .ir import BOOL, F32, I32, Function, Op, Type, diagnostic
 from .streams import ONE, ZERO, single, substitute
+from .versions import location
 
 
 def order_values(functions, temporary, state):
-    """Bind earlier operands before a later call can change their source."""
+    """Bind the operands around a call, so that each is evaluated once and from left to right."""
+    def calls(node):
+        return any(x.op == "call" or x.name == "nextFrame" for x in node.walk())
+
     def order(node):
         if not (node.args or node.body):
             return node
         node = replace(node, args=tuple(map(order, node.args)), body=tuple(map(order, node.body)))
         if len(node.args) < 2 or node.op in ("let", "assign", "for", "select"):
             return node
+
+        def settled(arg):
+            """A call cannot change these. Most operations only name an array, but some copy its handle."""
+            if arg.type.value:
+                return location(arg) and node.op not in ("construct", "reshape", "build")
+            return arg.op in ("literal", "var") and arg.type.name not in state
+
         args, before = list(node.args), []
         # Keep the sequence inside its expression, including in a conditional
-        # arm or loop condition. A reference already names a stable object.
+        # arm or loop condition.
         last = max((i for i, arg in enumerate(args)
-                    if arg.type.name in state and arg.op != "var" or any(
-                        op.op == "call" or op.name == "nextFrame" for op in arg.walk())), default=0)
+                    if arg.type.name in state and arg.op != "var" or calls(arg)), default=0)
+        # C++ may evaluate the operands that stay in one expression in any order.
+        if calls(args[last]) and not all(map(settled, args[last+1:])):
+            last += 1
         for i, arg in enumerate(args[:last]):
             if node.op == "call" and node.name in functions:
                 fn = functions[node.name]
                 if fn.params[i].name in fn.writable or fn.external and "write" in fn.external[i]:
                     continue
-            if (arg.op in ("literal", "mesh") or node.op == "store" and i == 0
-                    or arg.type.resource and arg.op == "var" and node.op not in ("construct", "reshape", "build")):
+            if settled(arg):
                 continue
             var = temporary("vgArg", None, arg.type)
             before.append(Op("let", args=(var, arg)))

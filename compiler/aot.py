@@ -414,8 +414,8 @@ class Code:
 
     def snapshot(self, node):
         src, *index = node.args
-        at, site = (self.expr(index[0]), self.origin(node)) if index else (zero, null)
-        return self.rt("snapshot", ptr, self.expr(src), i32(len(index)), at, site)
+        at = self.index(index[0]) if index else pack([])
+        return self.rt("snapshot", ptr, self.expr(src), *at, self.origin(node))
 
     # Vectors and matrices are arrays of floats. LLVM finds the SIMD instructions.
     def join(self, ty, parts):

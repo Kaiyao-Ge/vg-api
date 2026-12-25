@@ -232,9 +232,11 @@ ArrayView* vg_grow(State* s, ArrayView* v) { return &s->f.grow(*v); }
 ArrayView* vg_domain(State* s, ArrayView* v) { return &s->save(s->f.domain(Array<int>{*v}).view); }
 int vg_word(State* s, ArrayView* v) { return s->f.word(Array<int>{*v}); }
 ArrayView* vg_pack(State* s, int bits) { return &s->save(s->f.pack(bits).view); }
-ArrayView* vg_snapshot(State* s, ArrayView* v, int element, int i, const char* site) {
+// Without a rank, copy all elements.
+ArrayView* vg_snapshot(State* s, ArrayView* v, int rank, int i0, int i1, int i2, const char* site) {
   const Array<int> a{*v};
-  return &s->save((element ? s->f.snapshot(a, i, site) : s->f.snapshot(a)).view);
+  if (!rank) return &s->save(s->f.snapshot(a).view);
+  return &s->save((rank > 1 ? s->f.snapshot(a, subscript(rank, i0, i1, i2), site) : s->f.snapshot(a, i0, site)).view);
 }
 // A sum that fits one group goes straight to its result.
 ArrayView* vg_partials(State* s, ArrayView* result, ArrayView* scratch, int n, int block) {

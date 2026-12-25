@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from .access import fault_buffer
 from .codegen import Layout
-from .collectives import serial, split_collectives
+from .collectives import split_collectives
 from .domains import bind_lengths, bind_scalars
 from .values import forward_values
 from .ir import diagnostic
@@ -127,7 +127,7 @@ def specialize(ir, target="vulkan", reference=False):
     bind_lengths(program, program.temporary)
     if target == "vulkan":
         forward_values(program, program.temporary)
-        split_collectives(program, (lambda loop: serial(program, loop)) if reference else None)
+        split_collectives(program, reference)
     # Number checks after rewriting, including generated gather and range kernels.
     sites = {}
 
@@ -143,6 +143,6 @@ def specialize(ir, target="vulkan", reference=False):
         if fn.stage == "gpu" and any(n.op in ("valid", "checked_count") for s in fn.body for n in s.walk()):
             program.functions[name] = replace(fn, body=tuple(map(locate, fn.body)))
     program.sites = tuple(sites)
-    program.finalize()
+    program.finalize(reference and target == "vulkan")
     program.layout = Layout(program)
     return program

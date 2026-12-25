@@ -6,7 +6,7 @@ from .native import wrapper
 from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, module_header, range_size,
                       prepare_versions, commit_versions, extents, hidden_axes, same_size,
                       origin, records, signature, site_table, typename)
-from .collectives import serial
+from .collectives import integer_sum, serial
 from .host import array_uses
 from .ir import I32, helpers
 from .shapes import unfold
@@ -15,7 +15,7 @@ from .shapes import unfold
 def collective(program, loop):
     """Empty reductions still publish the identity."""
     dst, _, value = loop.body[-1].args
-    if loop.name == "sum" and value.type == I32:
+    if integer_sum(loop):
         return block(serial(program, loop).body, KERNEL)
     i = emit(loop.args[0], KERNEL)
     item = emit(value, KERNEL)

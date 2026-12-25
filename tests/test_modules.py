@@ -213,12 +213,21 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app app.vg scale bump nextValue scatter total corner basics)
+vg_add_module(app app.vg scale bump nextValue order scatter total corner basics)
 """)
             (root / "app.vg").write_text("""
 import "ops.vg";
 int n=0;
 cpu int nextValue(int delta) { n+=delta; return n; }
+cpu int two(int a, int b) { return a*10+b; }
+Array<int> marks = {1,2};
+cpu int mark(Array<int>& a) { a[1]=9; return 1; }
+gpu void keep(Array<int>& a, int x) { parallel for (int i:range(1)) a[i]=x; }
+cpu int order() {
+    Array<int> old = marks;
+    keep(&old,marks[mark(&marks)]);
+    return two(two(nextValue(1),n),old[0]);
+}
 cpu void bump(Array<int>& a) { a[0]+=7; }
 gpu int sumOf(Array<int> a) { return sum(a); }
 cpu int total(Array<int> a) { return sumOf(a); }
@@ -296,6 +305,7 @@ int main(int argc, char** argv) try {
         try { app.scale(x, std::span(x).first(0),1.f); }
         catch(const std::exception&) { std::cout << "empty\n"; }
         std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\nbasics=" << app.basics(2) << "\n";
+        std::cout << "order=" << app.order() << "\n";
     });
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
@@ -310,8 +320,8 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\ncorner=3108\nbasics=68.75\n", log)
-                self.assertIn("dispatches=11 ", log)
+                self.assertIn("sum=32\ncorner=3108\nbasics=68.75\norder=779\n", log)
+                self.assertIn("dispatches=12 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("escaped", p.stdout)

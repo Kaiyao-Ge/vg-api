@@ -9,6 +9,11 @@ TILE = 16, 8  # Width and height of a group in a loop over pixels. Images are st
 GROUP = Op("builtin_var", I32, name="vgGroup")
 
 
+def integer_sum(loop):
+    """These have a sequential definition in the library."""
+    return loop.op in ("reduce", "scan") and loop.name == "sum" and loop.body[-1].args[-1].type == I32
+
+
 def serial(program, loop):
     """Substitute the fused projection into the sequential VG sum or scan."""
     index, count, *_ = loop.args
@@ -57,7 +62,7 @@ def scan_passes(loop, size, partial):
     return (loop, *scan_passes(carry, count, partial), add)
 
 
-def split_collectives(program, reference=None):
+def split_collectives(program, reference):
     """Reuse partial arrays by type and extent. The scheduler tracks each use."""
     partials = {}
 
@@ -68,10 +73,8 @@ def split_collectives(program, reference=None):
         return partials[key]
 
     def passes(loop, fixed):
-        if loop.op not in ("reduce", "scan"):
+        if loop.op not in ("reduce", "scan") or reference and integer_sum(loop):
             return (loop,)
-        if reference and loop.name == "sum" and loop.body[-1].args[-1].type == I32:
-            return (reference(loop),)
         index, count, *_ = loop.args
         src = count.args[0].name
         dst, _, value = loop.body[-1].args

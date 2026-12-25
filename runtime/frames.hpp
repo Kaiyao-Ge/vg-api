@@ -395,7 +395,8 @@ struct Frames {
     copyValue(src.view, dst.view, 0);
     return dst;
   }
-  template <typename T, typename I> Array<T> snapshot(Array<T> src, const I& i, const char* site = nullptr) const {
+  template <typename T, typename I>
+  Array<T> snapshot(const Array<T>& src, const I& i, const char* site = nullptr) const {
     fixedLength(src);
     const int at = element(src.view, i, site);
     auto dst = array<T, 4, 4>(1);

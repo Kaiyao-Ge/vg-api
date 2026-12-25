@@ -481,9 +481,10 @@ class Program:
     def batches(self):
         return self.plan
 
-    def finalize(self):
+    def finalize(self, sequential=False):
         """Plan once, after all rewrites. Draws may share identical attachments."""
         from .access import check_parallel, unchecked
+        from .collectives import integer_sum, serial
         from .shapes import flatten
         from .versions import version_loop
         batches = []
@@ -513,8 +514,11 @@ class Program:
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
                     check_parallel(loop, access, batch.function, self.fixed(batch.function))
-                    if not loop.name:
-                        loop, access = version_loop(self, batch, loop, access, scope)
+                if loop.op in ("parallel", "scan"):
+                    loop, access = version_loop(self, batch, loop, access, scope)
+                if sequential and integer_sum(loop):
+                    loop = serial(self, loop)
+                    access = inspect(loop, self.functions)
                 sources = {n: a for n, (a, _) in batch.versions.items()} | batch.owners
                 sources = {n: Op("var", scope[a], name=a) for n, a in sources.items()}
                 batch.loops[j] = flatten(self, loop, params, sources)

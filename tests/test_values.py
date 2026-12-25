@@ -4,7 +4,10 @@ import unittest
 
 import demo
 from compiler.collectives import GROUP_SIZE
+from .differential import observe, variants
 from .gpu import GpuTest
+from .reference import evaluate
+from .test_app import APPLICATIONS
 
 
 CAPTURE = """
@@ -118,8 +121,126 @@ cpu void main() {
 }
 """
 
+# Each operand is evaluated once, from left to right. Every program also runs in the source interpreter.
+STATE = """
+struct S { Array<int> d; Array<int,2> m; int k; };
+int n = 1;
+Array<int> g = {1,2,3};
+cpu int bump() { n += 1; g[0] += 10; return n; }
+cpu int two(int a, int b) { return a*100+b; }
+cpu int three(int a, int b, int c) { return a*10000+b*100+c; }
+cpu int touch(S& s) { s.d[0] += 1; s.m[1,2] += 2; s.k += 3; return s.k; }
+cpu int put(Array<int>& a, int i, int v) { a[i] = v; return i; }
+cpu int put2(Array<int,2>& a, int v) { a[0,1] = v; return 1; }
+cpu int renew(Array<int>& a, int i) { a = {4,5,6,7,8}; return i; }
+cpu int first(Array<int> v, int k) { return v[0]+k; }
+cpu Array<int> same(Array<int> v) { return v; }
+cpu int take(S s, int k) { return s.d[0]*10+s.k+k; }
+"""
+TRIAL = "cpu void trial() { Array<int> d = {1,2,3}; Array<int,2> m(2,3); S s = S{d,m,1}; BODY }"
+EVALUATION = [
+    "print(bump()*n); print(n-bump()); print(bump()-n); print(max(bump(),g[0])); print(max(g[0],bump()));",
+    "print(two(bump(),n)); print(three(bump(),g[0],n)); print(three(n,bump(),g[0])); print(three(bump(),bump(),n));",
+    "print(two(touch(&s),s.k)); print(two(s.k,touch(&s))); print(touch(&s)+s.m[1,2]*s.k); print(take(s,bump()));"
+     "S t = S{d,m,touch(&s)}; print(take(S{d,m,bump()},n)); print(t.k);",
+    "print(d[put(&d,1,7)]); print(s.d[put(&s.d,1,8)]); print(s.m[0,put2(&s.m,5)]); print(s.m[put2(&s.m,6)-1,1]);"
+     "print(d[put(&d,2,9)]+d[2]); print(d[2]+d[put(&d,2,4)]); print(s.d[renew(&s.d,4)]);",
+    "print(two(renew(&s.d,3),s.d.length())); s.d = d; print(two(s.d.length(),renew(&s.d,3)));",
+    "s.d[put(&s.d,1,30)] += s.d[1]; print(s.d[1]); s.d[0] += put(&s.d,0,50); print(s.d[0]);"
+     "d[put(&d,0,2)] = d[0]+1; print(d[0]); s.m[put2(&s.m,8),2] -= s.m[0,1]; print(s.m[1,2]);",
+    "if (bump() == n && n == bump()-1) print(1); while (bump() < n+1 && n < 40) print(n);"
+     "for (int i=0; i<9 && bump()+i <= n; ++i) print(i); print(bump() > n ? bump() : two(bump(),n)); print(n);",
+    "print(first({d[0]},put(&d,0,7))); print(first({d[0]+1,d[1]},put(&d,0,8))); print(first(same(d),put(&d,0,9)));"
+     "print(take(S{d,m,d[0]},put(&d,0,3))); print(first(n>0 ? same(d) : same(g),put(&d,0,4)));",
+]
+FAULTS = ["print(two(bump(),g[n+1]));"]
+KERNEL = """
+Array<int> a = {1,2,3}; Array<int> b = {0,1,2}; Array<int,2> c(3,4);
+gpu int get(Array<int> r, int i, int k) { return r[i]*k+k; }
+gpu int only(Array<int> r, int i, int unused) { return i >= 0 ? r[i] : unused; }
+gpu int back(Array<int> r, int i, int k) { return i > 0 ? r[i-1]+k : r[i]; }
+gpu int nested(Array<int> r, int i) { return get(r,i,back(r,i,b[i])); }
+gpu int at(Array<int,2> r, int y, int x, int k) { return r[y,x]*k+k+x; }
+gpu void grid() {
+    parallel for (int y, int x : range(3,4)) {
+        c[y,x] = y*4+x;
+        c[y,x] = at(c,b[2-y],3-x,at(c,b[b[y]],x,c[y,x]));
+    }
+}
+"""
+TRIAL_STEP = """
+gpu void step() { parallel for (int i : range(3)) { BODY } }
+cpu void trial() { step(); for (int i=0; i<3; ++i) print(a[i]); grid(); for (int i=0; i<12; ++i) print(c[i/4,i%4]); }
+"""
+HELPERS = [
+    "a[i] = 7+i; a[i] += get(a,i,b[b[i]]); a[i] += nested(a,b[i]);",
+    "a[i] = i; a[i] += i == 0 ? 1 : back(a,b[i],a[i]); a[i] += i < 2 ? only(a,i,a[b[i]+1]) : 5;",
+    "a[i] = 2+i; for (int j=0; j<back(a,i,2)%5; ++j) a[i] += get(a,b[i],j)%7;"
+     "if (get(a,b[b[i]],2) > 9) a[i] -= nested(a,i)%5;",
+]
+# An argument counts even if the helper does not use it.
+LOST = [
+    "a[i] = 7; a[i] += only(a,i,b[b[i]*2]);",
+    "a[i] = 7; a[i] += i < 2 ? 1 : only(a,i,b[b[i]*2]);",
+]
+
+
+def trials(common, function, bodies):
+    """One program that runs every body. Building is slower than running."""
+    text = "".join(function.replace("BODY", body).replace("trial", f"trial{i}").replace("step", f"step{i}")
+                   for i, body in enumerate(bodies))
+    return common + text + "cpu void main() { " + " ".join(f"trial{i}();" for i in range(len(bodies))) + " }"
+
+
+STREAMS = """
+Array<int> a = {1,2,3,4}; Array<int> b = {4,5,6,7}; Array<int> s = {5,0,7,9}; Array<int> c(4); Array<int> d = {4,5,6,7};
+Array<int,2> m(2,3); Array<int> big(40000);
+gpu int at(Array<int> r, int i) { return r[i]; }
+gpu int more(int x) { return at(a,0)+at(a,3)+x; }
+gpu int both(int x, int y) { return a[0]*100+b[2]*10+x+y; }
+gpu int corner(int x) { return m[0,1]*10+x; }
+gpu int ends(int x) { return big[1]+big[39999]+x; }
+gpu int sized(int x) { return d[1]+d.length()+x; }
+gpu int front(int x) { return c[0]+c.length()*10+x; }
+gpu bool good(int x) { return x > 0; }
+gpu void run() {
+    a = map(a,more); b = map(a,b,both); a = map(a,b,both); a = scan(map(a,more));
+    m = map(m,corner); big = scan(map(big,ends));
+}
+gpu void select() { c = filter(s,good); }
+gpu void follow() { d = map(c,sized); }
+gpu void sums() { d = scan(map(c,sized)); c = map(c,front); }
+cpu void show(Array<int> x) { print(x.length()); for (int i=0; i<x.length(); ++i) print(x[i]); }
+cpu void main() {
+    for (int i=0; i<6; ++i) m[i/3,i%3] = i+1;
+    for (int i=0; i<big.length(); ++i) big[i] = i%3;
+    Array<int> old = a;
+    run(); show(a); show(b); show(old); show(flatten(m)); print(big[0]); print(big[200]); print(big[39999]);
+    select(); follow(); show(d); sums(); show(d); show(c);
+}
+"""
+ELEMENTS = """
+Array<int,2> m(2,3); Array<int,3> t(2,2,2); Array<int> g = {1,2};
+gpu void add(int x, int y, int z) { parallel for (int i : range(2)) g[i] += x*100+y*10+z*i; }
+cpu void main() { m[1,2] = 5; t[1,0,1] = 7; add(m[1,2],t[1,0,1],g[1]); print(g[0]); print(g[1]); }
+"""
+
 
 class ValueTest(unittest.TestCase):
+    def test_evaluation_on_all_targets(self):
+        cases = [(STREAMS, None), (ELEMENTS, None)]
+        for common, function, bodies, faults in (
+                (STATE, TRIAL, EVALUATION, FAULTS), (KERNEL, TRIAL_STEP, HELPERS, LOST)):
+            cases.append((trials(common, function, bodies), None))
+            cases.extend((trials(common, function, [body]), "E0201") for body in faults)
+        for source, error in cases:
+            expected = evaluate(source)
+            self.assertEqual(expected[1], error)
+            for target in APPLICATIONS:
+                for options in variants(target, True) if source == STREAMS else [{}]:
+                    with self.subTest(source, target=target, options=options):
+                        self.assertEqual(observe(source, target, options), expected)
+
     def test_order_in_definitions(self):
         trace = demo.parse(ORDER.replace("CALL", "show(total,change());")).dump().split("definitions")[1]
         self.assertIn("total#1 ->", trace)

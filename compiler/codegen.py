@@ -193,7 +193,7 @@ def emit(node, language):
     if op == "select":
         return f"({args[0]} ? {args[1]} : {args[2]})"
     if op == "sequence":
-        return f"([&]() {{ {block(node.body, HOST)} return {args[0]}; }}())"
+        return f"([&]() {{ {block(node.body, language)} return {args[0]}; }}())"
     if op == "builtin" and node.name == "textLength":
         return f"int({args[0]}.size())"
     if op == "builtin" and node.name == "textAt":

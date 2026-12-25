@@ -161,6 +161,7 @@ CONFLICTS = {
                         "run(&a);"),
     "callback": (APPLY.replace("FN", "add"), "run(&a);"),
     "later argument": (CHANGE, "run(a,change(&a));"),
+    "either arm": (CHANGE, "run(a[0]>0 ? a : b,change(&b));"),
     "later global": ("cpu int touch() { a[0]=0; return 1; } cpu int change() { return touch(); }"
                      "cpu void run(Array<int> x, int y) { print(x[0]); }", "run(a,change());"),
 }
@@ -176,6 +177,11 @@ SEPARATE = {
     "nested borrow": (CHANGE.replace("run(Array<int> x", "run(Array<int>& x").replace("print(x[0])", "x[0]=y"),
                       "run(&a,change(&a));", [1]),
     "element": (CHANGE.replace("run(Array<int> x", "run(int x").replace("x[0]", "x"), "run(a[0],change(&a));", [0, 1]),
+    "list of elements": (CHANGE, "run({a[0],b[a[1]]},change(&a));", [0, 1]),
+    "result of a call": (CHANGE + "cpu Array<int> same(Array<int> x) { return x; }",
+                         "run(same(a),change(&a));", [0, 1]),
+    "record of a copy": ("struct S { Array<int> d; }; cpu int change(Array<int>& t) { t[0]+=1; return 1; }"
+                         "cpu void run(S s, int y) { print(s.d[0]); }", "run(S{a},change(&a));", [0, 1]),
     "later read": ("cpu int change() { return a[0]; } cpu void run(Array<int> x, int y) { print(x[0]); }",
                    "run(a,change());", [0, 0]),
     "later change of another array": (CHANGE, "run(a,change(&b));", [0, 0]),
@@ -230,6 +236,15 @@ cpu void main() { reverse(); }"""
                 rev, = parse(reverse, target=target).plan
                 self.assertTrue(rev.versions)
                 self.assertFalse(rev.owners)
+                stream = "Array<int> a(4); gpu int f(int x) { return VALUE; }"
+                stream += "gpu void run() { STEP } cpu void main() { run(); }"
+                for step, name in (("a=map(a,f);", "map"), ("a=scan(map(a,f));", "scan")):
+                    for value, versions in (("x+1", []), ("x+a.length()", []), ("x+a[0]", [("a",False)])):
+                        source = stream.replace("STEP", step).replace("VALUE", value)
+                        for fuse in (True, False):
+                            first, *_ = parse(source, target=target, fuse=fuse).plan
+                            self.assertEqual(list(first.versions.values()), versions, (name, value))
+                            self.assertFalse(first.owners)
                 scatter, = parse(SCATTER,target=target).plan
                 self.assertEqual(list(scatter.owners.values()),["b"])
 

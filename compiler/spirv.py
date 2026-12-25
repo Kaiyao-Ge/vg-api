@@ -424,6 +424,10 @@ class Module:
             return self.constant(kind, int(node.name) if kind == I32 else float(node.name.rstrip("fF")))
         if op == "length":
             return self.op("Bitcast", I32, self.op("ArrayLength", UINT, self.places[place_name(args[0])][0], 0))
+        if op == "sequence":
+            for stmt in node.body:
+                self.statement(stmt)
+            return self.value(args[0])
         if op == "select":
             test = self.value(args[0])
             if simple(args[1]) and simple(args[2]):
