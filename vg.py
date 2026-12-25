@@ -155,7 +155,9 @@ def main(argv):
     out = args.out or demo.HERE / "dist" / args.target / args.source.stem
     exe = build(args.source, args.target, out, args.native, args.dump_plan)
     if args.command == "run":
-        return subprocess.call([exe, *argv[cut+1:]])
+        code = subprocess.call([exe, *argv[cut+1:]])
+        demo.explain(code)
+        return code
     print(exe)
     return 0
 

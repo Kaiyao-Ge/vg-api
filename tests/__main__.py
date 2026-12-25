@@ -2,6 +2,7 @@
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
+from contextlib import suppress
 import json
 from multiprocessing import get_context
 import os
@@ -56,7 +57,10 @@ def main():
     args = cli.parse_args()
     sys.stdout.reconfigure(errors="replace")  # A console may not know every letter of a report.
     begin, tests = time.perf_counter(), collect(args.names)
-    times = json.loads(TIMES.read_text()) if TIMES.is_file() else {}
+    try:
+        times = json.loads(TIMES.read_text())
+    except (OSError, ValueError):  # They only give a good order.
+        times = {}
     order = sorted(tests, key=lambda name: -times.get(name, float("inf")))
     alone = [name for name in order if hasattr(getattr(tests[name], tests[name]._testMethodName), "alone")]
     skipped, failures = 0, {}
@@ -76,11 +80,13 @@ def main():
                 if not passed:
                     failures[name] = text
                     print("FAILED", name, flush=True)
-    TIMES.parent.mkdir(exist_ok=True)
-    TIMES.write_text(json.dumps(times, indent=0))
     for name, text in failures.items():
         print(f"\n{name}\n{text}")
     print(f"{len(tests)} tests, {skipped} skipped, {len(failures)} failed in {time.perf_counter()-begin:.0f} s")
+    new = TIMES.with_suffix(f".{os.getpid()}")  # Another run may write its times now.
+    with suppress(OSError):
+        new.write_text(json.dumps(times, indent=0))
+        os.replace(new, TIMES)
     sys.exit(bool(failures))
 
 

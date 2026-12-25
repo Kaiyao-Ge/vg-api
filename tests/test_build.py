@@ -1,5 +1,8 @@
 """Prebuilt launchers, the objects they load, and the C++ hosts of the reference target."""
+from contextlib import redirect_stderr
+import io
 from itertools import groupby
+import json
 import os
 from pathlib import Path
 import shutil
@@ -91,8 +94,56 @@ def app():
                     demo.launcher("native")
                 os.utime(source, (0, 0))
 
+    def test_a_source_saved_during_a_build_asks_for_another_one(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(demo, "HERE", Path(folder)), \
+                patch.object(demo, "BUILD", Path(folder) / "build/vg"), \
+                patch.object(demo, "LAUNCHERS", Path(folder) / "launchers"):
+            source, built = Path(folder) / "runtime/main.cpp", []
+            source.parent.mkdir()
+            source.touch()
+
+            def cmake(*args):
+                if args[0] == "--build":
+                    built.append(args[1])
+                    (args[1] / ("application" + demo.EXE.suffix)).touch()
+                    if len(built) == 1:
+                        later = source.stat().st_mtime_ns + 10**9
+                        os.utime(source, ns=(later, later))
+
+            (Path(folder) / "build").mkdir()
+            with patch.object(demo, "cmake", cmake):
+                for count in (1, 2, 2):
+                    demo.build.cache_clear()
+                    demo.launcher("native")
+                    self.assertEqual(len(built), count)
+            demo.build.cache_clear()
+
 
 class RunnerTest(unittest.TestCase):
+    def test_a_dying_program_is_named(self):
+        for code, text in ((0xC0000005, "0xC0000005"), (-11, "-11"), (0, None), (1, None)):
+            with self.subTest(code), redirect_stderr(io.StringIO()) as log:
+                demo.explain(code)
+                self.assertEqual(log.getvalue(), f"The program ended abnormally with code {text}\n" if text else "")
+        with tempfile.TemporaryDirectory() as folder, redirect_stderr(io.StringIO()) as log, \
+                patch.object(demo, "host_executable", return_value=sys.executable), \
+                self.assertRaises(subprocess.CalledProcessError):
+            demo.render("cpu void main() {}", Path(folder), "--unknown", target="cpu-ref")
+        self.assertIn("ended abnormally with code 2", log.getvalue())
+
+    def test_damaged_times_of_the_tests(self):
+        """They are only a cache."""
+        name = "test_build.HostBuildTest.test_launcher_is_older_than_any_of_its_sources"
+        for text in ("", '{"a": 1'):
+            with self.subTest(text), tempfile.TemporaryDirectory() as folder:
+                times = Path(folder) / "test-times.json"
+                times.write_text(text)
+                result = subprocess.run([sys.executable, "-B", "-m", "tests", "-j", "1", name], cwd=demo.HERE,
+                                        capture_output=True, text=True, env=os.environ | {"VG_BUILD_DIR": folder})
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(list(json.loads(times.read_text())), ["tests." + name])
+                self.assertEqual(list(Path(folder).glob("test-times*")), [times])
+
     def test_text_is_utf8(self):
         """In the sources and in the output, whatever the code page is. Editors may add a byte order mark."""
         with tempfile.TemporaryDirectory() as folder:
@@ -162,6 +213,7 @@ extern cpu int argument();
 cpu void main() { print(hasWindow() + argument()); }
 """
 OWN_C = """#include "vg_native.h"
+#include <stdlib.h>
 int32_t vg_ext_hasWindow(vg_context* c, int32_t* r) { *r = 40; return 0; }
 int32_t vg_ext_argument(vg_context* c, int32_t* r) { *r = 2; return 0; }
 """
@@ -252,10 +304,27 @@ class OutputTest(unittest.TestCase):
             with patch.object(os, "replace", fail), self.assertRaises(PermissionError):
                 publish("a", "b", "sub/c", "sub/new/a")
             self.assertEqual(contents(), before | {"a": "new", "b": "b", demo.MANIFEST: "app\na\nsub/c\nb"})
+            # A program that has just ended may still be in use for a moment.
+            with patch.object(os, "replace", side_effect=[PermissionError, PermissionError, None]) as busy:
+                demo.move("a", "b")
+            self.assertEqual(busy.call_count, 3)
             (out / "sub/new").mkdir(exist_ok=True)
             (out / "sub/new/a").write_text("mine")
             publish("a", "sub/c")
             self.assertEqual(contents(), before | {"a": "new", "sub/new/a": "mine"})
+            code = "import os, shutil, sys; from pathlib import Path; import demo\n" \
+                   "shutil.copy2 = lambda source, target: (Path(target).write_text('half'), os._exit(3))\n" \
+                   "demo.publish({'a': demo.__file__}, Path(sys.argv[1]), 'app')"
+            before = contents()
+            self.assertEqual(subprocess.run([sys.executable, "-c", code, out], cwd=demo.HERE).returncode, 3)
+            self.assertEqual((out / demo.STAGE / "a").read_text(), "half")
+            publish("a", "sub/c")
+            self.assertEqual(contents(), before)
+            self.assertFalse((out / demo.STAGE).exists())
+            (out / demo.STAGE).mkdir()
+            with self.assertRaisesRegex(ValueError, "Choose another"):
+                publish("a")
+            (out / demo.STAGE).rmdir()
             (out / demo.MANIFEST).unlink()
             with self.assertRaisesRegex(ValueError, "Choose another"):
                 publish("a")
@@ -314,6 +383,11 @@ class ExternTest(unittest.TestCase):
             result = run(build(root, own, target, "--native", hooks), target, "--frames", "3")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("42", result.stdout.splitlines())
+            hooks.write_text(OWN_C.replace("*r = 40; return 0;", "_Exit(77);"))
+            result = vg("run", own, target, root / "run", "--native", hooks)
+            self.assertEqual(result.returncode, 77)
+            self.assertIn("ended abnormally with code 77", result.stderr)
+            hooks.write_text(OWN_C)
             result = vg("build", own, target, root / "none")
             self.assertIn("has no definition. Pass its C or C++ file with --native", result.stderr)
             self.assertFalse((root / "none").exists())

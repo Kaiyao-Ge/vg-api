@@ -83,7 +83,7 @@ class HostArrayTest(unittest.TestCase):
                         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                         self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
                         lines = [line for line in p.stdout.splitlines() if ": " in line and "Vulkan" not in line]
-                        self.assertEqual(len(lines), 24, p.stdout)
+                        self.assertEqual(len(lines), 30, p.stdout)
                         self.assertFalse([line for line in lines if len(set(line.split(": ")[1:])) > 1])
 
     def write_project(self, root):
@@ -92,7 +92,7 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app ops.vg copy keep put first keepPut mirror turn pick both exchange select)
+vg_add_module(app ops.vg copy keep put first keepPut mirror turn pick both exchange select total)
 """)
         (root / "ops.vg").write_text("""
 Array<int> saved(2);
@@ -115,6 +115,8 @@ Array<int> chosen(8);
 gpu bool high(int x) { return x > 4; }
 gpu void choose() { chosen = filter(source, high); }
 cpu void select(Array<int>& a) { choose(); a = chosen; }
+gpu int added(Array<int> a) { return sum(a); }
+cpu int total(Array<int> a) { return added(a); }
 cpu void both(Array<int> a, Array<int>& b, Array<int>& c) { b = a; pick(a, &c); }
 """)
         (root / "main.cpp").write_text(r"""
@@ -191,11 +193,23 @@ int main(int, char** argv) try {
         m.select(same);
         expect("filter result of a larger array", three, {5,6,7});
         expect("filter result of a larger array in a persistent one", m.values(same), {5,6,7});
+        // Its length is fixed again, and no longer the one of the filter.
+        expect("sum of that array", {m.total(same)}, {18});
+        m.turn(three, same);
+        expect("length of that array in a shader", three, {7,6,5});
+        m.turn(same, same);
+        expect("that array as both arguments", m.values(same), {7,6,5});
+        m.keep(same);
+        m.put(same, 9);
+        expect("that array after a save", {m.first(), m.total(same)}, {7,20});
+        m.exchange(same);
+        expect("that array swapped with a stored value", {m.total(same), m.first()}, {18,9});
         x = y;
         refuse("short filter result", [&] { m.pick(some, x); });
         refuse("second of two results", [&] { m.both(some, x, y); });
         expect("spans after an error", {x[0], x[1], y[0], y[1]}, {7,8,7,8});
         refuse("short filter result in a persistent array", [&] { m.pick(some, z); });
+        expect("sum after an error", {m.total(z)}, {5});
     });
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";

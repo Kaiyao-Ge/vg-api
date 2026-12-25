@@ -173,6 +173,13 @@ gpu int deep(Depth d) { return d.length(1); }"""), [444, 444, 0.25, 0.25]),
         "clear(a, vec4(1)); clear(b, vec4(1)); draw(); reds(a); show(1); reds(b); show(1);",
         "Image<vec4,unorm8> b(1,4);"), [0.5, 1]),
 }
+# This once crashed the shader compiler of the NVIDIA driver.
+PROGRAMS["record and remainder"] = draws(draw("screen", "middle", "a", "emit(vec3(shade(int(f.pixel.x))))"), """
+    for (int i=0; i<4; ++i) q[i] = Item{float(i%3),29+i}; draw(); reds(a); show(4);""", """
+struct Item { float w; int k; };
+Array<Item> q(4);
+gpu float shade(int i) { Item v = q[i]; return v.w > 0.5 ? float(v.k%30) : 7.0; }
+"""), [7, 0, 1, 7]
 
 ANY = "Image<vec4> b(1,4); Images<vec4> m(2,1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"\
     "gpu vec4 first(Image<vec4> c) { return c[0,0]; }"
@@ -188,6 +195,13 @@ gpu void paint(Image<vec4> c) { parallel for (auto f : rasterize(left, middle, t
     "smooth image of fixed size": (draws(draw("left", "middle", "smooth(c)", "emit(vec3(1))"), "draw();",
                                          "Image<vec4> c(vec4(0));"), "E0102"),
 }
+SEARCH = """Array<int> few(4);
+gpu float search(int i) { int k = i; while (few[k] < 5) ++k; return float(k); }
+gpu vec4 moved(Corner v) { return vec4(v.p,0.5,search(1)); }
+"""
+FAULTS["endless search in a fragment"] = draws(draw("left", "middle", "a", "emit(vec3(search(int(f.pixel.x))))"),
+                                               "draw();", SEARCH), "E0201"
+FAULTS["endless search in a vertex"] = draws(draw("left", "moved", "a", "emit(vec3(1))"), "draw();", SEARCH), "E0201"
 BRANCH = "parallel for (auto f : rasterize(screen, middle, target(a))) "
 PATH = "Every path through a fragment ends in one emit"
 REJECTED = {

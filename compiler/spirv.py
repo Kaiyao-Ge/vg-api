@@ -62,6 +62,8 @@ SCALARS = {I32: ("TypeInt", 32, 1), UINT: ("TypeInt", 32, 0), F32: ("TypeFloat",
            VOID: ("TypeVoid",)}
 FRAGCOORD = Op("builtin_var", VEC4, name="gl_FragCoord")
 ITERATION = Op("builtin_var", I32, name="vgIteration")
+FAILED = Op("builtin_var", BOOL, name="vgFailed")  # Only shaders with checks and loops have it.
+CHECKS = "valid", "claim", "checked_count"
 
 
 def text(value):
@@ -145,6 +147,7 @@ class Module:
         self.matrices = set()  # Types whose columns need a stride in memory.
         self.code, self.locals = [], []
         self.block = self.site = self.line = self.reporter = None
+        self.failing = set()  # Functions with checks.
         self.extended = self.new()
         self.group = GROUP_SIZE, 1
 
@@ -427,7 +430,7 @@ class Module:
             if simple(args[1]) and simple(args[2]):
                 return self.op("Select", kind, test, *map(self.value, args[1:]))
             return self.branch(test, *((lambda a=a: self.value(a)) for a in args[1:]), kind)
-        if op in ("valid", "claim", "checked_count"):
+        if op in CHECKS:
             return self.checked(node)
         if op == "reserve":
             return self.exchange(self.locate(element(*args)), self.value(binary("+", ITERATION, number(1))))
@@ -560,7 +563,9 @@ class Module:
         return self.op("Select", I32, fits, n, self.constant(I32, 0))
 
     def report(self, test, fault, kind, site, i, n):
-        """Only the first failure fills the record, in the order that Frames::check reads."""
+        """Only the first failure fills the record, in the order that Frames::check reads.
+
+        An iteration goes on after a failure, with zeros. Its later failures no longer touch the shared buffer."""
         params = [Op("var", I32, name=name) for name in
                   ("kind", "site", "i0", "n0", "i1", "i2", "n1", "n2", "rank")]
 
@@ -570,25 +575,35 @@ class Module:
             words = (site, i0, n0, iteration, builtin("vgTicket"), row, *rest)
             place = self.locate(element(fault, number(0)))
             free = lambda old: self.op("IEqual", BOOL, old, self.constant(I32, 0))
-            # Later failures only read. A long loop of exchanges can outlast the watchdog of the driver.
+            # Other iterations that fail only read. A long row of exchanges can outlast the watchdog of the driver.
             old = self.op("AtomicLoad", I32, self.pointer(self.type(I32), place), self.constant(UINT, 1),
                           self.constant(UINT, 0))
             self.branch(free(old), lambda: self.branch(free(self.exchange(place, self.value(kind))), lambda: [
                 self.write(element(fault, number(k)), word) for k, word in enumerate(words, 2)]))
+
+        def once():
+            self.write(FAILED, Op("literal", BOOL, name="true"))
+            body()
 
         def call():
             zero = self.constant(I32, 0)
             (i0, i1, i2), (n0, n1, n2) = ((*x, zero, zero)[:3] for x in (i, n))
             self.op("FunctionCall", VOID, self.reporter, self.constant(I32, kind), self.constant(I32, int(site)),
                     i0, n0, i1, i2, n1, n2, self.constant(I32, len(i)))
+            if "break" in self.exits:  # A check leaves its own loop directly.
+                self.do("Branch", self.exits["break"])
 
-        self.reporter = self.reporter or self.function("vgReport", VOID, params, body)
+        if not self.reporter:
+            self.reporter = self.function("vgReport", VOID, params, body if FAILED.name not in self.shared else
+                                          lambda: self.branch(self.value(FAILED), None, once))
         self.branch(test, None, call)
         return test
 
     # Statements
 
     def branch(self, test, then, otherwise=None, kind=VOID):
+        # No OpPhi for a record: the compiler of the NVIDIA driver crashes on one together with x - m*(x/m).
+        record = kind.name in self.records and self.local("vgChoice", self.type(kind))
         end = self.new()
         arms = [(self.new(), arm) if arm else (end, None) for arm in (then, otherwise)]
         self.do("SelectionMerge", end, 0)
@@ -599,11 +614,15 @@ class Module:
                 self.label(label)
                 values.extend((arm(), self.block))
                 if self.block:
+                    if record:
+                        self.do("Store", record, values[-2])
                     self.do("Branch", end)
                     reached = True
         self.label(end)
         if not reached:
             self.do("Unreachable")
+        if record:
+            return self.op("Load", kind, record)
         if kind != VOID:
             return self.op("Phi", kind, *values)
 
@@ -659,11 +678,26 @@ class Module:
         else:
             self.value(node)
 
+    def fails(self, *stmts):
+        return any(n.op in CHECKS or n.op == "call" and n.name in self.failing for s in stmts for n in s.walk())
+
     def loop(self, node):
+        """After a failed check no loop goes on or starts, because the zeros of the check may never end it."""
         outer, self.places = self.places, self.places.copy()
         start, test, step = node.args if node.op == "for" else (None, *node.args, None)
         if start:
             self.statement(start)
+        # Lanes that wait for each other leave their loop together.
+        if FAILED.name not in self.shared or any(n.op == "barrier" for n in node.walk()):
+            self.repeat(test, step, node.body)
+        else:
+            self.branch(self.value(FAILED), None, lambda: self.repeat(test, step, node.body))
+        self.places = outer
+
+    def repeat(self, test, step, stmts):
+        # The checks of inner loops and functions cannot leave this one.
+        inner = FAILED.name in self.shared and any(n.op in ("call", "for", "while") and self.fails(n)
+                                                   for part in filter(None, (test, step, *stmts)) for n in part.walk())
         head, check, body, again, end = (self.new() for _ in range(5))
         outside, self.exits = self.exits, {"break": end, "continue": again}
         self.do("Branch", head)
@@ -671,9 +705,12 @@ class Module:
         self.do("LoopMerge", end, again, 0)
         self.do("Branch", check)
         self.label(check)
-        self.do("BranchConditional", self.value(test), body, end)
+        go = self.value(test)
+        if inner:
+            go = self.op("LogicalAnd", BOOL, go, self.op("LogicalNot", BOOL, self.value(FAILED)))
+        self.do("BranchConditional", go, body, end)
         self.label(body)
-        self.region(step_first(node.body, step) if step else node.body)
+        self.region(step_first(stmts, step) if step else stmts)
         if step and self.block:
             self.statement(step)
         if self.block:
@@ -681,13 +718,26 @@ class Module:
         self.label(again)
         self.do("Branch", head)
         self.label(end)
-        self.places, self.exits = outer, outside
+        self.exits = outside
 
     def finish(self, program, roots, body):
         """Add the entry point, after the helpers that its statements call."""
-        for name, fn in helpers(program, *roots).items():
+        functions = helpers(program, *roots)
+        for name, fn in functions.items():
+            if self.fails(*fn.body):
+                self.failing.add(name)
+        parts = *roots, *(s for fn in functions.values() for s in fn.body)
+        if flagged := self.fails(*parts) and any(n.op in ("for", "while") for s in parts for n in s.walk()):
+            self.share(FAILED.name, self.type(BOOL), PRIVATE)
+        for name, fn in functions.items():
             self.calls[name] = self.function(name, fn.result, fn.params, lambda: self.region(fn.body))
-        main = self.function("main", VOID, (), body)
+
+        def start():
+            if flagged:
+                self.write(FAILED, Op("literal", BOOL, name="false"))
+            body()
+
+        main = self.function("main", VOID, (), start)
         modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, *self.group, 1),)}  # Upper left origin, local size.
         if "gl_FragDepth" in self.shared:
             modes[FRAGMENT] += (12,),  # The shader replaces the depth.

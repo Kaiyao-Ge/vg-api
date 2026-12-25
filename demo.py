@@ -13,6 +13,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import zlib
 
 from compiler import codegen
@@ -27,6 +28,7 @@ EXAMPLES = HERE / "examples"
 EXAMPLE = EXAMPLES / "courtyard.vg"
 EXE = Path("vg.exe" if os.name == "nt" else "vg")
 MANIFEST = "vg-files.txt"
+STAGE = "vg-files.new"
 
 
 def lower(source, overrides=None, *, fuse=True, reference=False, target="vulkan"):
@@ -43,12 +45,25 @@ def update(path, text):
         path.write_bytes(data)
 
 
+def move(path, new):
+    """Windows keeps a program for a moment after it ended, for example to scan it."""
+    for pause in (0.1, 0.4, 1):
+        try:
+            return os.replace(path, new)
+        except PermissionError:
+            time.sleep(pause)
+    os.replace(path, new)
+
+
 def publish(files, out, owner):
     """Copy {name: source} into a folder. Only the files that an earlier build of the same owner listed are replaced."""
     with alone(out):
         manifest = out / MANIFEST
         first, *old = manifest.read_text(encoding="utf8").splitlines() if manifest.is_file() else [None]
+        stage, killed = out / STAGE, STAGE in old
+        old = [name for name in old if name != STAGE]
         if (first != owner and out.is_dir() and any(out.iterdir())
+                or stage.exists() and not killed
                 or any((out / name).exists() for name in files.keys() - set(old))
                 or any((out / name).is_dir() for name in old)
                 or any(p.exists() and not p.is_dir()
@@ -61,25 +76,26 @@ def publish(files, out, owner):
 
         names, done = sorted(files, key=lambda name: name.count("/")), []
         out.mkdir(parents=True, exist_ok=True)
-        record(old + names)  # A killed build leaves the list of both.
-        # Not a folder from tempfile: that one is private, and files keep their permissions when they move.
-        stage = out / ("vg-" + os.urandom(8).hex())
-        stage.mkdir()
+        record([*old, *names, STAGE])  # A killed build leaves the list of both, and its stage to the next one.
         try:
+            if killed and stage.exists():
+                shutil.rmtree(stage)
+            # Not a folder from tempfile: that one is private, and files keep their permissions when they move.
+            stage.mkdir()
             for name in names:
                 (stage / name).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(files[name], stage / name)
             # The program comes before its resources: it cannot be replaced while it runs, and then nothing has changed.
             for name in names:
                 (out / name).parent.mkdir(parents=True, exist_ok=True)
-                os.replace(stage / name, out / name)
+                move(stage / name, out / name)
                 done.append(name)
             for name in set(old) - files.keys():
                 (out / name).unlink(missing_ok=True)
             old = []
         finally:
             shutil.rmtree(stage, ignore_errors=True)
-            record(old + done)  # After a failure the list still names the old files.
+            record(old + done + [STAGE] * stage.exists())  # After a failure the list still names the old files.
 
 
 def cmake(*args):
@@ -105,6 +121,12 @@ def alone(folder):
         yield
 
 
+def changed():
+    """When the sources of the launchers were last saved. In a release this is before the launchers were built."""
+    sources = [*(HERE / "runtime").rglob("*.*"), *LIB.glob("*.cpp")]
+    return max((path.stat().st_mtime_ns for path in sources), default=0)
+
+
 @cache
 @alone(BUILD.parent)
 def build(target="vulkan"):
@@ -114,6 +136,7 @@ def build(target="vulkan"):
     if target == "cpu-ref":
         cmake("-S", HERE, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target)
         return cmake("--build", folder, "--target", "vg_runtime", "vg_cli")
+    stamp = changed()
     # CMake cannot reuse a folder that was configured from another source folder.
     folder = BUILD.parent / ("launcher-" + target)
     folder.mkdir(exist_ok=True)
@@ -134,15 +157,14 @@ def build(target="vulkan"):
         # Windows cannot replace a launcher while another process runs it.
         if not new.is_file() or not filecmp.cmp(path, new, shallow=False):
             os.replace(shutil.copy2(path, folder / "new"), new)
-    new.touch()  # It is as new as its sources, even if they gave the same program.
+    # It is as new as the sources that CMake found, even if they gave the same program. A later one needs a new build.
+    os.utime(new, ns=(stamp, stamp))
 
 
 def launcher(target):
     """The prebuilt program that loads and runs compiled VG code."""
     path = LAUNCHERS / (target + EXE.suffix)
-    # A source checkout may have changed since. The files in the release folder are older than its launchers.
-    sources = [*(HERE / "runtime").rglob("*.*"), *LIB.glob("*.cpp")]
-    if not path.is_file() or any(p.stat().st_mtime > path.stat().st_mtime for p in sources):
+    if not path.is_file() or path.stat().st_mtime_ns < changed():
         try:
             build(target)
         except (OSError, sqlite3.Error, subprocess.CalledProcessError) as error:
@@ -250,6 +272,12 @@ def emit_module(ir, out, source_path):
     (out / "module.d").write_text(f"{escape(module)}: {deps}\n", encoding="utf8")
 
 
+def explain(code):
+    """A VG program ends with 0, or with 1 after an error message. Any other end left no message."""
+    if code not in (0, 1):
+        print("The program ended abnormally with code", f"0x{code:08X}" if code > 255 else code, file=sys.stderr)
+
+
 def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=None, headless=False,
            fuse=True, reference=False, storage="mapped", target="vulkan"):
     ir = parse(source, source_path=source_path, fuse=fuse, reference=reference, target=target)
@@ -278,6 +306,7 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         print("VG E0" + message, end="", file=sys.stderr)
     else:
         print(run.stdout, end="")
+    explain(run.returncode)
     run.check_returncode()
     if re.search("VUID-|SYNC-HAZARD|Validation Error", run.stdout):
         raise ValueError("Vulkan validation failed")

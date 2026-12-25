@@ -347,6 +347,22 @@ FAULTS["argument of an arm"] = loop("b[i] = arm(i,a[i+n]);", "", "gpu auto arm(a
 FAULTS["array of an element function"] = loop("b[i] = at(a,i+n);", "", "gpu int at(Array<int> x, int i) { return x[i]; }"), "E0201"
 FAULTS["late return"] = loop("b[i] = pick(i+98);", "", """Array<int> few(2);
 gpu int pick(int i) { if (i < 100) return 1; return few[5]; }"""), "E0201"
+# After a failed check no loop may wait for a value that never comes. Each of these would lose the device.
+SEARCH = "gpu int search(int i) { int k = i; while (a[k] < 99) ++k; return k; }"
+FAULTS |= {name: (loop(body, "", helpers), code) for name, (body, helpers, code) in {
+    "endless search": ("int k = i; while (a[k] < 99) ++k; b[i] = k;", "", "E0201"),
+    "endless search in a function": ("int k = 0; while (search(i) > 0) ++k; b[i] = k;", SEARCH, "E0201"),
+    "endless search in a loop": ("while (b[i] < 9) for (int j = i; a[j] < 99; ++j) b[i] = 1;", "", "E0201"),
+    "endless start": ("for (int k = a[i+6]; k < 9; k += k) b[i] = k;", "", "E0201"),
+    "endless step": ("int step = a[i+6]; for (int k=0; k<9; k += step) b[i] = k;", "", "E0201"),
+    "endless conflict": ("int k = 0; while (k < 3) { slots[keys[i]] = i; if (slots[keys[i]] == i) ++k; }",
+                         "Array<int> slots(6); Array<int> keys(6);", "E0203")}.items()}
+for call in ("total = sum(map(at,search));", "found = scan(map(at,search));"):
+    FAULTS["endless search in " + call[8:12]] = f"""Array<int> a(4); Array<int> at(400); Array<int> found(400);
+int total = 0;
+{SEARCH}
+gpu void run() {{ {call} }}
+cpu void main() {{ for (int i=0; i<400; ++i) at[i] = i; run(); print(total); print(found[0]); }}""", "E0201"
 VECTORS["CPU components"] = """struct P { vec4 a; vec2 b; };
 Array<vec4> a(2); Array<P> p(3); vec3 g = vec3(1,2,3);
 cpu int at() { print(70); return 1; }

@@ -48,14 +48,16 @@ protected:
     std::vector<Output> outputs{};
 
     // Writable parameters come first. A read-only one of the same array gets a value of its own.
+    // The program relies on fixed lengths, but an earlier call may have left a filter result here.
     template <class T, class Value> Array<Value>& pass(Array<Value>& a, std::span<std::byte> host = {}) {
+      a.view = session.frames.fixed(a.view, session.frames.length(a));
       const bool written = std::ranges::any_of(outputs, [&](const auto& o) { return &o.view == &a.view; });
       if constexpr (std::is_const_v<T>) {
         return written ? std::get<Array<Value>>(handles.emplace_back(session.frames.share(a))) : a;
       } else {
         if (written)
           throw std::invalid_argument("VG E0103  overlapping writable host arguments");
-        outputs.push_back({a.view, session.frames.length(a), host});
+        outputs.push_back({a.view, a.length(), host});
         return a;
       }
     }
