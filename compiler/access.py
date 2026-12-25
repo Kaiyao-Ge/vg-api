@@ -7,7 +7,7 @@ from itertools import count as numbers
 from .ir import diagnostic, branches, BOOL, I32, I64, Op
 from .shapes import axes, shape
 from .streams import ZERO, single
-from .vgtypes import zero
+from .vgtypes import filled
 
 NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">": "<=", "<=": ">", ">=": "<"}
 
@@ -393,7 +393,7 @@ def check_access(program, reference=False):
         valid = Op("valid", BOOL, (subscript, length, *(conditions or ())), site=node.site)
         if node.op != "load":
             return Op("if", args=(valid,), body=(node,))
-        return Op("select", node.type, (valid, node, zero(node.type, program.records)))
+        return Op("select", node.type, (valid, node, filled(node.type, program.records)))
 
     fresh = numbers()
     for name, fn in program.functions.items():

@@ -383,6 +383,11 @@ for name, layer in {
         "load": "clamp(w[k],0,m.length(0)-1)", "layer": "m[k].length(1) > 0 ? 0 : 1", "call": "clamp(pick(k),0,1)",
         "call made": "k != 5 ? 1 : clamp(pick(k),0,1)", "load made": "k != 5 || w[k] > 0 ? 0 : 1"}.items():
     FAULTS["clamped layer: " + name] = WIDTHS.format(2, f"m[{layer}].length(1)"), "E0201"
+PROGRAMS["sides named size"] = """cpu void show(int size, int shadowSize) {
+    Depth a(size,1); Depth b(shadowSize,size); Image<vec4> c(size*2,size);
+    print(a.length(0)); print(a.length(1)); print(b.length(0)); print(b.length(1)); print(c.length(0)); print(c.length(1));
+}
+cpu void main() { show(4,3); }""", [4, 1, 3, 4, 8, 4]
 PROGRAMS["clamped layer in a range"] = WIDTHS.format("m[clamp(k,0,1)].length(1)", "17"), [17]
 FAULTS["clamped layer in a range"] = WIDTHS.format("m[clamp(w[k],0,1)].length(1)", "17"), "E0201"
 RUN = "gpu void run() {{ {} }} cpu void main() {{ run(); }}"

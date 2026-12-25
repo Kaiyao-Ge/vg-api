@@ -22,7 +22,8 @@ class ReductionTest(unittest.TestCase):
         self.assertEqual(len(demo.parse(self.source, fuse=False).batches()), 7)
         first, second, _, _, dot, _ = program.functions["stats"].body
         self.assertEqual((first.op, first.name, dot.name), ("reduce", "sum", "sum"))
-        self.assertEqual(dot.body[-1].args[-1].op, "*")
+        product = dot.body[-1].args[-1]
+        self.assertEqual((product.op, [a.op for a in product.args]), ("call", ["load", "load"]))
         partial = first.body[-1].args[0].name
         self.assertEqual(program.effects(first), {"a": "read", "b": "read", partial: "write"})
         self.assertEqual(program.effects(second), {partial: "read", "total": "write"})

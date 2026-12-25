@@ -65,12 +65,13 @@ class CoreTest(unittest.TestCase):
     def test_reduction_inside_a_user_helper_matches_builtin_dot(self):
         src = """
 Array<int> x(5); int total = 0;
-gpu auto sq(auto a) { return a * a; }
-gpu auto norm(auto a) { return sum(map(a, sq)); }
+gpu auto times(auto a, auto b) { return a * b; }
+gpu auto norm(auto a) { return sum(map(a, a, times)); }
 gpu void run() { total = norm(x); }
 cpu void main() { run(); print(total); }
 """
-        self.assertEqual(demo.lower(src), demo.lower(src.replace("norm(x)", "dot(x, x)")))
+        own, library = (demo.parse(text).dump() for text in (src, src.replace("norm(x)", "dot(x, x)")))
+        self.assertEqual(own.replace("times", "vgProduct"), library)
 
     def test_one_final_plan(self):
         program = demo.parse((demo.EXAMPLES / "lanterns.vg").read_text(encoding="utf-8"))

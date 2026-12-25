@@ -5,7 +5,7 @@ compiler, generated C++ and the VG prelude. No fusion, storage plan or GPU.
 """
 from dataclasses import dataclass
 from copy import deepcopy
-from functools import reduce
+from functools import partial, reduce
 from itertools import product
 import math
 import operator
@@ -67,7 +67,7 @@ class Parser:
             self.take("<")
             t = "Mesh " + self.kind()
             self.take(">")
-        elif t not in ("int", "float", "bool", "void", "vec2", "vec3", "vec4", "mat4", "string") and t not in self.records:
+        elif t not in ("int", "float", "bool", "void", "vec2", "vec3", "vec4", "mat4", "string", "auto") and t not in self.records:
             raise NotImplementedError(t)
         return t
 
@@ -253,8 +253,13 @@ def number(x):
     return x
 
 
+def kind_of(x):
+    """The type that an auto function returned."""
+    return f"vec{len(x)}" if isinstance(x, tuple) and not isinstance(x[0], tuple) else type(x).__name__
+
+
 def cast(kind, x):
-    if kind.endswith("]") or isinstance(x, (dict, Mesh, bytes)):
+    if kind == "auto" or kind.endswith("]") or isinstance(x, (dict, Mesh, bytes)):
         return x
     if kind == "mat4":
         return tuple(cast("vec4", column) for column in (x if isinstance(x, tuple) else (x,)*4))
@@ -415,7 +420,7 @@ class Continue(Exception):
 
 FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor, "sin": math.sin, "cos": math.cos,
              "tan": math.tan, "log": math.log, "pow": math.pow, "atan": lambda y, x=1.0: math.atan2(y, x),
-             "min": min, "max": max, "clamp": lambda x, low, high: min(max(x, low), high)}
+             "radians": lambda x: x*number(math.pi/180), "min": min, "max": max, "clamp": lambda x, low, high: min(max(x, low), high)}
 
 
 def parts(value):
@@ -547,10 +552,10 @@ class Machine:
             raise Fault("E0103")
         if op == "var":
             name = args[0]
-            if name in self.functions:
-                return name
             if name in env:
                 return env[name][1]
+            if name in self.functions:
+                return name
             x = self.globals[name][1]
             if self.borrowed.intersection(parts(x)):
                 raise Fault("E0103")
@@ -595,6 +600,8 @@ class Machine:
             return math.prod(a.shape) if args[1] is None else a.shape[args[1]]
         if op == "call":
             name, actual = args
+            if isinstance(env.get(name, ("", 0))[1], str):
+                name = env[name][1]  # A function passed as an argument.
             if name in self.records:
                 return {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)}
             if name == "scatterAdd":
@@ -716,9 +723,12 @@ class Machine:
             fn, extra = args[split], args[split+1:]
             shape = same(args[:split])
             rows = zip(*(a.items for a in args[:split]))
-            return Array(self.functions[fn][1], [self.call(fn, [*xs, *extra]) for xs in rows], shape)
+            kind, items = self.functions[fn][1], [self.call(fn, [*xs, *extra]) for xs in rows]
+            return Array(kind_of(items[0]) if kind == "auto" and items else kind, items, shape)
         if name == "max":
             return max(args[0].items)
+        if name == "dot" and isinstance(args[0], tuple):
+            return reduce(partial(binary, "+"), map(partial(binary, "*"), *args))
         if name in ("dot", "sum", "scan"):
             a = args[0]
             items = a.items

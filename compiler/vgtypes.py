@@ -43,12 +43,14 @@ def member(base, field, records, fail):
     return Op("member", result, (base,), field)
 
 
-def zero(kind, records):
-    if kind == MAT4:
-        return Op("builtin", MAT4, (zero(VEC4, records),)*4, "mat4")
-    fields = records.get(kind.name)
-    args = tuple(zero(t, records) for t in fields.values()) if fields else (Op("literal", I32, name="0"),)
-    return Op("construct", kind, args)
+def filled(kind, records, value=0):
+    """A value as layout.constant returns it, written with literals. A single number fills every part."""
+    parts = (VEC4,)*4 if kind == MAT4 else tuple(records.get(kind.name, {}).values()) or (F32,)*WIDTH.get(kind, 0)
+    if not parts:
+        return Op("literal", kind, name=str(value))
+    values = value if isinstance(value, tuple) else (value,)*len(parts)
+    args = tuple(filled(t, records, v) for t, v in zip(parts, values, strict=True))
+    return Op("builtin", kind, args, "mat4") if kind == MAT4 else Op("construct", kind, args)
 
 
 def whole(node):

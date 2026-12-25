@@ -214,6 +214,10 @@ CONSTANTS = {
     "true || 1/0 > 0 ? 3 : 2": 3, "false && 1/0 > 0 ? 3 : 2": 2,
     "true ? 1.0 : pow(-2.0,2.0)": 1.0, "atan(0.0)": 0.0, "pow(0.0,1.0)": 0.0,
 }
+FOLDED = """struct S { float x; int k; };
+float half = radians(180); S s = {-radians(90),7}; S z; int least = -2147483647-1; float tiny = 1e-7*0.5; float huge = 1e30*2;
+cpu void main() { print(half); print(s.x); print(s.k); print(z.x); print(least); print(tiny*1e7); print(huge/1e30); }""", [
+    3.1415927, -1.5707964, 7, 0.0, -2147483648, 0.5, 2.0]
 LEAST = "(-2147483647-1)"
 # A step without a value, or a call in an arm that is not chosen.
 NOT_CONSTANT = {
@@ -277,6 +281,68 @@ VECTORS |= {
 }
 PROGRAMS["early return"] = loop("b[i] = pick(i);", "print(a[1]);", """Array<int> few(2);
 gpu int pick(int i) { if (i < 100) return a[i]; return few[5]; }"""), [-3, 5, 0, 7, -2, 4, 5]
+# An auto function is an ordinary function for each set of argument types.
+AUTO = """struct P { int n; float w; };
+Array<P> ps = { {1,0.5}, {2,1.5} }; Array<int> kept(6); int total = 0; float weighed = 0;
+gpu auto sq(auto x) { return x*x; }
+gpu auto add(auto x, auto y) { return x+y; }
+gpu auto twice(auto f, auto x) { return f(f(x)); }
+gpu auto pick(auto x, auto i) { if (i < 0) return x[0]; int last = x.length()-1; if (i > last) return x[last]; return x[i]; }
+gpu auto weight(auto p) { float s = 0; for (int k=0; k<p.n; ++k) s += p.w; return s; }
+gpu auto more(auto p, auto n) { P q = p; q.n += n; return q; }
+gpu auto above(auto x, auto k) { return x > k; }
+gpu auto flag(auto b) { return b ? 10 : 20; }
+gpu auto norm(auto x) { return sum(map(x,sq)); }
+gpu auto chosen(auto x, auto k) { return filter(x,above,k); }
+gpu int plain(int x) { return sq(x)+1; }
+gpu void several(int k) { kept = chosen(a,k); total = norm(kept); weighed = sum(map(ps,weight)); a = map(a,add,k); }"""
+PROGRAMS["auto functions"] = loop(
+    "b[i] = twice(sq,a[i])+pick(a,i+n)*100+flag(a[i] > 0)+int(weight(more(ps[i%2],n)));", """
+    several(3); print(kept.length()); print(kept[1]); print(total); print(weighed); print(a[1]);
+    Array<int> own = {7,8}; print(pick(own,1)); print(pick(own,-1)); print(pick(own,9)); print(twice(sq,0.5));
+    print(weight(more(ps[0],2))); print(plain(3)); print(above(total,2)); print(flag(n() > 1)); print(add(n(),0.5));""",
+    AUTO + " int calls = 0; cpu int n() { ++calls; return calls; }"), [
+    803, 442, 422, 2818, 438, 673, 3, 7, 90, 3.5, 8, 8, 7, 8, 0.0625, 1.5, 10, 1, 20, 2.5]
+DEEP = "sq("*20 + "X" + ")"*20
+PROGRAMS["nested auto functions"] = loop(f"b[i] = {DEEP.replace('X', 'i%2')};", f"print({DEEP.replace('X', '1')});",
+                                         "gpu auto sq(auto x) { return x*x; }"), [0, 1]*3 + [1]
+PROGRAMS["functions named like streams"] = """Array<int> a = {3,-1,4}; Array<int> b(3); Array<int> c(3); int total = 0;
+gpu bool pos(int x) { return x > 0; }
+gpu int twice(int x) { return 2*x; }
+gpu Array<int> scan(Array<int> x) { return map(x,twice); }
+gpu int max(Array<int> x) { parallel for (int i : range(1)) c[i] = x[i]; return 5; }
+gpu void run() { b = filter(a,pos); total = dot(a,a); }
+cpu void main() { run(); print(b.length()); print(total); Array<int> d = scan(a); print(d[2]); print(max(a)); print(c[0]); }
+""", [2, 26, 8, 5, 3]
+PROGRAMS["calls that launch"] = """Array<int> a = {4,5}; Array<int> out(2);
+gpu int f(Array<int> u) { parallel for (int i : range(2)) out[i] = u[i]; return u[0]; }
+gpu int outer(Array<int> v) { return f(v); }
+gpu int total() { return sum(a); }
+gpu int through(int k) { return total(); }
+gpu auto all() { return sum(a); }
+gpu int again() { return all(); }
+gpu int item(Array<int> x, int i) { return x[i]; }
+gpu auto applied(auto reader, auto x, auto i) { return reader(x,i); }
+gpu int single(Array<int> x, int i) { return applied(item,x,i); }
+gpu void copy() { parallel for (int i : range(2)) out[i] = single(a,1-i); }
+cpu void main() { print(outer(a)); print(out[1]); print(through(1)); print(again()); copy(); print(out[0]); }""", [
+    4, 5, 9, 9, 5]
+PROGRAMS["after a return"] = loop("b[i] = f(i)*10+h(i);", "print(f(0)); print(h(5));", """
+gpu int f(int x) { if (x > 1) return 1; else return 2; return 3; }
+gpu int h(int x) { for (int k=0; k<3; ++k) { if (k == x) return k; else { continue; } } return 7; return 8; }"""), [
+    20, 21, 12, 17, 17, 17, 2, 7]
+VECTORS["auto functions on vectors"] = """struct P { vec2 at; int n; };
+Array<P> p = { {vec2(1,2),1}, {vec2(3,4),2} }; Array<vec3> v(2); Array<vec4> out(2);
+gpu auto sq(auto x) { return x*x; }
+gpu auto size(auto x) { return dot(x,x); }
+gpu auto moved(auto p, auto d) { P q = p; q.at += d; return q; }
+gpu auto fold(auto f, auto x, auto s) { return vec4(f(x),s); }
+gpu void run() { parallel for (int i : range(2)) out[i] = fold(sq,vec3(i+1),size(moved(p[i],1.0).at)); }
+cpu void main() {
+    run(); print(out[1].x); print(out[0].w); print(out[1].w); print(size(moved(p[1],vec2(1,0)).at)); print(sq(vec3(1,2,3)).z);
+}""", [4.0, 13.0, 41.0, 32.0, 9.0]
+FAULTS["unused argument"] = loop("b[i] = first(a[i],a[i+n]);", "", "gpu auto first(auto x, auto y) { return x; }"), "E0201"
+FAULTS["argument of an arm"] = loop("b[i] = arm(i,a[i+n]);", "", "gpu auto arm(auto x, auto y) { return x > 9 ? y : x; }"), "E0201"
 FAULTS["array of an element function"] = loop("b[i] = at(a,i+n);", "", "gpu int at(Array<int> x, int i) { return x[i]; }"), "E0201"
 FAULTS["late return"] = loop("b[i] = pick(i+98);", "", """Array<int> few(2);
 gpu int pick(int i) { if (i < 100) return 1; return few[5]; }"""), "E0201"
@@ -450,6 +516,13 @@ REJECTED = {
     "return with a value": ("cpu void f() { return 1; } cpu void main() { f(); }", "Expected void, got i32"),
     "return without the value": ("cpu int f() { return; } cpu void main() { print(f()); }", "Expected an expression, got ;"),
     "list for a number": ("cpu int f(int a) { return a; } cpu void main() { print(f({1,2})); }", "Expected an expression, got {"),
+    "later return of another type": (loop("b[i] = f(i);", helpers="gpu auto f(auto x) { if (x > 1) return 1; return 0.5; }"),
+                                     "Expected i32, got f32"),
+    "recursive auto function": (loop("b[i] = f(i);", helpers="gpu auto f(auto x) { return x > 3 ? x : f(x+1); }"), "Recursive"),
+    "auto function and its call": (loop("b[i] = f(i);", helpers="gpu auto f(auto x) { return x.w; }"),
+                                   "Unknown field w on i32(?s:.*)expanded from <source>:4.* in run"),
+    "stream on the CPU": ("gpu auto f(auto x) { return map(x,g); } gpu int g(int x) { return x; } Array<int> a(2); "
+                          "cpu void main() { Array<int> b = f(a); }", "map expects"),
     "sampler": ("""cpu void main() { Depth z(1); print(shadowTest(z,mat4(vec4(1),vec4(1),vec4(1),vec4(1)),vec3(1),vec3(1))); }""",
                 "shader helper from the CPU"),
 }
@@ -529,6 +602,24 @@ class BasicsTest(unittest.TestCase):
                 with self.subTest(name, stage=stage), self.assertRaisesRegex(ValueError, f"E0101.*{name}"):
                     demo.parse(f"{stage} int {name}(int x) {{ return x; }} cpu void main() {{ print(1); }}")
 
+    def test_library_calls_its_own(self):
+        """A function or record of the program never changes what a library function does."""
+        source = """Array<int> a = {3,-1,4}; Array<int> b(3); Array<int> c(3); Array<int> d(5); int n = 0; int m = 0;
+gpu bool pos(int x) { return x > 0; } gpu int inc(int x) { return x+1; } OWN
+gpu void run() { USES } cpu void main() { run(); }"""
+        uses = {"filter": "b = filter(a,pos);", "scan": "c = scan(a);", "dot": "n = dot(a,a);", "max": "m = max(a);",
+                "exclusive": "exclusive(a,&c);", "scatterAdd": "scatterAdd(b,1,&d);"}
+        kinds = ("gpu int NAME(int x) { return x; }", "gpu auto NAME(auto x) { return x; }", "struct NAME { int x; };",
+                 "gpu int NAME(Array<int> x) { parallel for (int i : range(1)) b[i] = x[i]; return 5; }",
+                 "gpu Array<int> NAME(Array<int> x) { return filter(x,pos); }")
+        for name in ("sum", "scan", "map", "dot", "max", "publish", "merge", "range", "length", "filter", "dst", "key", "lane"):
+            text = source.replace("USES", " ".join(use for k, use in uses.items() if k != name))
+            for kind in kinds if name != "filter" else kinds[:4]:
+                with self.subTest(name, kind=kind):
+                    *plan, host = lower(demo.parse(text.replace("OWN", kind.replace("NAME", name)), target="vulkan"))
+                    other = lower(demo.parse(text.replace("OWN", kind.replace("NAME", "other")), target="vulkan"))
+                    self.assertEqual((*plan, host.replace("T_" + name, "T_other")), other)
+
     def test_values(self):
         for name, (source, expected) in PROGRAMS.items():
             with self.subTest(name):
@@ -540,10 +631,11 @@ class BasicsTest(unittest.TestCase):
 
     def test_constants(self):
         source, expected = constants(CONSTANTS)
-        self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
-        for target in APPLICATIONS:
-            with self.subTest(target=target):
-                self.assertEqual(mismatch((expected, None), observe(source, target, {})), "")
+        for source, expected in ((source, expected), FOLDED):
+            self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
+            for target in APPLICATIONS:
+                with self.subTest(target=target):
+                    self.assertEqual(mismatch((expected, None), observe(source, target, {})), "")
 
     def test_not_constant(self):
         for kind, texts in NOT_CONSTANT.items():

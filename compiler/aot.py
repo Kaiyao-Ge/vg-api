@@ -544,8 +544,7 @@ class Code:
                 self.entry.alloca(self.type(fn.result)), self.b.append_basic_block())
             for p, v in zip(fn.params, args):
                 self.local(p.name, v)
-            for stmt in fn.body:
-                self.stmt(stmt)
+            self.statements(fn.body)
             dest, end = self.returning
             self.b.position_at_end(end)
             self.slots, self.returning = outer
@@ -568,6 +567,13 @@ class Code:
         return not self.kernel and any(n.op in HANDLES or
                                        (n.op == "call" and n.type.resource) for s in body for n in s.walk())
 
+    def statements(self, body):
+        """Nothing after a return, break or continue is reachable."""
+        for stmt in body:
+            self.stmt(stmt)
+            if self.b.block.is_terminated:
+                break
+
     def scope(self, body):
         # Locals declared inside an iteration die before the next iteration.
         saved = self.slots.copy()
@@ -575,10 +581,7 @@ class Code:
         if scoped:
             mark = self.rt("mark", i32)
             self.marks.append(mark)
-        for stmt in body:
-            self.stmt(stmt)
-            if self.b.block.is_terminated:
-                break
+        self.statements(body)
         if scoped:
             self.marks.pop()
             if not self.b.block.is_terminated:
@@ -746,10 +749,7 @@ class Code:
             else:
                 if name == "main" and p.graphics and not p.interactive:
                     self.rt("next", i32)
-                for stmt in fn.body:
-                    self.stmt(local_uses(stmt, name, use) if vulkan else stmt)
-                    if self.b.block.is_terminated:
-                        break
+                self.statements(local_uses(s, name, use) if vulkan else s for s in fn.body)
             if not self.b.block.is_terminated and (not fn.entry or vulkan):
                 self.rt("release", void, self.mark, null)
             self.finish()
