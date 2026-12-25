@@ -58,7 +58,7 @@ class TypedTest(unittest.TestCase):
             (explicit.replace("a[i] * 2", "a[i] * missing"), "missing"),
             (explicit.replace("b[i] =", "b[2.5] ="), "index"),
             (self.chain.replace("Array<float> b", "Array<int> b"), "Array"),
-            (self.chain.replace("scale(a, &b, 2)", "scale(a, &b)"), "argument"),
+            (self.chain.replace("scale(a, &b, 2)", "scale(a, &b)"), "No scale takes"),
             (explicit.replace("range(1024)", "range(1.5)"), "range"),
         ]:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):

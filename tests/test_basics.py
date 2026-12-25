@@ -620,14 +620,26 @@ cpu void main() {{ vec4 here = {_text}; run(); show(g); show(here); show(out[0])
 REJECTED = {
     **{f"auto function that {name}": (f"int n = 0; cpu int count() {{ n = n+1; return n; }} gpu auto f(auto x) {{ {body} }} "
                                       "cpu void main() { print(f(1)); }", message)
-       for name, body, message in (("calls the CPU", "return x+count();", "require the CPU"),
+       for name, body, message in (("calls the CPU", "return x+count();", "count requires the CPU"),
                                    ("writes a global", "n = x; return x;", "Cannot assign to n"),
                                    ("writes its parameter", "x = x+3; return x;", "Cannot assign to x"))},
     "recursion through an auto function": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? g(x-1) : 0; } "
                                                 "gpu auto g(auto x) { return f(x); }"), "Recursive GPU helper"),
     "recursion": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? f(x-1) : 0; }"), "Recursive GPU helper"),
     "lone dot": ("cpu void main() { float a = . ; }", ""),
-    "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "cannot call functions"),
+    "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "only call GPU functions that"),
+    "list with a function of two statements": (
+        "gpu float f(float x) { float y = x; return y; } Array<float> a = {f(1)}; cpu void main() { }",
+        "elements of a can only call GPU functions that consist of one return"),
+    "sum in an expression": ("gpu float f(Array<float> d) { return sum(d)/d.length(); } cpu void main() { }",
+                             "Save the result over the whole array in a variable first"),
+    "global in a constant": ("float q = 1; gpu float f(float x) { return x+q; } float a = f(1); cpu void main() { }",
+                             "in f.*A constant expression cannot read q"),
+    "hidden counter": ("Array<int> k(2); gpu int f(int x) { int s = 0; for (int k=0; k<x; ++k) s += abs(k); return s; } "
+                       "cpu void main() { print(f(1)); }", "Duplicate variable k"),
+    "region as a value": ("int r = 0; gpu int f(Array<int> x) { return sum(x); } "
+                          "gpu void f(auto x, auto& y) { parallel for (int i : range(1)) y[i] = x[i]; } "
+                          "gpu void go(Array<int> a, Array<int>& b) { r = f(a,&b); } cpu void main() { }", "f has no return value"),
     "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
     "arms": (loop("float x = i > 1 ? n : 0.5;"), "Invalid conditional"),
     "break": (loop("break;"), "break requires a sequential loop"),

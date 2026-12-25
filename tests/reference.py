@@ -25,6 +25,7 @@ class Parser:
     def __init__(self, source):
         self.records, self.functions, self.kinds = {"mat3": [("vec3", c) for c in "xyz"]}, {}, {}
         self.least = 1
+        self.hosted = set()
         pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/%<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
@@ -90,6 +91,8 @@ class Parser:
                 continue
             self.least = int(self.take() == "cpu")  # A temporary of a GPU function can be empty.
             result, name = self.kind(), self.take()
+            if self.least:
+                self.hosted.add(name)
             if name == "operator":
                 name += self.take()
             self.take("(")
@@ -559,8 +562,9 @@ def parts(value):
 
 
 class Machine:
-    def __init__(self, functions, frames, records):
+    def __init__(self, functions, frames, records, hosted):
         self.records = records
+        self.hosted, self.shader = hosted, False  # The functions of the CPU. Does GPU code run?
         self.readonly = set()
         self.borrowed = set()
         self.modified = []
@@ -874,7 +878,10 @@ class Machine:
                              for i in range(size))
             params, kind, body = function
             local = {key: (t, cast(t, x)) for (t,_,key), x in zip(params, args, strict=True)}
-            outer = self.readonly
+            if self.shader and name in self.hosted:
+                raise Fault("E0101")
+            outer, caller = self.readonly, self.shader
+            self.shader = name not in self.hosted
             self.readonly = {i for (_,mut,k) in params if not mut for i in parts(local[k][1])}
             try:
                 self.run(body, local)
@@ -883,7 +890,7 @@ class Machine:
                     ret.args[0].items  # A stream ends here.
                 return deepcopy(cast(kind, ret.args[0])) if kind != "void" else None
             finally:
-                self.readonly = outer
+                self.readonly, self.shader = outer, caller
             return None
         if name == "present":
             return None
@@ -1116,11 +1123,12 @@ def evaluate(source, frames=1):
     """Return the ordered observations up to success or a required error."""
     parser = Parser(source)
     declarations, functions = parser.program()
-    machine = Machine(functions, frames, parser.records)
+    machine = Machine(functions, frames, parser.records, parser.hosted)
     try:
         machine.run(declarations, machine.globals)
         machine.initial_lengths()
         machine.call("main", [])
     except Fault as error:
-        return machine.out, error.args[0]
+        found = error.args[0]
+        return [] if found == "E0101" else machine.out, found  # The compiler reports this one.
     return machine.out, None

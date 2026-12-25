@@ -31,7 +31,7 @@ extern gpu mat4 transpose(mat4 m);
 extern gpu mat4 inverse(mat4 m);
 
 gpu int dot(int a, int b) { return a*b; }
-gpu float dot(float a, float b) { return a*b; }
+gpu auto dot(float a, float b) { return a*b; }  // With auto this is not a function for each component.
 gpu int clamp(int x, int low, int high) { return min(max(x, low), high); }
 gpu float clamp(float x, float low, float high) { return min(max(x, low), high); }
 gpu float mix(float a, float b, float t) { return a + (b - a)*t; }

@@ -72,6 +72,43 @@ def affine(expr, index):
             return x[0] + sign * y[0], x[1] + sign * y[1]
 
 
+def overwrites(loop, a, readers=()):
+    """Does each lane store its whole element of a on every path? Then nothing needs the old one after the first store.
+
+    A read where only some paths have stored would need it. These readers are calls that read a."""
+    needed = False
+
+    def visit(node, done):
+        """How many paths up to here have stored the element: 0 none, 1 some, 2 all."""
+        nonlocal needed
+        own = bool(node.args) and node.args[0] == a
+        if node.op in ("if", "select"):
+            test, *arms = node.args
+            done = visit(test, done)
+            then, other = (walk(arm, done) for arm in (branches(node) if node.op == "if" else (arms[:1], arms[1:])))
+            return then if then == other or test.op == "valid" else 1
+        if node.op in ("for", "while"):  # It may run zero times, and its test follows its body.
+            done = done or int(any(n.op == "store" and n.args[0] == a for n in node.walk()))
+            walk((*node.args, *node.body), done)
+            return done
+        after = walk((*node.args, *node.body), done)
+        if node.op == "store" and own and not node.name and affine(node.args[1], loop.args[0]) == (1, 0):
+            return 2
+        if node.op == "store" and own:
+            needed |= bool(node.name) and after < 2
+            return max(after, 1)
+        needed |= after == 1 and (node.op == "load" and own or node in readers)
+        needed |= after < 2 and node.op == "merge" and own
+        return after
+
+    def walk(nodes, done):
+        for node in nodes:
+            done = visit(node, done)
+        return done
+
+    return walk(loop.body, 0) == 2 and not needed
+
+
 def lanes(path, index, trim):
     """Proven participating interval [first, count - tail) for simple guards."""
     first = tail = 0
@@ -139,13 +176,12 @@ def check_parallel(program, loop, access, name):
             if (end := trim(expr.args[0])) is not None:
                 return end + k
 
+    access.writes_each = {a.name for a in {n.args[0] for n in loop.walk() if n.op == "store"} if overwrites(loop, a)}
     for node, path in accesses(loop):
         if node.op != "store":
             continue
         a, sub = node.args[:2]
         expr = affine(sub, index)
-        if not node.name and not path and expr == (1, 0):
-            access.writes_each.add(a.name)
         if loop.name or size == 1 or not expr or expr[0]:
             continue
         span = lanes(path, index, trim)

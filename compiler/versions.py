@@ -2,8 +2,8 @@
 from dataclasses import dataclass, replace
 from itertools import chain
 
-from .ir import BOOL, I32, PARTS, VOID, Op, attachments, diagnostic, inspect, step_first, updates
-from .access import affine, fault_buffer
+from .ir import BOOL, I32, PARTS, VOID, Op, attachments, branches, diagnostic, inspect, step_first, updates
+from .access import affine, fault_buffer, overwrites
 from .disjoint import disjoint
 from .shapes import axes, shape
 from .streams import substitute
@@ -440,10 +440,7 @@ def version_loop(program, batch, loop, access, scope):
             continue
         output = outputs[a] = program.temporary("vgNext_" + a.name, None, a.type)
         scope[output.name] = a.type
-        first = stores[0]
-        whole = not first.name and any(
-            first is s or s.op == "if" and s.args[0].op == "valid" and first is s.body[0]
-            for s in loop.body)
+        whole = overwrites(loop, a, [call for call, names in reads.items() if a.name in names])
         full = direct and covers(program, batch.function, count, a)
         if full is not False and not whole:
             # A conditional or field store needs the old element in this
@@ -464,6 +461,14 @@ def version_loop(program, batch, loop, access, scope):
     # distinguishes these from writes by other lanes at a computed subscript.
     seen = set()
     def transform(n):
+        if n.op == "if" and (arms := branches(n))[1]:
+            test, before = transform(n.args[0]), seen.copy()
+            then = tuple(map(transform, arms[0]))
+            stored = seen - before
+            seen.difference_update(stored)  # Each arm starts with what is stored before both.
+            other = tuple(map(transform, arms[1]))
+            seen.update(stored)
+            return replace(n, args=(test,), body=(*then, replace(n.body[-1], body=other)))
         if n.op in ("for", "while"):
             # Even the condition may observe stores from a previous pass.
             seen.update(x.args[0] for x in n.walk() if x.op == "store")

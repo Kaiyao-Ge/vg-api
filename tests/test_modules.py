@@ -54,6 +54,9 @@ class ModuleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "export.*" + entry):
                 self.load(func, entry)
 
+        with self.assertRaisesRegex(ValueError, r"name of its own, there is f\(i32\) at app.vg:1, f\(f32\)"):
+            self.load("cpu void f(int x){} cpu void f(float x){}", "f")
+
     def test_module_diagnostics_preserve_import_location(self):
         self.put("sub.vg", "\ncpu void api(Array<vec3> a){}")
         with self.assertRaisesRegex(ValueError, r"sub\.vg.*2.*api"):

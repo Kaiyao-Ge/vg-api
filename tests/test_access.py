@@ -4,6 +4,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .reference import evaluate
 
 
 CROP = """
@@ -173,6 +174,40 @@ cpu void main() {a[65535]=91; update(); print(a[65535]);}
         for n in (0, 1):
             code = src.replace("a.length()", str(n)).replace("BODY", "a[i]=i+1;")
             self.assertEqual(self.run_program(code)[0], [91])
+
+    def test_every_path_overwrites(self):
+        """An early exit or an if with both arms needs no old element, a path without a store does."""
+        source = """gpu void step(KIND a, KIND& r) { parallel for (int y, int x : range(r.length(0),r.length(1))) { BODY } }
+gpu void read(KIND a, Array<float,2>& r) { parallel for (int y, int x : range(8,8)) r[y,x] = a[y,x]; }
+cpu void main() {
+    KIND a(8,8); Array<float,2> r(8,8);
+    for (int k=0; k<4; ++k) step(a,&a);
+    read(a,&r); print(int(r[0,0])); print(int(r[1,0])); print(int(r[7,0]));
+}"""
+        for body, copied, expected in (
+                ("if (y == 0) r[y,x] = 9; else r[y,x] = a[y-1,x];", False, [9, 9, 0]),
+                ("if (y == 0) { r[y,x] = 9; continue; } r[y,x] = a[y-1,x];", False, [9, 9, 0]),
+                ("if (y == 0) { if (x > 9) r[y,x] = 1; else r[y,x] = 9; } else if (y > 6) r[y,x] = 5; "
+                 "else { float s = a[y-1,x]; r[y,x] = s; }", False, [9, 9, 5]),
+                ("if (y == 0) r[y,x] = 9; else if (y == 1) r[y,x] = a[y-1,x];", True, [9, 9, 0]),
+                ("for (int i=0; i<y; ++i) r[y,x] = a[y-1,x]; if (y == 0) r[y,x] = 9;", True, [9, 9, 0])):
+            for kind in ("Array<float,2>", "Image<float>"):
+                with self.subTest(body, kind=kind):
+                    code = source.replace("KIND", kind).replace("BODY", body)
+                    values, stats = self.run_program(code)
+                    self.assertEqual((values, stats["copies"] > 0), (expected, copied))
+
+    def test_an_arm_reads_what_was_there_before(self):
+        """One array read and written: a store in one arm is not visible in the other."""
+        source = """gpu void step(Array<int>& a, int k) {
+    parallel for (int i : range(a.length())) {
+        if (i < 2) { a[i] = 7; a[i] += k; } else a[i] = a[i]*10+a[i-1];
+        int s = a[i];
+        if (s > 11) a[i] = s-1; else if (i == 0) a[i] = a[k]+s;
+    }
+}
+cpu void main() { Array<int> a = {1,2,3,4}; step(&a,3); for (int i=0; i<4; ++i) print(a[i]); }"""
+        self.assertEqual(self.run_program(source)[0], evaluate(source)[0])
 
     def test_alias_read_preserves_pending_value(self):
         code = STEP.replace("BODY", "dst[i]=src[i]+1;").replace("data, &other", "data, &data").replace(

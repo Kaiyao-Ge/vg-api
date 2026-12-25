@@ -45,8 +45,10 @@ ERRORS = {
     "pair(1.0,2.0)": r"No pair takes \(f32, f32\). There is pair\(i32, f32\) at \S+:14, pair\(f32, i32\) at",
     "one(k,k)": r"one\(f32, f32\) at \S+:8 and one\(i32, f32\) at \S+:9", 
     "one()": r"No one takes \(\)", "one(k,k,k)": r"No one takes \(i32, i32, i32\)",
-    "half(vec2(1),1)": r"No half takes|Wrong argument count for half", 
+    "half(vec2(1),1)": r"No half takes \(vec2, i32\). There is half\(f32\)",
     "linear(B{1})": r"No linear takes \(B\). There is linear\(A\) at \S+:17, linear\(f32\) at graphics.vg:\d+",
+    "dot(vec2(1,2),3.0).x": r"No dot takes \(vec2, f32\)", "dot(3,vec3(1)).x": r"No dot takes \(i32, vec3\)",
+    "mix(vec2(1),vec3(3),0.5).x": r"No mix takes \(vec2, vec3, f32\). There is mix\(f32, f32, f32\) at math.vg",
     "one({1})": "The type of this list is not clear"}
 
 OPERATORS = """struct Dual { float v; float d; };
@@ -114,6 +116,77 @@ class OverloadTest(GpuTest):
         self.assertEqual(evaluate(source), ([*CALLS.values()], None))
         self.assertEqual(list(map(float, self.compute(program(CALLS)))), [*CALLS.values()])
 
+    @each({
+        "same types": ("cpu float mix(float a, float b, float t) { return 100; } gpu float g(float x) { return mix(1,2,x); }",
+                       "print(g(0.5));", "mix"),
+        "auto function of the library": ("cpu float length(vec2 v) { return 7; } gpu float g(vec2 v) { return length(v); }",
+                                         "print(g(vec2(1)));", "length"),
+        "in map": ("cpu int abs(int x) { return 7; } Array<int> a(2); gpu void g() { a = map(a,abs); }",
+                   "g(); print(a[0]);", "abs"),
+        "through an auto function": ("cpu float abs(float x) { return 7; } gpu auto g(auto f, auto x) { return f(x); }",
+                                     "print(g(abs,1.0));", "abs"),
+        "language function": ("cpu int max(Array<int> a) { return 7; } gpu int g(Array<int> a) { return max(a); }",
+                              "Array<int> a(2); print(g(a));", "max")})
+    def test_gpu_code_never_steps_aside_for_the_library(self, _, functions, body, name):
+        """The types alone choose. If that is a function of the CPU, GPU code cannot use the name."""
+        source = f"{functions} cpu void main() {{ {body} }}"
+        with self.assertRaisesRegex(ValueError, f"E0101  <source>:1:.* in g.*  {name} requires the CPU"):
+            demo.parse(source)
+        self.assertEqual(evaluate(source), ([], "E0101"))
+
+    def test_other_types_reach_the_library(self):
+        source = """cpu int max(int a, vec2 b) { return 7; }
+gpu int g(int x) { return max(x,3); } Array<int> r(1);
+gpu void go() { parallel for (int i : range(1)) r[i] = g(5); }
+cpu void main() { go(); print(r[0]); print(g(4)); print(max(1,vec2(1))); }"""
+        self.assertEqual(evaluate(source), ([5, 4, 7], None))
+        self.assertEqual(self.compute(source), ["5", "4", "7"])
+
+    @each({
+        "a record chooses the element": ("""struct Key { int at; };
+gpu int same(int x, int n) { return x == n ? 1 : 0; }
+gpu int find(Array<int> a, int n) { return sum(map(a,same,n)); }
+gpu int find(Array<int> a, Key k) { return a[k.at]; }
+gpu int f(int i) { return find(a,Key{i})+1; }""", [4, 2, 4, 2]),
+        "the library has an entry of this name": ("""gpu int exclusive(int a, int b) { return a-b; }
+gpu int find(Array<int> a, int n) { return max(a); }
+gpu int f(int i) { return exclusive(a[i],1); }""", [2, 0, 2, 3]),
+        "a stream behind auto": ("""gpu auto total(auto x) { return sum(x); }
+gpu int inner(Array<int> a, int n) { int s = total(a); return s; }
+gpu int find(Array<int> a, int n) { return inner(a,n); }
+gpu int f(int i) { return a[i]*2; }""", [6, 2, 6, 7]),
+        "a scalar global first": ("""int last = 0;
+gpu int find(Array<int> a, int n) { last = n; return sum(a); }
+gpu int f(int i) { return a[i]; }""", [3, 1, 3, 7])})
+    def test_typed_calls_tell_what_a_launch_is(self, _, functions, expected):
+        source = f"""Array<int> a = {{3,1,3}}; Array<int> r(3);
+{functions}
+gpu void go() {{ parallel for (int i : range(3)) r[i] = f(i); }}
+cpu void main() {{ go(); print(r[0]); print(r[1]); print(f(2)); print(find(a,3)); }}"""
+        self.assertEqual(evaluate(source), (expected, None))
+        self.assertEqual(self.compute(source), [*map(str, expected)])
+
+    def test_a_chain_of_launches(self):
+        """Each function is tried once, however many of them call each other."""
+        steps = "".join(f"gpu int f{i}(Array<int> a) {{ int x = f{i+1}(a); return x+1; }}\n" for i in range(24))
+        source = f"{steps}gpu int f24(Array<int> a) {{ return sum(a); }}\ncpu void main() {{ print(f0({{1,2}})); }}"
+        self.assertEqual(self.compute(source), ["27"])
+
+    def test_a_launch_that_returns_an_int(self):
+        source = """Array<int> a = {3,1,2,5}; float t = 0;
+gpu int s(Array<int> x) { return sum(x); }
+gpu float half(Array<int> x) { float y = s(x); return y/2; }
+gpu void go() { t = s(a); }
+cpu void main() { go(); print(t); print(half(a)); }"""
+        self.assertEqual(self.compute(source), ["11", "5.5"])
+
+    def test_a_long_chain(self):
+        """The callers stand first, so each function is met before the one that it calls."""
+        steps = "".join(f"gpu int f{i}(int x) {{ return f{i+1}(x+1); }}\n" for i in range(100))
+        source = (f"{steps}gpu int f100(int x) {{ return x; }}\nArray<int> r(1);\n"
+                  "gpu void go() { parallel for (int i : range(1)) r[i] = f0(i); }\ncpu void main() { go(); print(r[0]); }")
+        self.assertEqual(self.compute(source), ["100"])
+
     @each({call: (error,) for call, error in ERRORS.items()})
     def test_error(self, call, error):
         with self.assertRaisesRegex(ValueError, "E0101  <source>:.*" + error):
@@ -166,8 +239,8 @@ cpu void main() { print(largest(a)); print(max(A{1})); }"""
     @each({
         "fil(&a);": ("E0101 .*Unknown function fil",),
         "two(&a);": (r"E0101 .*No two takes \(Array<f32>\). There is two\(Array<vec2>\) at \S+:2, two\(Array<i32>\) at",),
-        "one(&a);": ("E0101 .*Expected Array<i32>, got Array<f32>",),
-        "one(&b,&b);": ("E0101 .*Wrong argument count for one",),
+        "one(&a);": (r"E0101 .*No one takes \(Array<f32>\). There is one\(Array<i32>\)",),
+        "one(&b,&b);": (r"E0101 .*No one takes \(Array<i32>, Array<i32>\)",),
         "one(b);": ("E0103 .*one: pass &x for parameter x",),
         "sum(&a);": (r"E0101 .*No sum takes \(Array<f32>\). There is sum\(Array<i32>\) at \S+:4. "
                     "In the language: sum over an array requires a GPU function",),
