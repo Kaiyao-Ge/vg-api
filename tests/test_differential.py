@@ -1,6 +1,7 @@
 """Compare generated programs with the independent interpreter."""
 import unittest
 
+from .cases import each
 from .differential import check, generate, generate_values, mismatch, shrink, variants
 from .reference import evaluate
 from .test_app import APPLICATIONS
@@ -37,11 +38,9 @@ class DifferentialTest(unittest.TestCase):
         self.assertLess(len(reduced), len(source))
         self.assertTrue(evaluate(reduced)[0])
 
-    def test_generated_program(self):
+    @each({"seed12": (generate(12),)} | {f"values{seed}": (generate_values(seed),) for seed in (3, 7, 26)})
+    def test_generated_program(self, name, source):
         for target in APPLICATIONS:
             for options in variants(target, False):
                 with self.subTest(target=target, options=options):
-                    check("seed12", generate(12), target, options)
-                for seed in (3, 7, 26):
-                    with self.subTest(target=target, options=options, values=seed):
-                        check(f"values{seed}", generate_values(seed), target, options)
+                    check(name, source, target, options)

@@ -206,11 +206,14 @@ def write_assets(ir, out, source_path, overrides=None):
                     raise ValueError(f"Mesh {name}: expected complete triangles of {mesh.vertex}")
             headers.append(f"mesh {name} {len(data)//mesh.stride} {len(data)}")
             blob.write(data)
+    checks = []  # All at once.
     for name, code in shaders.items():
         spv = name + ".spv"
         (out / spv).write_bytes(code)
         if "VG_VALIDATE" in os.environ:
-            subprocess.run(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out, check=True)
+            checks.append(subprocess.Popen(["spirv-val", "--target-env", "vulkan1.3", spv], cwd=out))
+    for failed in [check for check in checks if check.wait()]:
+        raise subprocess.CalledProcessError(failed.returncode, failed.args)
     (out / "plan.txt").write_text("\n".join(headers + plan + [b.row() for b in ir.plan]) + "\n", encoding="utf-8")
 
 

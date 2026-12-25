@@ -3,6 +3,7 @@ import subprocess
 import unittest
 
 import demo
+from .cases import alone, each
 from .gpu import GpuTest
 
 
@@ -201,8 +202,9 @@ cpu void main() {
         self.assertEqual((stats["uploads"], stats["upload_bytes"]), (3, 65544))
         self.assertLess(stats["arrays"], 10)
 
+    @alone
     def test_single_element_over_update_limit(self):
-        # 16 bytes more than Vulkan can write into a buffer with one command.
+        """16 bytes more than Vulkan can write into a buffer with one command. LLVM takes 5 GB for such a value."""
         fields = " ".join(f"mat4 f{i};" for i in range(1024)) + " vec4 last;"
         source = """
 struct Big { FIELDS };
@@ -215,17 +217,16 @@ cpu void main(){
 """
         self.assertEqual(self.run_program(source.replace("FIELDS", fields))[0], [9])
 
-    def test_dynamic_values_and_errors(self):
+    @each(("device", "mixed", "mixed-reverse"))
+    def test_dynamic_values_and_errors(self, policy):
         from .test_values import REGION, WORK
-        for policy in ("device", "mixed", "mixed-reverse"):
-            with self.subTest(policy=policy):
-                values, stats = self.run_program(REGION, policy)
-                self.assertEqual(values, [17, 1, 0])
-                self.assertEqual(stats["host_reads"], 3)
-                for arg in ("chosen.length()", "count", "one[0]"):
-                    values, stats = self.run_program(WORK.replace("VALUE", arg), policy)
-                    self.assertEqual(values, [3, 0])
-                    self.assertEqual((stats["host_reads"], stats["indirect"]), (2, 1))
-                with self.assertRaises(subprocess.CalledProcessError) as error:
-                    self.run_program(RESIZE, policy)
-                self.assertIn("out of bounds", error.exception.stdout)
+        values, stats = self.run_program(REGION, policy)
+        self.assertEqual(values, [17, 1, 0])
+        self.assertEqual(stats["host_reads"], 3)
+        for arg in ("chosen.length()", "count", "one[0]"):
+            values, stats = self.run_program(WORK.replace("VALUE", arg), policy)
+            self.assertEqual(values, [3, 0])
+            self.assertEqual((stats["host_reads"], stats["indirect"]), (2, 1))
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.run_program(RESIZE, policy)
+        self.assertIn("out of bounds", error.exception.stdout)

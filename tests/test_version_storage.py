@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from compiler.frontend import LIB, parse
+from .cases import each
 from .test_app import APPLICATIONS, DEVICE, build, run
 
 
@@ -87,39 +88,39 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
                 scatter, = parse(SCATTER, target=target).plan
                 self.assertIn("check writers b", " ".join(scatter.storage_plan()))
 
-    def test_execution(self):
+    @each(APPLICATIONS)
+    def test_execution(self, target):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
             root = Path(folder)
             path = root / "storage.vg"
             path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + SOURCE)
-            for target in APPLICATIONS:
-                exe = build(root, path, target)
-                for n, expected in [(4, [10,13,7,8,2]), (2, [10,13,5,6,2]), (0, [10,4,5,6,2]),
-                                    (-4, [10,13,7,8,2]), (-6, [10,13,7,8,2]), (8, [80]),
-                                    (12, [2,10,4]), (14, [4,10,4])]:
-                    with self.subTest(target=target, n=n):
-                        result = run(exe, target, str(n))
-                        log = result.stdout + result.stderr
-                        self.assertEqual(result.returncode, 0, log)
-                        self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
-                        self.assertEqual([int(v) for v in re.findall(r"(?m)^-?\d+$", result.stdout)], expected)
-                        stats = {k:int(v) for k,v in re.findall(r"\b(\w+)=(\d+)", log)}
-                        if n == 8:
-                            self.assertLessEqual(stats["peak_pool_bytes"], 9*4400000 + 65536)
-                        if target == "vulkan":
-                            if n in (4, -4, 8):
-                                self.assertEqual((stats["copies"], stats["copy_bytes"]), (0,0))
-                            if n == 2:
-                                self.assertEqual((stats["copies"], stats["copy_bytes"]), (1,16))
-                bad = run(exe, target, "5")
+            exe = build(root, path, target)
+            for n, expected in [(4, [10,13,7,8,2]), (2, [10,13,5,6,2]), (0, [10,4,5,6,2]),
+                                (-4, [10,13,7,8,2]), (-6, [10,13,7,8,2]), (8, [80]),
+                                (12, [2,10,4]), (14, [4,10,4])]:
+                with self.subTest(n=n):
+                    result = run(exe, target, str(n))
+                    log = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, log)
+                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
+                    self.assertEqual([int(v) for v in re.findall(r"(?m)^-?\d+$", result.stdout)], expected)
+                    stats = {k:int(v) for k,v in re.findall(r"\b(\w+)=(\d+)", log)}
+                    if n == 8:
+                        self.assertLessEqual(stats["peak_pool_bytes"], 9*4400000 + 65536)
+                    if target == "vulkan":
+                        if n in (4, -4, 8):
+                            self.assertEqual((stats["copies"], stats["copy_bytes"]), (0,0))
+                        if n == 2:
+                            self.assertEqual((stats["copies"], stats["copy_bytes"]), (1,16))
+            bad = run(exe, target, "5")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertRegex(bad.stderr, r"E0202.*count 5.*length 4")
+            self.assertIn("storage.vg:", bad.stderr)
+            for n in (10, 11):
+                bad = run(exe, target, str(n))
                 self.assertNotEqual(bad.returncode, 0)
-                self.assertRegex(bad.stderr, r"E0202.*count 5.*length 4")
+                self.assertIn("E0201", bad.stderr)
                 self.assertIn("storage.vg:", bad.stderr)
-                for n in (10, 11):
-                    bad = run(exe, target, str(n))
-                    self.assertNotEqual(bad.returncode, 0)
-                    self.assertIn("E0201", bad.stderr)
-                    self.assertIn("storage.vg:", bad.stderr)
 
     def test_loop_step_releases_its_values(self):
         source = """

@@ -11,6 +11,7 @@ import subprocess
 import tempfile
 
 import demo
+import vg
 from .reference import evaluate
 
 
@@ -327,10 +328,9 @@ def observe(source, target, options):
         path.write_text(source, encoding="utf8")
         code = None
         if target == "native":
-            from .test_app import build, run
+            from .test_app import run
             try:
-                demo.parse(source, source_path=path, target="cpu-ref")
-                result = run(build(out, path, target), target)
+                result = run(vg.build(path, target, out / "program", []), target)
                 text, failed = result.stdout + result.stderr, result.returncode != 0
             except ValueError as ex:
                 text, failed = str(ex), True

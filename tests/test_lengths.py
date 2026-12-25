@@ -1,6 +1,7 @@
 """Where the length of an array comes from: its declaration, its value or the last selection written to it."""
 import unittest
 
+from .cases import each
 from .differential import mismatch, observe
 from .reference import evaluate
 from .test_app import APPLICATIONS
@@ -110,18 +111,17 @@ cpu void main() {
 
 
 class LengthTest(unittest.TestCase):
-    def test_a_length_belongs_to_the_value(self):
-        for name, (source, expected) in PROGRAMS.items():
-            expected = ([], expected) if isinstance(expected, str) else (expected, None)
-            # The interpreter finds the first subscript outside, not the range.
-            runs = [("reference", evaluate(source))] if name != "range beyond a target" else []
-            for target in APPLICATIONS:
-                for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
-                    try:
-                        runs.append((f"{target} {options}", observe(source, target, options)))
-                    except RuntimeError as ex:
-                        runs.append((f"{target} {options}", ([str(ex)[-300:]], "crash")))
-            for run, (values, code) in runs:
-                with self.subTest(name, run=run):
-                    # The compiler may report a missing capacity before anything runs.
-                    self.assertEqual(mismatch(expected, (values if expected[0] else [], code)), "")
+    @each(PROGRAMS)
+    def test_values(self, name, source, expected):
+        expected = ([], expected) if isinstance(expected, str) else (expected, None)
+
+        def compare(values, code):
+            # The compiler may report a missing capacity before anything runs.
+            self.assertEqual(mismatch(expected, (values if expected[0] else [], code)), "")
+
+        if name != "range beyond a target":  # The interpreter finds the first subscript outside, not the range.
+            compare(*evaluate(source))
+        for target in APPLICATIONS:
+            for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+                with self.subTest(target=target, options=options):
+                    compare(*observe(source, target, options))

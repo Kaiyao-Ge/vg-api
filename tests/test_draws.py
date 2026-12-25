@@ -10,6 +10,7 @@ import tempfile
 from unittest.mock import patch
 
 import demo
+from .cases import each
 from .differential import observe
 from .gpu import RESOLVES, GpuTest
 
@@ -206,23 +207,21 @@ REJECTED = {
 
 
 class DrawsTest(GpuTest):
+    @each(PROGRAMS)
     @patch.dict(os.environ, RESOLVES)
-    def test_values(self):
-        for name, (source, expected) in PROGRAMS.items():
-            for options in ({}, {"reference": True}):
-                with self.subTest(name, options=options):
-                    values, code = observe(source, "vulkan", options)
-                    self.assertEqual((values, code), (expected, None))
+    def test_values(self, name, source, expected):
+        for options in ({}, {"reference": True}):
+            with self.subTest(options=options):
+                self.assertEqual(observe(source, "vulkan", options), (expected, None))
 
     def test_discard_protects_an_index(self):
         source = draws(draw("screen", "middle", "a", "emit(vec3(few[7]))").replace("f.emit", "{ discard; f.emit") + "}",
                        "clear(a, vec4(2)); draw(); reds(a); show(4);", "Array<float> few(4);")
         self.assertEqual(observe(source, "vulkan", {}), ([2, 2, 2, 2], None))
 
-    def test_faults(self):
-        for name, (source, code) in FAULTS.items():
-            with self.subTest(name):
-                self.assertEqual(observe(source, "vulkan", {}), ([], code))
+    @each(FAULTS)
+    def test_faults(self, name, source, code):
+        self.assertEqual(observe(source, "vulkan", {}), ([], code))
 
     def test_rejected(self):
         for name, (body, message) in REJECTED.items():

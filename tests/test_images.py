@@ -11,6 +11,7 @@ import zlib
 
 import demo
 from compiler.codegen import lower
+from .cases import each
 from .differential import observe
 from .gpu import GpuTest
 from .reference import evaluate
@@ -436,12 +437,12 @@ REJECTED = {
 
 
 class ImagesTest(GpuTest):
-    def test_values(self):
-        for name, (source, expected) in PROGRAMS.items():
-            for options in ({}, {"reference": True}):
-                with self.subTest(name, options=options):
-                    self.close(evaluate(source), (expected, None))
-                    self.close(observe(source, "vulkan", options), (expected, None))
+    @each(PROGRAMS)
+    def test_values(self, name, source, expected):
+        self.close(evaluate(source), (expected, None))
+        for options in ({}, {"reference": True}):
+            with self.subTest(options=options):
+                self.close(observe(source, "vulkan", options), (expected, None))
 
     def close(self, actual, expected):
         self.assertEqual(actual[1], expected[1])
@@ -450,12 +451,12 @@ class ImagesTest(GpuTest):
             y = min(y, key=lambda v: abs(x - v)) if isinstance(y, tuple) else y
             self.assertAlmostEqual(x, y, delta=1e-6*max(1, abs(y)))
 
-    def test_faults(self):
-        for name, (source, code) in FAULTS.items():
-            for options in ({}, {"reference": True}):
-                with self.subTest(name, options=options):
-                    self.assertEqual(evaluate(source), ([], code))
-                    self.assertEqual(observe(source, "vulkan", options), ([], code))
+    @each(FAULTS)
+    def test_faults(self, name, source, code):
+        self.assertEqual(evaluate(source), ([], code))
+        for options in ({}, {"reference": True}):
+            with self.subTest(options=options):
+                self.assertEqual(observe(source, "vulkan", options), ([], code))
 
     def test_rejected(self):
         for name, (source, message) in REJECTED.items():

@@ -12,6 +12,7 @@ import unittest
 
 import demo
 from compiler import codegen
+from .cases import each
 from .differential import mismatch, observe
 from .reference import evaluate
 from .shaders import calls, instructions, names, opcodes
@@ -646,12 +647,11 @@ class SpirvTest(unittest.TestCase):
     def setUpClass(cls):
         demo.build()
 
-    def test_values(self):
-        for name, (source, expected) in PROGRAMS.items():
-            values, code = (expected, None) if expected else evaluate(source)
-            self.assertTrue(values)
-            with self.subTest(name):
-                self.assertEqual(mismatch((values, code), observe(source, "vulkan", {})), "")
+    @each(PROGRAMS)
+    def test_values(self, name, source, expected):
+        values, code = (expected, None) if expected else evaluate(source)
+        self.assertTrue(values)
+        self.assertEqual(mismatch((values, code), observe(source, "vulkan", {})), "")
 
     def test_prefetch(self):
         self.assertTrue(any("vgChunk" in names(s) for s in demo.lower(PREFETCH)[1].values()))
@@ -669,20 +669,13 @@ class SpirvTest(unittest.TestCase):
                     self.assertIn("VG E0", log.getvalue())
         return log.getvalue().replace(tmp, "")
 
-    def test_faults(self):
-        for name, (source, code, text) in FAULTS.items():
-            with self.subTest(name):
-                report = self.report(source, {})
-                self.assertIn(text, report)
-                self.assertEqual(report[:8], f"VG {code}")
-
-    def test_same_reports(self):
-        for name, (source, _, _) in FAULTS.items():
-            with self.subTest(name):
-                # Either lane of a conflict may report the other. The words stay the same.
-                default, reference = (sorted(self.report(source, options).split())
-                                      for options in ({}, {"reference": True}))
-                self.assertEqual(default, reference)
+    @each(FAULTS)
+    def test_faults(self, name, source, code, text):
+        default, reference = (self.report(source, options) for options in ({}, {"reference": True}))
+        self.assertIn(text, default)
+        self.assertEqual(default[:8], f"VG {code}")
+        # Either lane of a conflict may report the other. The words stay the same.
+        self.assertEqual(sorted(default.split()), sorted(reference.split()))
 
     def test_repeated_component(self):
         for target in ("v.xx", "v.xyz.zz", "v.yx.xx", "a[i].yxy"):

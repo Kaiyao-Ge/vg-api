@@ -6,6 +6,7 @@ import unittest
 
 from compiler.frontend import LIB, parse
 from compiler.host import array_uses
+from .cases import each
 from .differential import check
 from .reference import evaluate
 from .test_app import APPLICATIONS, build, run
@@ -149,25 +150,21 @@ SCATTER_FAULTS = {
 
 
 class ScatterAddTest(unittest.TestCase):
-    def compare(self, programs):
+    def compare(self, name, source):
         for target in APPLICATIONS:
-            vulkan = {}, {"reference": True}
-            for options in vulkan if target == "vulkan" else vulkan[:1]:
-                for name, (source, *_) in programs.items():
-                    with self.subTest(name, target=target, options=options):
-                        check("scatter " + name, source, target, options)
+            for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+                with self.subTest(target=target, options=options):
+                    check("scatter " + name, source, target, options)
 
-    def test_values(self):
-        for name, (source, expected) in SCATTERS.items():
-            with self.subTest(name):
-                self.assertEqual(evaluate(source), (expected, None))
-        self.compare(SCATTERS)
+    @each(SCATTERS)
+    def test_values(self, name, source, expected):
+        self.assertEqual(evaluate(source), (expected, None))
+        self.compare(name, source)
 
-    def test_faults(self):
-        for name, (source, code) in SCATTER_FAULTS.items():
-            with self.subTest(name):
-                self.assertEqual(evaluate(source), ([], code))
-        self.compare(SCATTER_FAULTS)
+    @each(SCATTER_FAULTS)
+    def test_faults(self, name, source, code):
+        self.assertEqual(evaluate(source), ([], code))
+        self.compare(name, source)
 
     def test_position(self):
         source = scatter("scatterAdd(map(keys,less,1),1,&bins);").replace("gpu void run() { ", "gpu void run() {\n")

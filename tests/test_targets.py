@@ -1,4 +1,6 @@
 """The same VG source and host must work without the Vulkan toolchain."""
+from functools import cache
+import hashlib
 import os
 from pathlib import Path
 import struct
@@ -10,17 +12,22 @@ import unittest
 import demo
 from compiler import frontend
 from compiler.targets import TARGETS
+from .cases import each
 from .test_access import CROP, STEP
-from .test_app import BACKENDS, DEVICE
+from .test_app import BACKENDS, DEVICE, build, run
 from .test_composition import RETURNS
 from .test_domains import BASE, FILL, SUM, ZIP
 from .test_modules import reference
 from .test_values import ORDER, REGION
 
 PLATE = demo.EXAMPLES / "thermal/plate.vg"
+DIGEST = "adce39497309f841dac98ce60a4210c4fbb2583cb2a18abd00cc52fbbb3366d0"  # Of the feedback and the last pictures.
 LENGTH_ONLY = BASE + "cpu void main() {" + FILL + """
     choose(65); print(selected.length()); choose(0); print(selected.length());
 }"""
+FILTERED = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8").replace(
+    "    run();", "    run(); print(transformed.length()); print(transformed[86]);")
+ALIAS = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0]", "data[3]")
 
 
 class TargetTest(unittest.TestCase):
@@ -93,33 +100,54 @@ cpu void main(){
 }
 """, [3, 4, 1, 2])
 
-    def test_fixed_arrays_and_compound_updates(self):
-        for example, values in [("arrays", [84]), ("chain", [129, 66]), ("graph", [32]),
-                                ("scan", [1, 2080, 2145, 8515]), ("reduce", [12299, 3, 8202])]:
-            self.run_vg((demo.EXAMPLES / (example + ".vg")).read_text(encoding="utf8"), values)
+    @each({"arrays": [84], "chain": [129, 66], "graph": [32], "scan": [1, 2080, 2145, 8515],
+           "reduce": [12299, 3, 8202]})
+    def test_fixed_arrays_and_compound_updates(self, example, *values):
+        self.run_vg((demo.EXAMPLES / (example + ".vg")).read_text(encoding="utf8"), list(values))
 
-    def test_dynamic_lengths_snapshots_empty_and_partial_groups(self):
-        self.run_vg(LENGTH_ONLY, [65, 0])
-        self.run_vg(ORDER.replace("CALL", "show(total, change());"), [307])
-        self.run_vg(REGION, [17, 1, 0])
-        self.run_vg(RETURNS, [108, 1, 2, 2])
-        self.run_vg(ZIP, [65, 2147, 3, 8, 0])
-        self.run_vg(SUM, [n*(n+1)//2 for n in [130, 0, 1, 63, 64, 65, 129, 130, 129]])
-        src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8").replace(
-            "    run();", "    run(); print(transformed.length()); print(transformed[86]);")
-        for flags in ((), ("--no-fuse",)):
-            self.run_vg(src, [87, 259], flags=flags)
+    @each({"lengths": (LENGTH_ONLY, [65, 0]), "snapshots": (ORDER.replace("CALL", "show(total, change());"), [307]),
+           "region": (REGION, [17, 1, 0]), "returns": (RETURNS, [108, 1, 2, 2]), "zip": (ZIP, [65, 2147, 3, 8, 0]),
+           "sums": (SUM, [n*(n+1)//2 for n in [130, 0, 1, 63, 64, 65, 129, 130, 129]]),
+           "filter": (FILTERED, [87, 259]), "filter without fusion": (FILTERED, [87, 259], "--no-fuse")})
+    def test_dynamic_lengths_snapshots_empty_and_partial_groups(self, name, source, expected, *flags):
+        self.run_vg(source, expected, flags=flags)
 
-    def test_same_bounds_and_parallel_contract(self):
-        self.run_vg(CROP, [11])
-        alias = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0]", "data[3]")
-        self.run_vg(alias.replace("BODY", "dst[i] = src[i]+1;"), [92])
-        self.run_vg(alias.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;"), [0])
-        self.run_vg(STEP.replace("BODY", "if (i>0) dst[i]=src[i+1];"), error="out of bounds")
+    @each({"crop": (CROP, [11]), "same place": (ALIAS.replace("BODY", "dst[i] = src[i]+1;"), [92]),
+           "neighbour": (ALIAS.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;"), [0]),
+           "outside": (STEP.replace("BODY", "if (i>0) dst[i]=src[i+1];"), None, "out of bounds")})
+    def test_same_bounds_and_parallel_contract(self, name, source, expected, error=None):
+        self.run_vg(source, expected, error=error)
+
+
+@cache
+def applications(target):
+    """The C++ host and the standalone program for the same simulation. Each process builds them once."""
+    folder = tempfile.TemporaryDirectory()  # Goes with the process.
+    root = Path(folder.name)
+    subprocess.run(["cmake", "-S", PLATE.parent, "-B", root, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                    "-DVG_TARGET="+target, f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
+    subprocess.run(["cmake", "--build", root, "--target", "thermal_compute"], check=True)
+    host = [root / ("thermal_compute" + demo.EXE.suffix)] + (["--device", DEVICE] if target == "vulkan" else [])
+    return folder, host, build(root, PLATE.with_name("main.vg"), target)
 
 
 class ThermalComputeTest(unittest.TestCase):
-    def test_external_host(self):
+    photos = demo.HERE / "assets/views.png", demo.HERE / "assets/coffee.png"
+    files = "feedback.csv", "views.pgm", "coffee.pgm"
+
+    def simulate(self, target, out, frames, *images):
+        """Let both programs write the same files."""
+        _, host, standalone = applications(target)
+        flags = "--frames", str(frames), "--out"
+        old = subprocess.run([*host, *images, *flags, out/"host"], capture_output=True, text=True)
+        new = run(standalone, target, *images, *flags, out/"VG 输出")
+        for p in (old, new):
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotRegex(p.stdout + p.stderr, "VUID-|SYNC-HAZARD|Validation Error")
+        return old.stdout
+
+    @each(BACKENDS)
+    def test_external_host(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             images = {}
@@ -129,74 +157,42 @@ class ThermalComputeTest(unittest.TestCase):
                 demo.save_png(path, w, h, b"".join(bytes((v,v,v,255)) for v in pixels))
                 expected = reference(w, h, pixels, 5)
                 images[path] = f"P5\n{w} {h}\n65535\n".encode() + struct.pack(f">{w*h}H", *expected)
+            self.simulate(target, root, 5, *images)
             # Compare every byte, including every intermediate feedback decision.
-            baseline = None
-            for target in BACKENDS:
-                build = root / target
-                subprocess.run(["cmake", "-S", PLATE.parent, "-B", build, "-G", "Ninja",
-                                "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET="+target,
-                                f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
-                if target != "vulkan":
-                    self.assertNotIn("Vulkan_LIBRARY:", (build/"CMakeCache.txt").read_text(encoding="utf8"))
-                subprocess.run(["cmake", "--build", build, "--target", "thermal_compute"], check=True)
-                app = build / ("thermal_compute" + demo.EXE.suffix)
-                args = [app, "--out", build]
-                if target == "vulkan":
-                    args += ["--device", DEVICE]
-                subprocess.run([*args, *images, "--frames", "5"], check=True)
-                for path, expected in images.items():
-                    self.assertEqual((build / (path.stem+".pgm")).read_bytes(), expected)
-                assets = demo.HERE / "assets"
-                result = subprocess.run([*args, assets/"views.png", assets/"coffee.png", "--frames", "42"],
-                                        capture_output=True, text=True, check=True)
-                self.assertNotRegex(result.stdout + result.stderr, "VUID-|SYNC-HAZARD|Validation Error")
-                counter = {"cpu-ref": "frames=84", "vulkan": "dispatches=336"}
-                self.assertIn(counter[target], result.stdout)
-                trace = (build/"feedback.csv").read_text().splitlines()
-                self.assertEqual(len(trace), 85)
-                self.assertEqual(trace[42], "1,42,22674,44866")
-                self.assertEqual(trace[-1], "2,42,20081,42664")
-                files = ["feedback.csv", "views.pgm", "coffee.pgm"]
-                if baseline is None:
-                    baseline = build
-                for name in files:
-                    self.assertTrue((build/name).read_bytes() == (baseline/name).read_bytes(),
-                                    f"{name} differs for {target}")
-                from .test_app import build as package, run
-                standalone = package(root, PLATE.with_name("main.vg"), target)
-                for inputs, count in [([assets/"views.png", assets/"coffee.png"], "42"), (images, "5")]:
-                    out = build / "VG 输出"
-                    p = run(standalone, target, *inputs, "--frames", count, "--out", out)
-                    self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-                    self.assertNotRegex(p.stdout + p.stderr, "VUID-|SYNC-HAZARD|Validation Error")
-                    if count == "42":
-                        for name in files:
-                            self.assertTrue((out/name).read_bytes() == (build/name).read_bytes(),
-                                            f"{name} differs between VG and C++ on {target}")
-                    else:
-                        for path, expected in images.items():
-                            self.assertEqual((out/(path.stem+".pgm")).read_bytes(), expected)
-                p = run(standalone, target, "--frames", "0", *images)
-                self.assertNotEqual(p.returncode, 0)
-                self.assertIn("positive frame count", p.stderr)
-                self.assertIn("simulation.vg:", p.stderr)
-                p = run(standalone, target, "missing.png", "--out", out)
-                self.assertNotEqual(p.returncode, 0)
-                self.assertIn("missing.png", p.stderr)
-                self.assertIn("VG E0301", p.stderr)
-                if os.environ.get("VG_TEST_ALL_FRAMES"):
-                    # Neither application needs instrumentation. Stopping after each
-                    # prefix exposes the complete temperature field of that frame.
-                    reference_dir = build / "prefix"
-                    for frame in range(1, 42):
-                        inputs = [assets/"views.png", assets/"coffee.png", "--frames", str(frame)]
-                        old = subprocess.run([app, "--out", reference_dir, *args[3:], *inputs],
-                                             capture_output=True, text=True, check=True)
-                        p = run(standalone, target, *inputs, "--out", out)
-                        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
-                        self.assertNotRegex(old.stdout + old.stderr + p.stdout + p.stderr,
-                                            "VUID-|SYNC-HAZARD|Validation Error")
-                        for name in files:
-                            self.assertTrue((out/name).read_bytes() == (reference_dir/name).read_bytes(),
-                                            f"{target} frame {frame} differs in {name}")
-                    print(target, "all 84 frames match (feedback and every temperature)", flush=True)
+            for path, expected in images.items():
+                for out in ("host", "VG 输出"):
+                    self.assertEqual((root/out/(path.stem+".pgm")).read_bytes(), expected)
+            log = self.simulate(target, root, 42, *self.photos)
+            self.assertIn({"cpu-ref": "frames=84", "vulkan": "dispatches=336"}[target], log)
+            trace = (root/"host/feedback.csv").read_text()
+            lines = trace.splitlines()
+            self.assertEqual((len(lines), lines[42], lines[-1]), (85, "1,42,22674,44866", "2,42,20081,42664"))
+            # Both targets draw the same pictures.
+            pictures = [(root/"host"/name).read_bytes() for name in self.files[1:]]
+            self.assertEqual(hashlib.sha256(b"".join([trace.encode(), *pictures])).hexdigest(), DIGEST)
+            for name in self.files:
+                self.assertTrue((root/"VG 输出"/name).read_bytes() == (root/"host"/name).read_bytes(),
+                                f"{name} differs between VG and C++ on {target}")
+            _, host, standalone = applications(target)
+            if target != "vulkan":
+                cache = host[0].with_name("CMakeCache.txt").read_text(encoding="utf8")
+                self.assertNotIn("Vulkan_LIBRARY:", cache)
+            p = run(standalone, target, "--frames", "0", *images)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("positive frame count", p.stderr)
+            self.assertIn("simulation.vg:", p.stderr)
+            p = run(standalone, target, "missing.png", "--out", root)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn("missing.png", p.stderr)
+            self.assertIn("VG E0301", p.stderr)
+
+    @each({f"{target} from {first}": (target, first) for target in BACKENDS for first in range(1, 42, 4)})
+    @unittest.skipUnless("VG_TEST_ALL_FRAMES" in os.environ, "set VG_TEST_ALL_FRAMES")
+    def test_every_frame(self, name, target, first):
+        """Neither application needs instrumentation. Stopping after each frame shows its whole temperature field."""
+        with tempfile.TemporaryDirectory() as folder:
+            for frame in range(first, min(first+4, 42)):
+                self.simulate(target, Path(folder), frame, *self.photos)
+                for file in self.files:
+                    host, standalone = ((Path(folder)/out/file).read_bytes() for out in ("host", "VG 输出"))
+                    self.assertTrue(host == standalone, f"{target} frame {frame} differs in {file}")

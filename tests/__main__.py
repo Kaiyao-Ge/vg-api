@@ -1,0 +1,89 @@
+"""Run all tests, or the named modules, classes or methods, in several processes."""
+import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
+import json
+from multiprocessing import get_context
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+import demo
+
+TIMES = demo.BUILD.parent / "test-times.json"
+
+
+def collect(names):
+    """The tests by name. A name that does not load ends the run."""
+    loader = unittest.TestLoader()
+    names = names or [path.stem for path in sorted((demo.HERE / "tests").glob("test_*.py"))]
+    found, tests = [loader.loadTestsFromNames("tests." + name.removeprefix("tests.") for name in names)], {}
+    if loader.errors:
+        sys.exit("\n".join(loader.errors))
+    for item in found:  # Grows while suites unfold.
+        if isinstance(item, unittest.TestSuite):
+            found += item
+        else:
+            tests[item.id()] = item
+    return tests
+
+
+def start():
+    """Give a worker one file for everything that its tests and the programs they start print."""
+    global log
+    log = tempfile.TemporaryFile(buffering=0)
+    for stream in (sys.stdout, sys.stderr):
+        os.dup2(log.fileno(), stream.fileno())
+        stream.reconfigure(encoding="utf8", errors="replace", line_buffering=True)
+
+
+def run(name):
+    log.seek(0)
+    log.truncate()
+    begin = time.perf_counter()
+    result = unittest.TextTestRunner().run(unittest.defaultTestLoader.loadTestsFromName(name))
+    log.seek(0)
+    return (time.perf_counter() - begin, len(result.skipped), result.wasSuccessful(),
+            log.read().decode("utf8", "replace"))
+
+
+def main():
+    cli = argparse.ArgumentParser(prog="python -m tests", description=__doc__)
+    cli.add_argument("names", nargs="*", metavar="name", help="test_shapes, test_shapes.ShapesTest ...")
+    cli.add_argument("-j", type=int, default=max(1, (os.cpu_count() or 1) // 2), metavar="N", help="worker processes")
+    args = cli.parse_args()
+    sys.stdout.reconfigure(errors="replace")  # A console may not know every letter of a report.
+    begin, tests = time.perf_counter(), collect(args.names)
+    times = json.loads(TIMES.read_text()) if TIMES.is_file() else {}
+    order = sorted(tests, key=lambda name: -times.get(name, float("inf")))
+    alone = [name for name in order if hasattr(getattr(tests[name], tests[name]._testMethodName), "alone")]
+    skipped, failures = 0, {}
+    for names, workers in (([name for name in order if name not in alone], args.j), (alone, 1)):
+        with ProcessPoolExecutor(workers, get_context("spawn"), start) as pool:
+            jobs = {pool.submit(run, name): name for name in names}
+            for job in as_completed(jobs):
+                try:
+                    seconds, skips, passed, text = job.result()
+                except BrokenProcessPool:  # The first unfinished tests were running.
+                    print("A worker process died in one of", *list(jobs.values())[:workers], sep="\n")
+                    failures |= dict.fromkeys(jobs.values(), "not finished")
+                    break
+                name = jobs.pop(job)
+                times[name] = seconds
+                skipped += skips
+                if not passed:
+                    failures[name] = text
+                    print("FAILED", name, flush=True)
+    TIMES.parent.mkdir(exist_ok=True)
+    TIMES.write_text(json.dumps(times, indent=0))
+    for name, text in failures.items():
+        print(f"\n{name}\n{text}")
+    print(f"{len(tests)} tests, {skipped} skipped, {len(failures)} failed in {time.perf_counter()-begin:.0f} s")
+    sys.exit(bool(failures))
+
+
+if __name__ == "__main__":
+    from tests.__main__ import main  # Workers cannot import a function of the module __main__.
+    main()

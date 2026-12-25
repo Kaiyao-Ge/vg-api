@@ -9,6 +9,7 @@ import unittest
 
 import demo
 from compiler.codegen import lower
+from .cases import each
 from .differential import check, mismatch, observe
 from .reference import evaluate
 from .test_app import APPLICATIONS, DEVICE
@@ -594,18 +595,16 @@ def named(kind):
 
 
 class BasicsTest(unittest.TestCase):
-    def test_names(self):
-        added = sum(map(NAMES.index, ("vgIndex", "vgIteration", "vgItem")))
-        for kind in ("local", "parameter", "global", "array", "function", "field", "record"):
-            n = added if kind == "parameter" else 1
-            expected = [6, 15, 2, 4, 5, 10, 14, 4+2*n, 5+3*n], None
-            source = named(kind)
-            with self.subTest(kind):
-                self.assertEqual(evaluate(source), expected)
-            for target in APPLICATIONS:
-                for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
-                    with self.subTest(kind, target=target, options=options):
-                        self.assertEqual(observe(source, target, options), expected)
+    @each(("local", "parameter", "global", "array", "function", "field", "record"))
+    def test_names(self, kind):
+        n = sum(map(NAMES.index, ("vgIndex", "vgIteration", "vgItem"))) if kind == "parameter" else 1
+        expected = [6, 15, 2, 4, 5, 10, 14, 4+2*n, 5+3*n], None
+        source = named(kind)
+        self.assertEqual(evaluate(source), expected)
+        for target in APPLICATIONS:
+            for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+                with self.subTest(target=target, options=options):
+                    self.assertEqual(observe(source, target, options), expected)
 
     def test_reserved_functions(self):
         """The language and its library keep these names."""
@@ -633,14 +632,13 @@ gpu void run() { USES } cpu void main() { run(); }"""
                     other = lower(demo.parse(text.replace("OWN", kind.replace("NAME", "other")), target="vulkan"))
                     self.assertEqual((*plan, host.replace("T_" + name, "T_other")), other)
 
-    def test_values(self):
-        for name, (source, expected) in PROGRAMS.items():
-            with self.subTest(name):
-                self.assertEqual(evaluate(source), (expected, None))
-            for target in APPLICATIONS:
-                for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
-                    with self.subTest(name, target=target, options=options):
-                        check("basics " + name, source, target, options)
+    @each(PROGRAMS)
+    def test_values(self, name, source, expected):
+        self.assertEqual(evaluate(source), (expected, None))
+        for target in APPLICATIONS:
+            for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+                with self.subTest(target=target, options=options):
+                    check("basics " + name, source, target, options)
 
     def test_constants(self):
         source, expected = constants(CONSTANTS)
@@ -664,34 +662,30 @@ cpu void main() {{ lift(); }}"""
         _, _, meshes, values, _ = lower(demo.parse(source, target="vulkan"))
         self.assertEqual(meshes["rows"].data, bytes(values)*3)
 
-    def test_faults(self):
-        for name, (source, code) in FAULTS.items():
-            with self.subTest(name):
-                self.assertEqual(evaluate(source)[1], code)
-            for target in APPLICATIONS:
-                with self.subTest(name, target=target):
-                    check("basics " + name, source, target, {})
+    @each(FAULTS)
+    def test_faults(self, name, source, code):
+        self.assertEqual(evaluate(source)[1], code)
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                check("basics " + name, source, target, {})
 
     def test_rejected(self):
         for name, (source, message) in REJECTED.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "E0101.*(?s:.*)" + message):
                 demo.parse(source)
 
-    def test_vectors(self):
+    @each(VECTORS | {"camera": (PERSPECTIVE, [0.3, 0.4, 8.45, 8.45, 3.0, -2.0, 1.0, 1.0,
+                                              1.0, 1.0, 1.0, 1.0, 0.2140411, 0.0015480, 1.0])})
+    def test_vectors(self, name, source, expected):
         """The computing targets have no vectors."""
-        for name, (source, expected) in VECTORS.items():
-            with self.subTest(name):
-                self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
-        third = 1.5 + 1 + 3 + 1 + 1.25
-        vectors = VECTORS | {"camera": (PERSPECTIVE, [0.3, 0.4, third+0.7, third+0.7, 3.0, -2.0, 1.0, 1.0,
-                                                      1.0, 1.0, 1.0, 1.0, 0.2140411, 0.0015480, 1.0])}
-        for name, (source, expected) in vectors.items():
-            with self.assertRaisesRegex(ValueError, "E0102"):
-                demo.parse(source, target="cpu-ref")
-            if DEVICE:
-                for options in ({}, {"reference": True}):
-                    with self.subTest(name, options=options):
-                        self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
+        if name != "camera":  # The interpreter has no perspective.
+            self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
+        with self.assertRaisesRegex(ValueError, "E0102"):
+            demo.parse(source, target="cpu-ref")
+        if DEVICE:
+            for options in ({}, {"reference": True}):
+                with self.subTest(options=options):
+                    self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
 
     def test_block(self):
         """Up to 128 bytes travel as push constants, on every device. Storage class 9 and 12."""

@@ -151,8 +151,7 @@ def main(argv):
             os.environ.setdefault("VG_TEST_VULKAN", "RTX")
             os.environ.setdefault("VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation")
             os.environ.setdefault("VK_LAYER_VALIDATE_SYNC", "1")
-        return subprocess.call([sys.executable, "-B", "-m", "unittest", "discover", "-bv", "-s", "tests", "-t", "."],
-                               cwd=demo.HERE)
+        return subprocess.call([sys.executable, "-B", "-m", "tests"], cwd=demo.HERE)
     out = args.out or demo.HERE / "dist" / args.target / args.source.stem
     exe = build(args.source, args.target, out, args.native, args.dump_plan)
     if args.command == "run":

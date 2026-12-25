@@ -6,6 +6,7 @@ import subprocess
 import unittest
 
 import demo
+from .cases import each
 from .differential import mismatch, observe
 from .gpu import STORAGE, GpuTest
 from .reference import evaluate
@@ -96,22 +97,20 @@ cpu void main() {
 """
 
 class MeshTest(GpuTest):
-    def test_values(self):
-        for name, (body, expected) in PROGRAMS.items():
-            with self.subTest(name):
-                source = POINTS.replace("BODY", body)
-                self.assertEqual(evaluate(source), (expected, None))
-                for options in ({}, {"storage": STORAGE}, {"reference": True}):
-                    self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
+    @each(PROGRAMS)
+    def test_values(self, name, body, expected):
+        source = POINTS.replace("BODY", body)
+        self.assertEqual(evaluate(source), (expected, None))
+        for options in ({}, {"storage": STORAGE}, {"reference": True}):
+            self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
 
-    def test_faults(self):
-        for name, (make, code, text) in FAULTS.items():
-            with self.subTest(name):
-                source = POINTS.replace("BODY", f"Array<Point> three(3); print(7); Mesh<Point> m = {make} print(8);")
-                self.assertEqual(evaluate(source), ([7], code))
-                with redirect_stderr(io.StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):
-                    self.execute(source)
-                self.assertRegex(log.getvalue(), f"^VG {code}  .*{re.escape(text)}\n  courtyard.vg:.*main")
+    @each(FAULTS)
+    def test_faults(self, name, make, code, text):
+        source = POINTS.replace("BODY", f"Array<Point> three(3); print(7); Mesh<Point> m = {make} print(8);")
+        self.assertEqual(evaluate(source), ([7], code))
+        with redirect_stderr(io.StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):
+            self.execute(source)
+        self.assertRegex(log.getvalue(), f"^VG {code}  .*{re.escape(text)}\n  courtyard.vg:.*main")
 
     def test_value_errors(self):
         for body, error in (("Mesh<Point> a = make(3); move(a, 1);", "E0103.*pass &m"),

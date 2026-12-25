@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import demo
 import package
+from .cases import each
 from .test_app import APPLICATIONS, CLI, DEVICE, HAS_LLVM, build, run
 
 
@@ -172,40 +173,40 @@ def vg(command, source, target, out, *flags):
 
 
 class OutputTest(unittest.TestCase):
-    def test_a_build_replaces_only_its_own_files(self):
-        for target in APPLICATIONS:
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                out = root / "out"
-                for name, value in (("one", 11), ("two", 22), ("again/one", 33)):
-                    source = root / (name + ".vg")
-                    source.parent.mkdir(exist_ok=True)
-                    source.write_text(f"cpu void main() {{ print({value}); }}")
-                one = out / ("one" + demo.EXE.suffix)
+    @each(APPLICATIONS)
+    def test_a_build_replaces_only_its_own_files(self, target):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            out = root / "out"
+            for name, value in (("one", 11), ("two", 22), ("again/one", 33)):
+                source = root / (name + ".vg")
+                source.parent.mkdir(exist_ok=True)
+                source.write_text(f"cpu void main() {{ print({value}); }}")
+            one = out / ("one" + demo.EXE.suffix)
 
-                def printed():
-                    return run(one, target).stdout.splitlines()
+            def printed():
+                return run(one, target).stdout.splitlines()
 
-                result = vg("build", root / "one.vg", target, out)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                (out / "resources").mkdir(exist_ok=True)
-                mine = [out / "mine.txt", out / "resources/mine.txt"]
-                for path in mine:
-                    path.write_text("mine")
-                before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
-                result = vg("build", root / "two.vg", target, out)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn(str(out), result.stderr)
-                self.assertIn("--out", result.stderr)
-                (root / "broken").mkdir()
-                (root / "broken/one.vg").write_text("cpu void main() { print(x); }")
-                self.assertNotEqual(vg("build", root / "broken/one.vg", target, out).returncode, 0)
-                self.assertEqual({p: p.read_bytes() for p in out.rglob("*") if p.is_file()}, before)
-                self.assertIn("11", printed())
-                result = vg("build", root / "again/one.vg", target, out)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("33", printed())
-                self.assertEqual([p.read_text() for p in mine], ["mine"] * 2)
+            result = vg("build", root / "one.vg", target, out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            (out / "resources").mkdir(exist_ok=True)
+            mine = [out / "mine.txt", out / "resources/mine.txt"]
+            for path in mine:
+                path.write_text("mine")
+            before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+            result = vg("build", root / "two.vg", target, out)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(str(out), result.stderr)
+            self.assertIn("--out", result.stderr)
+            (root / "broken").mkdir()
+            (root / "broken/one.vg").write_text("cpu void main() { print(x); }")
+            self.assertNotEqual(vg("build", root / "broken/one.vg", target, out).returncode, 0)
+            self.assertEqual({p: p.read_bytes() for p in out.rglob("*") if p.is_file()}, before)
+            self.assertIn("11", printed())
+            result = vg("build", root / "again/one.vg", target, out)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("33", printed())
+            self.assertEqual([p.read_text() for p in mine], ["mine"] * 2)
 
     def test_publish(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -300,7 +301,8 @@ class OutputTest(unittest.TestCase):
 
 
 class ExternTest(unittest.TestCase):
-    def test_a_declaration_names_its_owner(self):
+    @each(APPLICATIONS)
+    def test_a_declaration_names_its_owner(self, target):
         """The runtime has functions of these names. They belong to lib/ only."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -309,19 +311,17 @@ class ExternTest(unittest.TestCase):
             library.write_text(f'import "{(demo.LIB / "input.vg").as_posix()}";\n' +
                                "cpu void main() { print(windowWidth() + keyDown(65)); }")
             hooks.write_text(OWN_C)
-            for target in APPLICATIONS:
-                with self.subTest(target=target):
-                    result = run(build(root, own, target, "--native", hooks), target, "--frames", "3")
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("42", result.stdout.splitlines())
-                    result = vg("build", own, target, root / "none")
-                    self.assertIn("has no definition. Pass its C or C++ file with --native", result.stderr)
-                    self.assertFalse((root / "none").exists())
-                    shutil.rmtree(root / ("package-" + target))
-                    shutil.rmtree(root / ("detached " + target))
-                    result = run(build(root, library, target, "--native", hooks), target, "--size", "640x480")
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn("640", result.stdout.splitlines())
+            result = run(build(root, own, target, "--native", hooks), target, "--frames", "3")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("42", result.stdout.splitlines())
+            result = vg("build", own, target, root / "none")
+            self.assertIn("has no definition. Pass its C or C++ file with --native", result.stderr)
+            self.assertFalse((root / "none").exists())
+            shutil.rmtree(root / ("package-" + target))
+            shutil.rmtree(root / ("detached " + target))
+            result = run(build(root, library, target, "--native", hooks), target, "--size", "640x480")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("640", result.stdout.splitlines())
 
 
 @unittest.skipUnless(HAS_LLVM, "requires llvmlite")

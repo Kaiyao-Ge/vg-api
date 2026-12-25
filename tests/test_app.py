@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 import demo
+from .cases import each
 from .test_domains import BASE, FILL
 
 DEVICE = os.environ.get("VG_TEST_VULKAN")
@@ -143,7 +144,8 @@ cpu void main() {
                 self.assertNotEqual(result.returncode, 0, bad)
                 self.assertIn("VG E0301  extern readText", result.stderr)
 
-    def test_cpp_calls_vg_calls_native_and_failure_does_not_publish(self):
+    @each(BACKENDS)
+    def test_cpp_calls_vg_calls_native_and_failure_does_not_publish(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root/"CMakeLists.txt").write_text(f"""
@@ -176,35 +178,33 @@ int main() {
     });
 }
 """)
-            for target in BACKENDS:
-                out = root/target
-                demo.cmake("-S", root, "-B", out, "-G", "Ninja", "-DVG_TARGET="+target,
-                           "-DPython3_EXECUTABLE="+sys.executable, "-DCMAKE_BUILD_TYPE=Release")
-                demo.cmake("--build", out, "--target", "bridge")
-                log = subprocess.check_output([out/("bridge"+demo.EXE.suffix)], text=True)
-                self.assertIn("10\n", log)
-                self.assertIn("VG E0301  extern scale: bad scale", log)
-                self.assertIn("ops.vg:3:", log)
-                self.assertIn("retained=7", log)
+            out = root/target
+            demo.cmake("-S", root, "-B", out, "-G", "Ninja", "-DVG_TARGET="+target,
+                       "-DPython3_EXECUTABLE="+sys.executable, "-DCMAKE_BUILD_TYPE=Release")
+            demo.cmake("--build", out, "--target", "bridge")
+            log = subprocess.check_output([out/("bridge"+demo.EXE.suffix)], text=True)
+            self.assertIn("10\n", log)
+            self.assertIn("VG E0301  extern scale: bad scale", log)
+            self.assertIn("ops.vg:3:", log)
+            self.assertIn("retained=7", log)
 
-    def test_c_abi_and_prior_faults(self):
+    @each(BACKENDS)
+    def test_c_abi_and_prior_faults(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             src, c = root/"app.vg", root/"hooks.c"
             src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n'+SOURCE, encoding="utf8")
             c.write_text(NATIVE)
-            for target in BACKENDS:
-                with self.subTest(target=target):
-                    exe = build(root, src, target, "--native", c)
-                    for op, error in [("文字", ""), ("alias", "VG E0302"),
-                                      ("fail", "rejected"), ("bounds", "VG E0201")]:
-                        result = run(exe, target, op)
-                        msg = f"exit {result.returncode}\n" + result.stdout + result.stderr
-                        self.assertNotRegex(msg, "VUID-|SYNC-HAZARD|Validation Error")
-                        self.assertIn("3\n13\n1.25\n0\n你好 "+op, msg, msg)
-                        self.assertEqual(result.returncode != 0, bool(error), msg)
-                        if error:
-                            self.assertIn(error, msg)
-                            self.assertIn("app.vg:", msg)
-                        self.assertEqual("entered check" in msg, op == "fail", msg)
-                        self.assertFalse((root/"should-not-exist").exists())
+            exe = build(root, src, target, "--native", c)
+            for op, error in [("文字", ""), ("alias", "VG E0302"),
+                              ("fail", "rejected"), ("bounds", "VG E0201")]:
+                result = run(exe, target, op)
+                msg = f"exit {result.returncode}\n" + result.stdout + result.stderr
+                self.assertNotRegex(msg, "VUID-|SYNC-HAZARD|Validation Error")
+                self.assertIn("3\n13\n1.25\n0\n你好 "+op, msg, msg)
+                self.assertEqual(result.returncode != 0, bool(error), msg)
+                if error:
+                    self.assertIn(error, msg)
+                    self.assertIn("app.vg:", msg)
+                self.assertEqual("entered check" in msg, op == "fail", msg)
+                self.assertFalse((root/"should-not-exist").exists())

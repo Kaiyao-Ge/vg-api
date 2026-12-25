@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import demo
+from .cases import each
 from .differential import check, generate_shapes, observe
 from .reference import evaluate
 from .shaders import calls
@@ -697,27 +698,34 @@ for offset in ("-1,0,0", "1,0,0", "0,-1,0", "0,1,0", "0,0,-1", "0,0,1"):
     FAULTS["cube " + offset] = CUBE.replace("ARGS", offset), "E0201"
 
 
+# Each destination is too short for the current source. Its size is inferred before "more" has one.
+TOO_SHORT = {
+    "both": (rebound("Array<int> b(1);", "b = map(a,inc);", then="Array<int> three(3); b = three;"),),
+    "capacity": (rebound("Array<int> b;", "b = map(kept,inc);",
+                         then="int n = 8; Array<int> more(n); kept = more;"),),
+    "filter": (rebound("Array<int> b(4);", "b = filter(a,positive);", then="Array<int> more(8); a = more;"),),
+    "count": (rebound("Array<int> b(4);", "b = filter(a,positive);", "print(b.length());",
+                      "Array<int> more(8); a = more;"),),
+}
+
+
 class ShapesTest(unittest.TestCase):
-    def compare(self, programs, *vulkan):
+    def compare(self, name, source, *vulkan):
         # Only Vulkan has unchecked variants. Its reference mode always runs the checks.
         for target in APPLICATIONS:
             for options in ({}, *vulkan) if target == "vulkan" else ({},):
-                for name, source in programs:
-                    with self.subTest(name, target=target, options=options):
-                        check("shape " + name, source, target, options)
+                with self.subTest(target=target, options=options):
+                    check("shape " + name, source, target, options)
 
-    def test_values(self):
-        for name, (source, expected) in PROGRAMS.items():
-            with self.subTest(name):
-                self.assertEqual(evaluate(source), (expected, None))
-        self.compare([(name, source) for name, (source, _) in PROGRAMS.items()],
-                     {"fuse": False}, {"reference": True})
+    @each(PROGRAMS)
+    def test_values(self, name, source, expected):
+        self.assertEqual(evaluate(source), (expected, None))
+        self.compare(name, source, {"fuse": False}, {"reference": True})
 
-    def test_faults(self):
-        for name, (source, code) in FAULTS.items():
-            with self.subTest(name):
-                self.assertEqual(evaluate(source), ([], code))
-        self.compare([(name, source) for name, (source, _) in FAULTS.items()], {"reference": True})
+    @each(FAULTS)
+    def test_faults(self, name, source, code):
+        self.assertEqual(evaluate(source), ([], code))
+        self.compare(name, source, {"reference": True})
 
     def test_loop_variables(self):
         for loop, column, message in (("int i, int i : range(2)", 26, "Loop variable i is repeated"),
@@ -748,31 +756,20 @@ class ShapesTest(unittest.TestCase):
         source, expected = PROGRAMS["counted forward"]
         self.assertEqual(observe(source, "cpu-ref", {"reference": True}), (expected, None))
 
-    def test_axes_from_elements(self):
-        cases = {name: (source, (expected, None)) for name, (source, expected) in CPU_PROGRAMS.items()}
-        cases.update((name, (source, ([], code))) for name, (source, code) in CPU_FAULTS.items())
-        for name, (source, expected) in cases.items():
-            for target in APPLICATIONS:
-                with self.subTest(name, target=target):
-                    self.assertEqual(evaluate(source), expected)
-                    result = ([], "E0102") if target == "vulkan" else expected
-                    self.assertEqual(observe(source, target, {}), result)
+    @each({name: (source, expected, None) for name, (source, expected) in CPU_PROGRAMS.items()} |
+          {name: (source, [], code) for name, (source, code) in CPU_FAULTS.items()})
+    def test_axes_from_elements(self, name, source, expected, code):
+        self.assertEqual(evaluate(source), (expected, code))
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                self.assertEqual(observe(source, target, {}), ([], "E0102") if target == "vulkan" else (expected, code))
 
-    def test_rebound_results(self):
-        # Each destination is too short for the current source. Its size is inferred before "more" has one.
-        cases = {
-            "both": rebound("Array<int> b(1);", "b = map(a,inc);", then="Array<int> three(3); b = three;"),
-            "capacity": rebound("Array<int> b;", "b = map(kept,inc);",
-                                then="int n = 8; Array<int> more(n); kept = more;"),
-            "filter": rebound("Array<int> b(4);", "b = filter(a,positive);", then="Array<int> more(8); a = more;"),
-            "count": rebound("Array<int> b(4);", "b = filter(a,positive);", "print(b.length());",
-                             "Array<int> more(8); a = more;"),
-        }
-        for name, source in cases.items():
-            for target in APPLICATIONS:
-                for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
-                    with self.subTest(name, target=target, options=options):
-                        self.assertEqual(observe(source, target, options), ([], "E0202"))
+    @each(TOO_SHORT)
+    def test_rebound_results(self, name, source):
+        for target in APPLICATIONS:
+            for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+                with self.subTest(target=target, options=options):
+                    self.assertEqual(observe(source, target, options), ([], "E0202"))
 
     def test_device_length_axis(self):
         source = rebound("Array<int,2> q(4,2);", "parallel for (int y, int x : range(kept.length(),2)) q[y,x] = 1;")
@@ -780,10 +777,11 @@ class ShapesTest(unittest.TestCase):
             demo.parse(source, target="vulkan")
 
     def test_maths(self):
-        self.compare([("maths", SAME.replace("BODY", MATHS).replace("Array<int>", "Array<float>"))])
+        self.compare("maths", SAME.replace("BODY", MATHS).replace("Array<int>", "Array<float>"))
 
-    def test_generated_programs(self):
-        self.compare([(f"seed{seed}", generate_shapes(seed)) for seed in range(8)], {"reference": True})
+    @each({f"seed{seed}": (generate_shapes(seed),) for seed in range(8)})
+    def test_generated_programs(self, name, source):
+        self.compare(name, source, {"reference": True})
 
     def test_native_function_and_fault_text(self):
         source = """
