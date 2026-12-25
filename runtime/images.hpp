@@ -101,6 +101,7 @@ struct Target {
   Surface kind;
   Image resolved, samples;
   std::vector<Pixels> pixels{};
+  uint64_t lent = 0;  // The next job at the time it was handed out.
 
   size_t bytes() const { return resolved.bytes + samples.bytes; }
   Range range(const ArrayView& v) const {
@@ -181,10 +182,10 @@ struct ImagePool {
 
   Target& target(const ArrayView& v) { return targets.at(v.storage->slot); }
 
-  // Free idle images that no job issued after this serial has used.
+  // Free idle images that no job after this serial has used or could have used.
   void dropImages(uint64_t serial) {
     for (auto& t : targets)
-      if (t.ref.use_count() == 1 && t.ref->access.bound <= serial && jobs.ready(t.ref->access.bound)) {
+      if (t.ref.use_count() == 1 && std::max(t.ref->access.bound, t.lent) <= serial && jobs.ready(t.ref->access.bound)) {
         imageBytes -= t.bytes();
         Target retired{};
         std::swap(retired, t);
@@ -199,6 +200,7 @@ struct ImagePool {
           target.resolved.format == format && target.resolved.layers == layers &&
           target.resolved.all.levelCount == levels) {
         target.ref->name = name;
+        target.lent = jobs.issued + 1;
         return target.ref;
       }
     }
@@ -210,7 +212,7 @@ struct ImagePool {
         waiting += t.bytes();
     if (waiting > waitingBytes) {
       jobs.wait(jobs.issued);
-      dropImages(jobs.issued);
+      dropImages(jobs.issued + 1);
     }
     size_t slot = 0;
     while (slot < targets.size() && targets[slot].ref)
@@ -243,6 +245,7 @@ struct ImagePool {
     t.resolved = image(extent.width, extent.height, format, usage, rate, layers, levels);
     t.pixels.resize(t.resolved.uses.size());
     t.ref = ref;
+    t.lent = jobs.issued + 1;
     return ref;
   }
 

@@ -788,12 +788,13 @@ cpu void main() {
 
     def test_images_wait_for_the_next_frame(self):
         """Each print waits for the GPU, so the image before it is idle when the next one is needed."""
-        source = SHOW + """
-cpu void once(int h, int w) { Image<vec4> a(h,w); fill(&a); read(a); show(1); }
-cpu void main() { while (nextFrame()) { once(4,4); once(2,8); once(8,2); } }
+        for place in ("a", "a.level(0)"):  # With levels, the GPU never uses the first image.
+            source = SHOW + f"""
+cpu void once(int h, int w) {{ Image<vec4> a(h,w); {"a = mipmaps(a);" * (place != "a")} fill(&{place}); read(a); show(1); }}
+cpu void main() {{ while (nextFrame()) {{ once(4,4); once(2,8); once(8,2); }} }}
 """
-        counts = [self.execute(source, frames=n)[2]["image_allocations"] for n in (2, 6)]
-        self.assertEqual(*counts)
+            with self.subTest(place):
+                self.assertEqual(*(self.execute(source, frames=n)[2]["image_allocations"] for n in (2, 6)))
 
     def test_present(self):
         source = """
