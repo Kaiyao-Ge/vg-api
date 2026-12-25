@@ -21,8 +21,14 @@ gpu auto one(auto x) { return 10; }
 gpu auto one(auto x, auto y) { return 11; }
 gpu int pair(int x, float y) { return 12; }
 gpu int pair(float x, int y) { return 13; }
+gpu float half(float x) { return x/2; }
 gpu int linear(A x) { return 14; }
 gpu int ortho(vec3 x, float y) { return 15; }
+gpu float blend(float a, float b) { float c = a*10; return c+b; }
+gpu vec3 blend(vec3 a, vec3 b) { return vec3(5); }
+gpu auto blend(auto a, auto b) { return 7; }
+float count = 0;
+cpu float next() { count = count+1; return count; }
 gpu auto twice(auto f, auto x) { return f(x)+f(x); }
 """
 CALLS = {
@@ -31,13 +37,16 @@ CALLS = {
     "one(1.0,k)": 6, "one(ints,0)": 8, "one(floats,k)": 9, "one(vec3(1),k)": 11, "one(A{1},B{2})": 11,
     "pair(k,1.0)": 12, "pair(1.0,k)": 13, "linear(A{1})": 14, "int(linear(vec3(1)).x)": 1,
     "ortho(vec3(1),k)": 15, "twice(one,k)": 2, "twice(one,1.0)": 4, "twice(one,vec3(1))": 6, "twice(one,A{1})": 8,
-    "twice(one,vec2(1))": 20}
+    "twice(one,vec2(1))": 20, "blend(1,2)": 12, "blend(vec2(1),vec2(2,3)).y": 13, "blend(vec3(1),vec3(2)).x": 5,
+    "blend(vec3(1),k).z": 11, "blend(k,vec4(1,2,3,4)).w": 14, "blend(vec2(1),vec3(1))": 7, "blend(A{1},1)": 7,
+    "blend(vec2(next(),0),next()).y": 2, "count": 2, "twice(half,vec2(4,6)).y": 6}
 ERRORS = {
     "pair(k,k)": r"This call equally means pair\(i32, f32\) at \S+:14 and pair\(f32, i32\) at \S+:15",
     "pair(1.0,2.0)": r"No pair takes \(f32, f32\). There is pair\(i32, f32\) at \S+:14, pair\(f32, i32\) at",
     "one(k,k)": r"one\(f32, f32\) at \S+:8 and one\(i32, f32\) at \S+:9", 
     "one()": r"No one takes \(\)", "one(k,k,k)": r"No one takes \(i32, i32, i32\)",
-    "linear(vec2(1))": r"No linear takes \(vec2\). There is linear\(A\) at \S+:16, linear\(vec3\) at graphics.vg:\d+",
+    "half(vec2(1),1)": r"No half takes|Wrong argument count for half", 
+    "linear(B{1})": r"No linear takes \(B\). There is linear\(A\) at \S+:17, linear\(f32\) at graphics.vg:\d+",
     "one({1})": "The type of this list is not clear"}
 
 
@@ -50,7 +59,7 @@ class OverloadTest(GpuTest):
     def test_the_closest_function_counts(self):
         source = program(CALLS).replace("print(int(linear(vec3(1)).x));", "print(1);")
         self.assertEqual(evaluate(source), ([*CALLS.values()], None))
-        self.assertEqual(list(map(int, self.compute(program(CALLS)))), [*CALLS.values()])
+        self.assertEqual(list(map(float, self.compute(program(CALLS)))), [*CALLS.values()])
 
     @each({call: (error,) for call, error in ERRORS.items()})
     def test_error(self, call, error):

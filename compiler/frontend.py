@@ -1116,9 +1116,18 @@ class Parser:
         stage, params, *_ = self.signatures[function]
         if len(args) != len(params) or self.stage == "gpu" and stage == "cpu":
             return None
-        ranks = [0 if a.type == p.type else 1 if (a.type, p.type) == (I32, F32) else 2 if p.type == AUTO else None
+        if self.vector(function, args):
+            return 2
+        ranks = [0 if a.type == p.type else 1 if (a.type, p.type) == (I32, F32) else 3 if p.type == AUTO else None
                  for a, p in zip(args, params)]
         return None if None in ranks else max(ranks, default=0)
+
+    def vector(self, function, args):
+        """The type of the vectors for which a function of numbers works on each component."""
+        stage, params, result, _ = self.signatures[function]
+        kinds = {a.type for a in args} - {I32, F32}
+        if stage == "gpu" and len(kinds) == 1 and kinds < WIDTH.keys() and {result, *(p.type for p in params)} == {F32}:
+            return kinds.pop()
 
     def resolve(self, functions, args):
         """The program comes before the library, then the closest parameters count. None if no function fits."""
@@ -1591,11 +1600,18 @@ class Parser:
                   and not formula)
         if len(args) != len(params):
             self.fail(f"Wrong argument count for {self.title(name)}")
-        actual = tuple(a if p.type == AUTO else self.convert(a, p.type) for a, p in zip(args, params))
+        vector = self.vector(name, args)
+        if vector:
+            result = vector
+            actual = tuple(a if a.type == vector else Op("construct", vector, (self.convert(a, F32),)) for a in args)
+        else:
+            actual = tuple(a if p.type == AUTO else self.convert(a, p.type) for a, p in zip(args, params))
         if stage == "gpu" and name in self.externals:
             node = Op("builtin", result, actual, self.title(name), site=site)
             self.instructions.add(instruction(node))
             return node
+        if vector:
+            return self.components(name, vector, actual, site)
         copy = self.typed(name, actual, site) if result == AUTO and not formula else None
         if hosted and (result == AUTO and not copy or any(a.type.image for a in actual)):
             self.fail("Cannot call a shader helper from the CPU")
@@ -1649,6 +1665,29 @@ class Parser:
         self.function, self.context = caller, context
         self.expanding.remove(name)
         return value
+
+    def components(self, name, kind, args, site):
+        """Call a function of numbers for each component. A function of its own evaluates the arguments only once."""
+        def result(vectors):
+            return Op("construct", kind, tuple(
+                self.invoke(name, [member(v, c, self.records, self.fail) for v in vectors], site=site)
+                for c in "xyzw"[:WIDTH[kind]]))
+
+        if self.constant:
+            return result(args)
+        key = name, kind, self.stage
+        if key not in self.copies:
+            copy = self.copies[key] = self.separate(name)
+            params = tuple(replace(p, type=kind) for p in self.signatures[name][1])
+            caller, self.uses = self.uses, self.body_uses.setdefault(copy, [])
+            body = Op("return", args=(result(params),), site=site)
+            self.functions[copy] = Function(self.stage, params, (body,), kind)
+            self.uses = caller
+            self.signatures[copy] = self.stage, params, kind, self.signatures[name][3]
+            self.writable[copy] = frozenset()
+        copy = self.copies[key]
+        self.uses.append(Call(copy, args, site, self.body_uses[copy]))
+        return Op("call", kind, args, copy)
 
     def save(self, value, steps, site):
         """Evaluate a value once, before the steps that follow. See inline_scalars."""

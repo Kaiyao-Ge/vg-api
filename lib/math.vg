@@ -1,31 +1,24 @@
 // "extern gpu" declares one instruction, see compiler/instructions.py. The other functions are ordinary VG.
-extern gpu float sin(float x); extern gpu float cos(float x); extern gpu float tan(float x); extern gpu float atan(float x);
-extern gpu float exp(float x); extern gpu float log(float x); extern gpu float sqrt(float x); extern gpu float floor(float x); extern gpu float abs(float x);
-extern gpu float atan(float y, float x); extern gpu float pow(float x, float y);
-extern gpu float min(float a, float b); extern gpu float max(float a, float b);
+// A function of float also takes vectors and then works on each component.
+extern gpu float sin(float x);
+extern gpu float cos(float x);
+extern gpu float tan(float x);
+extern gpu float atan(float x);
+extern gpu float atan(float y, float x);
+extern gpu float exp(float x);
+extern gpu float log(float x);
+extern gpu float pow(float x, float y);
+extern gpu float sqrt(float x);
+extern gpu float floor(float x);
+extern gpu float abs(float x);
+extern gpu float min(float a, float b);
+extern gpu float max(float a, float b);
 extern gpu float smoothstep(float low, float high, float x);
-extern gpu float dFdx(float x); extern gpu float dFdy(float x);
-extern gpu vec2 sin(vec2 x); extern gpu vec2 cos(vec2 x); extern gpu vec2 tan(vec2 x); extern gpu vec2 atan(vec2 x);
-extern gpu vec2 exp(vec2 x); extern gpu vec2 log(vec2 x); extern gpu vec2 sqrt(vec2 x); extern gpu vec2 floor(vec2 x); extern gpu vec2 abs(vec2 x);
-extern gpu vec2 atan(vec2 y, vec2 x); extern gpu vec2 pow(vec2 x, vec2 y);
-extern gpu vec2 min(vec2 a, vec2 b); extern gpu vec2 max(vec2 a, vec2 b);
-extern gpu vec2 min(vec2 a, float b); extern gpu vec2 max(vec2 a, float b); extern gpu float dot(vec2 a, vec2 b);
-extern gpu vec2 smoothstep(vec2 low, vec2 high, vec2 x);
-extern gpu vec2 dFdx(vec2 x); extern gpu vec2 dFdy(vec2 x);
-extern gpu vec3 sin(vec3 x); extern gpu vec3 cos(vec3 x); extern gpu vec3 tan(vec3 x); extern gpu vec3 atan(vec3 x);
-extern gpu vec3 exp(vec3 x); extern gpu vec3 log(vec3 x); extern gpu vec3 sqrt(vec3 x); extern gpu vec3 floor(vec3 x); extern gpu vec3 abs(vec3 x);
-extern gpu vec3 atan(vec3 y, vec3 x); extern gpu vec3 pow(vec3 x, vec3 y);
-extern gpu vec3 min(vec3 a, vec3 b); extern gpu vec3 max(vec3 a, vec3 b);
-extern gpu vec3 min(vec3 a, float b); extern gpu vec3 max(vec3 a, float b); extern gpu float dot(vec3 a, vec3 b);
-extern gpu vec3 smoothstep(vec3 low, vec3 high, vec3 x);
-extern gpu vec3 dFdx(vec3 x); extern gpu vec3 dFdy(vec3 x);
-extern gpu vec4 sin(vec4 x); extern gpu vec4 cos(vec4 x); extern gpu vec4 tan(vec4 x); extern gpu vec4 atan(vec4 x);
-extern gpu vec4 exp(vec4 x); extern gpu vec4 log(vec4 x); extern gpu vec4 sqrt(vec4 x); extern gpu vec4 floor(vec4 x); extern gpu vec4 abs(vec4 x);
-extern gpu vec4 atan(vec4 y, vec4 x); extern gpu vec4 pow(vec4 x, vec4 y);
-extern gpu vec4 min(vec4 a, vec4 b); extern gpu vec4 max(vec4 a, vec4 b);
-extern gpu vec4 min(vec4 a, float b); extern gpu vec4 max(vec4 a, float b); extern gpu float dot(vec4 a, vec4 b);
-extern gpu vec4 smoothstep(vec4 low, vec4 high, vec4 x);
-extern gpu vec4 dFdx(vec4 x); extern gpu vec4 dFdy(vec4 x);
+extern gpu float dFdx(float x);
+extern gpu float dFdy(float x);
+extern gpu float dot(vec2 a, vec2 b);
+extern gpu float dot(vec3 a, vec3 b);
+extern gpu float dot(vec4 a, vec4 b);
 extern gpu vec2 reflect(vec2 v, vec2 n);
 extern gpu vec3 reflect(vec3 v, vec3 n);
 extern gpu vec4 reflect(vec4 v, vec4 n);
@@ -37,17 +30,20 @@ extern gpu mat4 inverse(mat4 m);
 
 gpu int dot(int a, int b) { return a*b; }
 gpu float dot(float a, float b) { return a*b; }
-gpu float radians(float degrees) { return degrees*0.017453292519943295; }
-gpu float mod(float x, float y) { return x - y*floor(x/y); }
+gpu int clamp(int x, int low, int high) { return min(max(x, low), high); }
+gpu float clamp(float x, float low, float high) { return min(max(x, low), high); }
+gpu float mix(float a, float b, float t) { return a + (b - a)*t; }
 gpu float step(float edge, float x) { return x < edge ? 0 : 1.0; }
-gpu auto fract(auto x) { return x - floor(x); }
-gpu auto ceil(auto x) { return -floor(-x); }
-gpu auto round(auto x) { return floor(x + 0.5); }
+gpu float mod(float x, float y) { return x - y*floor(x/y); }
+gpu float fract(float x) { return x - floor(x); }
+gpu float ceil(float x) { return -floor(-x); }
+gpu float round(float x) { return floor(x + 0.5); }
 gpu float sign(float x) { return x > 0 ? 1 : x < 0 ? -1 : 0.0; }
-gpu auto clamp(auto x, auto low, auto high) { return min(max(x, low), high); }
-gpu auto mix(auto a, auto b, auto t) { return a + (b - a)*t; }
+gpu float radians(float degrees) { return degrees*0.017453292519943295; }
 gpu float asin(float x) { return atan(x, sqrt(max(1 - x*x, 0))); }
 gpu float acos(float x) { return atan(sqrt(max(1 - x*x, 0)), x); }
+gpu float fwidth(float x) { return abs(dFdx(x)) + abs(dFdy(x)); }
+
 gpu vec3 cross(vec3 a, vec3 b) { return a.yzx*b.zxy - a.zxy*b.yzx; }
 gpu auto length(auto v) { return sqrt(dot(v, v)); }
 gpu auto distance(auto a, auto b) { return length(a - b); }
@@ -58,4 +54,3 @@ gpu auto refract(auto v, auto n, float eta) {
     float k = 1 - eta*eta*(1 - c*c);
     return k < 0 ? 0*v : eta*v - (eta*c + sqrt(max(k, 0)))*n;
 }
-gpu auto fwidth(auto x) { return abs(dFdx(x)) + abs(dFdy(x)); }

@@ -7,6 +7,7 @@ import demo
 from compiler.frontend import LIB
 from .cases import each
 from .gpu import GpuTest
+from .reference import evaluate
 from .shaders import instructions
 
 X, Y = 0.4, 1.7
@@ -25,7 +26,10 @@ VALUES = {  # Of x, y, the integers k and m, and the vectors v and w.
     "cross(v,w).x": -1.36, "cross(v,w).y": 1.03, "cross(v,w).z": 1.02, "reflect(v,w).z": 2.25 - 2*2.04*0.8,
     "refract(-w,w,0.5).z": -0.8, "refract(vec2(0.6,-0.8),vec2(0,1),0.5).x": 0.3,
     "refract(vec2(0.8,-0.6),vec2(0,1),1.5).x": 0, "max(v,0).y": 0, "min(v,w).z": 0.8, "clamp(v,0,1).z": 1,
-    "clamp(v,-w,w).x": 0.4, "mix(v,w,0.5).y": -0.85, "mix(v,w,w).z": 1.09, "fract(v).y": 0.3, "floor(v).z": 2,
+    "clamp(v,-w,w).x": 0.4, "mix(v,w,0.5).y": -0.85, "mix(v,w,w).z": 1.09, "pow(w,0.5).z": 0.8**0.5, "step(v,0).y": 1,
+    "mod(v,vec3(1,1,2)).z": 0.25, "round(v).y": -2,
+    "min(0.5,w).x": 0.5, "sign(v).y": -1,
+    "radians(vec4(k)).w": math.radians(3), "atan(v,1).x": math.atan(X), "fract(v).y": 0.3, "floor(v).z": 2,
     "smoothstep(vec2(0),vec2(1),vec2(0.5)).y": 0.5}
 PROGRAM = """Array<float> out(COUNT);
 gpu void run(float x, float y, int k, int m, vec3 v, vec3 w) {
@@ -51,9 +55,12 @@ class MathTest(GpuTest):
     def test_values(self):
         gpu = "\n".join(f"out[{i}] = {call};" for i, call in enumerate(VALUES))
         cpu = "\n".join(f"print({call});" for call in VALUES)
-        found = list(map(float, self.compute(
-            PROGRAM.replace("COUNT", str(len(VALUES))).replace("GPU", gpu).replace("CPU", cpu))))
+        source = PROGRAM.replace("COUNT", str(len(VALUES))).replace("GPU", gpu).replace("CPU", cpu)
+        found = list(map(float, self.compute(source)))
         self.assertEqual(len(found), 2*len(VALUES))
+        for call, result in zip(VALUES, evaluate(source)[0]):
+            with self.subTest(call, place="reference"):
+                self.assertAlmostEqual(result, VALUES[call], delta=4e-6*max(1, abs(VALUES[call])))
         for call, *results in zip(VALUES, found, found[len(VALUES):]):
             for place, result in zip(("gpu", "cpu"), results):
                 with self.subTest(call, place=place):
@@ -101,7 +108,8 @@ cpu void main() {
         self.assertEqual(self.compute(source), ["0.6", "-1", "100", "200", "0"])
 
     @each({
-        "print(sin(vec3(1),2));": (3, r"No sin takes \(vec3, i32\). There is sin\(f32\) at math.vg:\d+"),
+        "print(atan(vec3(1),vec2(2)));": (
+            3, r"No atan takes \(vec3, vec2\). There is atan\(f32\) at math.vg:\d+, atan"),
         "print(normalize(true));": (3, r"No dot takes \(bool, bool\).*\n  inside .*lib/math.vg:.*normalize\(\)"),
         "exclusive(k,&b);": (0, r"Expected i32, got f32.*\n  inside .*lib/streams.vg:.*exclusive\(\)"),
         "scatterAdd(k,b,&b);": (0, "scatterAdd expects int keys"),

@@ -465,8 +465,7 @@ class Module:
         if op == "builtin" and (entry := instruction(node)):
             if isinstance(entry.spirv, str):
                 return self.op(entry.spirv, kind, *values)
-            return self.op("ExtInst", kind, self.extended, entry.spirv,
-                           *(self.splat(v, a.type, first) for v, a in zip(values, args)))
+            return self.op("ExtInst", kind, self.extended, entry.spirv, *values)
         raise ValueError(f"No SPIR-V for {node.dump()}")
 
     def sample(self, node, image, at, *level):
@@ -505,11 +504,6 @@ class Module:
                 part = self.op("CompositeConstruct", VEC4, part, self.constant(F32, 1))
             self.do("Store", self.places[output(i, kind).name][0], part)
 
-    def splat(self, value, kind, target):
-        if kind in LANES or target not in LANES:
-            return value
-        return self.op("CompositeConstruct", target, *[value] * LANES[target])
-
     def construct(self, kind, values, kinds):
         if kind.name in self.records:
             return self.op("CompositeConstruct", kind, *values)
@@ -527,7 +521,8 @@ class Module:
         values = [convert(v, k) for v, k in zip(values, kinds)]
         if len(values) > 1:
             return self.op("CompositeConstruct", kind, *values)
-        return self.splat(values[0], kinds[0], kind)
+        splat = kinds[0] not in LANES and kind in LANES
+        return self.op("CompositeConstruct", kind, *values * LANES[kind]) if splat else values[0]
 
     def exchange(self, place, value):
         """Store into a slot that still holds zero and return what it held."""

@@ -54,7 +54,5 @@ gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
     return sum / 25.0;
 }
 
-gpu float vgLinear(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }
-
 // The linear light of a color chosen as a screen value (sRGB).
-gpu vec3 linear(vec3 c) { return vec3(vgLinear(c.x), vgLinear(c.y), vgLinear(c.z)); }
+gpu float linear(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }

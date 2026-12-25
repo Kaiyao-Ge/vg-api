@@ -283,14 +283,25 @@ def kind_of(x):
     return x.kind if isinstance(x, Record) else {bytes: "string", str: "function"}.get(type(x), type(x).__name__)
 
 
-def closest(functions, args):
-    """The function with the same types, else one that takes integers as floats, else one with auto."""
-    def rank(function):
-        kinds = [(plain(param[0]), kind_of(x)) for param, x in zip(function[0], args)]
-        return max((0 if want == got else 1 if (want, got) == ("float", "int") else 2 if want == "auto" or not got else 3
-                    for want, got in kinds), default=0)
+def spread(function, args):
+    """The size of the vectors that a function of floats takes one component at a time, else 0."""
+    kinds = {kind_of(x) for x in args} - {"int", "float"}
+    if len(kinds) == 1 and {function[1], *(plain(p[0]) for p in function[0])} == {"float"}:
+        kind = kinds.pop()
+        return int(kind[3]) if kind.startswith("vec") else 0
+    return 0
 
-    fitting = [f for f in functions if len(f[0]) == len(args) and rank(f) < 3]
+
+def closest(functions, args):
+    """The function with the same types, else integers become floats, else each component, else auto."""
+    def rank(function):
+        if spread(function, args):
+            return 2
+        kinds = [(plain(param[0]), kind_of(x)) for param, x in zip(function[0], args)]
+        return max((0 if want == got else 1 if (want, got) == ("float", "int") else
+                    3 if want == "auto" or not got else 4 for want, got in kinds), default=0)
+
+    fitting = [f for f in functions if len(f[0]) == len(args) and rank(f) < 4]
     return min(fitting, key=rank, default=None)
 
 
@@ -826,6 +837,9 @@ class Machine:
 
     def call(self, name, args):
         if function := closest(self.functions.get(name, ()), args):
+            if size := spread(function, args):
+                return tuple(self.call(name, [number(float(x[i] if isinstance(x, tuple) else x)) for x in args])
+                             for i in range(size))
             params, kind, body = function
             local = {key: (t, cast(t, x)) for (t,_,key), x in zip(params, args, strict=True)}
             outer = self.readonly

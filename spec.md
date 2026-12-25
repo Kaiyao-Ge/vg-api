@@ -171,7 +171,8 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 - 普通赋值先确定目标位置，再求右值并写回。`a[next()] += f()` 只求一次下标，读取旧值，执行右侧，写回时重新核对当前有效长度。赋值是语句。GPU 入口中的整组赋值有第 7 节的专门含义。
 - CPU 可以调用 CPU 函数、GPU 入口、整组返回函数和只做计算的 GPU 元素函数，例如 `camera = perspective(...)`。元素函数在 CPU 上直接执行，不启动 GPU。含图像形参或返回流的函数不行。`gpu void` 入口由并行循环、整组运算、可展开调用和有界临时结果组成。入口中的标量中间结果可供后续计算使用，`int` 和 `float` 全局变量也可以赋为标量表达式，例如 `total = at(a,0)+1;`。GPU 元素函数对一个值求值，可以有局部控制流，不能启动整组计算或调用 CPU。片元不能写普通数组。
 - 元素函数可以有数组形参，在函数内读取元素和长度，例如 `gpu Flow at(Array<Flow,2> u, float y, float x)`。GPU 调用处的数组实参必须是数组的名称。返回单个值的 GPU 函数含有 `parallel for`、给整个数组赋值，把整个数组交给 `sum` 等整组运算，或调用另一个整组函数时，是整组函数。整组函数的结果只能是 `int` 或 `float`，每次调用启动一次计算，不能在循环体内调用。区分只看函数本身，与调用位置无关。
-- 同一阶段的函数可以同名，只要形参类型不同。调用先在程序的函数中选择，没有适用的才看标准库。同一范围内，实参类型完全相同的优先，其次是只需把 `int` 转成 `float` 的，最后是实参个数相符的 `auto` 函数。同样合适的有两个时报 `E0101`，列出两处声明。函数作为实参时，按它收到的元素选择。标准库里的调用只看标准库，因此程序中的同名函数不改变库的行为。`extern` 函数、`main` 和导出的入口各自只能有一个同名函数。
+- 同一阶段的函数可以同名，只要形参类型不同。调用先在程序的函数中选择，没有适用的才看标准库。同一范围内，实参类型完全相同的优先，其次是只需把 `int` 转成 `float` 的，再次是逐分量计算的，最后是实参个数相符的 `auto` 函数。同样合适的有两个时报 `E0101`，列出两处声明。函数作为实参时，按它收到的元素选择。标准库里的调用只看标准库，因此程序中的同名函数不改变库的行为。`extern` 函数、`main` 和导出的入口各自只能有一个同名函数。
+- 形参和结果都是 `float` 的 `gpu` 函数也接受同样大小的向量，逐分量计算，结果是向量。其中的 `float` 和 `int` 实参用于每个分量。例如 `clamp(color,0,1)`、`mix(a,b,t)` 和 `pow(color,vec3(2.2))`。每个实参只求值一次。
 - 在 GPU 入口内调用另一个整组函数时，编译器可将其展开。要在调用点固定标量值，不能让后续写入改变已捕获的实参。按值传入的数组和流（如 `map(c,add,a[0])`）同样取调用时的元素：被调函数在最后一次读取之前改写其来源时，编译器先保存旧值，不能保存时（多维数组、图像，或流中的函数自己读取的全局变量）为 `E0103`。资源实参必须能绑定到已有对象。`gpu auto` 函数对每组实参类型各生成一个普通的元素函数，规则与写明类型时相同，CPU 也能调用。结果类型取自第一条 `return`，其余 `return` 须与它一致。实参按原有类型传入，整数文字也是 `int`。结果是流（`map`、`filter`、`sum` 等）或读取 `instance` 的 `gpu auto` 函数在调用处展开，函数体只能是一条 `return`。带 `auto` 形参的 `gpu void` 函数也在调用处展开。流的实参何时求值见第 7 节。这些函数都不能递归。
 - `cpu` 可请求局部存储，`gpu` 不能在每个迭代中动态申请数组。整组临时数组须有可推导的正容量上界。单元素计算可以用局部数值。`print(x)` 接受 CPU 标量或字符串，每次追加换行，布尔值为 0 或 1。诊断和执行统计与程序输出分开解释。
 
@@ -452,28 +453,28 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | 几何 | `dot`、`length`、`distance`、`normalize`、`cross`、`reflect`、`refract`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
 | 采样 | `sample`、`tile`、`cube`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
-数值与几何函数都声明在 [math.vg](lib/math.vg) 中。`extern gpu` 声明一条硬件指令，只有标准库可以这样写。其余是普通的 VG 函数。
+数值函数对向量逐分量计算，见第 4 节。数值与几何函数都声明在 [math.vg](lib/math.vg) 中。`extern gpu` 声明一条硬件指令，只有标准库可以这样写。其余是普通的 VG 函数。
 
-以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。同一个签名里的相同字母必须取同一种类型。调用按第 4 节的规则选择函数，要求 `float` 的位置可以写整数。
+以下用 `F` 表示 `float` 或任意一种浮点向量，用 `V` 表示浮点向量。相同的 `V` 必须取同一种类型，`F` 之中可以混用一种向量和 `float`。调用按第 4 节的规则选择函数，要求 `float` 的位置可以写整数。
 
 | 签名 | 结果和定义域 |
 |---|---|
 | `sin(F)`、`cos(F)`、`fract(F)`、`floor(F)`、`exp(F)`、`abs(F)`、`sqrt(F)` | 返回 `F`，向量逐分量求值。角度以弧度计，`fract(x)=x-floor(x)`，平方根的输入非负 |
 | `tan(F)`、`atan(F)`、`atan(F,F)`、`log(F)`、`pow(F,F)` | 返回 `F`，逐分量求值。`atan(y,x)` 是点 `(x,y)` 的方位角，范围 −π 到 π，两者不得同时为零。`log` 是自然对数，要求输入为正。`pow(x,y)` 要求 `x>0`，或 `x=0` 且 `y>0` |
 | `abs(int)`、`min(int,int)`、`max(int,int)`、`clamp(int,int,int)` | 返回 `int`。`abs` 对最小值回绕，结果仍为最小值。`clamp(x,low,high)` 要求 `low≤high` |
-| `clamp(F,F,F)`、`clamp(V,float,float)` | 与第一实参同型，即 `min(max(x,low),high)`，要求 `low≤high` |
-| `min(F,F)`、`max(F,F)`、`min(V,float)`、`max(V,float)` | 返回与第一实参同型的逐分量极值，标量可广播 |
-| `ceil(F)`、`round(F)`、`sign(float)`、`asin(float)`、`acos(float)` | 向上取整、取最近的整数（一半时向上）、符号 −1、0 或 1、反正弦和反余弦。反三角函数的输入在 −1 到 1 之间 |
+| `clamp(F,F,F)` | 即 `min(max(x,low),high)`，要求 `low≤high` |
+| `min(F,F)`、`max(F,F)` | 返回极值 |
+| `ceil(F)`、`round(F)`、`sign(F)`、`asin(F)`、`acos(F)` | 向上取整、取最近的整数（一半时向上）、符号 −1、0 或 1、反正弦和反余弦。反三角函数的输入在 −1 到 1 之间 |
 | `dFdx(F)`、`dFdy(F)`、`fwidth(F)` | 相邻像素之间的差：向右、向下、以及两者绝对值之和。只能在绘制的片元中调用，在别处报 `E0101` |
-| `mix(F,F,F)`、`mix(V,V,float)`、`smoothstep(F,F,F)` | 与第一实参同型。`mix(a,b,t)` 为 `a+(b-a)*t`。平滑阶跃要求每个下边界小于相应上边界，将归一化位置夹在 [0,1] 得 `t`，结果为 `t*t*(3-2*t)` |
-| `radians(float)`、`mod(float,float)`、`step(float,float)` | 返回 `float`。分别为度转弧度、`x-y*floor(x/y)`（`y≠0`）、`step(edge,x)` 在 `x<edge` 时为 0，其余为 1 |
+| `mix(F,F,F)`、`smoothstep(F,F,F)` | `mix(a,b,t)` 为 `a+(b-a)*t`。平滑阶跃要求每个下边界小于相应上边界，将归一化位置夹在 [0,1] 得 `t`，结果为 `t*t*(3-2*t)` |
+| `radians(F)`、`mod(F,F)`、`step(F,F)` | 分别为度转弧度、`x-y*floor(x/y)`（`y≠0`）、`step(edge,x)` 在 `x<edge` 时为 0，其余为 1 |
 | `length(V)`、`dot(V,V)`、`normalize(V)`、`cross(vec3,vec3)` | 前两者返回浮点长度和内积。归一化要求非零向量并保持类型。叉乘返回 `vec3` |
 | `distance(V,V)` | 两点的距离 |
 | `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
 | `refract(V,V,float)` | 单位向量 `v` 穿过法线为 `n` 的表面后的方向，第三个实参为两侧折射率之比。全反射时为零向量 |
 | `transpose(mat4)`、`inverse(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵、逆矩阵和绕 Y 轴旋转指定度数的向量。求逆要求矩阵可逆 |
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
-| `linear(vec3)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
+| `linear(F)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 | `cube(images,vec3)`、`cube(images,vec3,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 

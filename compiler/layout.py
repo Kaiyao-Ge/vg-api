@@ -9,7 +9,7 @@ import struct
 
 from .ir import BOOL, F32, I32, MAT4, STRING, VEC2, VEC3, VEC4, Type
 from .instructions import instruction
-from .vgtypes import IVEC2, WIDTH
+from .vgtypes import IVEC2, WIDTH, components
 
 PUSH_BYTES = 128  # Every device has this many bytes of push constants. runtime/pipelines.hpp uses the same limit.
 
@@ -60,6 +60,9 @@ RULES = {
 
 def rule(node):
     """How a constant expression computes this operation, None if it cannot."""
+    if node.op == "member" and node.args[0].type in WIDTH:
+        places = components(node.name)
+        return lambda vector: tuple(vector[i] for i in places) if places[1:] else vector[places[0]]
     entry = node.op == "builtin" and instruction(node)
     return entry.value if entry else RULES.get(node.op)
 
@@ -96,10 +99,12 @@ def evaluate(node):
     if op == "*" and args[0].type == MAT4:
         columns = [[step(F32, mul, x, scale) for x in column] for column, scale in zip(*values)]
         return tuple(reduce(partial(step, F32, add), row) for row in zip(*columns))
+    if op == "member":
+        return rule(node)(*values)
     if kind in WIDTH:
         if op == "construct":
-            lanes = sum((v if isinstance(v, tuple) else (v,) for v in values), ())
-            values = [lanes if lanes[1:] else lanes[0]]
+            parts = sum((v if isinstance(v, tuple) else (v,) for v in values), ())
+            values = [parts if parts[1:] else parts[0]]
         rows = zip(*(v if isinstance(v, tuple) else (v,)*WIDTH[kind] for v in values))
         return tuple(step(F32, rule(node), *row) for row in rows)
     return step(kind, rule(node), *values) if kind in (BOOL, I32, F32) else tuple(values)
