@@ -17,10 +17,17 @@ def infer_lengths(program, declared, declarations, reached, used):
     entries, sized = [], {}  # A temporary -> the array whose length it was declared with.
     for name, fn in program.functions.items():
         if fn.entry:
-            sized.update((s.args[0], s.args[1]) for s in fn.body if s.name == "declared")
-            # A declaration that the next use replaces costs nothing.
-            entries.append((name, replace(fn, body=tuple(
-                s for i, s in enumerate(fn.body, 1) if s.name != "declared" or not defines(fn.body[i:], s.args[0])))))
+            body = []
+            for s in reversed(fn.body):
+                # A declaration that the next use replaces, or that nobody uses, costs nothing.
+                if s.name != "declared" or not defines(body[::-1], s.args[0]):
+                    body.append(s)
+            entries.append((name, replace(fn, body=tuple(body[::-1]))))
+            for s in fn.body:
+                if s.name == "declared":
+                    sized[s.args[0]] = sized.get(s.args[1], s.args[1])
+                    if not any(s.args[0] in x.walk() for x in body):
+                        used.discard(s.args[0].name)
     flow = follow({name: fn for name, fn in program.source.items() if name in reached}, program.exports)
     flow.own.update((name, p.name) for name, fn in entries for p in fn.params)
     inferred = {(None, a) for a, (_, size) in arrays.items() if size is None}
@@ -57,24 +64,25 @@ def infer_lengths(program, declared, declarations, reached, used):
                 dst, src, *others = step.args[:-1]
                 if step.op == "filter" and dst == src and name in reached:
                     raise ValueError(diagnostic("E0203", "filter cannot compact in-place", step.site))
-                if dst == src:
-                    continue
+                # A parameter gives every array that it may stand for the length of the result.
+                varies = step.op == "filter" or any(variable(name, a.name) for a in (dst, src, *others))
                 for k in flow.variables(name, dst.name):
-                    if k in inferred:
+                    new = k in inferred and dst != src
+                    if new:
                         size = bound(name, sized.get(dst, src))
                         arrays[k[1]] = arrays[k[1]][0], max(size or 0, arrays[k[1]][1] or 0) or None
                     # An array without a declared length also takes the length of each result.
-                    if step.op == "filter" or any(variable(name, a.name) for a in (src, *others)) or k in inferred and (
+                    if varies or new and (
                             k in assigned or variable(name, src.name, limits)
                             or capacities(name, src.name) - {arrays[k[1]][1]}):
                         live.add(k)
 
     for key, (_, size) in arrays.items():
         if not size and key in used:
-            message = f"Cannot infer capacity for {key}: expected a bounded input"
+            code, message = "E0202", f"Cannot infer capacity for {key}: expected a bounded input"
             if key.startswith("vgInput_"):
-                message = f"Unknown capacity: save the input of {key[8:]} in CPU scope first"
-            raise ValueError(diagnostic("E0202", message, declarations.get(key)))
+                code, message = "E0103", f"Unknown capacity: save the input of {key[8:]} in CPU scope first"
+            raise ValueError(diagnostic(code, message, declarations.get(key)))
     for function, a in flow.own | assigned:
         if variable(function, a):
             live.add((function, a))
@@ -104,9 +112,7 @@ def infer_lengths(program, declared, declarations, reached, used):
                 continue
             dst, src = step.args[:2]
             origin[dst] = origin.get(src, src)  # Scratch storage may exceed what this call needs.
-            limit = dst
-            while limit in sized:
-                limit = sized[limit]
+            limit = sized.get(dst, dst)
             if dst != src and (limit != dst or variable(name, dst.name)):
                 room = [Op("capacity", I32, (a,)) for a in (origin[dst], limit, dst)]
                 checks.update((pair, Op("fits", args=pair, site=step.site)) for pair in zip(room, room[1:])
@@ -207,8 +213,8 @@ def bind_lengths(program, temporary):
             return node
         return replace(node, args=tuple(map(bind, node.args)), body=tuple(map(bind, node.body)))
 
-    def same(a):
-        """Arrays of an entry share this object if its statements gave them one length."""
+    def extent(a):
+        """Arrays share this object if one length was given to them, or if they were compared. Then it has a count."""
         return extents.setdefault(a, object())
 
     def lower(loop):
@@ -219,34 +225,35 @@ def bind_lengths(program, temporary):
             extents.update(dict.fromkeys(published, object()))
             return
         index, *sizes = loop.args
-        body = tuple(map(bind, loop.body))
+        sources, body = {}, tuple(map(bind, loop.body))
         dst = loop.body[-1].args[0] if loop.name == "map" or loop.op == "scan" else None
-        sources = {}
         for size in sizes:
-            sources.setdefault(same(size.args[0]), size)
-        key, sizes = tuple(sources), tuple(sources.values())
-        src = next((n.args[0] for n in loop.args[1:] if n.args[0].name in live), None)
-        extents.update(dict.fromkeys(published, object()))
-        if dst:
-            extents[dst] = key[0]
-        if not src and (dst is None or dst.name not in live):
-            yield replace(loop, body=body)
-            return
-        if not src:
-            src, *others = (n.args[0] for n in sizes)
-            room = [Op("capacity", I32, (a,)) for a in (src, *others)]
-            before.extend(Op("fits", args=(room[0], n), name="equal", site=loop.site) for n in room[1:])
-            count = packet(src)
-        elif len(key) == 1:
-            count = packet(src)
-        else:
-            if key not in compared:
-                n, *others = map(bind, sizes)
+            sources.setdefault(extent(size.args[0]), size)
+        common = next(iter(sources))
+        src = next((n.args[0] for n in sizes if n.args[0].name in live), None)
+        hosted = not src and (dst is None or dst.name not in live)
+        if len(sources) > 1 and not hosted:
+            if src or counts.keys() & sources.keys():
+                n, *others = (Op("device_length", I32, (counts[e],)) if e in counts else bind(size)
+                              for e, size in sources.items())
                 for other in others:
                     n = Op("checked_count", I32, (fault_buffer(program, temporary), n, other), site=loop.site)
-                compared[key], check = publish_count(temporary, n)
+                common = object()
+                counts[common], check = publish_count(temporary, n)
+                extents.update({a: common for a, e in extents.items() if e in sources})
                 yield check
-            count = compared[key]
+            else:
+                room, *others = (Op("capacity", I32, n.args) for n in sources.values())
+                before.extend(Op("fits", args=(room, n), name="equal", site=loop.site) for n in others)
+        extents.update(dict.fromkeys(published, object()))
+        if dst:
+            extents[dst] = common
+        if hosted:
+            yield replace(loop, body=body)
+            return
+        src = src or sizes[0].args[0]
+        # After a difference the checked count is zero, while each array still has a length.
+        count = counts.get(common) or packet(src)
         if loop.op == "reduce":
             # The host chooses groups from the capacity. The shader stops at the exact count.
             size = Op("device_length", I32, (count,), src.name)
@@ -259,7 +266,7 @@ def bind_lengths(program, temporary):
         if fn.stage != "gpu":
             continue
         owner = fn.owner or name
-        live, before, extents, compared = program.live(owner), [], {}, {}
+        live, before, extents, counts = program.live(owner), [], {}, {}
         steps = program.source[name].body if fn.entry and name in program.source else ()
         results = dict.fromkeys(s.args[0] for s in steps if s.op in ("map", "filter", "scan")
                                 and s.args[0] != s.args[1] and s.args[0].name in live

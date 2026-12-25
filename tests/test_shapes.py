@@ -519,6 +519,17 @@ MATHS = """
     float n = 10.0*log(x)+pow(x,1.5)+clamp(y,-1.0,0.5);
 """
 COPY = "dst[y,x] = src[y+a,x+b];"
+
+
+def chosen(axes, j, h):
+    """A count that the host computes, although it needs a condition."""
+    names = ", ".join(f"int {n}" for n, _ in zip("ik", axes.split(",")))
+    return f"""Array<int> b(4);
+gpu int total() {{ return sum(b); }}
+gpu void go(int j) {{ int h = {h}; parallel for ({names} : range({axes})) b[{'i*2+k' if ',' in axes else 'i'}] = h; }}
+cpu void main() {{ go({j}); print(b[0]); print(b[1]); }}"""
+
+
 PROGRAMS = {
     "row": (step("dst[y,x] = src[y,x]+x;", "1,5"), [0, 2, 4, 6, 8]),
     "column": (step("dst[y,x] = src[y,x]+y;", "5,1"), [0, 11, 22, 33, 44]),
@@ -602,6 +613,12 @@ PROGRAMS |= {
     "leave": (LEAVE, [743, 2, 9, 3, 97, 1, -1, 9]),
 }
 # Vulkan needs every axis before the launch.
+for axes in ("h", "h,2"):
+    for j, expected in ((0, [1, int("," in axes)]), (2, [2,2])):
+        # The arm that is not taken may divide by zero.
+        PROGRAMS[f"chosen {axes} for {j}"] = chosen(axes, j, "j > 0 ? 4/j : 1"), expected
+PROGRAMS["chosen by a length"] = chosen("h,2", 0, "b.length() > 3 && j < 1 ? 2 : 1"), [2,2]
+PROGRAMS["chosen by a device scalar"] = chosen("h,2", "total()", "j > 3 ? 2 : 1"), [1,1]
 CPU_PROGRAMS = {
     "edited axis": (EDITED, [2, 12, 1]),
     "shrunk axis": (SHRUNK.replace("RANGE", "int i, int j : range(n,1)"), [1, 5]),
@@ -668,6 +685,9 @@ for name, body in {
 FAULTS["conflict in else"] = LAZY.replace("b[i] = s;", "if (i < 3) b[i] = s; else b[4] = s;"), "E0203"
 FAULTS["conflict before break"] = LAZY.replace("b[i] = s;",
     "while (1 == 1) { if (i > 2) b[i-i/4] = s; break; }"), "E0203"
+FAULTS["chosen negative"] = chosen("h,2", 5, "j > 3 ? -2 : 1"), "E0202"
+FAULTS["chosen negative, one axis"] = chosen("h", 5, "j > 3 ? -2 : 1"), "E0202"
+FAULTS["chosen too many"] = chosen("h,100000", 5, "j > 3 ? 100000 : 1"), "E0202"
 FAULTS["counted negative"] = counted("int i : range(w[k])", 2), "E0202"
 FAULTS["counted grid row"] = counted("int i : range(g[k,k+1])", 2), "E0201"
 CPU_FAULTS = {f"counted {span} {k}": (counted(span, k), code)

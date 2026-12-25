@@ -260,7 +260,7 @@ def kind_of(x):
 
 
 def cast(kind, x):
-    if kind == "auto" or kind.endswith("]") or isinstance(x, (dict, Mesh, bytes)):
+    if kind == "auto" or kind.endswith("]") or isinstance(x, (dict, Mesh, bytes, Fault)):
         return x
     if kind == "mat4":
         return tuple(cast("vec4", column) for column in (x if isinstance(x, tuple) else (x,)*4))
@@ -336,6 +336,22 @@ class Array:
             self.capacity = len(self.items)
 
 
+class Failed(Array):
+    """A stream whose computation has an error. Only a use of its elements, or of a length they decide, reports it."""
+    def __init__(self, kind, fault, sizes=None):
+        self.kind, self.fault, self.sizes, self.capacity, self.levels = kind, fault, sizes, 0, ()
+
+    @property
+    def items(self):
+        raise self.fault
+
+    @property
+    def shape(self):
+        if self.sizes is None:
+            raise self.fault
+        return self.sizes
+
+
 def layer(a, i):
     if not 0 <= i < a.shape[0]:
         raise Fault("E0201")
@@ -399,6 +415,12 @@ def extent(sizes, least=1):
     if min(sizes) < least or math.prod(sizes) >= 2**31:
         raise Fault("E0202")
     return math.prod(sizes)
+
+
+def known(x):
+    if isinstance(x, Fault):
+        raise x
+    return x
 
 
 def same(arrays):
@@ -554,7 +576,7 @@ class Machine:
         if op == "var":
             name = args[0]
             if name in env:
-                return env[name][1]
+                return known(env[name][1])
             if name in self.functions:
                 return name
             x = self.globals[name][1]
@@ -614,8 +636,10 @@ class Machine:
                     raise Fault("E0103")
                 return self.scatter(get(keys), get(values), get(bins[1]))
             if name not in self.functions:
-                return self.call(name, [get(a) for a in actual])
+                read = self.captured if name in ("map", "filter") else self.value
+                return self.call(name, [read(a, env) for a in actual])
             values, saved, active = [], set(), set()
+            read = self.captured if self.streams(name) else self.value
             for (_, mut, _), arg in zip(self.functions[name][0],actual,strict=True):
                 if mut != (arg[0] == "borrow"):
                     raise Fault("E0103")
@@ -624,7 +648,7 @@ class Machine:
                     arg = arg[1]
                     if arg[0] != "var" and not (arg[0] == "field" and arg[1][0] == "var"):
                         raise Fault("E0103")
-                x = get(arg)
+                x = read(arg, env)
                 if saved.intersection(self.modified[start:]):
                     raise Fault("E0103")
                 if mut:
@@ -642,6 +666,22 @@ class Machine:
             self.borrowed = outer
             return result
         return binary(op, get(args[0]), get(args[1]))
+
+    def streams(self, name):
+        """Is the result of this function a stream? Then its arguments belong to the stream."""
+        _, kind, body = self.functions[name]
+        node = body[0][1] if kind == "auto" and body[0][0] == "return" else ()
+        return node[:1] == ("call",) and (node[1] in ("map", "filter", "scan", "sum")
+                                          or node[1] in self.functions and self.streams(node[1]))
+
+    def captured(self, node, env):
+        """A value from the time of the call. An error in it matters only to an element that needs it."""
+        try:
+            return self.value(node, env)
+        except Fault as fault:
+            if fault.args[0] == "E0103":
+                raise
+            return fault
 
     def zero(self, kind):
         return {k: self.zero(t) for t, k in self.records[kind]} if kind in self.records else cast(kind, 0)
@@ -665,6 +705,8 @@ class Machine:
             try:
                 self.run(body, local)
             except Returned as ret:
+                if kind.endswith("]"):
+                    ret.args[0].items  # A stream ends here.
                 return deepcopy(cast(kind, ret.args[0])) if kind != "void" else None
             finally:
                 self.readonly = outer
@@ -707,7 +749,10 @@ class Machine:
             return cast(name, lanes if len(lanes) > 1 else lanes[0])
         if name == "filter":
             a, fn, *extra = args
-            items = [x for x in a.items if self.call(fn, [x, *extra])]
+            try:
+                items = [x for x in a.items if self.call(fn, [x, *map(known, extra)])]
+            except Fault as fault:
+                return Failed(a.kind, fault)
             return Array(a.kind, items, (len(items),), capacity=len(a.items))
         if name in ("reshape", "flatten"):
             a, *shape = args
@@ -725,9 +770,14 @@ class Machine:
         if name == "map":
             split = next(i for i, x in enumerate(args) if isinstance(x, str))
             fn, extra = args[split], args[split+1:]
-            shape = same(args[:split])
-            rows = zip(*(a.items for a in args[:split]))
-            kind, items = self.functions[fn][1], [self.call(fn, [*xs, *extra]) for xs in rows]
+            kind, shape = self.functions[fn][1], None
+            try:
+                shape = args[0].shape
+                same(args[:split])
+                rows = zip(*(a.items for a in args[:split]))
+                items = [self.call(fn, [*xs, *map(known, extra)]) for xs in rows]
+            except Fault as fault:
+                return Failed(kind, fault, shape)
             return Array(kind_of(items[0]) if kind == "auto" and items else kind, items, shape)
         if name == "max":
             return max(args[0].items)
@@ -763,7 +813,10 @@ class Machine:
         for op, *args in body:
             if op == "let":
                 kind, key, expr = args
-                env[key] = kind, deepcopy(cast(kind, get(expr)))
+                value = get(expr)
+                if isinstance(value, Array):
+                    value.items  # A stream ends here.
+                env[key] = kind, deepcopy(cast(kind, value))
             elif op == "return":
                 raise Returned(get(args[0]))
             elif op == "do":
@@ -804,6 +857,8 @@ class Machine:
                     elif isinstance(old, Array):
                         self.modified.append(id(old))
                         # A whole-array operation writes into its target. Any other value replaces it.
+                        # A longer target of map or scan is an error (section 7) unless its length varies. Whether it
+                        # does depends on the whole program. This model does not know, and accepts every target.
                         if expr[0] != "call" or expr[1] not in ("map", "filter", "scan"):
                             old.capacity = rhs.capacity
                         elif rhs.capacity > old.capacity:

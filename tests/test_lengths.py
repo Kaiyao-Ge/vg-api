@@ -1,6 +1,7 @@
 """Where the length of an array comes from: its declaration, its value or the last selection written to it."""
 import unittest
 
+from compiler.frontend import parse
 from .cases import each
 from .differential import mismatch, observe
 from .reference import evaluate
@@ -194,6 +195,16 @@ gpu void both(Array<int> x, Array<int> y, Array<int>& z) { z = map(x,y,add); }
 gpu int d(Array<int> x, Array<int> y) { return dot(x,y); }
 cpu void show(Array<int> u) { print(u.length()); for (int i=0; i<u.length(); ++i) print(u[i]); }
 """
+SET = """Array<int> h(4);  // Only a parameter gives it another length.
+gpu void fix(Array<int>& z) { z = map(two,inc); }
+cpu void set() { fix(&b); fix(&h); }"""
+ORDERS = "gpu void go(Array<int> x, Array<int> y) { out = map(x,y,add); g = map(y,x,add); }"
+PAIRS = """Array<int> h(4);
+gpu void go(Array<int> x, Array<int> y, Array<int> z) { out = map(x,y,add); g = map(y,z,add); h = map(x,z,add); }"""
+READER = """
+gpu int f(int x) { return x*10 + 10 + a.length(); }
+gpu void r(auto s, auto& y, auto& z) { parallel for (int i : range(4)) y[i] = 9; z = s; }
+gpu void go() { r(map(two,f),&a,&b); }"""
 # The lengths of a launch are compared when it runs, whatever ran before and whoever calls it.
 RUNS = {
     "equal after a selection": ("sel(3); print(d(b,b)); print(d(a,more));", [5], "E0202"),
@@ -254,6 +265,52 @@ cpu void f(Array<int>& x, Array<int>& y, int k) { if (k > 0) { f(&y,&x,k-1); ret
     "declared as long as a parameter": ("print(f(a)); print(f(two)); Array<int> o = {1}; print(f(o));",
         [8,8], "E0202", """
 gpu int f(Array<int> x) { Array<int> t(x.length()); Array<int> w(t.length()); w = map(two,inc); return sum(w); }"""),
+    # One live argument makes a parameter publish lengths, so every other argument gets one as well.
+    "a result in a live parameter": ("pick(a,&b,3); set(); use(); show(out);", [4,5,5,0,0], None, SET + """
+gpu void use() { parallel for (int i : range(h.length())) out[i] = 5; }"""),
+    "a write beyond a live parameter": ("pick(a,&b,3); set(); use(); show(h);", [], "E0201", SET + """
+gpu void use() { parallel for (int i : range(4)) h[i] = i; }"""),
+    "a sum of a live parameter": ("pick(a,&b,3); set(); print(total());", [8], None, SET + """
+gpu int total() { return sum(h); }"""),
+    "in place in a live parameter": ("pick(a,&b,3); up(&b); up(&h); show(b); print(total());", [2,2,3,4], None, """
+Array<int> h(4);
+gpu void up(Array<int>& z) { z = map(z,inc); }
+gpu int total() { return sum(h); }"""),
+    "a temporary between fused steps": ("sel(3); go(); show(b);", [4,2,5,9,14], None,
+        "gpu void go() { Array<int> t = map(a,inc); b = scan(t); }"),
+    "a temporary between fused steps, two inputs": ("sel(3); go(a); show(b); go(two);", [4,11,33,66,110], "E0202",
+        "gpu void go(Array<int> x) { Array<int> t = map(x,a,add); b = scan(t); }"),
+    "a global between fused steps": ("sel(3); go(); show(b);", [4,2,5,9,14], None,
+        "Array<int> h(4); gpu void go() { h = map(a,inc); b = scan(h); }"),
+    "an unused length": ("go(&a); show(a);", [4,2,3,4,5], None,
+        "gpu void go(Array<int>& w) { Array<int> t(4); int v = t.length(); w = map(w,inc); }"),
+    "an unused temporary": ("go(&a); show(a);", [4,2,3,4,5], None,
+        "gpu void go(Array<int>& w) { Array<int> t(w.length()); w = map(w,inc); }"),
+    "unused temporaries of each other": ("go(&a); show(a);", [4,2,3,4,5], None, """
+gpu void go(Array<int>& w) { Array<int> t(w.length()); Array<int> u(t.length()); w = map(w,inc); }"""),
+    "an unused temporary in an expanded call": ("go(&a); show(a);", [4,3,4,5,6], None, """
+gpu void r(auto& y) { Array<int> t(y.length()); y = map(y,inc); }
+gpu void go(Array<int>& w) { r(&w); r(&w); }"""),
+    "compared in two orders": ("sel(3); other(3); go(b,c); show(out); show(g); other(4); go(b,c);",
+        [2,11,22,2,11,22], "E0202", ORDERS),
+    "compared in three pairs": ("sel(3); other(3); go(b,c,b); show(out); show(g); show(h); other(4); go(b,b,c);",
+        [2,11,22,2,11,22,2,11,22], "E0202", PAIRS),
+    "fixed arrays compared through a selection": ("sel(9); go(a,b,a); show(out); go(a,b,two);",
+        [4,11,22,33,44], "E0202", """
+gpu void go(Array<int> x, Array<int> y, Array<int> z) { c = map(x,y,add); c = map(z,y,add); out = map(x,z,add); }"""),
+    # A stream is computed as far as somebody reads it.
+    "an unused stream": ("go(a,two); show(b);", [4,1,1,1,1], None, """
+gpu void r(auto s, auto& y) { y = map(y,inc); }
+gpu void go(Array<int> x, Array<int> y) { r(map(x,y,add),&b); }"""),
+    "a captured element without elements": ("sel(0); go(); print(c.length()); sel(2); go();", [0], "E0201",
+        "gpu void go() { c = map(b,add,b[1]); }"),
+    "a captured element of a stream function": ("sel(0); go(); print(c.length()); sel(2); go();", [0], "E0201", """
+gpu auto plus(auto s, int k) { return map(s,add,k); }
+gpu void go() { c = plus(b,b[1]); }"""),
+    "an argument that a stream ignores": ("sel(2); go(); show(c);", [1,2], None, """
+gpu auto plus(auto s, int k) { return map(s,inc); }
+gpu void go() { c = plus(b,b[1]); }"""),
+    "a stream that reads a length": ("go(); show(b); show(a);", [2,54,34,4,9,9,9,9], None, READER),
 }
 PROGRAMS |= {name: (LAUNCHES + "".join(rest[1:]) + "cpu void main() { " + body + " }", expected, *rest[:1])
              for name, (body, expected, *rest) in RUNS.items()}
@@ -263,8 +320,36 @@ for new in ("right = filter(data, keep, 12);", "selected = filter(data, keep, 12
     PROGRAMS["independent, " + new] = ZIP.replace("right = scan(selected);", new), "E0202"
 PROGRAMS["independent, across calls"] = SPLIT.replace("run(); nextStep();", "run(); choose(20); nextStep();"), "E0202"
 
+LONGER = LAUNCHES + """Array<int> h(8);
+gpu void go() { h = map(a,inc); }
+gpu void into(Array<int> x, Array<int>& y) { y = map(x,inc); }
+cpu void main() { BODY }"""
+
 
 class LengthTest(unittest.TestCase):
+    # The interpreter does not know which arrays vary in length.
+    @each({
+        "fixed": (LONGER.replace("BODY", "go(); show(h);"), ([], "E0202")),
+        "parameter": (LONGER.replace("BODY", "into(a,&h); show(h);"), ([], "E0202")),
+        "varies": (LONGER.replace("BODY", "if (a[0] > 1) pick(a,&h,3); go(); show(h);"), ([4,2,3,4,5], None)),
+        "fused": (LAUNCHES + """gpu void run(Array<int> x) { Array<int> t(4); t = map(x,inc); b = scan(t); }
+cpu void main() { sel(3); run(a); show(b); int m = 3; Array<int> r(m); run(r); }""",
+                  ([4,2,5,9,14], "E0202")),
+    })
+    def test_longer_target(self, name, source, expected):
+        for target in APPLICATIONS:
+            for options in ({}, {"fuse": False}):
+                with self.subTest(target=target, options=options):
+                    self.assertEqual(observe(source, target, options), expected)
+
+    def test_compare_once(self):
+        """Compared arrays share the checked count, in any order."""
+        for calls, code in (("go(b,c)", ORDERS), ("go(b,c,b)", PAIRS)):
+            source = LAUNCHES + code + "cpu void main() { sel(3); other(3); " + calls + "; show(out); show(g); }"
+            plan = [b for b in parse(source).plan if b.function == "go"]
+            checks = [b for b in plan if any(n.op == "checked_count" for s in b.loops for n in s.walk())]
+            self.assertEqual(len(checks), calls.count(","))
+
     @each(PROGRAMS)
     def test_values(self, name, source, expected, code=None):
         expected = ([], expected) if isinstance(expected, str) else (expected, code)
@@ -275,6 +360,6 @@ class LengthTest(unittest.TestCase):
 
         compare(*evaluate(source))
         for target in APPLICATIONS:
-            for options in ({}, {"reference": True}) if target == "vulkan" else ({},):
+            for options in ({}, {"fuse": False}, {"reference": True}) if target == "vulkan" else ({}, {"fuse": False}):
                 with self.subTest(target=target, options=options):
                     compare(*observe(source, target, options))

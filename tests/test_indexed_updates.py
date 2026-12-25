@@ -197,7 +197,7 @@ class IndexedUpdatesTest(unittest.TestCase):
 gpu void add(Array<int>& b) { twice(b,&b); }
 cpu void main() { int n = 4; Array<int> b(n); for (int i=0; i<n; ++i) b[i] = 3-i; add(&b); for (int i=0; i<n; ++i) print(b[i]); }"""
         once = "scatterAdd(keys,keys,&b);"  # Reads the version from before the launch.
-        with self.assertRaisesRegex(ValueError, "E0202.*save the input of keys in CPU scope first"):
+        with self.assertRaisesRegex(ValueError, "E0103.*save the input of keys in CPU scope first"):
             parse(source.replace("USES", once*2))
         for target in APPLICATIONS:
             with self.subTest(target=target):

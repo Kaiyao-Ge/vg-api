@@ -99,8 +99,8 @@ def check_borrows(parser, functions):
     for name, reader, written, site in parser.reads:
         fn = functions[reader]
         params = {p.name for p in fn.params}
-        for key in inspect(Op("call", args=fn.params, name=reader), functions).uses:
-            if key in written and key not in params:
+        for key, mode in inspect(Op("call", args=fn.params, name=reader), functions).uses.items():
+            if key in written and (mode != "size" or written[key]) and key not in params:
                 borrow_error(f"{name}: writes {key} before its last call of {reader}, which reads it. "
                              "Pass an array with the results of the stream", site)
 

@@ -47,11 +47,13 @@ def rename(node, names):
 
 
 def overwritten(steps, name):
-    """All that these steps write before their last use of this name."""
-    found, written = set(), set()
+    """All that these steps write before their last use of this name, and whether that can change a length."""
+    found, written = {}, {}
 
     def write(node):
-        written.update(k for k, mode in inspect(node, {}).uses.items() if "write" in mode)
+        resized = node.op in ("map", "filter", "scan") and node.args[0].type.rank == 1
+        written.update((k, resized or written.get(k, False))
+                       for k, mode in inspect(node, {}).uses.items() if "write" in mode)
 
     def visit(node):
         if node.op in ("for", "while", "coverage") or node.op == "filter" and node.type == VOID:
@@ -168,14 +170,14 @@ def materialize(steps, arrays, live, removed=()):
             address = index
         body.append(Op("store", args=(dst, address, value)))
 
-    # Static graphs have one proven extent. Unresolved explicit operations keep all checks.
+    # Only arrays with storage outside the group have a length to give. Known lengths were compared before.
     # A live result takes the length of the inputs. If it is one of them, its old length gives the count.
     old = {a for inputs, _ in stream_edges(steps) for a, version in inputs if not version}
     grown = {step.args[0] for step in steps if step.args[0].name in live and step.op != "reduce"}
     bounds = [next((step.args[0] for step in steps if step.args[0] in old & grown), steps[0].args[1])]
     for step in steps:
         if any(a.name not in arrays or a.name in live for a in domain(step)):
-            bounds.extend(a for a in domain(step) if a in old or a not in grown)
+            bounds.extend(a for a in domain(step) if a in old or a not in grown and a not in removed)
     sizes = tuple(Op("length", I32, (a,)) for a in dict.fromkeys(bounds))
     if last.op in ("reduce", "scan"):
         return Op(last.op, args=(index, *sizes), name=last.name, body=tuple(body), site=last.site)
@@ -401,6 +403,12 @@ def lower_streams(program, fuse, compact):
                 for scan in lower(statement, arrays):  # Only the source has a length.
                     yield replace(scan, args=tuple(n for n in scan.args if n != Op("length", I32, (ranks,))))
         elif first.op in STREAM_OPS:
+            for step in steps[:-1]:
+                dst, src = step.args[:2]
+                if dst in hidden and dst.name not in live and src.name not in arrays:
+                    # The launch cannot compare the length of a result without storage.
+                    pair = tuple(Op("capacity", I32, (a,)) for a in (src, dst))
+                    program.entering[name] += Op("fits", args=pair, name="equal", site=step.site),
             yield materialize(steps, arrays, live, hidden)
         else:
             yield first
@@ -414,9 +422,13 @@ def lower_streams(program, fuse, compact):
             functions[name] = replace(fn, body=body)
     # Without storage, a result still has a capacity.
     sizes = {Op("capacity", I32, (a,)): Op("literal", I32, name=str(program.arrays[a.name][1])) for a in removed}
+    program.entering = {name: steps for name, steps in program.entering.items() if name in functions}
     for name, steps in program.entering.items():
-        program.entering[name] = tuple(substitute(s, sizes) for s in steps
-                                       if s.op != "assign" or s.args[0] not in removed - counts)
+        steps = [substitute(s, sizes) for s in steps]
+        used = {n for s in (*functions[name].body, *(s for s in steps if s.op != "assign")) for n in s.walk()}
+        # A temporary that nobody uses any more needs neither zeros nor storage.
+        removed |= {s.args[0] for s in steps if s.op == "assign" and s.args[0] not in used}
+        program.entering[name] = tuple(s for s in steps if s.op != "assign" or s.args[0] in used)
     for array in removed:
         program.eliminated[array.name] = program.arrays.pop(array.name)
     return counts

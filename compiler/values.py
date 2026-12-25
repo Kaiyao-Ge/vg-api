@@ -122,7 +122,7 @@ def forward_values(program, temporary):
     deferred.difference_update(references)
     # The host multiplies several extents before it can launch a loop.
     deferred.difference_update((key, n) for key, f in functions.items() if f.entry for loop in f.body
-                               if len(loop.args) > 1 and loop.args[1].op == "range" for n in loop.args[1].args)
+                               if len(loop.args) > 1 and loop.args[1].op == "range" for n in loop.args[1].walk())
 
     writes = {key: {k for s in f.body for k, mode in program.effects(s).items() if "write" in mode}
               for key, f in functions.items() if f.entry}
@@ -219,12 +219,13 @@ def launches(program, temporary, steps, bindings):
         loop = substitute(step, bindings) if bindings else step
         if loop.op == "parallel" and loop.name != "map":
             index, count = loop.args[:2]
+            on_device = any(x.op in ("word", "load", "device_length") for x in count.walk())
             if count.op == "word" and count.name == "domain":
                 packet = count.args[0]
-            elif count.op == "range" and any(x.op in ("word", "load", "device_length") for x in count.walk()):
+            elif on_device and count.op == "range":
                 message = "vulkan: a range over several axes requires lengths known before the launch"
                 raise ValueError(diagnostic("E0102", message, count.site))
-            elif any(x.op in ("word", "load", "select") for x in count.walk()):
+            elif on_device:
                 checked = Op("checked_count", I32, (fault_buffer(program, temporary), count), site=loop.site)
                 packet, check = publish_count(temporary, checked)
                 yield check
