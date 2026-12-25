@@ -442,8 +442,10 @@ Image<vec4> left = render(a, west, prevA, history[0]);
 | 筛选实例、绘制、采样和呈现 | [lanterns.vg](examples/lanterns.vg) |
 | 读取 PNG 作为纹理，再用循环处理画面 | [floor.vg](examples/floor.vg) |
 | 贴图、阴影、多重采样和 96 盏灯 | [room](examples/room/main.vg) |
+| 圆形灯的柔和阴影，离物体越远越宽 | [soft-shadows.vg](examples/soft-shadows.vg) |
 | 水面模拟带动一百万个光点，保留跨帧历史 | [flow](examples/flow/main.vg) |
 | 延迟渲染，用循环计算遮蔽、灯光和泛光 | [deferred](examples/deferred/main.vg) |
+| 逐级计算最近表面，让屏幕空间反射跳过空处 | [reflections.vg](examples/reflections.vg) |
 | 按顺序混合的烟、叠加的火星和文字 | [sparks](examples/sparks/main.vg) |
 | 保存跨帧历史，分别调节两路曝光 | [views.vg](examples/views.vg) |
 

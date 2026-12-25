@@ -63,3 +63,63 @@ class SceneTest(GpuTest):
 
     def test_sparks(self):
         self.scene("sparks")
+
+
+class PictureTest(GpuTest):
+    """Pictures without a hand-written program are compared with the geometry."""
+    def example(self, name, changes, frames=1):
+        path = demo.EXAMPLES / name
+        source = path.read_text(encoding="utf8")
+        for old, new in changes.items():
+            self.assertIn(old, source)
+            source = source.replace(old, new)
+        return self.execute(source, "auto", source_path=path, frames=frames, headless=True)
+
+    def test_shadow_edges_widen_with_the_distance(self):
+        # A line on the floor crosses the shadow of the post where a height of 1 or 2 throws it. The two edges hold
+        # the points that see 10 to 90 percent of the lamp, 0.687 of its width as seen through a hole at that height.
+        probe = """gpu int edge(float seen) { return seen > 0.1 && seen < 0.9 ? 1 : 0; }
+gpu void cross(Depth shadow, float height, Array<int>& edges) {
+    parallel for (int i : range(edges.length())) {
+        float away = height/(9 - height);
+        vec3 p = vec3(-1.5,0,-1) + away*vec3(3.5,0,-4) + (0.002*i - 1)*normalize(vec3(4,0,3.5));
+        edges[i] = edge(visible(shadow, seenByLamp(vec4(p,1)), seenByLamp(vec4(0,1,0,0)), 1.7*i));
+    }
+}
+gpu int count(Array<int> edges) { return sum(edges); }
+cpu void main() {"""
+        look = """        Array<int> edges(1000);
+        for (int h = 1; h < 3; ++h) { cross(shadow, h, &edges); print(count(edges)); }
+        present(picture);"""
+        _, widths, _ = self.example("soft-shadows.vg", {"cpu void main() {": probe, "        present(picture);": look})
+        for height, width in zip((1, 2), widths, strict=True):
+            expected = 2*0.687*1.4*height/(9 - height)/0.002
+            self.assertLess(abs(width/expected - 1), 0.2, (height, width, expected))
+
+    def test_floor_mirrors_what_stands_on_it(self):
+        # With a perfect mirror as floor and dull objects, a point and its mirror image below the floor look the same.
+        look = """        for (int k = 1; k < 5; ++k) {
+            vec3 p = worldOf(Solid{ vec3(0,0.25,0.5), vec3(0) }, things[k]);
+            vec3 a = onScreen(p);
+            vec3 b = onScreen(p*vec3(1,-1,1));
+            print(int(a.x)); print(int(a.y)); print(int(b.x)); print(int(b.y));
+        }
+        present(picture);"""
+        image, at, _ = self.example("reflections.vg", {
+            "float fresnel = straight + (1 - straight)*pow(clamp(1 + dot(ray, n), 0, 1), 5);":
+            "float fresnel = straight > 0.1 ? 1 : 0.0;", "        present(picture);": look})
+        colors = [image[4*(1280*y + x):][:3] for x, y in zip(at[::2], at[1::2], strict=True)]
+        self.assertEqual(len(colors), 8)
+        for there, mirrored in zip(colors[::2], colors[1::2]):
+            self.assertPixel(mirrored, there)
+        self.assertEqual(len(set(colors[::2])), 4)
+
+    @patch.dict(os.environ, RESOLVES)
+    def test_only_the_named_passes(self):
+        for name in ("soft-shadows.vg", "reflections.vg"):
+            with self.subTest(name):
+                first, last = (self.example(name, {}, frames)[2] for frames in (2, 12))
+                more = {key: last[key] - first[key] for key in ("passes", "copies", "downloads", "host_reads",
+                                                                "image_allocations")}
+                self.assertEqual(more, {"passes": 20, "copies": 0, "downloads": 0, "host_reads": 0,
+                                        "image_allocations": 0})
