@@ -45,7 +45,7 @@ def filled(kind, records, value=0):
     """A value as layout.constant returns it, written with literals. A single number fills every part."""
     parts = (VEC4,)*4 if kind == MAT4 else tuple(records.get(kind.name, {}).values()) or (F32,)*WIDTH.get(kind, 0)
     if not parts:
-        return Op("literal", kind, name=str(value))
+        return Op("literal", kind, name=str(value).lower())
     values = value if isinstance(value, tuple) else (value,)*len(parts)
     args = tuple(filled(t, records, v) for t, v in zip(parts, values, strict=True))
     return Op("construct", kind, args)

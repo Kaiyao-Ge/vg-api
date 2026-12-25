@@ -79,12 +79,17 @@ def step(kind, rule, *args):
     return value
 
 
+def varying(node, records={}):
+    """The parts that keep this from being a constant expression."""
+    return (n for n in node.walk()
+            if n.op not in ("literal", "select") and not rule(n, records) or n.type in (IVEC2, STRING))
+
+
 def constant(node, records={}):
     """The value of a constant expression. Vectors, matrices and records are tuples."""
     # An arm that is not chosen may have no value, but it is a constant expression as well.
-    for n in node.walk():
-        if n.op not in ("literal", "select") and not rule(n, records) or n.type in (IVEC2, STRING):
-            raise ValueError("expected a constant expression", n.site)
+    for n in varying(node, records):
+        raise ValueError("expected a constant expression", n.site)
     return evaluate(node, records)
 
 

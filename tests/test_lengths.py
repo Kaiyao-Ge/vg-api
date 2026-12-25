@@ -391,6 +391,8 @@ gpu void f(Array<int> a, Array<int>& b) { r(a,&b); r(four,&kept); }""", INTO + "
         "size = n; print(f()); count(four); print(f());"),
     "a global number for nothing else": (
         "int extra = 3; gpu Array<int> f(int n) { Array<int> t(extra+n); return map(t,inc); }", "show(f(n));"),
+    "a constant length": ("const int few = 4; gpu int f(Array<int>& g) { Array<int> t(few*2); "
+                          "parallel for (int i : range(few+4)) t[i] = i; g = t; return sum(g); }", "print(f(&four));"),
     "an unused length": (ONE + "Array<int> t(a.length()+1); return sum(a); }", CALL),
     "computed from a length": (
         ONE + "Array<int> t(a.length()*2); Array<int> u(t.length()+1); "

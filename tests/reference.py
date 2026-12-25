@@ -87,6 +87,7 @@ class Parser:
                 self.take(";")
                 self.records[name] = fields
                 continue
+            self.eat("const")  # A name for a value, like a global that nothing writes.
             if self.peek() not in ("gpu", "cpu"):
                 globals_.append(self.statement())
                 continue

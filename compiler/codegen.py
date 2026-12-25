@@ -124,9 +124,13 @@ def emit(node, language):
             text = "".join(f"\\{b:03o}" for b in node.name.encode())
             return f'std::string("{text}")'
         if node.type in (I32, I64):
-            return str(int(node.name)) + ("LL" if node.type == I64 else "")
-        value = node.name.rstrip("fF")
-        return (value if any(c in value for c in ".eE") else value + ".0") + "f"
+            value = str(int(node.name)) + ("LL" if node.type == I64 else "")
+            if value == str(-2**31):
+                value = "-2147483647 - 1"  # C++ reads a sign as an operator, and 2147483648 is no int.
+        else:
+            value = node.name.rstrip("fF")
+            value = (value if any(c in value for c in ".eE") else value + ".0") + "f"
+        return f"({value})" if value[0] == "-" else value
     if op == "index":
         return f"Index{{{', '.join(args)}}}"
     if op == "range":

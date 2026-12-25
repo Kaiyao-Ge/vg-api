@@ -1,6 +1,10 @@
 // Reflections found in the picture itself. A pyramid of the nearest surface lets the rays skip empty space.
 import "scene.vg";
 
+const int height = 720;
+const int width = 1280;
+const vec2 pixels = vec2(width,height);
+
 struct Thing { vec3 center; vec3 size; float turn; vec3 color; float mirror; };
 // right and down reach from the center to the edges of the picture at distance 1.
 struct View { mat4 camera; vec3 eye; vec3 right; vec3 down; vec3 forward; };
@@ -53,10 +57,10 @@ gpu void shrink(Image<float> from, Image<float>& to) {
 // The place in pixels and the nearness. A straight line in space is also one here.
 gpu vec3 onScreen(vec3 p) {
     vec4 q = view.camera*vec4(p, 1);
-    return vec3((0.5*q.xy/q.w + 0.5)*vec2(1280,720), 1/q.w);
+    return vec3((0.5*q.xy/q.w + 0.5)*pixels, 1/q.w);
 }
 gpu vec3 worldAt(vec2 pixel, float nearness) {
-    vec2 at = 2*pixel/vec2(1280,720) - 1;
+    vec2 at = 2*pixel/pixels - 1;
     return view.eye + (view.forward + at.x*view.right + at.y*view.down)/nearness;
 }
 
@@ -73,13 +77,13 @@ gpu vec2 march(Image<float> nearness, vec3 p, vec3 d) {
     int level = 0;
     for (int i = 0; i < 128; ++i) {
         vec3 q = from + t*along;
-        if (t > 1 || min(q.x, q.y) < 0 || q.x >= 1280 || q.y >= 720) break;
+        if (t > 1 || min(q.x, q.y) < 0 || q.x >= width || q.y >= height) break;
         float size = 1 << level;
         vec2 cell = floor(q.xy/size);
         vec2 exit = (size*(cell + step(0, along.xy)) - from.xy)/along.xy;
         float next = min(exit.x, exit.y) + 0.01*pixel;
         float after = from.z + next*along.z;
-        float nearest = sample(nearness, (cell + 0.5)/floor(vec2(1280,720)/size), level);
+        float nearest = sample(nearness, (cell + 0.5)/floor(pixels/size), level);
         if (min(q.z, after) > nearest) {  // The ray stays in front of all that is in this cell.
             t = next;
             level = min(level + 1, 10);
@@ -117,7 +121,7 @@ gpu void show(Image<vec4> color, Image<vec4> normal, Image<float> nearness, Imag
             if (hit.x >= 0) {
                 int j = int(hit.y);
                 int i = int(hit.x);
-                vec2 border = min(hit, vec2(1280,720) - hit);
+                vec2 border = min(hit, pixels - hit);
                 float known = smoothstep(0, 80, min(border.x, border.y));
                 if (dot(normal[j,i].xyz, d) < 0) other = mix(other, color[j,i].rgb, known);
             }
@@ -130,7 +134,7 @@ gpu void show(Image<vec4> color, Image<vec4> normal, Image<float> nearness, Imag
 
 cpu void main() {
     Mesh<Solid> shape = cube();
-    Image<float,f32> nearness(720,1280);
+    Image<float,f32> nearness(height,width);
     nearness = mipmaps(nearness);  // room for all levels
     while (nextFrame()) {
         float turn = 1.35 + 0.1*seconds();
@@ -139,19 +143,19 @@ cpu void main() {
         float reach = tan(radians(25));
         vec3 forward = normalize(target - eye);
         vec3 right = normalize(cross(forward, vec3(0,1,0)));
-        view = { perspective(eye, target, radians(50), 1280.0/720, 0.1, 60), eye, right*(reach*1280/720),
+        view = { perspective(eye, target, radians(50), 1.0*width/height, 0.1, 60), eye, right*(reach*width/height),
                  cross(forward, right)*reach, forward };
 
-        Image<vec4> color(720,1280);
-        Image<vec4> normal(720,1280);
+        Image<vec4> color(height,width);
+        Image<vec4> normal(height,width);
         clear(nearness.level(0), 0);
-        Depth z(720,1280);
+        Depth z(height,width);
         fill(shape, things, &color, &normal, &nearness.level(0), &z);
         for (int k = 1; k < nearness.levels(); ++k) shrink(nearness.level(k-1), &nearness.level(k));
 
-        Image<vec2,f32> hits(720,1280);
+        Image<vec2,f32> hits(height,width);
         trace(normal, nearness, &hits);
-        Image<vec4,srgb8> picture(720,1280);
+        Image<vec4,srgb8> picture(height,width);
         show(color, normal, nearness, hits, &picture);
         present(picture);
     }

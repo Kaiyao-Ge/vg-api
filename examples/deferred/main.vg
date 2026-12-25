@@ -1,6 +1,10 @@
 // A city at night. Drawing stores the surfaces, then loops add occlusion, light and bloom.
 import "../scene.vg";
 
+const int height = 720;
+const int width = 1280;
+const vec2 pixels = vec2(width,height);
+
 struct Block { vec3 center; vec3 size; int seed; };
 struct Lamp { vec3 center; float phase; vec3 color; };
 // right and up reach from the center to the edges of the picture at distance 1.
@@ -14,7 +18,7 @@ float time = 0;
 
 gpu float distanceOf(float depth) { return 0.1*150.0/(150.0 - depth*(150.0 - 0.1)); }
 gpu vec3 worldOf(int y, int x, float depth) {
-    vec2 at = vec2(2*x + 1, 2*y + 1)/vec2(1280,720) - 1.0;
+    vec2 at = vec2(2*x + 1, 2*y + 1)/pixels - 1.0;
     return view.eye + distanceOf(depth)*(view.forward + at.x*view.right + at.y*view.up);
 }
 gpu vec3 centerOf(Lamp l) { return l.center + vec3(2.4*sin(l.phase + 0.5*time),0,0); }
@@ -76,9 +80,9 @@ gpu void occlude(Depth z, Image<vec4> normal, Image<float>& open) {
             float s = (i + 1)/32.0;
             vec3 to = sqrt(1.0 - h*h)*(cos(a)*t + sin(a)*b) + h*n;
             vec4 q = view.camera*vec4(p + 1.5*s*s*to, 1);
-            vec2 at = (0.5*q.xy/q.w + 0.5)*vec2(1280,720);
-            int row = clamp(int(at.y), 0, 719);
-            int column = clamp(int(at.x), 0, 1279);
+            vec2 at = (0.5*q.xy/q.w + 0.5)*pixels;
+            int row = clamp(int(at.y), 0, height - 1);
+            int column = clamp(int(at.x), 0, width - 1);
             float before = q.w - distanceOf(z[row,column]);
             if (before > 0.02) hidden += max(1.0 - before/3.0, 0);
         }
@@ -104,7 +108,7 @@ gpu void light(Depth z, Image<vec4> color, Image<vec4> normal, Image<vec4> glow,
         // Four samples between texels average the 4 x 4 pattern of directions away.
         float free = 0;
         for (int i = 0; i < 4; ++i)
-            free += 0.25*sample(open, vec2(x + 2*(i % 2) - 1, y + 2*(i/2) - 1)/vec2(1280,720), 0);
+            free += 0.25*sample(open, vec2(x + 2*(i % 2) - 1, y + 2*(i/2) - 1)/pixels, 0);
         vec3 sum = surface.rgb*vec3(0.30,0.38,0.62)*free*free;
         sum += vec3(0.20,0.26,0.42)*free*reflected(surface, n, v, normalize(vec3(-0.5,0.8,0.3)));
         for (int i = 0; i < lamps.length(); ++i) {
@@ -143,7 +147,7 @@ cpu Image<vec4> bloom(Image<vec4> from, int levels, float threshold) {
 
 gpu void show(Image<vec4> lit, Image<vec4> halo, Image<vec4>& picture) {
     parallel for (auto f : rasterize(screen, cover, target(picture))) {
-        vec3 s = lit[int(f.pixel.y),int(f.pixel.x)].rgb + 0.25*sample(halo, f.pixel/vec2(1280,720), 0).rgb;
+        vec3 s = lit[int(f.pixel.y),int(f.pixel.x)].rgb + 0.25*sample(halo, f.pixel/pixels, 0).rgb;
         f.emit(tone(s));
     }
 }
@@ -176,22 +180,22 @@ cpu void main() {
         vec3 forward = normalize(vec3(0,1,0) - eye);
         vec3 right = normalize(cross(forward, vec3(0,1,0)));
         float reach = tan(radians(25));
-        mat4 camera = perspective(eye, vec3(0,1,0), radians(50), 1280.0/720, 0.1, 150);
-        view = { camera, eye, right*(reach*1280.0/720.0), cross(right,forward)*(-reach), forward };
+        mat4 camera = perspective(eye, vec3(0,1,0), radians(50), 1.0*width/height, 0.1, 150);
+        view = { camera, eye, right*(reach*width/height), cross(right,forward)*(-reach), forward };
 
-        Image<vec4,srgb8> color(720,1280);
-        Image<vec4> normal(720,1280);
-        Image<vec4> glow(720,1280);
-        Depth z(720,1280);
+        Image<vec4,srgb8> color(height,width);
+        Image<vec4> normal(height,width);
+        Image<vec4> glow(height,width);
+        Depth z(height,width);
         fill(shape, city, &color, &normal, &glow, &z);
         fill(shape, street, &color, &normal, &glow, &z);
 
-        Image<float,f32> open(720,1280);
-        Image<vec4> lit(720,1280);
+        Image<float,f32> open(height,width);
+        Image<vec4> lit(height,width);
         occlude(z, normal, &open);
         light(z, color, normal, glow, open, lamps, &lit);
 
-        Image<vec4,srgb8> picture(720,1280);
+        Image<vec4,srgb8> picture(height,width);
         show(lit, bloom(lit, 5, 1.0), &picture);
         mark(flat, lamps, &picture, z);
         present(picture);

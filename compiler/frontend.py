@@ -15,7 +15,7 @@ from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import check_access
 from .instructions import instruction
-from .layout import constant
+from .layout import constant, varying
 from .shapes import axes, shape
 from .versions import Call, bind_values, borrow_error, check_borrows, check_recursion, location, share_values
 from .values import inline_calls, order_values
@@ -179,7 +179,8 @@ class Parser:
         self.names = {}
         self.declared = set()  # The temporaries of GPU entries that have a length of their own.
         self.values = {}
-        self.vars, self.globals = {}, {}
+        self.globals = {}  # Until the first function these are the constants.
+        self.shared = {}  # The constants of the library.
         self.records, self.meshes, self.images = {}, {}, {}
         self.clears = []
         self.signatures = {}
@@ -280,7 +281,7 @@ class Parser:
         if function and name == "operator" and self.token in ("+", "-", "*", "/"):
             return name + self.take()
         own = self.records.keys() - self.library_records
-        if (any(name in table for table in (self.arrays, self.values, own, self.meshes))
+        if (any(name in table for table in (self.arrays, self.values, self.scope(), own, self.meshes))
                 or not function and name in self.overloads[self.library()]):
             self.fail(f"Duplicate declaration {name}")
         path, line, *_ = self.tokens[self.pos - 1][1]
@@ -298,11 +299,15 @@ class Parser:
     def fresh(self, name):
         """A new variable cannot hide another one."""
         if name in self.vars:
-            hidden = self.vars[name] is self.globals.get(name)
+            hidden = self.vars[name] is self.scope().get(name)
             self.fail(f"Duplicate variable {name}" + (f", see {self.places[name]}" if hidden else ""))
 
     def library(self, pos=None):
         return shipped(self.tokens[self.pos if pos is None else pos][1][0])
+
+    def scope(self):
+        """The global names that this file can read. A library knows none of the program."""
+        return self.shared if self.library() else self.globals
 
     def separate(self, name):
         """Another name for a function that shares its own."""
@@ -395,6 +400,8 @@ class Parser:
                 if form or kind not in (DEPTH, COLOR):
                     self.fail(f"{name} requires two lengths")
                 initial = self.convert(initial, kind.element)
+                if self.constant:
+                    initial = self.settled(initial, f"initializer for {name}")
                 self.take(")")
                 role = "depth" if shadow else "camera-depth" if kind == DEPTH else "color"
                 shape = (Op("literal", I32, name=str(n)) for n in FIXED[role])
@@ -406,9 +413,12 @@ class Parser:
                 self.take(",")
             site = self.site()
             size = self.expr()
-            if size.type != I32 or size.op == "neg" or (size.op == "literal" and int(size.name) == 0):
-                self.fail(f"Invalid array length for {name}", site=site)
+            if self.constant or not any(varying(size, self.records)):
+                size = self.settled(size, f"array length for {name}")
             sizes.append(size)
+            known = [int(s.name) for s in sizes if s.op == "literal" and s.type == I32]
+            if size.type != I32 or min(known, default=1) <= 0 or math.prod(known) >= 2**31:
+                self.fail(f"Invalid array length for {name}", site=site)
         self.take(")")
         if kind.image:
             sizes.append(Op("builtin_var", name=surface(kind, form)))
@@ -418,6 +428,7 @@ class Parser:
         # Collect signatures before checking bodies so CPU code can call later definitions.
         setup = []
         while self.token and self.token != "parallel":
+            self.vars = self.scope()
             if self.accept("struct"):
                 self.record()
                 continue
@@ -427,17 +438,6 @@ class Parser:
             if self.token in ("Array", "Image", "Images", "Depth"):
                 kind = self.kind(formats=True)
                 name = self.declaration()
-                first, after = (self.tokens[self.pos + i][0] for i in (1, 2))
-                if kind.image and not (first.isdecimal() and (kind != DEPTH or after == ",")):
-                    *sizes, form, initial = self.allocation(kind, name).args
-                    if len(sizes) != kind.rank:
-                        self.fail(f"Array {name}: invalid length")
-                    self.take(";")
-                    self.shapes[name] = tuple(int(n.name) for n in sizes)
-                    self.arrays[name] = kind, math.prod(self.shapes[name])
-                    self.formats[name] = form.name
-                    self.clears.append(Op("clear", args=(Op("var", kind, name=name), initial)))
-                    continue
                 self.array_sites[name] = self.site(self.pos - 1)
                 if self.accept("="):
                     values = self.elements(kind)
@@ -450,20 +450,21 @@ class Parser:
                 if kind.rank == 1 and self.accept(";"):
                     self.arrays[name] = (kind, None)  # Infer capacity from the defining stream.
                     continue
-                self.take("(")
-                sizes = []
-                while len(sizes) < kind.rank:
-                    if sizes:
-                        self.take(",")
-                    if not self.token.isdecimal() or not 0 < math.prod(sizes) * int(self.token) < 2**31:
-                        self.fail(f"Array {name}: invalid length")
-                    sizes.append(int(self.take()))
-                self.arrays[name] = (kind, math.prod(sizes))
-                if kind.image:
-                    self.formats[name] = surface(kind, self.format)
+                args = self.allocation(kind, name).args
+                self.take(";")
+                sizes, rest = tuple(int(n.name) for n in args[:kind.rank]), args[kind.rank:]
+                self.arrays[name] = kind, math.prod(sizes)
                 if kind.rank > 1:
-                    self.shapes[name] = tuple(sizes)
-                self.take(")")
+                    self.shapes[name] = sizes
+                if kind.image:
+                    self.formats[name] = rest[0].name
+                    self.clears += (Op("clear", args=(Op("var", kind, name=name), color)) for color in rest[1:])
+                continue
+            if self.accept("const"):  # Only a name: every use reads as the value itself.
+                kind = self.kind()
+                name = self.declaration()
+                self.take("=")
+                self.vars[name] = self.static(kind, name)
                 self.take(";")
                 continue
             if self.token not in ("cpu", "gpu", "extern"):
@@ -564,7 +565,7 @@ class Parser:
         elif "main" not in self.signatures or self.signatures["main"][:3] != ("cpu", (), VOID):
             self.fail("Expected cpu void main()")
 
-        self.globals = {n: Op("var", kind, name=n) for n, (kind, _) in self.arrays.items()}
+        self.globals |= {n: Op("var", kind, name=n) for n, (kind, _) in self.arrays.items()}
         self.globals.update((n, Op("global", v.type, name=n)) for n, v in self.values.items())
         self.constant = False
         functions = self.functions
@@ -584,6 +585,7 @@ class Parser:
                 functions.update(self.result_entry(name, params, result, writable))
                 continue
             functions[name] = self.definition(name, params, writable)
+        self.function, self.entry, self.pos = "", None, len(self.tokens) - 1  # What is missing now is missing at the end.
         if setup and not public and "main" in functions:
             functions["main"] = replace(functions["main"], body=(*setup, *functions["main"].body))
             setup = []
@@ -646,7 +648,7 @@ class Parser:
         self.function, functions = self.origins.get(name, (name, {}))
         self.uses = self.body_uses.setdefault(name, [])
         self.constant, self.entry = False, self.entries.get(name)
-        self.vars = {} if self.library() else self.globals.copy()
+        self.vars = self.scope().copy()
         # A helper expanded in this body still means the global that a parameter hides.
         own = {p.name: self.temporary(p.name, None, p.type).name if p.name in self.globals or p.name in self.meshes
                else p.name for p in params}
@@ -1314,15 +1316,18 @@ class Parser:
         return self.convert(self.expr(), kind)
 
     def static(self, kind, name):
-        value = self.initializer(kind)
+        return self.settled(self.initializer(kind), f"initializer for {name}")
+
+    def settled(self, value, role):
+        """The result of what has to be a constant expression."""
         try:
-            return filled(kind, self.records, constant(value, self.records))
+            return filled(value.type, self.records, constant(value, self.records))
         except (ArithmeticError, ValueError) as error:
             reason, *site = error.args
-            self.fail(f"Invalid initializer for {name}: {reason}", site=site[0] if site else None)
+            self.fail(f"Invalid {role}: {reason}", site=site[0] if site else None)
 
     def computed(self, value):
-        """The result of a constant expression. Everything else stays as it is."""
+        """The result of a constant expression that has one. Everything else stays as it is."""
         try:
             return filled(value.type, self.records, constant(value, self.records))
         except (ArithmeticError, ValueError):
@@ -1440,7 +1445,7 @@ class Parser:
             value = self.variable(self.take())  # A layer only counts here, a pixel can start any expression.
             return value if value.type.image else self.operators(self.fields(value))
         if self.token == "{" and kinds:
-            lists = [k for k in kinds if k.array or k.name in self.records] or kinds
+            lists = [k for k in kinds if k.array and k.rank == 1 or k.name in self.records] or kinds
             if len(lists) > 1:
                 self.fail("The type of this list is not clear, save it in a variable first")
             return self.initializer(lists[0])
@@ -1717,7 +1722,7 @@ class Parser:
         self.function = name
         self.uses = uses
         self.pos = start
-        self.vars = {} if self.library() else self.globals.copy()
+        self.vars = self.scope().copy()
         # The formula can use an argument many times.
         self.vars.update((p.name, self.computed(a) if formula else a) for p, a in zip(params, actual))
         if region:

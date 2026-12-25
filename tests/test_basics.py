@@ -4,10 +4,13 @@ import io
 from itertools import product
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import demo
+from compiler import frontend
 from compiler.codegen import lower
 from .cases import each
 from .differential import check, mismatch, observe
@@ -201,6 +204,28 @@ gpu void run() { parallel for (int i : range(1)) b[i] = sum(4); }
 cpu void main() { run(); print(b[0]+sum(3)); print(square(b[0]) > 9 ? square(2) : 0); }""", [36, 4]),
     "zero globals": ("struct S { int a; float b; }; S s; int n; cpu void main() { print(s.a+n); print(s.b); n = 4; print(n); }",
                      [0, 0.0, 4]),
+    "named constants": ("""const int tile = 4; const int side = 2*tile; const float turn = radians(180);
+struct P { float x; int k; }; const P one = {turn,tile-1};
+gpu float scaled(float x) { return x*tile; } const float big = scaled(one.k+4); float now = big;
+Array<int> a(side); Array<int,2> g(tile,side/2+1); Array<int> b;
+gpu P moved(P p) { return P{p.x+one.x,p.k*tile}; }
+gpu void run() {
+    Array<int> t(side*2);
+    parallel for (int i : range(2*side)) t[i] = i*tile;
+    b = t;
+    parallel for (int i : range(side)) a[i] = b[i+side] + tile + moved(one).k;
+    parallel for (int y, int x : range(tile,side/2+1)) g[y,x] = y*tile + x;
+}
+cpu int next(int tile) { return tile+1; }
+const int low = -2147483647-1; const int down = -3; const float half = -0.5;
+gpu auto pick(auto c) { return c ? 1 : 2; } const int first = pick(1 < 2);
+cpu void main() {
+    run();
+    print(a[0]); print(a[side-1]); print(b.length()); print(g[tile-1,tile]); print(g.length(1)); print(next(9));
+    print(turn); print(one.x+one.k); print(now); now = tile; print(now); print(moved(one).x);
+    print(-down); print(-half); int k = 1; print((low << k) == 0 ? 1 : 0); print(first);
+}""", [48, 76, 16, 16, 5, 10,
+          3.1415927410125732, 6.141592979431152, 28.0, 4.0, 6.2831854820251465, 3, 0.5, 1, 1]),
 }
 # The value of a constant expression is the same wherever it is computed.
 CONSTANTS = {
@@ -245,10 +270,10 @@ def constants(table):
     globals_, shader, main = [], [], []
     for k, (text, value) in enumerate(table.items()):
         kind = type(value).__name__
-        globals_.append(f"{kind} g{k} = {text}; Array<{kind}> a{k}(2);")
+        globals_.append(f"const {kind} c{k} = {text}; {kind} g{k} = {text}; Array<{kind}> a{k}(2);")
         shader.append(f"a{k}[0] = {text}; a{k}[1] = {re.sub(r'true|false|[0-9.]+', read, text)};")
-        main.append(f"{kind} l{k} = {text}; print(g{k}); print(l{k}); print(a{k}[0]); print(a{k}[1]);")
-        known += [value]*4
+        main.append(f"{kind} l{k} = {text}; print(c{k}); print(g{k}); print(l{k}); print(a{k}[0]); print(a{k}[1]);")
+        known += [value]*5
     return "\n".join([*globals_, f"Array<int> n = {{{','.join(ints)}}}; Array<float> x = {{{','.join(reals)}}};",
                       "gpu void run() { parallel for (int i : range(1)) {", *shader, "} }",
                       "cpu void main() { run();", *main, "}"]), known
@@ -272,6 +297,11 @@ cpu void main() {
     for (int i=1; i<4; i += 2) { print(out[i].x); print(out[i].y); print(out[i].z); print(out[i].w); }
     print(taken(u,vec2(0.25,1)).x);
 }""", [1.0, 2.0, 2.0, 4.0, 3.0, 4.0, 2.0, 4.0, 4.5]
+VECTORS["constant vectors"] = """const vec3 up = vec3(0,1,0)*2; struct Ray { vec3 at; vec3 to; }; const Ray down = {up,-up};
+Array<vec4> out(2);
+gpu void run() { parallel for (int i : range(2)) out[i] = vec4(down.to*(i+2)+up.yxz, up.yx.x+down.at.y); }
+cpu void main() { run(); print(out[1].x); print(out[1].y); print(out[1].w); print(down.to.y); vec3 v = up; v.x = 5; print(v.x+up.x); }
+""", [2.0, -6.0, 4.0, -2.0, 5.0]
 VECTORS |= {
     "full block": (FILL.replace(", PARAM", "").replace(", ARG", "").replace("VALUE", ""),
                    [-2.0, 0.0, -2.0, -4.0, -2.0, -4.0, -6.0, -4.0, -6.0]),
@@ -583,7 +613,7 @@ VECTORS["columns of matrices"] = """struct Look { float near; mat4 camera; };
 Array<float> out(24);
 Array<mat4> many(2);
 Array<Look> looks(2);
-mat4 fixed = mat4(vec4(1,2,3,4),vec4(5,6,7,8),vec4(9,10,11,12),vec4(13,14,15,16));
+const mat4 fixed = mat4(vec4(1,2,3,4),vec4(5,6,7,8),vec4(9,10,11,12),vec4(13,14,15,16));
 mat4 square = mat4(vec4(1,2,0,0),vec4(0,1,0,0),vec4(0,0,1,3),vec4(0,0,0,1))*
     mat4(vec4(1,2,0,0),vec4(0,1,0,0),vec4(0,0,1,3),vec4(0,0,0,1));
 float corner = mat4(vec4(1),vec4(2),vec4(3),vec4(4)).z.y;
@@ -626,6 +656,9 @@ REJECTED = {
     "recursion through an auto function": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? g(x-1) : 0; } "
                                                 "gpu auto g(auto x) { return f(x); }"), "Recursive GPU helper"),
     "recursion": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? f(x-1) : 0; }"), "Recursive GPU helper"),
+    **{f"loops beside {entry}": (f"Array<int> a(4); {entry} parallel for (int i : range(4)) a[i] = i;",
+                                 "Cannot mix top-level loops with function entries")
+       for entry in ("cpu int f() { return 1; }", "gpu void f() { parallel for (int i : range(4)) a[i] = 1; }")},
     "lone dot": ("cpu void main() { float a = . ; }", ""),
     "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "only call GPU functions that"),
     "list with a function of two statements": (
@@ -635,6 +668,25 @@ REJECTED = {
                              "Save the result over the whole array in a variable first"),
     "global in a constant": ("float q = 1; gpu float f(float x) { return x+q; } float a = f(1); cpu void main() { }",
                              "in f.*A constant expression cannot read q"),
+    **{f"constant: {text}": (text + " cpu void main() { }", message) for text, message in (
+        ("const int n;", "Expected =, got ;"), ("const int n = 1; int n = 2;", "Duplicate declaration n"),
+        ("int q = 1; const int n = q;", "A constant expression cannot read q"),
+        ("const int n = m; const int m = 1;", "A constant expression cannot read m"),
+        ("const Array<int> a = {1,2};", "constant expression"),
+        ("const int n = 1; cpu void f() { n = 2; }", "Invalid assignment target"),
+        ("const int n = 1; cpu void f() { ++n; }", "Invalid assignment target"),
+        ("const vec2 v = vec2(1); cpu void f() { v.x = 2; }", "Invalid assignment target"),
+        ("const int n = 1; gpu void f(Array<int>& a) { n = sum(a); }", "scalar for reduction"),
+        ("const int n = 1; cpu void f() { int n = 2; }", "Duplicate variable n, see <source>:1"),
+        ("int q = 3; Array<int> a(q);", "A constant expression cannot read q"),
+        ("Array<int> a(1/0);", "Invalid array length for a: division by zero"),
+        ("const int n = 0; cpu void f() { Array<int> t(12/n); }", "Invalid array length for t: division by zero"),
+        ("gpu int f(Array<int> a) { Array<int> t(1 << 40); t = a; return sum(t); }", "Invalid array length for t: shift"),
+        ("cpu void f() { Array<int,2> t(65536,65536); }", "Invalid array length for t"),
+        ("cpu vec4 f() { return vec4(1); } Image<vec4> a(f());", "constant expression"),
+        ("const int n = 0; Array<int> a(n);", "Invalid array length for a"),
+        ("const int n = 2; Array<int> a(1-n);", "Invalid array length for a"),
+        ("Array<int> a(2.5);", "Invalid array length for a"), ("Array<int,3> a(2048,1024,1024);", "Invalid array length for a"))},
     "hidden counter": ("Array<int> k(2); gpu int f(int x) { int s = 0; for (int k=0; k<x; ++k) s += abs(k); return s; } "
                        "cpu void main() { print(f(1)); }", "Duplicate variable k"),
     "region as a value": ("int r = 0; gpu int f(Array<int> x) { return sum(x); } "
@@ -822,6 +874,17 @@ cpu void main() {{ lift(); }}"""
         for name, body in LATE.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "E0103(?s:.*)before its last call of of"):
                 demo.parse(CALLED.replace("BODY", body))
+
+    def test_library_constants_stay_inside(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lib = Path(shutil.copytree(frontend.LIB, Path(tmp).resolve() / "lib"))
+            with open(lib / "prelude.vg", "a", encoding="utf8") as file:
+                file.write("const int four = 4;\nconst int eight = 2*four;\ngpu int octuple(int x) { return x*eight; }\n")
+            with patch.multiple(frontend, LIB=lib, PRELUDE=lib / "prelude.vg"):
+                program = frontend.parse("const int four = 5; int k = octuple(four); cpu void main() { int eight = k; print(eight); }")
+                self.assertEqual(program.values["k"].name, "40")
+                with self.assertRaisesRegex(ValueError, "Unknown variable eight"):
+                    frontend.parse("cpu void main() { print(eight); }")
 
     def test_rejected(self):
         for name, (source, message) in REJECTED.items():
