@@ -446,6 +446,7 @@ Image<vec4> left = render(a, west, prevA, history[0]);
 | 水面模拟带动一百万个光点，保留跨帧历史 | [flow](examples/flow/main.vg) |
 | 延迟渲染，用循环计算遮蔽、灯光和泛光 | [deferred](examples/deferred/main.vg) |
 | 逐级计算最近表面，让屏幕空间反射跳过空处 | [reflections.vg](examples/reflections.vg) |
+| 多层图像存放 G-buffer、三级阴影图和立体的雾 | [gbuffer.vg](examples/gbuffer.vg) |
 | 按顺序混合的烟、叠加的火星和文字 | [sparks](examples/sparks/main.vg) |
 | 保存跨帧历史，分别调节两路曝光 | [views.vg](examples/views.vg) |
 

@@ -114,12 +114,56 @@ cpu void main() {"""
             self.assertPixel(mirrored, there)
         self.assertEqual(len(set(colors[::2])), 4)
 
+    def test_layers_give_the_traced_picture(self):
+        # A ray through each fourth pixel finds its stone, a second one the sun. Only edges of shadows can differ.
+        probe = """gpu vec2 through(vec3 p, vec3 way, Block b) {  // where the ray enters the stone and leaves it
+    vec3 s = (b.center - 0.5*b.size - p)/way;
+    vec3 t = (b.center + 0.5*b.size - p)/way;
+    vec3 near = min(s,t); vec3 far = max(s,t);
+    return vec2(max(near.x, max(near.y, near.z)), min(far.x, min(far.y, far.z)));
+}
+gpu void judge(Image<vec4> picture, Array<Block> stones, Array<int>& off) {
+    parallel for (int j, int i : range(height/4,width/4)) {
+        vec4 q = back*vec4(vec2(8*i + 1, 8*j + 1)/vec2(width,height) - 1.0, 1, 1);
+        vec3 way = q.xyz/q.w - eye;
+        float end = 1; int hit = -1;
+        for (int k = 0; k < stones.length(); ++k) {
+            vec2 t = through(eye, way, stones[k]);
+            if (t.x < t.y && t.x > 0 && t.x < end) { end = t.x; hit = k; }
+        }
+        vec3 p = eye + end*way;
+        vec3 look = vec3(0.22,0.32,0.50);
+        if (hit >= 0) {
+            vec3 d = (p - stones[hit].center)/stones[hit].size;
+            vec3 a = abs(d);
+            vec3 n = a.x > max(a.y,a.z) ? vec3(sign(d.x),0,0) : a.y > a.z ? vec3(0,sign(d.y),0) : vec3(0,0,sign(d.z));
+            float sun = max(dot(n, toSun), 0);
+            for (int k = 0; k < stones.length(); ++k) {
+                vec2 t = through(p + 0.01*n, toSun, stones[k]);
+                if (max(t.x, 0) < t.y) sun = 0;
+            }
+            look = stones[hit].color*(vec3(2.6,1.8,1.0)*sun + vec3(0.16,0.22,0.34)*(0.7 + 0.3*n.y));
+        }
+        float thick = 0;
+        for (int k = 0; k < 256; ++k) thick += density(mix(eye, p, (k + 0.5)/256)/field + vec3(0.5,0,0.5))/256;
+        look = tone(mix(vec3(0.52,0.47,0.44), look, exp(-thick*distance(eye, p))));
+        vec3 d = abs(look - picture[4*j,4*i].rgb);
+        off[j*(width/4) + i] = max(d.x, max(d.y, d.z)) > 0.03 ? 1 : 0;
+    }
+}
+gpu int count(Array<int> a) { return sum(a); }
+cpu void main() {"""
+        look = """        Array<int> off((height/4)*(width/4)); judge(picture, stones, &off); print(count(off));
+        present(picture);"""
+        _, (off,), _ = self.example("gbuffer.vg", {"cpu void main() {": probe, "        present(picture);": look})
+        self.assertLess(off, 0.025*180*320)
+
     @patch.dict(os.environ, RESOLVES)
     def test_only_the_named_passes(self):
-        for name in ("soft-shadows.vg", "reflections.vg"):
+        for name, passes in ("soft-shadows.vg", 2), ("reflections.vg", 2), ("gbuffer.vg", 4):
             with self.subTest(name):
                 first, last = (self.example(name, {}, frames)[2] for frames in (2, 12))
                 more = {key: last[key] - first[key] for key in ("passes", "copies", "downloads", "host_reads",
                                                                 "image_allocations")}
-                self.assertEqual(more, {"passes": 20, "copies": 0, "downloads": 0, "host_reads": 0,
+                self.assertEqual(more, {"passes": 10*passes, "copies": 0, "downloads": 0, "host_reads": 0,
                                         "image_allocations": 0})
