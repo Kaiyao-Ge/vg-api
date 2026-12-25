@@ -66,6 +66,33 @@ class DiagnosticTest(unittest.TestCase):
             with self.subTest(body), self.assertRaisesRegex(ValueError, "E0101.*Missing return from f"):
                 analyze("cpu int f(int x) { " + body + " }\ncpu void main() { f(1); }")
 
+    def test_code_in_the_wrong_place(self):
+        """The message names the rule that the program breaks, not a consequence."""
+        setup = "struct R { int k; }; Array<int> a(4); gpu bool keep(int i) { return i > 0; }\n"
+        for call in ("print(sum(a))", "print(max(a))", "a = scan(a)", "print(dot(a,a))", "a = filter(a,keep)",
+                     "a = map(a,keep)"):
+            name = re.search(r"(\w+)\(a", call)[1]
+            with self.subTest(call), self.assertRaisesRegex(ValueError, f"E0101 .*{name} over an array requires a GPU"):
+                analyze(setup + "cpu void main() { " + call + "; }")
+        for line in ("vec3 v = vec3(n,1,2);", "bool b = n > 1;", "R r = R{n};", "Image<vec4> c(4,4);",
+                     "for (int i=0; i<4; ++i) a[i] = n;", "if (n > 1) a[0] = n;"):
+            with self.subTest(line), self.assertRaisesRegex(ValueError, r"E0101 .*:3:1 .*int, float and Array.*got "
+                                                            + re.match(r"\w+", line)[0]):
+                analyze(setup + "gpu void run(int n) {\n" + line +
+                        "\nparallel for (int i : range(4)) a[i] = n; }\ncpu void main() { run(1); }")
+
+    def test_messages_use_the_names_of_the_source(self):
+        setup = "Array<int> a(4); gpu bool keep(int i) { return i > 0; }\n"
+        for body, message in (
+                ("Array<int> n(t.length()); parallel for (int i : range(4)) t[i] = n[i];", "capacity for n: .* with &"),
+                ("t = scan(map(filter(t,keep),keep2));", "capacity for the result of filter: .* with &"),
+                ("Array<int> n(4); parallel for (int i : range(4)) n[i+4] = 1;", "out of bounds for n "),
+                ("Array<int> n(4); parallel for (int i : range(4)) n[0] = 1;", r"conflict on n\[0\]"),
+                ("Array<int> n(4); parallel for (int i : range(8)) n[i] = 1;", r"range\(8\) exceeds n length 4")):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, "E020. .*" + message):
+                specialize(analyze(setup + "gpu int keep2(int i) { return i; }\ngpu void run(Array<int>& t) { " + body +
+                                   " }\ncpu void main() { int k = a[0]; Array<int> t(k); run(&t); }"))
+
     def test_image_read_points_at_sample(self):
         from .test_demo import EYE, COPY, DRAW
         with self.assertRaisesRegex(ValueError, r"VG E0101.*image.vg:9:12.*pic read before first write"):

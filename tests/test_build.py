@@ -35,6 +35,21 @@ class HostBuildTest(unittest.TestCase):
         self.assertEqual(executable(a), first)
         self.assertEqual(first.stat().st_mtime_ns, stamp)
 
+    def test_unused_names_print_no_warning(self):
+        """The author of the VG program cannot change the C++ code that g++ would complain about."""
+        source = """struct P { int a; }; Array<int> a(4);
+gpu int same(int i, int unread) { int z = i; z += 1; return i; }
+gpu void run(int unread) { parallel for (int i : range(4)) { int k = 3; P p = P{i}; p.a = 3; a[i] = same(i,2); } }
+cpu int one(int unread) { int k = 2; float x = 3; return 1; }
+cpu void main() { bool b = true; b = false; string s = "s"; run(one(1)); print(a[1]); }"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "unused.vg"
+            path.write_text(source)
+            result = subprocess.run([sys.executable, "-B", demo.__file__, path, "--target", "cpu-ref", "--out", folder],
+                                    capture_output=True, text=True, env=os.environ | {"VG_BUILD_DIR": folder})
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertNotIn("warning", result.stdout)
+
     def test_builds_take_turns(self):
         """Two processes must never write the same launcher, application cache or output folder at once."""
         code = """

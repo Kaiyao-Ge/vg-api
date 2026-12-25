@@ -13,7 +13,7 @@ def infer_lengths(program, declared, declarations, reached, used):
     Entries that nobody calls still define arrays. Only what the program reaches and uses is checked.
     `declared` names the temporaries that start with zeros.
     """
-    arrays, live = program.arrays, program.lengths
+    arrays, live, names = program.arrays, program.lengths, program.names
     entries, sized = [], {}  # A temporary -> the array whose length it was declared with.
     for name, fn in program.functions.items():
         if fn.entry:
@@ -79,7 +79,9 @@ def infer_lengths(program, declared, declarations, reached, used):
 
     for key, (_, size) in arrays.items():
         if not size and key in used:
-            code, message = "E0202", f"Cannot infer capacity for {key}: expected a bounded input"
+            code, message = "E0202", f"Cannot infer capacity for {names.get(key, key)}: expected a bounded input"
+            if key in names:
+                message += ", or an array that the CPU creates and passes with &"
             if key.startswith("vgInput_"):
                 code, message = "E0103", f"Unknown capacity: save the input of {key[8:]} in CPU scope first"
             raise ValueError(diagnostic(code, message, declarations.get(key)))
@@ -104,7 +106,9 @@ def infer_lengths(program, declared, declarations, reached, used):
         checks, origin = {}, {}
         for step in body:
             if step.op == "filter" and name in reached and not bound(name, step.args[1]):
-                raise ValueError(diagnostic("E0202", f"Cannot prove input capacity for {step.args[0].name}", step.site))
+                dst = step.args[0].name
+                message = f"Cannot prove input capacity for {names.get(dst, dst)}"
+                raise ValueError(diagnostic("E0202", message, step.site))
             if step.op == "reduce" and name in reached and step.name != "sum" and any(
                     variable(name, a.name) for a in step.args[1:-1]):
                 raise ValueError(diagnostic("E0202", f"{step.name} requires fixed-length arrays", step.site))

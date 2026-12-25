@@ -1,7 +1,7 @@
 """Check user subscripts and derive access guarantees on the final loops."""
 from collections import Counter
 from dataclasses import replace
-from functools import reduce
+from functools import cache, reduce
 from itertools import count as numbers
 
 from .ir import assigned_variable, diagnostic, branches, BOOL, I32, I64, Op
@@ -110,9 +110,10 @@ def unchecked(loop):
     return visit(loop), tuple(tests)
 
 
-def check_parallel(loop, access, name, arrays):
+def check_parallel(program, loop, access, name):
     """Prove a conflicting pair of lanes, then defer only identity/size to binding."""
     index, count = loop.args[:2]
+    arrays, names = program.fixed(name), program.names
     if count.op == "indirect":
         return  # A capacity is not evidence that two lanes will actually run.
 
@@ -125,7 +126,8 @@ def check_parallel(loop, access, name, arrays):
     size = fixed(count)
     for a in sorted({n.args[0].name for n in direct_accesses(loop)}) if size and not loop.name and not loop.args[2:] else ():
         if a in arrays and size > arrays[a][1]:
-            raise ValueError(diagnostic("E0202", f"range({size}) exceeds {a} length {arrays[a][1]}", loop.site))
+            message = f"range({size}) exceeds {names.get(a, a)} length {arrays[a][1]}"
+            raise ValueError(diagnostic("E0202", message, loop.site))
 
     def trim(expr):
         """If the upper bound equals count - k, return k."""
@@ -150,7 +152,7 @@ def check_parallel(loop, access, name, arrays):
         if span is None:
             continue
         minimum = sum(span) + 2
-        message = f"{name}: parallel access conflict on {a.name}[{expr[1]}]"
+        message = f"{name}: parallel access conflict on {names.get(a.name, a.name)}[{expr[1]}]"
         if size is None:
             access.conflicts[a.name,a.name] = minimum, message, node.site or loop.site
         elif size >= minimum:
@@ -187,32 +189,61 @@ def counted_range(loop):
         return test.args
 
 
-def finite(loop):
-    """A for that counts towards a bound which cannot change always ends."""
+def bounds(loop):
+    """What a for counts towards, if it cannot change. Each of these bounds ends the loop."""
     i, change = counter(loop) if loop.op == "for" else (None, 0)
     assigned = {assigned_variable(n) for n in loop.walk() if n.op == "assign"}
 
-    def bounded(test):
+    def find(test):
         if test.op == "select" and test.args[2] == FALSE:
-            return any(map(bounded, test.args[:2]))  # One side of && is enough.
+            return [*find(test.args[0]), *find(test.args[1])]  # One side of && is enough.
         if test.op not in ("<", "<=", ">", ">="):
-            return False
+            return []
         low, high = test.args if test.op in ("<", "<=") else test.args[::-1]
         at, bound = (low, high) if change > 0 else (high, low)
-        return at == i and not any(n.op in ("load", "call", "word") or n in assigned for n in bound.walk())
+        fixed = at == i and not any(n.op in ("load", "call", "word", "valid") or n in assigned for n in bound.walk())
+        return [bound] if fixed else []
 
-    return change != 0 and bounded(loop.args[1])
+    return find(loop.args[1]) if change else []
 
 
-def stop_loops(node, fault):
-    """After a failed check a loop that may not end neither starts nor goes on, because its zeros may never end it."""
-    if not fault or not (node.args or node.body):
-        return node
-    args, body = ([stop_loops(x, fault) for x in xs] for xs in (node.args, node.body))
-    if node.op in ("for", "while") and not finite(node):
-        at = node.op == "for"
-        args[at] = Op("select", BOOL, (args[at], Op("intact", BOOL, (fault,)), FALSE))
-    return replace(node, args=tuple(args), body=tuple(body))
+def stop_loops(root, fault, params=()):
+    """After a failed check its zeros may keep a loop running for ever, or for far too many rounds.
+
+    A loop that counts between values which no check can spoil needs no test: they come from the host, which gives
+    the scalar `params` of an entry. Any other counted loop does not start, and all others also stop between rounds."""
+    if not fault:
+        return root
+    intact = Op("intact", BOOL, (fault,))
+    resolve = linear_forms(root)[1]
+
+    @cache
+    def sound(x):
+        x = resolve(x)
+        return (x in params or x.op in ("literal", "length", "device_length", "axis", "global")
+                or bool(x.args) and x.op not in ("call", "valid") and all(map(sound, x.args)))
+
+    def visit(node):
+        if not (node.args or node.body):
+            return node
+        loop = replace(node, args=tuple(map(visit, node.args)), body=tuple(map(visit, node.body)))
+        if node.op not in ("for", "while"):
+            return loop
+        if not (ends := bounds(node)):
+            at = node.op == "for"
+            args = list(loop.args)
+            args[at] = Op("select", BOOL, (args[at], intact, FALSE))
+            return replace(loop, args=tuple(args))
+        i, start = node.args[0].args
+        if sound(start) and any(map(sound, ends)):
+            return loop
+        if not any(n.op in ("call", "valid") for n in start.walk()):
+            return Op("if", args=(intact,), body=(loop,))
+        # The start itself may fail, so it comes before the test.
+        again = replace(loop, args=(Op("let", args=(i, i)), *loop.args[1:]))
+        return Op("block", body=(loop.args[0], Op("if", args=(intact,), body=(again,))))
+
+    return visit(root)
 
 
 def combine(a, b, scale):
@@ -436,7 +467,8 @@ def check_access(program, reference=False):
             span = offset, offset + slope * ((size or 1) - 1)
         # A runtime range may be empty, even when a constant subscript is invalid.
         if span and not guarded and not leaves and (size or index is None) and (min(span) < 0 or (n and max(span) >= n)):
-            raise ValueError(diagnostic("E0201", f"{name}: index out of bounds for {a.name}"
+            array = program.names.get(a.name, a.name)
+            raise ValueError(diagnostic("E0201", f"{name}: index out of bounds for {array}"
                                         f" (indices {min(span)}..{max(span)}, length {n})", node.site))
         length = shape(a) if subscript.op == "index" else Op("length", I32, (a,))
         conditions = required(subscript, length, facts)

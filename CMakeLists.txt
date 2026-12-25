@@ -56,6 +56,11 @@ foreach(target vg_runtime vg_cli ${programs} make_courtyard)
     target_link_options(${target} PRIVATE -static)
   endif()
 endforeach()
+if(programs AND NOT MSVC)
+  # The author of a VG program may leave a name unused, and cannot change the generated code.
+  target_compile_options(vg_host PRIVATE -Wno-unused-variable -Wno-unused-but-set-variable
+                         -Wno-unused-parameter)
+endif()
 
 # An external C++ executable owns main(). Only the selected VG functions are public.
 function(vg_add_module target source)

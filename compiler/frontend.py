@@ -126,6 +126,7 @@ class Parser:
         self.arrays = {}
         self.shapes, self.formats = {}, {}
         self.array_sites = {}
+        self.names = {}
         self.declared = set()  # The temporaries of GPU entries that have a length of their own.
         self.values = {}
         self.vars = {}
@@ -502,7 +503,7 @@ class Parser:
                         used.add(op.name)
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
                           merge=fuse, source=functions.copy(),
-                          exports=public, files=self.files, shapes=self.shapes, formats=self.formats,
+                          exports=public, files=self.files, shapes=self.shapes, formats=self.formats, names=self.names,
                           startup=tuple(s for s in (*self.clears, *setup) if s.args[0].name in used))
         infer_lengths(program, self.declared, self.array_sites, reached, used)
         program.functions, program.source = ({n: f for n, f in table.items() if n in reached}
@@ -677,10 +678,16 @@ class Parser:
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
 
+    def local(self, name, capacity, kind, meaning=""):
+        """A temporary for something in the source, which messages can name."""
+        var = self.temporary(name, capacity, kind)
+        self.names[var.name] = meaning or name.removeprefix("vg_")
+        return var
+
     def result_entry(self, name, params, result, writable):
         """Turn a whole-stream return into ordinary allocation, launch and return."""
         kind = result if result.array else Type("Array", result)
-        dst = self.temporary("vgOut_" + name, None, kind)
+        dst = self.local("vgOut_" + name, None, kind, f"the result of {name}")
         entry = self.temporary("vgRun_" + name, None).name
         self.result = VOID
         body = tuple(self.gpu_body(name, dst, not result.array))
@@ -719,7 +726,7 @@ class Parser:
                 if local in self.vars:
                     self.fail(f"Duplicate variable {local}")
                 self.take("=")
-                slot = self.temporary("vg_" + local, 1, Type("Array", kind))
+                slot = self.local("vg_" + local, 1, Type("Array", kind))
                 yield from self.steps(self.stream_assignment(slot, scalar=True))
                 self.vars[local] = Op("load", kind, (slot, ZERO))
             elif self.token == "Array":
@@ -731,7 +738,7 @@ class Parser:
                 if kind.rank > 1:
                     self.fail("A temporary with several dimensions requires CPU scope")
                 if self.accept("="):
-                    var = self.temporary("vg_" + local, None, kind)
+                    var = self.local("vg_" + local, None, kind)
                     self.arrays[var.name] = kind, None
                     self.array_sites[var.name] = site
                     yield from self.steps(self.stream_assignment(var))
@@ -741,12 +748,16 @@ class Parser:
                 self.take(";")
                 if size.op not in ("literal", "length"):
                     self.fail("A temporary needs a known positive capacity")
-                var = self.vars[local] = self.temporary("vg_" + local, None, kind)
+                var = self.vars[local] = self.local("vg_" + local, None, kind)
                 self.arrays[var.name] = kind, int(size.name) if size.op == "literal" else None
                 self.array_sites[var.name] = site
                 self.declared.add(var.name)
                 if size.op == "length":
                     yield Op("map", args=(var, size.args[0], filled(kind.element, self.records)), name="declared", site=site)
+            elif (self.token in ("for", "while", "if", "Image", "Images", "Mesh")
+                  or self.tokens[self.pos + 1][0].isidentifier()):
+                self.fail("Between its parallel loops a GPU entry allows declarations of int, float and Array, "
+                          f"stream assignments and calls of GPU regions, got {self.token}")
             elif self.tokens[self.pos + 1][0] == "(":
                 self.region_call = self.token
                 call = self.assignment()
@@ -767,7 +778,8 @@ class Parser:
         # Normalize named and inline streams before inferring lengths.
         if step.args[1].op == "filter":
             origin = step.args[1]
-            tmp = self.temporary("vgFiltered_" + step.args[0].name, None, origin.args[0].type)
+            tmp = self.local("vgFiltered_" + step.args[0].name, None, origin.args[0].type, "the result of filter")
+            self.array_sites[tmp.name] = origin.site or step.site
             self.arrays[tmp.name] = tmp.type, None
             yield Op("filter", args=(tmp, *origin.args))
             step = substitute(step, {origin: tmp})
@@ -1316,8 +1328,11 @@ class Parser:
             return Op("builtin", builtin(name, args, self.fail), args, name)
         if known:
             return self.scatter(args, site) if name == "scatterAdd" else self.invoke(name, args, output, site)
+        streams = name in ("sum", "scan", "filter", "map") or name in ("max", "dot") and any(a.type.array for a in args)
+        if streams and self.stage == "cpu":
+            self.fail(f"{name} over an array requires a GPU function", site=site)
         if name in ("sum", "scan") or (name == "max" and len(args) == 1):
-            if (self.stage != "gpu" or self.result not in (VOID, AUTO) or len(args) != 1
+            if (self.result not in (VOID, AUTO) or len(args) != 1
                     or not (args[0].type.array or args[0].op in ("stream", "filter"))):
                 self.fail(f"{name} expects one Array stream")
             origins, (value,) = self.stream_inputs(args)
@@ -1340,7 +1355,7 @@ class Parser:
                 self.fail("instance expects a one-dimensional Array")
             return Op("instance", args[0].type.element, args)
         if name == "filter":
-            if (self.stage != "gpu" or len(args) < 2 or not args[0].type.array
+            if (len(args) < 2 or not args[0].type.array
                     or args[1].op != "function" or any(a.type.element for a in args[2:])):
                 self.fail("filter expects an Array, a GPU predicate and optional values")
             src = args[0]
@@ -1352,7 +1367,7 @@ class Parser:
             return Op("filter", Type("Stream", src.type.element), (src, predicate))
         if name == "map":
             pos = next((i for i, a in enumerate(args) if a.op == "function"), -1)
-            if self.stage != "gpu" or pos < 1:
+            if pos < 1:
                 self.fail("map expects a stream and a GPU function")
             origins, elements = self.stream_inputs(args[:pos])
             values = args[pos + 1:]

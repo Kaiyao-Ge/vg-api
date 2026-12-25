@@ -431,6 +431,7 @@ class Program:
     levels: dict[str, Op] = field(default_factory=dict)  # scan level -> scanned array
     count_only: set[str] = field(default_factory=set)
     reserved: set[str] = field(default_factory=set)
+    names: dict[str, str] = field(default_factory=dict)  # A temporary -> what a message calls it.
     sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
     target: str = ""
     sites: tuple[str, ...] = ()
@@ -520,7 +521,7 @@ class Program:
             for j, loop in enumerate(batch.loops):
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
-                    check_parallel(loop, access, batch.function, self.fixed(batch.function))
+                    check_parallel(self, loop, access, batch.function)
                 if loop.op in ("parallel", "scan"):
                     loop, access = version_loop(self, batch, loop, access, scope)
                 if sequential and integer_sum(loop):
@@ -533,10 +534,12 @@ class Program:
         fault = self.fault  # Now every check is known.
         for name, fn in self.functions.items():
             if fn.stage == "gpu" and not fn.entry:
-                self.functions[name] = replace(fn, body=tuple(stop_loops(flatten(self, s), fault) for s in fn.body))
+                body = Op("block", body=tuple(flatten(self, s) for s in fn.body))
+                self.functions[name] = replace(fn, body=stop_loops(body, fault).body)
         for batch, scope in zip(batches, scopes):
             uses = {}
-            batch.loops = [stop_loops(loop, fault) for loop in batch.loops]
+            params = {p for p in self.functions[batch.function].params if not p.type.resource}
+            batch.loops = [stop_loops(loop, fault, params) for loop in batch.loops]
             for loop, access in zip(batch.loops, batch.accesses):
                 if fault and fault.name in self.effects(loop):
                     scope[fault.name] = fault.type
