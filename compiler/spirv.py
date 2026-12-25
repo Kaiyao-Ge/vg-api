@@ -661,7 +661,8 @@ class Module:
         elif op == "return":
             self.do(*(("ReturnValue", self.value(args[0])) if args else ("Return",)))
         elif op == "emit":
-            self.outputs(*args)
+            if args:  # A draw into depth has no color.
+                self.outputs(*args)
         elif op == "discard":
             self.do("Kill")
         elif op == "barrier":

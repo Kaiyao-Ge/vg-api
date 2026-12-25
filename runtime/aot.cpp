@@ -215,6 +215,7 @@ ArrayView* vg_image_layer(State* s, ArrayView* v, int i, const char* site) { ret
 ArrayView* vg_image_level(State* s, ArrayView* v, int k, const char* site) { return &s->save(s->f.level(*v, k, site)); }
 int vg_image_levels(ArrayView* v) { return v->levels; }
 void vg_apart(State* s, ArrayView* v, ArrayView* written) { s->f.apart(*v, *written); }
+void vg_distinct(State* s, ArrayView* a, ArrayView* b, const char* site) { s->f.distinct(*a, *b, site); }
 ArrayView* vg_mipmaps(State* s, ArrayView* v) { return &s->save(s->f.smaller(*v)); }
 void vg_clear(State* s, ArrayView* v, const Color* value) { s->f.clear(*v, *value); }
 void vg_present(State* s, ArrayView* v, const char* site) { s->f.present(*v, site); }

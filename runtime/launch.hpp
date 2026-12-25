@@ -104,7 +104,7 @@ struct Launch {
       });
     });
     for (const auto& ref : scratch)
-      ref->access.record(AccessMode::Write, jobs.issued);
+      ref->access.record(AccessMode::Size, jobs.issued);
   }
 
   void findTargets() {
@@ -177,8 +177,7 @@ struct Launch {
       const auto range = t.range(arg.view);
       if (arg.writesEach && arg.access == AccessMode::Write && count && *count == arg.view.count)
         t.define(range);  // Every pixel gets a new value.
-      images.use(cmd, images.readable(cmd, arg.view), range, Layout::eGeneral, images.shaders,
-                 Access::eShaderRead | Access::eShaderWrite);
+      images.write(cmd, images.readable(cmd, arg.view), range);
     }
     if (loop.colors.empty() && loop.depth.empty())
       dispatch();
@@ -193,7 +192,7 @@ struct Launch {
 
   // A recording slot is safe to update after its previous submission completes.
   // Resolve even mesh and sampler descriptors again: the actuals may have changed.
-  std::array<vk::DescriptorSet, 2> bindingsFor(Loop& loop) {
+  std::array<vk::DescriptorSet, 2> bindingsFor(Loop& loop, bool loads = false) {
     auto& set = loop.sets[slot];
     if (!set)
       set = pipelines.newSet(*pipelines.descriptors);
@@ -209,8 +208,7 @@ struct Launch {
       using View = vk::ImageViewType;
       auto& t = images.target(v);
       const auto kind = cube ? View::eCube : v.shape.rank > 2 ? View::e2DArray : View::e2D;
-      vk::DescriptorImageInfo info{{}, images.view(t.resolved, t.range(v), kind),
-                                   read ? sampledLayout(t.resolved) : Layout::eGeneral};
+      vk::DescriptorImageInfo info{{}, images.view(t.resolved, t.range(v), kind), t.resolved.layout(t.range(v))};
       vk::WriteDescriptorSet write{.dstSet = set,
                                    .dstBinding = read ? fetched++ : stored++,
                                    .descriptorCount = 1,
@@ -228,7 +226,7 @@ struct Launch {
       bindImage(resolved(name), true);
     for (auto i : loop.cubes)
       bindImage(args.begin()[i].view, true, true);
-    if (loop.smooth) {
+    if (loads) {
       for (const auto& name : loop.colors)
         bindImage(resolved(name), true);
       if (!loop.depth.empty())
@@ -317,19 +315,6 @@ struct Launch {
     return result;
   }
 
-  void write(Image& img, const Range& range) {
-    // Resolving a depth image is a color output for synchronization.
-    const auto output = Stage::eColorAttachmentOutput;
-    const auto color = Access::eColorAttachmentRead | Access::eColorAttachmentWrite;
-    if (img.format != depthFormat)
-      images.use(cmd, img, range, Layout::eColorAttachmentOptimal, output, color);
-    else
-      images.use(cmd, img, range, Layout::eDepthStencilAttachmentOptimal,
-                 loop.smooth ? images.tests | output : images.tests,
-                 Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite |
-                     (loop.smooth ? color : vk::AccessFlags{}));
-  }
-
   void render(const auto& outputs, const auto& zOut, auto&& body) {
     const vk::Rect2D rect{{}, extent};
     cmd.beginRendering({.renderArea = rect,
@@ -349,8 +334,7 @@ struct Launch {
     vk::RenderingAttachmentInfo zOut{};
     for (size_t i = 0; i < all.size(); ++i) {
       auto& img = sample(i);
-      images.read(cmd, *all[i]);
-      write(img, img.all);
+      images.draw(cmd, img, img.all);
       outputs.push_back({.imageView = images.view(img, img.all),
                          .imageLayout = img.layout(img.all),
                          .loadOp = vk::AttachmentLoadOp::eDontCare,
@@ -383,15 +367,18 @@ struct Launch {
     }
     for (const auto& arg : args)
       checkFeedback(arg.view);
-    std::vector<std::array<vk::DescriptorSet, 2>> sets;
-    for (auto j = batch.begin; j < batch.end; ++j)
-      sets.push_back(bindingsFor(loops[j]));
     auto all = colors;
     if (depth)
       all.push_back(depth);
-    if (loop.smooth && (loop.tested || !std::ranges::all_of(all, [&](auto* v) {
-          return images.target(*v).at(*v).initial.has_value();
-        })))
+    const bool loads = loop.smooth && (loop.tested || !std::ranges::all_of(all, [&](auto* v) {
+      return images.target(*v).at(*v).initial.has_value();
+    }));
+    if (loads)
+      for (auto* v : all) images.read(cmd, *v);
+    std::vector<std::array<vk::DescriptorSet, 2>> sets;  // They need the layouts of all images to read.
+    for (auto j = batch.begin; j < batch.end; ++j)
+      sets.push_back(bindingsFor(loops[j], loads && j == batch.begin));
+    if (loads)
       loadSamples(all, sets[0]);
     std::vector<vk::RenderingAttachmentInfo> outputs;
     vk::RenderingAttachmentInfo zOut{};
@@ -408,10 +395,10 @@ struct Launch {
       auto* samples = loop.smooth ? &sample(i) : t.samples.image && t.sampled(*all[i]) ? &t.samples : nullptr;
       auto& img = samples ? *samples : t.resolved;
       const auto drawn = samples ? img.all : range;
-      write(img, drawn);
+      images.draw(cmd, img, drawn);
       auto result = attachment(t.at(*all[i]), img, drawn);
       if (samples && (color || !loop.tested)) {
-        write(t.resolved, range);
+        images.draw(cmd, t.resolved, range);
         result.resolveMode = color ? vk::ResolveModeFlagBits::eAverage : vk::ResolveModeFlagBits::eSampleZero;
         result.resolveImageView = images.view(t.resolved, range);
         result.resolveImageLayout = t.resolved.layout(range);

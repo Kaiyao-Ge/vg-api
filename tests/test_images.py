@@ -429,6 +429,14 @@ cpu Image<float> made(float v) { Images<float> m(2,2,2); set(&m[1], v); return m
 cpu int say(int i) { print(i); return i; }
 cpu int same(Images<float> m, Image<float>& a) { return m.levels() > 0 ? 1 : 0; }
 cpu float wipe(Images<float>& m) { clear(m, 9); return 1; }
+gpu void two(Image<float>& a, Image<float>& b) {
+    parallel for (int i : range(2)) { a[i,1-i] = 2.0; a[i,i] = b[i,i]*0.0 + 1.0; b[i,i] = 2.0; }
+}
+cpu void swap(Image<float>& a, Image<float>& b) { Image<float> t = a; a = b; b = t; }
+cpu void set2(Image<float>& a, Image<float>& b) { set(&a, 1); set(&b, 2); }
+cpu void deeper(Image<float>& a, Image<float>& b) {
+    set(&a, 1); print(b.levels()); print(b.level(0).levels()+1); set(&b.level(1), 7); see(b.level(1));
+}
 gpu void column(Image<float>& a, float v) { parallel for (int y : range(a.length(0))) a[y,1] = v; }
 gpu void look(Images<float> m, vec3 d) { parallel for (int i : range(1)) out[i] = cube(m,d); }
 """
@@ -510,6 +518,19 @@ for name, (body, expected) in {
             "Image<float,unorm8> a(1,1); clear(a, 5); Images<float,f32> m(3,1,1); m[0] = a; clear(a, 0-3); m[1] = a;"
             "Image<float> b(1,1); clear(b, 0.1); m[2] = b; all(m); a.level(0) = b; see(a);",
             [1, 1.0, 1, 0.0, 1, 0.0999755859375, 1, 25/255]),
+        "two layers": (THREE + "two(&m[0], &m[2]); int i = 1; two(&m[i], &m[i-1]); all(m);",
+                       [1] + [2.0]*4 + [1, 1.0, 2.0, 2.0, 1.0, 1, 2.0, 201.0, 210.0, 2.0]),
+        "a layer of a level": (THREE + "two(&m[0], &m[2]); two(&m.level(0)[1], &m[0]); all(m);",
+                               [1] + [2.0]*4 + [1, 1.0, 2.0, 2.0, 1.0, 1, 2.0, 201.0, 210.0, 2.0]),
+        "layers of a saved image": (THREE + "Images<float> old = m; swap(&m[0], &m[1]); all(m); all(old);",
+                                    square(100.0) + square(0.0) + square(200.0) + square(0.0) + square(100.0) + square(200.0)),
+        "two levels": ("Image<float> a(2,2); a = mipmaps(a); set2(&a.level(0), &a.level(1)); see(a); see(a.level(1));",
+                       [2] + square(1.0)[1:] + [1, 2.0]),
+        # The first write removes the smaller levels of the image, but not those of the other argument.
+        "level of the other layer": ("Images<float> m(2,2,2); m = mipmaps(m); Images<float> old = m; deeper(&m[0], &m[1]);"
+                                     "all(m); deeper(&old[1], &old[0]); all(old);",
+                                     [2, 2, 1, 7.0] + square(1.0) + [1] + [0.0]*4 +
+                                     [2, 2, 1, 7.0, 1] + [0.0]*4 + square(1.0)),
         "cube of a level": ("Images<float> m(6,1,2); m = mipmaps(m); for (int i=0; i<6; ++i) set(&m[i].level(1), i+1);"
                             "look(m.level(1), vec3(0,1,0)); show(1); look(m.level(1), vec3(0,0,0-1)); show(1);",
                             [3.0, 6.0]),
@@ -527,7 +548,12 @@ for name, (body, code) in {
 for name, (body, helper) in {
         "parameter": ("f(m);", "cpu void f(Images<float> m) { set(&m[0], 1); }"),
         "level of a parameter": ("f(m[0]);", "cpu void f(Image<float> a) { clear(a.level(0), 1); }"),
-        "two writes": ("f(&m[0], &m[1]);", "cpu void f(Image<float>& a, Image<float>& b) { set(&a, 1); set(&b, 1); }"),
+        "two writes": ("f(&m[1], &m[1]);", "cpu void f(Image<float>& a, Image<float>& b) { set(&a, 1); set(&b, 1); }"),
+        "two writes by number": ("int i = 1; f(&m[i], &m[2-i]);", "gpu void f(Image<float>& a, Image<float>& b) {"
+                                 "parallel for (int i : range(2)) { a[i,i] = 1.0; b[i,i] = 2.0; } }"),
+        "layer and level": ("m = mipmaps(m); f(&m[1], &m.level(1)[1]);",
+                            "cpu void f(Image<float>& a, Image<float>& b) { set(&b, 1); }"),
+        "layer and all layers": ("f(&m[1], &m.level(0));", "cpu void f(Image<float>& a, Images<float>& b) { set(&a, 1); }"),
         "part and image": ("f(&m, &m[1]);", "cpu void f(Images<float>& m, Image<float>& b) { set(&b, 1); }"),
 }.items():
     FAULTS["part: " + name] = parts(THREE + body) + helper, "E0103"

@@ -292,6 +292,8 @@ class Code:
             return self.call("vg_image_levels", i32, self.expr(a[0]))
         if op == "apart":
             return self.rt("apart", void, *map(self.expr, a))
+        if op == "distinct":
+            return self.rt("distinct", void, *map(self.expr, a), self.origin(node))
         if op == "mipmaps":
             return self.rt("mipmaps", ptr, self.expr(a[0]))
         if op == "present":

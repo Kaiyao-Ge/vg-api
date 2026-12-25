@@ -13,7 +13,7 @@ inline vk::UniquePipeline graphics(vk::Device dev, vk::PipelineLayout layout, co
                                    Samples samples) {
   auto vs = shader(dev, module / (id + ".vert.spv"));
   vk::UniqueShaderModule fs;
-  if (!formats.empty())
+  if (loop.kind != "depth")
     fs = shader(dev, module / (id + ".frag.spv"));
   vk::PipelineShaderStageCreateInfo stages[] = {
       {.stage = Shader::eVertex, .module = *vs, .pName = "main"},

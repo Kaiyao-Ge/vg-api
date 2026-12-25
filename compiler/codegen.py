@@ -148,9 +148,9 @@ def emit(node, language):
     if op == "fits":
         limit = args[1] if node.name == "equal" else f"{{{args[1]}}}"
         return f"vg.{'mapSize' if node.name == 'equal' else 'range'}({args[0]}, {limit}, {origin(node)})"
-    if op in PARTS or op == "snapshot" and len(args) == 2:
+    if op in ("distinct", *PARTS) or op == "snapshot" and len(args) == 2:
         args.append(origin(node))
-    if op in ("pack", "snapshot", "share", "mipmaps", "levels", "apart", *PARTS):
+    if op in ("pack", "snapshot", "share", "mipmaps", "levels", "apart", "distinct", *PARTS):
         return f"vg.{op == 'share' and node.name or op}({', '.join(args)})"
     if op == "unshare":
         return f"{args[0]}.view.version.reset()"
@@ -445,7 +445,8 @@ def draw_row(loop, reads):
     count = len(colors(loop))
     blend = next(n.name for s in loop.body for n in s.walk() if n.op == "emit") or "color"
     targets = [",".join(names[:count]), *(names[count:] or "-")] if count else names
-    return [blend if count else "depth", loop.args[1].name, *targets, *reads]
+    shaded = len(loop.args[2].args) > 1
+    return [blend if count else "discard" if shaded else "depth", loop.args[1].name, *targets, *reads]
 
 
 def shader_code(program, batch, loop, push, index, shaders, images, rows, access, abi):

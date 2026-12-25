@@ -34,6 +34,18 @@ def overlaps(a, b):
     return a and b and a[:len(b)] == b[:len(a)]
 
 
+def together(a, b):
+    """Do these places meet in any case? Parts of one image can differ in a layer or a level. The call compares
+    the numbers that are not literals."""
+    def numbers(value):
+        found = {}
+        while value.op in PARTS:
+            found[value.op], value = value.args[::-1]
+        return found
+    a, b = numbers(a), numbers(b)
+    return all(a[axis].op == b[axis].op == "literal" and a[axis].name == b[axis].name for axis in a.keys() & b.keys())
+
+
 @dataclass(frozen=True, eq=False)
 class Call:
     """A call in the source, with what the callee uses: names of global arrays and further calls."""
@@ -70,28 +82,28 @@ def check_borrows(parser, functions):
         modes = parser.externals.get(name)
         for j, (p, a) in enumerate(zip(parser.signatures[name][1], args)):
             if p.name in parser.writable[name] or modes and "write" in modes[j]:
-                yield location(a)
+                yield a
 
     for call in reached(chain(*parser.body_uses.values())):
         if not isinstance(call, Call):
             continue
         name, args, site = call.name, call.args, call.site
         active = []
-        for key in writes(name, args):
-            if not key:
+        for place in writes(name, args):
+            if not (key := location(place)):
                 borrow_error(f"{name}: expected a writable array variable or field", site)
             if name not in parser.externals:
-                if any(overlaps(key, other) for other in active):
+                if any(overlaps(key, location(other)) and together(place, other) for other in active):
                     borrow_error(f"{name}: overlapping writable borrows of {'.'.join(key)}", site)
                 if key[0] in reached(call.uses):
                     borrow_error(f"{name}: also accesses borrowed global {key[0]}", site)
-            active.append(key)
+            active.append(place)
         saved = []
         for p, a in zip(parser.signatures[name][1], args):
             if saved:
                 for node in a.walk():
                     if node.op == "call" and node.name in parser.signatures:
-                        modified = [*writes(node.name, node.args)]
+                        modified = [*map(location, writes(node.name, node.args))]
                         modified.extend((g,) for g in changes(node.name, functions)
                                         if g in reached(parser.body_uses[node.name]))
                         if any(overlaps(x, y) for x in saved for y in modified):
@@ -305,9 +317,11 @@ def share_values(program):
                 before.append(Op("let", args=(args[i], a)))
         args = [named(a, before) if a.op in PARTS else a for a in args]
         for i, a in enumerate(x.args):
-            if a.op in PARTS and i not in changed:
-                before += (Op("apart", args=(args[i], args[j])) for j in changed
-                           if x.args[j].op in PARTS and location(a) == location(x.args[j]))
+            others = [j for j in changed if a.op in PARTS and x.args[j].op in PARTS and location(a) == location(x.args[j])]
+            if i not in changed:
+                before += (Op("apart", args=(args[i], args[j])) for j in others)
+            else:
+                before += (Op("distinct", args=(args[i], args[j]), site=x.site) for j in others if j < i)
         return Op("sequence", x.type, (replace(x, args=tuple(args)),), body=tuple(before))
 
     def rewrite(x):

@@ -26,10 +26,15 @@ class GpuTest(unittest.TestCase):
         self.assertEqual(len(pixel), len(expected))
         self.assertLessEqual(max(abs(a - b) for a, b in zip(pixel, expected)), 1, (list(pixel), expected))
 
+    def render(self, source, out, **options):
+        with redirect_stdout(io.StringIO()) as log:
+            image = demo.render(source, out, self.device, **options)
+        self.assertNotRegex(log.getvalue(), "VUID-|SYNC-HAZARD|Validation Error")
+        return image, log.getvalue()
+
     def execute(self, source, storage=STORAGE, **options):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            image = demo.render(source, Path(tmp), self.device, storage=storage, **options)
-        text = log.getvalue()
+        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+            image, text = self.render(source, Path(tmp), storage=storage, **options)
         values = [int(s) for s in text.splitlines() if re.fullmatch(r"-?\d+", s)]
         stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", text)}
         if storage == "device":
@@ -44,15 +49,14 @@ class GpuTest(unittest.TestCase):
     def compute(self, source, *, dispatches=None, waits=None, arrays=None, fuse=True,
                 indirect=None, reads=None, reference=False):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            out, log = Path(tmp), io.StringIO()
-            with redirect_stdout(log):
-                result = demo.render(source, out, self.device, fuse=fuse, reference=reference)
+            out = Path(tmp)
+            result, log = self.render(source, out, fuse=fuse, reference=reference)
             self.assertIsNone(result)
             self.assertFalse((out / "frame.rgba").exists())
             self.assertFalse(list(out.glob("*.png")))
             for name, expected in (("dispatches", dispatches), ("host_waits", waits), ("arrays", arrays),
                                    ("indirect", indirect), ("host_reads", reads)):
                 if expected is not None:
-                    self.assertRegex(log.getvalue(), rf"\b{name}={expected}\b")
-            return [line for line in log.getvalue().splitlines()
+                    self.assertRegex(log, rf"\b{name}={expected}\b")
+            return [line for line in log.splitlines()
                     if re.fullmatch(r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?", line)]

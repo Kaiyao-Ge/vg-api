@@ -64,13 +64,13 @@ struct Presenter {
       images.copyFrom(cmd, images.readable(cmd, result), drawn);
       vk::BufferImageCopy copy{.imageSubresource = level(drawn),
                                .imageExtent = {shown.width, shown.height, 1}};
-      cmd.copyImageToBuffer(*color.image, Layout::eTransferSrcOptimal, *readback.buffer, copy);
+      cmd.copyImageToBuffer(*color.image, Layout::eGeneral, *readback.buffer, copy);
       ++imageCopies;
       imageCopyBytes += bytes;
     });
-    source.storage->access.record(AccessMode::Read, serial);
+    source.storage->access.record(AccessMode::Size, serial);
     if (encode)
-      result.storage->access.record(AccessMode::Write, serial);
+      result.storage->access.record(AccessMode::Size, serial);
   }
   void finishFrame() {
     if (!active)

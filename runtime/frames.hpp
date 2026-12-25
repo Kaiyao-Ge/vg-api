@@ -240,9 +240,11 @@ struct Frames {
     assign(dst.view, src.view, site);
   }
   // Prepare a write. The smaller levels no longer belong to an image after it. One level alone has none.
+  // While a part is written, another argument may still use a smaller level of the same image.
   void detach(ArrayView& a, bool discard = false) const {
-    for (auto* v = &a; v && v->levels > 1; v = v->whole) v->levels = 1;
+    if (!a.whole) a.levels = 1;
     own(a, discard);
+    for (auto* v = &a; v && v->levels > 1; v = v->whole) v->levels = 1;
   }
   void own(ArrayView& a, bool discard) const {
     if (a.whole) {
@@ -299,6 +301,13 @@ struct Frames {
   }
   template <typename T, typename U> void apart(Array<T>& a, const Array<U>& written) const {
     apart(a.view, written.view);
+  }
+  // Two writable arguments must be different parts of an image.
+  void distinct(const ArrayView& a, const ArrayView& b, const char* site) const {
+    if (overlap(a, b)) fail("VG E0103  overlapping writable borrows of " + a.storage->name, site);
+  }
+  template <typename T, typename U> void distinct(const Array<T>& a, const Array<U>& b, const char* site) const {
+    distinct(a.view, b.view, site);
   }
   template <typename T> int levels(const Array<T>& a) const { return a.view.levels; }
   template <typename T> Array<T> mipmaps(const Array<T>& a) const { return {smaller(a.view)}; }

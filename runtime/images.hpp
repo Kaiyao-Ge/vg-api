@@ -19,12 +19,10 @@ inline vk::Format pixelFormat(Surface kind, int channels) {
 using Range = vk::ImageSubresourceRange;
 
 struct Image {
-  // The last use of one layer of one level.
+  // One layer of one level.
   struct Use {
     Layout layout = Layout::eUndefined;
-    vk::PipelineStageFlags stage = Stage::eTopOfPipe;
-    vk::AccessFlags access{};
-    bool operator==(const Use&) const = default;
+    AccessHistory access{};
   };
   vk::UniqueDeviceMemory memory;
   vk::UniqueImage image;
@@ -85,11 +83,6 @@ inline vk::ImageSubresourceLayers level(const Range& r, uint32_t k = 0) {
   return {r.aspectMask, r.baseMipLevel + k, r.baseArrayLayer, r.layerCount};
 }
 
-// A depth image can be tested and read in one draw.
-inline Layout sampledLayout(const Image& img) {
-  return img.format == depthFormat ? Layout::eDepthStencilReadOnlyOptimal : Layout::eShaderReadOnlyOptimal;
-}
-
 // What one layer of one level holds.
 struct Pixels {
   std::optional<Color> initial{};
@@ -133,10 +126,6 @@ struct ImagePool {
   uint64_t imageBytes = 0, allocations = 0;
   uint64_t frameStart = 0;  // The last job of the previous frame.
   std::vector<Target> targets{};
-  // Reads may follow in any shader stage without another barrier.
-  const vk::PipelineStageFlags shaders =
-      computeOnly ? Stage::eComputeShader : Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
-  const vk::PipelineStageFlags tests = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
 
   // Only color targets use MSAA. Sampled depth images remain single-sampled.
   Samples colorSamples() const {
@@ -194,7 +183,7 @@ struct ImagePool {
 
   Ref acquire(const std::string& name, Surface kind, vk::Extent2D extent, vk::Format format,
               uint32_t layers = 0, uint32_t levels = 1) {
-    // The next GPU use is ordered after this slot's previous users by Schedule.
+    // The next GPU use is ordered after this slot's previous users, because its layers remember their last jobs.
     for (auto& target : targets) {
       if (target.ref.use_count() == 1 && target.kind == kind && target.resolved.extent == extent &&
           target.resolved.format == format && target.resolved.layers == layers &&
@@ -249,44 +238,74 @@ struct ImagePool {
     return ref;
   }
 
-  // Only consecutive reads need no barrier.
-  void use(vk::CommandBuffer cmd, Image& img, const Range& range, Layout after, vk::PipelineStageFlags to,
-           vk::AccessFlags dst) {
+  // Everything that uses an image in this layout.
+  std::pair<vk::PipelineStageFlags, vk::AccessFlags> users(Layout layout) const {
+    const auto shaders = computeOnly ? vk::PipelineStageFlags(Stage::eComputeShader)
+                                     : Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
+    const auto tests = Stage::eEarlyFragmentTests | Stage::eLateFragmentTests;
+    const auto depth = Access::eDepthStencilAttachmentRead | Access::eDepthStencilAttachmentWrite;
+    const auto color = Access::eColorAttachmentRead | Access::eColorAttachmentWrite;
+    switch (layout) {
+      case Layout::eGeneral:
+        return {shaders | Stage::eTransfer, Access::eShaderRead | Access::eShaderWrite | Access::eTransferRead |
+                                                Access::eTransferWrite};
+      case Layout::eColorAttachmentOptimal: return {Stage::eColorAttachmentOutput, color};
+      // Resolving a depth image is a color output for synchronization.
+      case Layout::eDepthStencilAttachmentOptimal: return {tests | Stage::eColorAttachmentOutput, depth | color};
+      case Layout::eDepthStencilReadOnlyOptimal:
+        return {shaders | tests, Access::eShaderRead | Access::eDepthStencilAttachmentRead};
+      default: return {shaders, Access::eShaderRead};
+    }
+  }
+  // Images follow the order of the queue like arrays, but for each layer of each level. A barrier of their own only
+  // changes the layout, for all users of the new one, so it counts as a read here.
+  void use(vk::CommandBuffer cmd, Image& img, const Range& range, Layout layout, AccessMode mode) {
+    uint64_t dependency = 0;
+    img.each(range, [&](size_t i) {
+      const auto& [current, access] = img.uses[i];
+      dependency = std::max(dependency, access.dependency(current == layout ? mode : AccessMode::ReadWrite));
+    });
+    jobs.order(cmd, dependency);
+    // Continue the last barrier of the queue from a stage that does not wait for the shaders started since.
+    const auto [stages, access] = users(layout);
     std::vector<vk::ImageMemoryBarrier> barriers;
-    vk::PipelineStageFlags from{};
     for (const auto& part : img.blocks(range, [&](size_t i) {
-           const auto& last = img.uses[i];
-           const bool ready = last.layout == after && after == sampledLayout(img);
-           return ready ? std::nullopt : std::optional(last);
-         })) {
-      const auto& last = img.uses[img.at(part)];
-      from |= last.stage;
-      barriers.push_back({.srcAccessMask = last.access,
-                          .dstAccessMask = dst,
-                          .oldLayout = last.layout,
-                          .newLayout = after,
+           const auto current = img.uses[i].layout;
+           return current == layout ? std::nullopt : std::optional(current);
+         }))
+      barriers.push_back({.srcAccessMask = Access::eIndirectCommandRead,
+                          .dstAccessMask = access,
+                          .oldLayout = img.layout(part),
+                          .newLayout = layout,
                           .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                           .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                           .image = *img.image,
                           .subresourceRange = part});
-    }
-    if (barriers.empty()) return;
-    cmd.pipelineBarrier(from, to, {}, {}, {}, barriers);
-    img.each(range, [&](size_t i) { img.uses[i] = {after, to, dst}; });
+    if (!barriers.empty()) cmd.pipelineBarrier(Stage::eDrawIndirect, stages, {}, {}, {}, barriers);
+    img.each(range, [&](size_t i) {
+      img.uses[i].layout = layout;
+      img.uses[i].access.record(mode, jobs.issued + 1);
+    });
+  }
+  // Loops and copies share one layout, because some devices finish all earlier work before they change it. Only
+  // what is drawn gets layouts of its own, which compress it. Shaders read an image as they find it, but a depth
+  // image in the layout that a draw can also compare with.
+  void read(vk::CommandBuffer cmd, Image& img, const Range& range) {
+    bool general = computeOnly || img.format != depthFormat;
+    img.each(range, [&](size_t i) { general &= img.uses[i].layout == Layout::eGeneral; });
+    const auto drawn =
+        img.format == depthFormat ? Layout::eDepthStencilReadOnlyOptimal : Layout::eShaderReadOnlyOptimal;
+    use(cmd, img, range, general ? Layout::eGeneral : drawn, AccessMode::Read);
+  }
+  void draw(vk::CommandBuffer cmd, Image& img, const Range& range) {
+    use(cmd, img, range, img.format == depthFormat ? Layout::eDepthStencilAttachmentOptimal
+                                                   : Layout::eColorAttachmentOptimal, AccessMode::ReadWrite);
   }
   void copyFrom(vk::CommandBuffer cmd, Image& img, const Range& range) {
-    use(cmd, img, range, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
+    use(cmd, img, range, Layout::eGeneral, AccessMode::Read);
   }
-  void copyTo(vk::CommandBuffer cmd, Image& img, const Range& range) {
-    use(cmd, img, range, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-  }
-
-  void read(vk::CommandBuffer cmd, Image& img, const Range& range) {
-    if (img.format == depthFormat && !computeOnly)
-      use(cmd, img, range, sampledLayout(img), shaders | tests,
-          Access::eShaderRead | Access::eDepthStencilAttachmentRead);
-    else
-      use(cmd, img, range, sampledLayout(img), shaders, Access::eShaderRead);
+  void write(vk::CommandBuffer cmd, Image& img, const Range& range) {
+    use(cmd, img, range, Layout::eGeneral, AccessMode::ReadWrite);
   }
   void read(vk::CommandBuffer cmd, const ArrayView& v) { read(cmd, readable(cmd, v), target(v).range(v)); }
 
@@ -301,11 +320,11 @@ struct ImagePool {
            return t.pixels[i].readable ? std::nullopt : std::optional(t.pixels[i].initial.value());
          })) {
       const auto value = *t.pixels[img.at(part)].initial;
-      copyTo(cmd, img, part);
+      write(cmd, img, part);
       if (img.format != depthFormat)
-        cmd.clearColorImage(*img.image, Layout::eTransferDstOptimal, vk::ClearColorValue{value}, part);
+        cmd.clearColorImage(*img.image, Layout::eGeneral, vk::ClearColorValue{value}, part);
       else
-        cmd.clearDepthStencilImage(*img.image, Layout::eTransferDstOptimal, {value[0], 0}, part);
+        cmd.clearDepthStencilImage(*img.image, Layout::eGeneral, {value[0], 0}, part);
       t.define(part);
     }
     return img;
@@ -314,11 +333,11 @@ struct ImagePool {
   // Copy the common levels of two images of the same size. A blit also converts between formats.
   void copy(vk::CommandBuffer cmd, Image& a, const Range& from, Image& b, const Range& to) {
     copyFrom(cmd, a, from);
-    copyTo(cmd, b, to);
+    write(cmd, b, to);
     for (uint32_t k = 0; k < from.levelCount; ++k) {
       const auto src = level(from, k), dst = level(to, k);
       if (a.format == b.format) {
-        cmd.copyImage(*a.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal,
+        cmd.copyImage(*a.image, Layout::eGeneral, *b.image, Layout::eGeneral,
                       vk::ImageCopy{.srcSubresource = src, .dstSubresource = dst, .extent = a.size(src.mipLevel)});
       } else {
         blit(cmd, a, src, b, dst, vk::Filter::eNearest);
@@ -329,7 +348,7 @@ struct ImagePool {
                    const vk::ImageSubresourceLayers& dst, vk::Filter filter) {
     vk::ImageBlit blit{.srcSubresource = src, .srcOffsets = {{a.corners(src.mipLevel)}},
                        .dstSubresource = dst, .dstOffsets = {{b.corners(dst.mipLevel)}}};
-    cmd.blitImage(*a.image, Layout::eTransferSrcOptimal, *b.image, Layout::eTransferDstOptimal, blit, filter);
+    cmd.blitImage(*a.image, Layout::eGeneral, *b.image, Layout::eGeneral, blit, filter);
   }
 
   // Give one image the values of another. Where the source waits for its initial value, so does the result,
@@ -435,7 +454,7 @@ struct ImagePool {
             auto next = part;
             ++next.baseMipLevel;
             copyFrom(cmd, img, part);
-            copyTo(cmd, img, next);
+            write(cmd, img, next);
             blit(cmd, img, level(part), img, level(next), vk::Filter::eLinear);
           }
       });

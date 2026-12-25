@@ -64,23 +64,27 @@ public:
         timed[group] = frames;
       }
     }
-    // All submissions share this queue. A barrier covers its entire preceding
-    // prefix, including transfers and indirect commands. The timeline only
-    // tracks completion for the CPU and command-buffer reuse.
-    if (dependency > visible) {
-      vk::MemoryBarrier memory{
-          .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
-          .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
-      cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
-                          vk::PipelineStageFlagBits::eAllCommands, {}, memory, {}, {});
-    }
+    order(cmd, dependency);
     record(cmd, issued % capacity);
-    if (dependency > visible) visible = issued;
     ++issued;
     // Leave half the ring available for recording while the GPU runs.
     if (issued - submitted == capacity / 2)
       flush();
     return issued;
+  }
+
+  // Let the next commands see everything up to this job. All submissions share this queue. A barrier covers
+  // its entire preceding prefix, including transfers and indirect commands. The timeline only tracks
+  // completion for the CPU and command-buffer reuse.
+  void order(vk::CommandBuffer cmd, uint64_t dependency) {
+    if (dependency <= visible) return;
+    vk::MemoryBarrier memory{
+        .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
+        .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
+    cmd.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                        vk::PipelineStageFlagBits::eAllCommands, {}, memory, {}, {});
+    visible = issued;
+    ++barriers;
   }
 
   void flush() {
@@ -139,7 +143,7 @@ public:
     return {work, whole};
   }
 
-  uint64_t issued = 0, waits = 0, submits = 0;
+  uint64_t issued = 0, waits = 0, submits = 0, barriers = 0;
 
 private:
   struct Span {

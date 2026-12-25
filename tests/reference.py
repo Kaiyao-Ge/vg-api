@@ -4,9 +4,10 @@ Only for finite, well-typed test programs. Deliberately independent of demo,
 compiler, generated C++ and the VG prelude. No fusion, storage plan or GPU.
 """
 from dataclasses import dataclass
+from contextlib import suppress
 from copy import deepcopy
 from functools import partial, reduce
-from itertools import product
+from itertools import combinations, product
 import math
 import operator
 import re
@@ -671,6 +672,8 @@ class Machine:
         op, base, [(_, i)] = node
         a = self.value(base, env)
         if op == "level":
+            if i > len(a.levels):
+                raise Fault("E0201")
             if i:
                 a.levels = (*a.levels[:i-1], x, *a.levels[i:])
             else:
@@ -682,6 +685,13 @@ class Machine:
                 whole.items[i*n:(i+1)*n] = layer.items
         if base[0] in ("item", "level"):
             self.store(base, a, env)
+
+    def box(self, node):
+        """The layer and the level of a part, None for all of them."""
+        found = {}
+        while node[0] in ("item", "level"):
+            op, node, [(_, found[op])] = node
+        return found.get("item"), found.get("level")
 
     def element(self, a, i):
         return self.changes.get((a, i), a.items[i]) if self.accesses is not None else a.items[i]
@@ -783,7 +793,7 @@ class Machine:
             if name not in self.functions:
                 read = self.captured if name in ("map", "filter") else self.value
                 return self.call(name, [read(a, env) for a in actual])
-            values, saved, active, places = [], set(), set(), []
+            values, saved, active, places, boxes = [], set(), set(), [], []
             read = self.captured if self.streams(name) else self.value
             for arg in actual:
                 mut, start = arg[0] == "borrow", len(self.modified)
@@ -794,9 +804,12 @@ class Machine:
                         x.place = True
                         values.append(x)
                         places.append((part, x))
-                        if active.intersection([self.changed(part, env)]):
+                        root = self.changed(part, env)
+                        self.modified.pop()
+                        if root in active - {box[0] for box in boxes}:
                             raise Fault("E0103")
-                        active.add(self.modified.pop())
+                        active.add(root)
+                        boxes.append((root, *self.box(part)))
                         continue
                     if arg[0] != "var" and not (arg[0] == "field" and arg[1][0] == "var"):
                         raise Fault("E0103")
@@ -811,6 +824,8 @@ class Machine:
                     saved.update(parts(x))
                 # Within a parallel loop the callee only reads, and must see what this lane wrote.
                 values.append(x if mut or self.accesses is not None else deepcopy(x))
+            if any(all(None in pair or pair[0] == pair[1] for pair in zip(a, b)) for a, b in combinations(boxes, 2)):
+                raise Fault("E0103")
             for part, x in places:  # A later argument may have written it.
                 now = self.value(part, env)
                 x.items, x.levels = now.items, now.levels
@@ -823,7 +838,8 @@ class Machine:
             result = self.call(name, values)
             self.borrowed = outer
             for part, x in places:
-                self.store(part, x, env)
+                with suppress(Fault):  # Writing another part has removed this level.
+                    self.store(part, x, env)
             return result
         if op == "neg":
             x = get(args[0])

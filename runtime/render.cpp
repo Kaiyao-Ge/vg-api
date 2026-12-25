@@ -10,7 +10,7 @@ static void report(const vg::Options& options, const Device& device, const Plan&
   const auto shown = presenter.shown;
   if (options.report) {
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-began).count();
-    std::cout << "program_us=" << us << " queue_submits=" << jobs.submits
+    std::cout << "program_us=" << us << " queue_submits=" << jobs.submits << " barriers=" << jobs.barriers
               << " image_allocations=" << images.allocations << " image_bytes=" << images.imageBytes
               << " readback_bytes=" << readback.bytes;
     if (const auto [work, whole] = jobs.frameTicks(); !work.empty()) {

@@ -91,7 +91,9 @@ struct Plan {
           op.colors.push_back(name.substr(name.find(':') + 1));
         op.smooth = names.starts_with("smooth:");
       }
-      if (shaded || op.kind == "depth") {
+      // Both only write depth. The first needs no fragment shader.
+      const bool drawn = shaded || op.kind == "depth" || op.kind == "discard";
+      if (drawn) {
         fields >> op.depth;
         op.tested = op.depth.starts_with("in:");
         op.depth = op.depth == "-" ? "" : op.depth.substr(op.tested ? 3 : 0);
@@ -100,7 +102,7 @@ struct Plan {
       if (!fields)
         throw std::runtime_error("Missing loop source or target: " + line);
       for (std::string name; fields >> name;) {
-        if (name.starts_with('@') && (shaded || op.kind == "depth")) {
+        if (name.starts_with('@') && drawn) {
           op.instances = std::stoul(name.substr(1));
           continue;
         }

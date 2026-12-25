@@ -49,14 +49,18 @@ struct Schedule {
   void submit(const Batch& batch, Arrays arrays, Bindings bindings, auto&& enqueue) {
     auto resolved = [&](const std::string& name) -> const ArrayView& { return resolve(bindings, name); };
     checkOutputs(arrays);
+    // An image orders its layers and levels when they are used. Here it only stays alive.
     auto visit = [&](auto&& apply) {
+      auto touch = [&](const ArrayView& v, AccessMode mode) {
+        apply(v.storage->access, v.image() ? AccessMode::Size : mode);
+      };
       for (const auto& [name, mode] : batch.effects)
-        apply(resolved(name).storage->access, mode);
+        touch(resolved(name), mode);
       for (const auto& entry : bindings)
         if (entry.view.indices)
           apply(entry.view.indices->storage->access, AccessMode::Read);
       for (const auto& arg : arrays) {
-        apply(arg.view.storage->access, arg.access);
+        touch(arg.view, arg.access);
         if (arg.view.length)
           apply(arg.view.length->storage->access, AccessMode::Read);
       }

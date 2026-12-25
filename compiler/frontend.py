@@ -1046,8 +1046,12 @@ class Parser:
                 self.fail("Every path through a fragment ends in one emit(), over(), add() or discard")
             if len({n.name for n in emits}) > 1:
                 self.fail("A draw uses only one of emit(), over() and add()")
-            if not self.outputs and body != tuple(emits):
-                self.fail("A draw into depth only supports emit()")
+            mesh, vertex, *_ = args
+            if not self.outputs and body == tuple(emits):  # Nothing to compute for a pixel.
+                vertex = replace(vertex, args=vertex.args[:1])
+                args = (mesh, vertex, *targets)
+            if len({n.args[0] for n in vertex.walk() if n.op == "instance"}) > 1:
+                self.fail("A draw requires a single instance domain")
         return Op(op, args=(var, *args), body=body)
 
     def skip(self, body, done=None):
@@ -1890,10 +1894,7 @@ class Parser:
         if clip.type != VEC4:
             self.fail("Clip positions must be vec4")
         targets = destination.args
-        outputs = (clip, payload) if targets[0].type != DEPTH else (clip,)
-        if len({n.args[0] for out in outputs for n in out.walk() if n.op == "instance"}) > 1:
-            self.fail("A draw requires a single instance domain")
-        vertex = Op("export", args=outputs, name=side)
+        vertex = Op("export", args=(clip, payload), name=side)
         mesh = mesh.args[0] if side else mesh
         return Op("coverage", Type("Fragments", payload.type), (mesh, vertex, *targets))
 

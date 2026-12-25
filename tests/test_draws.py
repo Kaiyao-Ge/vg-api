@@ -59,6 +59,10 @@ PROGRAMS = {
         "Image<vec2> n(1,4); Image<float,f32> s(1,4); Image<vec4,srgb8> b(1,4);"), [2, 6, 7, 1, 0, 0, 0, 0]),
     "depth only": (draws(draw("left", "middle", "z", "emit()") + draw("screen", "back", "z", "emit()"),
                          "draw(); depths(z); show(4);"), [0.5, 0.5, 0.75, 0.75]),
+    "discard without a color": (draws("""
+        parallel for (auto f : rasterize(screen, middle, target(z))) if (cut[int(f.pixel.x)] > 0) discard; else f.emit();
+        parallel for (auto f : rasterize(screen, back, target(z))) { if (f.pixel.x < 1.0) discard; f.emit(); }""",
+        "cut[0] = 1; cut[2] = 1; draw(); depths(z); show(4);", "Array<int> cut(4);"), [1, 0.5, 0.75, 0.5]),
     "only test depth": (draws(
         draw("left", "middle", "z", "emit()") + draw("screen", "back", "a,in z", "emit(vec3(1))") +
         draw("left", "front", "a,in z", "add(vec3(z[0,0]))"), "draw(); reds(a); show(4); depths(z); show(4);"),
@@ -189,6 +193,10 @@ gpu void paint(Mesh<Corner> m, Image<vec4>& c, float v) {
 gpu void deep(Mesh<Corner> m, Image<vec4>& c, Depth& d, float v) {
     parallel for (auto f : rasterize(m, middle, target(c,d))) f.emit(vec4(v));
 }
+struct Both { vec4 a; vec4 b; };
+gpu void both(Image<vec4>& c, Image<vec4>& d) {
+    parallel for (auto f : rasterize(left, middle, target(c,d))) f.emit(Both{vec4(1),vec4(2)});
+}
 gpu void behind(Image<vec4>& c, Depth& d) {
     parallel for (auto f : rasterize(screen, back, target(c,d))) f.emit(vec4(9));
 }
@@ -213,6 +221,8 @@ for name, (body, expected) in {
         "same part": ("Images<vec4> m(2,1,2); brighter(m[1], &m[0]); brighter(m[0], &m[0]);"
                       "brighter(m[0], &m[1]); see(m[0]); see(m[1]);",
                       [2, 2, 3, 3]),
+        "two layers": ("Images<vec4> m(3,1,4); clear(m, vec4(7)); both(&m[2], &m[0]); int i = 1; both(&m[i], &m[i+1]);"
+                       "for (int k=0; k<3; ++k) see(m[k]);", [2, 2, 7, 7, 1, 1, 7, 7, 2, 2, 7, 7]),
         "level below": ("Image<vec4> c(1,4); c = mipmaps(c); paint(left, &c.level(0), 1);"
                         "for (int k=1; k<c.levels(); ++k) brighter(c.level(k-1), &c.level(k));"
                         "see(c.level(1)); see(c.level(2));",
@@ -252,6 +262,8 @@ gpu void paint(Image<vec4> c) { parallel for (auto f : rasterize(left, middle, t
     "smooth image of fixed size": (draws(draw("left", "middle", "smooth(c)", "emit(vec3(1))"), "draw();",
                                          "Image<vec4> c(vec4(0));"), "E0102"),
 }
+FAULTS["same layer twice"] = SHAPES + PAINT + ("cpu void main() { Images<vec4> m(2,1,4); int i = 1;"
+                                               "both(&m[i], &m[1]); present(a); }"), "E0103"
 SEARCH = """Array<int> few(4);
 gpu float search(int i) { int k = i; while (few[k] < 5) ++k; return float(k); }
 gpu vec4 moved(Corner v) { return vec4(v.p,0.5,search(1)); }
@@ -267,6 +279,8 @@ REJECTED = {
     "two outputs on a path": (BRANCH + "{ if (f.pixel.x < 2.0) f.emit(vec4(1)); f.emit(vec4(2)); }", PATH),
     "statement after the output": (BRANCH + "{ f.emit(vec4(1)); float k = 2.0; }", PATH),
     "only discard": (BRANCH + "discard;", PATH),
+    "only discard without a color": (BRANCH.replace("(a)", "(z)") + "discard;", PATH),
+    "blend into depth": (draw("left", "middle", "z", "over()"), "over requires images of vec4"),
     "mixed outputs": (BRANCH + "if (f.pixel.x < 2.0) f.emit(vec3(1)); else f.add(vec3(1));", "only one of emit"),
     "helper reads its target": (draw("left", "middle", "a", "emit(first(a))"), "reads its own target a.*without &"),
     "wrong field": (draw("left", "middle", "a,b", "emit(Two{vec4(1),vec3(1)})"),

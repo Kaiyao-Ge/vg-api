@@ -319,7 +319,7 @@ struct Swapchain {
       vk::MemoryBarrier order{.srcAccessMask = Access::eTransferWrite, .dstAccessMask = Access::eTransferWrite};
       cmd.pipelineBarrier(Stage::eTransfer, Stage::eTransfer, {}, order, {}, {});
     }
-    cmd.blitImage(source, Layout::eTransferSrcOptimal, images[index], Layout::eTransferDstOptimal,
+    cmd.blitImage(source, Layout::eGeneral, images[index], Layout::eTransferDstOptimal,
                   blit, vk::Filter::eLinear);
     barrier.srcAccessMask = Access::eTransferWrite;
     barrier.dstAccessMask = {};

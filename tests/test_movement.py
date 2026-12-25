@@ -52,6 +52,44 @@ class HostLoopTest(unittest.TestCase):
                 self.assertEqual(b"vg_each" in code, runs)
 
 
+# No loop here checks an index, because the record of errors would order them.
+LAUNCHES = """
+gpu void set(KIND& a, float v) { parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x] = v + float(4*y+x); }
+gpu void add(Image<float> a, Image<float>& b) {
+    parallel for (int y, int x : range(b.length(0),b.length(1))) b[y,x] = sample(a, (vec2(x,y)+0.5)/4.0, 0) + 1.0;
+}
+Array<float> out(16);
+gpu void look(KIND a) { parallel for (int y, int x : range(4,4)) out[4*y+x] = a[y,x]; }
+cpu void main() { DECLARE BODY look(CHECK); print(int(out[15])); }
+"""
+
+
+class OrderTest(GpuTest):
+    """A launch waits only for the layers and levels that it uses, but always for those. A picture cannot show it."""
+    def barriers(self, body, check, kind="Image<float>", declare="Images<float,f32> m(6,4,4);"):
+        source = LAUNCHES.replace("BODY", body).replace("CHECK", check).replace("KIND", kind).replace("DECLARE", declare)
+        values, stats = self.run_program(source, frames=1)
+        return values[0], stats["barriers"]
+
+    def test_counts(self):
+        _, least = self.barriers("set(&m[0], 1);", "m[0]")  # The check at the end also waits.
+        for body, check, expected, waits in (
+                ("for (int i=0; i<6; ++i) set(&m[i], i);", "m[5]", 20, 0),
+                ("for (int k=0; k<3; ++k) for (int i=0; i<6; ++i) set(&m[i], i+k);", "m[5]", 22, 2),
+                ("set(&m[0], 0); for (int i=1; i<6; ++i) add(m[0], &m[i]);", "m[5]", 16, 1),
+                ("set(&m[0], 0); for (int i=1; i<6; ++i) add(m[i-1], &m[i]);", "m[5]", 20, 5),
+                ("set(&m[0], 0); add(m[0], &m[1]); set(&m[0], 9); add(m[1], &m[2]);", "m[2]", 17, 2),
+                ("set(&m[0], 0); add(m[0], &m[1]); set(&m[0], 9);", "m[0]", 24, 2)):
+            with self.subTest(body):
+                self.assertEqual(self.barriers(body, check), (expected, least + waits))
+
+    def test_images_like_arrays(self):
+        body = "for (int k=0; k<3; ++k) {" + "".join(f" set(&{n}, k);" for n in "abcdef") + " }"
+        images, arrays = (self.barriers(body, "f", kind, "".join(f" {kind} {n}(4,4);" for n in "abcdef"))
+                          for kind in ("Image<float>", "Array<float,2>"))
+        self.assertEqual(images, arrays)
+
+
 ORDERS = """
 Array<int,2> a(200,150);
 Array<int,2> b(200,150);
