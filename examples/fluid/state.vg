@@ -31,8 +31,7 @@ cpu void save(string path, Fluid f, int step, int nu, int automatic) {
     Array<float,3> colors(dh,dw,3);
     pack(f.u,f.p,f.wall,f.dye,&cells,&colors);
     // Low five bits hold viscosity, bit 5 disables the scripted brushes.
-    Array<float> head = {1401,1,w,h,dw,dh,step,nu+32*(1-automatic)};
-    writeFloats(path,head);
+    writeFloats(path,{1401,1,w,h,dw,dh,step,nu+32*(1-automatic)});
     appendFloats(path,flatten(cells));
     appendFloats(path,flatten(colors));
 }

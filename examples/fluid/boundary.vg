@@ -115,13 +115,12 @@ gpu int count(Array<int,2> wall) { return sum(wall); }
 // Call after the walls are known.
 cpu void enclose(Fluid& f) {
     topology(f.wall,&f.grid);
-    if (count(f.wall)>0) {
-        Array<Taps,2> cells(f.u.length(0),f.u.length(1));
-        Array<Taps,2> pixels(f.dye.length(0),f.dye.length(1));
-        f.cells = cells;
-        f.pixels = pixels;
-        f.bounded = 1;
-    }
+    if (count(f.wall)==0) return;
+    Array<Taps,2> cells(f.u.length(0),f.u.length(1));
+    Array<Taps,2> pixels(f.dye.length(0),f.dye.length(1));
+    f.cells = cells;
+    f.pixels = pixels;
+    f.bounded = 1;
 }
 
 cpu void solve(Fluid& f, int nu) {

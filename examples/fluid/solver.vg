@@ -102,8 +102,8 @@ gpu Ink mixInk(Taps s, Ink a, Ink b, Ink c, Ink d) {
                lerp(lerp(a.g,b.g,s.u),lerp(c.g,d.g,s.u),s.v),
                lerp(lerp(a.b,b.b,s.u),lerp(c.b,d.b,s.u),s.v)};
 }
-gpu auto flowAt(auto u, auto s) { return mixFlow(s,u[s.y,s.x],u[s.y,s.r],u[s.t,s.x],u[s.t,s.r]); }
-gpu auto inkAt(auto dye, auto s) { return mixInk(s,dye[s.y,s.x],dye[s.y,s.r],dye[s.t,s.x],dye[s.t,s.r]); }
+gpu Flow flowAt(Array<Flow,2> u, Taps s) { return mixFlow(s,u[s.y,s.x],u[s.y,s.r],u[s.t,s.x],u[s.t,s.r]); }
+gpu Ink inkAt(Array<Ink,2> dye, Taps s) { return mixInk(s,dye[s.y,s.x],dye[s.y,s.r],dye[s.t,s.x],dye[s.t,s.r]); }
 
 gpu void advect(Array<Flow,2>& u, Array<Ink,2>& dye) {
     int h = u.length(0);
