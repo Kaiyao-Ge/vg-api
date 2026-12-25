@@ -948,7 +948,8 @@ class Parser:
             if self.signature(name):
                 return Op("function", Type("Function"), name=name)
             self.renamed(name, start)
-            self.fail(f"Unknown variable {name}", start)
+            problem = "Unknown variable" if name.isidentifier() else "Expected an expression, got"
+            self.fail(f"{problem} {name}", start)
         value = self.vars[name]
         if (value is self.globals.get(name) and value.type.value
                 and not any(p.name == name for p in self.signatures[self.function][1])):
@@ -1200,6 +1201,8 @@ class Parser:
                 borrow_error("Unexpected writable argument", self.site())
             if self.stage == "gpu" and len(args) < len(params) and params[len(args)].type.image:
                 args.append(self.image_argument(params[len(args)].type))
+            elif self.token == "{" and len(args) < len(params):
+                args.append(self.initializer(params[len(args)].type))
             else:
                 args.append(self.expr())
             if borrow and not location(args[-1]):
@@ -1586,6 +1589,11 @@ class Parser:
     @located
     def statement(self):
         if self.accept("return"):
+            if self.result == VOID and self.token == ";":
+                if self.stage == "gpu":
+                    self.fail("Use continue to end an iteration")
+                self.take(";")
+                return Op("return")
             value = self.initializer(self.result)
             self.take(";")
             return Op("return", args=(value,))

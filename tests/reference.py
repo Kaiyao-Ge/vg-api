@@ -23,7 +23,7 @@ class Parser:
                   "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 
     def __init__(self, source):
-        self.records, self.kinds = {}, {}
+        self.records, self.functions, self.kinds = {}, {}, {}
         pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
                    r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
@@ -72,7 +72,7 @@ class Parser:
         return t
 
     def program(self):
-        globals_, functions = [], {}
+        globals_ = []
         while self.tokens:
             if self.eat("struct"):
                 name = self.take()
@@ -98,8 +98,9 @@ class Parser:
                     break
             self.take(")")
             self.result = result
-            functions[name] = params, result, self.block()
-        return globals_, functions
+            self.functions[name] = params, result, []
+            self.functions[name][2].extend(self.block())
+        return globals_, self.functions
 
     def expr(self, priority=0, expected=None):
         w = self.take()
@@ -133,9 +134,10 @@ class Parser:
             if w in self.records:
                 self.take("{")
             end = "}" if w in self.records else ")"
+            kinds = [kind for kind, *_ in self.records.get(w) or self.functions.get(w, [()])[0]]
             args = []
             while self.peek() != end:
-                args.append(self.expr(expected=self.records[w][len(args)][0] if w in self.records else None))
+                args.append(self.expr(expected=kinds[len(args)] if kinds else None))
                 if not self.eat(","):
                     break
             self.take(end)
@@ -232,7 +234,7 @@ class Parser:
         elif self.peek() in ("break", "continue"):
             node = (self.take(),)
         elif self.eat("return"):
-            node = ("return", self.expr(expected=self.result))
+            node = ("return", self.expr(expected=self.result) if self.peek() != ";" else ("known", None))
         else:
             node = self.update()
         self.take(";")
@@ -651,7 +653,7 @@ class Machine:
             try:
                 self.run(body, local)
             except Returned as ret:
-                return deepcopy(cast(kind, ret.args[0]))
+                return deepcopy(cast(kind, ret.args[0])) if kind != "void" else None
             finally:
                 self.readonly = outer
             return None

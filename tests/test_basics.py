@@ -170,6 +170,26 @@ cpu void main() {
         print(local.length()+local[1].x); print(local[2].y); }
     Array<int> made = make(5); print(made[2]); made[0] = 9; Array<int> again = make(5); print(again[0]);
 }""", [2, 2, 6, 0.5, 0.5, 5, 0.0, 7, 1.0, 10, 5]),
+    "list arguments": ("""struct P { int x; float y; };
+struct S { Array<int> a; int n; };
+Array<int> seen(3);
+gpu void copy(Array<int> a) { parallel for (int i : range(a.length())) seen[i] = 10*a[i]; }
+gpu float total(Array<float> x) { return sum(x); }
+cpu float last(Array<P> ps, P p) { return ps[ps.length()-1].y+p.y; }
+cpu int first(S s) { return s.a[0]*100+s.a.length()*10+s.n; }
+int n = 0; cpu int next() { ++n; return n; }
+cpu void main() {
+    copy({n,next(),next()}); print(seen[0]); print(seen[2]);
+    for (int k=0; k<2; ++k) print(total({1,k,3.5}));
+    print(last({{1,2},P{3,4}},{5,6})); print(first({{7,8},9}));
+}""", [0, 20, 4.5, 5.5, 10.0, 729]),
+    "return without a value": ("""int seen = 0; Array<int> a = {3,0,4};
+cpu void note(int n) { if (n < 0) return; while (true) { if (n == 0) return; seen += n; n -= 1; } }
+cpu void clearFrom(Array<int>& x, int at) { Array<int> old = x; for (int i=at; i<x.length(); ++i) { if (old[i] == 0) return; x[i] = 0; } }
+cpu void main() {
+    note(-5); print(seen); note(a[0]); print(seen); clearFrom(&a,0); print(a[0]); print(a[2]);
+    if (seen == 6) return; print(9); return;
+}""", [0, 6, 0, 4]),
     "text": ("""cpu int sum(string s) { int n = 0; for (int i=0; i<s.length(); ++i) n += s[i]; return n; }
 cpu void main() { string s = "Az é"; print(s.length()); print(s[0]); print(s[s.length()-1]); print(sum("ab"));
     print("".length()); print("xyz"[1]); s = s + "!"; print(s[5]); }""", [5, 65, 169, 195, 0, 121, 33]),
@@ -359,6 +379,10 @@ REJECTED = {
     "constant row": ("struct V { vec2 p; }; Mesh<V> m = { {vec2(1)}, {vec2(1)}, {vec2(1/0)} }; cpu void main() { }",
                      "vertex 2 of m: division by zero"),
     "bool field": ("struct S { bool b; }; cpu void main() { }", "Unsupported field"),
+    "return in a loop": (loop("if (i == 2) return; b[i] = i;"), "Use continue"),
+    "return with a value": ("cpu void f() { return 1; } cpu void main() { f(); }", "Expected void, got i32"),
+    "return without the value": ("cpu int f() { return; } cpu void main() { print(f()); }", "Expected an expression, got ;"),
+    "list for a number": ("cpu int f(int a) { return a; } cpu void main() { print(f({1,2})); }", "Expected an expression, got {"),
     "sampler": ("""cpu void main() { Depth z(1); print(shadowTest(z,mat4(vec4(1),vec4(1),vec4(1),vec4(1)),vec3(1),vec3(1))); }""",
                 "shader helper from the CPU"),
 }
