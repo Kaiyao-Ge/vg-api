@@ -186,16 +186,17 @@ def step_first(body, step):
             yield s if s.op in ("for", "while") else replace(s, body=tuple(step_first(s.body, step)))
 
 
+def assigned_variable(node):
+    """The variable that an assignment changes, perhaps only in one field."""
+    target = node.args[0]
+    while target.op == "member":
+        target = target.args[0]
+    return target
+
+
 def updates(loop):
     """Does a loop over vertices change them?"""
-    for node in loop.walk():
-        if node.op == "assign":
-            target = node.args[0]
-            while target.op == "member":
-                target = target.args[0]
-            if target == loop.args[0]:
-                return True
-    return False
+    return any(n.op == "assign" and assigned_variable(n) == loop.args[0] for n in loop.walk())
 
 
 def merge(uses, name, mode):
@@ -274,7 +275,7 @@ def inspect(root, functions):
         elif node.op == "publish":
             for dst in args[:-1]:
                 mark(dst.name, "write")
-        elif node.op == "device_length":
+        elif node.op in ("device_length", "intact"):
             mark(args[0].name, "read")
         elif node.op == "indirect":
             src, dst = args
@@ -288,9 +289,7 @@ def inspect(root, functions):
         elif node.op == "global":
             mark(node.name, "read")
         elif node.op == "assign":
-            dest = args[0]
-            while dest.op == "member":
-                dest = dest.args[0]
+            dest = assigned_variable(node)
             if dest.op == "global" or dest.type.array:
                 mark(bindings.get(dest.name,dest.name), "write")
             args = args[1:]
@@ -490,7 +489,7 @@ class Program:
 
     def finalize(self, sequential=False):
         """Plan once, after all rewrites. Draws may share identical attachments."""
-        from .access import check_parallel, unchecked
+        from .access import check_parallel, stop_loops, unchecked
         from .collectives import integer_sum, serial
         from .shapes import flatten
         from .versions import version_loop
@@ -509,6 +508,7 @@ class Program:
                 batch.loops.append(loop)
                 if colors(loop) and (not name or targets[0].op == "image"):
                     batch.output = colors(loop)[0].name
+        scopes = []
         for batch in batches:
             # Capture values by copy, but resolve array identities at the call site.
             params = self.functions[batch.function].params
@@ -516,7 +516,7 @@ class Program:
             scope.update((p.name, p.type) for p in params if p.type.array)
             scope.update((n.name, n.type) for n in self.packets(batch.function).values())
             scope.update((n, dst.type) for n, dst in self.levels.items())
-            uses = {}
+            scopes.append(scope)
             for j, loop in enumerate(batch.loops):
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
@@ -530,6 +530,17 @@ class Program:
                 sources = {n: Op("var", scope[a], name=a) for n, a in sources.items()}
                 batch.loops[j] = flatten(self, loop, params, sources)
                 batch.accesses.append(access)
+        fault = self.fault  # Now every check is known.
+        for name, fn in self.functions.items():
+            if fn.stage == "gpu" and not fn.entry:
+                self.functions[name] = replace(fn, body=tuple(stop_loops(flatten(self, s), fault) for s in fn.body))
+        for batch, scope in zip(batches, scopes):
+            uses = {}
+            batch.loops = [stop_loops(loop, fault) for loop in batch.loops]
+            for loop, access in zip(batch.loops, batch.accesses):
+                if fault and fault.name in self.effects(loop):
+                    scope[fault.name] = fault.type
+                    merge(access.uses, fault.name, "read")
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)
             drawn = {n.name for loop in batch.loops for n in attachments(loop)}
@@ -540,17 +551,12 @@ class Program:
                 if kind and resource not in drawn:
                     batch.arrays.append((resource, kind, mode))
                     continue
-                if (resource.endswith(".vertices") or resource in self.images
-                      or resource in self.arrays
-                      or any(p.type.image and p.name == resource for p in params)):
+                if resource.endswith(".vertices") or resource in self.images or resource in scope:
                     batch.resources[resource] = mode
             first = batch.loops[0]
             if first.name == "clear":
                 for target in attachments(first):
                     batch.resources[target.name] = "write"
-        for name, fn in self.functions.items():
-            if fn.stage == "gpu" and not fn.entry:
-                self.functions[name] = replace(fn, body=tuple(flatten(self, s) for s in fn.body))
         for batch in batches[:]:
             loop, tests = unchecked(batch.loops[0])
             if tests:

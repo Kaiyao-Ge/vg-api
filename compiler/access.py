@@ -4,11 +4,12 @@ from dataclasses import replace
 from functools import reduce
 from itertools import count as numbers
 
-from .ir import diagnostic, branches, BOOL, I32, I64, Op
+from .ir import assigned_variable, diagnostic, branches, BOOL, I32, I64, Op
 from .shapes import axes, shape
 from .streams import ZERO, single
 from .vgtypes import filled
 
+FALSE = Op("literal", BOOL, name="false")
 NEGATED = {"==": "!=", "!=": "==", "<": ">=", ">": "<=", "<=": ">", ">=": "<"}
 
 
@@ -169,16 +170,49 @@ def publish_count(temporary, count):
     return packet, single(Op("let", args=(n, count)), Op("publish", args=(packet, n)))
 
 
+def counter(loop):
+    """The integer that only the step of this loop changes, and the literal that it adds."""
+    init, _, step = loop.args
+    i = init.args[0]
+    slope, change = i.type == I32 and step.op == "assign" and step.args[0] == i and affine(step.args[1], i) or (0, 0)
+    changed = any(n.op == "publish" or n.op == "assign" and n.args[0] == i for s in loop.body for n in s.walk())
+    return i, change if slope == 1 and not changed else 0
+
+
 def counted_range(loop):
     """At body entry, 0 <= i < bound. Callers must check bound invariance."""
-    init, test, step = loop.args
-    i, start = init.args
-    if (i.type == I32 and start.op == "literal" and int(start.name) >= 0
-            and test.op == "<" and test.args[0] == i
-            and step.op == "assign" and step.args[0] == i and affine(step.args[1], i) == (1, 1)
-            and not any(n.op == "publish" or (n.op == "assign" and n.args[0] == i)
-                        for s in loop.body for n in s.walk())):
+    start, test = loop.args[0].args[1], loop.args[1]
+    i, change = counter(loop)
+    if change == 1 and start.op == "literal" and int(start.name) >= 0 and test.op == "<" and test.args[0] == i:
         return test.args
+
+
+def finite(loop):
+    """A for that counts towards a bound which cannot change always ends."""
+    i, change = counter(loop) if loop.op == "for" else (None, 0)
+    assigned = {assigned_variable(n) for n in loop.walk() if n.op == "assign"}
+
+    def bounded(test):
+        if test.op == "select" and test.args[2] == FALSE:
+            return any(map(bounded, test.args[:2]))  # One side of && is enough.
+        if test.op not in ("<", "<=", ">", ">="):
+            return False
+        low, high = test.args if test.op in ("<", "<=") else test.args[::-1]
+        at, bound = (low, high) if change > 0 else (high, low)
+        return at == i and not any(n.op in ("load", "call", "word") or n in assigned for n in bound.walk())
+
+    return change != 0 and bounded(loop.args[1])
+
+
+def stop_loops(node, fault):
+    """After a failed check a loop that may not end neither starts nor goes on, because its zeros may never end it."""
+    if not fault or not (node.args or node.body):
+        return node
+    args, body = ([stop_loops(x, fault) for x in xs] for xs in (node.args, node.body))
+    if node.op in ("for", "while") and not finite(node):
+        at = node.op == "for"
+        args[at] = Op("select", BOOL, (args[at], Op("intact", BOOL, (fault,)), FALSE))
+    return replace(node, args=tuple(args), body=tuple(body))
 
 
 def combine(a, b, scale):

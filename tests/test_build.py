@@ -119,6 +119,36 @@ def app():
             demo.build.cache_clear()
 
 
+    def test_a_source_saved_during_a_build_marks_no_host(self):
+        """The commands name the host as a file. The folder of the checkout may have the same name."""
+        lines = ["c++ -c /vg_host/vg_host.cpp -o CMakeFiles/vg_host.dir/vg_host.cpp.obj",
+                 "c++ CMakeFiles/vg_host.dir/vg_host.cpp.obj -o vg_host" + demo.EXE.suffix]
+        with tempfile.TemporaryDirectory() as folder, patch.object(demo, "HERE", Path(folder)), \
+                patch.object(demo, "BUILD", Path(folder) / "build/vg"):
+            source, texts, started = Path(folder) / "runtime/main.cpp", ["new", "new"], []
+            source.parent.mkdir()
+            source.write_text("old")
+            demo.build_dir("cpu-ref").joinpath("CMakeFiles").mkdir(parents=True)
+
+            def run(command, cwd, **_):
+                started.append(command)
+                (cwd / command.split()[-1]).touch()
+
+            hosts = []
+            with patch.object(demo, "build", lambda target: source.write_text(texts.pop())), \
+                    patch.object(subprocess, "check_output", return_value="\n".join(lines)), \
+                    patch.object(subprocess, "run", run):
+                for _ in range(2):
+                    demo.host_commands.cache_clear()
+                    hosts.append(demo.host_executable(""))
+            demo.host_commands.cache_clear()
+            self.assertNotEqual(*hosts)
+            own = started[1].split()[-1].removesuffix(demo.EXE.suffix)
+            self.assertEqual(started[:2], [
+                f"c++ -c /vg_host/{own}.cpp -o CMakeFiles/{own}.dir/{own}.cpp.obj",
+                f"c++ CMakeFiles/{own}.dir/{own}.cpp.obj -o {own}{demo.EXE.suffix}"])
+
+
 class RunnerTest(unittest.TestCase):
     def test_a_dying_program_is_named(self):
         for code, text in ((0xC0000005, "0xC0000005"), (-11, "-11"), (0, None), (1, None)):

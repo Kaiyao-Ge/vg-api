@@ -189,12 +189,13 @@ def compile_object(ir):
 @cache
 def host_commands():
     """How to compile and link vg_host.cpp, and a mark that changes with these commands and with the runtime."""
-    build("cpu-ref")
-    commands = subprocess.check_output(["ninja", "-C", build_dir("cpu-ref"), "-t", "commands", "vg_host"], text=True)
-    commands = commands.splitlines()[-2:]
-    mark = hashlib.sha256("".join(commands).encode())
-    for path in sorted((HERE / "runtime").glob("*.*")):
+    mark = hashlib.sha256()
+    for path in sorted((HERE / "runtime").glob("*.*")):  # A source that is saved during the build needs another one.
         mark.update(path.read_bytes())
+    build("cpu-ref")
+    commands = subprocess.check_output(["ninja", "-C", build_dir("cpu-ref"), "-t", "commands", "vg_host"],
+                                       encoding="locale").splitlines()[-2:]
+    mark.update("".join(commands).encode())
     return commands, mark.digest()
 
 
@@ -212,7 +213,9 @@ def host_executable(host, target="cpu-ref"):
             new.mkdir(exist_ok=True)
         (folder / (own + ".cpp")).write_bytes(source)
         for command in commands:
-            subprocess.run(command.replace("vg_host", own), shell=True, cwd=folder, check=True)
+            # The folder of the checkout may contain this name too.
+            command = re.sub(r'vg_host(?=\.dir[\\/]|(\.\w+)*([\s"]|$))', own, command)
+            subprocess.run(command, shell=True, cwd=folder, check=True)
         if not path.is_file():
             os.replace(folder / path.name.replace(name, own), path)
         shutil.rmtree(objects)

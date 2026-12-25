@@ -516,8 +516,9 @@ class Layout:
                 end += layout.size
             self.hidden[name], self.entries[name], ends[name] = hidden, places, end
         # One extra word identifies this launch, even if the same inlined access runs repeatedly before the next observation.
-        self.tickets = [ends[b.function] if program.fault and any(n == program.fault.name for n, _, _ in b.arrays) else None
-                        for b in program.plan]
+        # A launch that only reads the record cannot fail.
+        self.tickets = [ends[b.function] if program.fault and any(
+            n == program.fault.name and mode != "read" for n, _, mode in b.arrays) else None for b in program.plan]
         self.size = max([len(data), *ends.values(), *(at + 4 for at in self.tickets if at is not None)])
 
 

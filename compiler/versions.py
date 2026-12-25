@@ -517,7 +517,6 @@ def version_loop(program, batch, loop, access, scope):
             args = (old, index)
             if program.target == "vulkan":
                 fault = fault_buffer(program,program.temporary)
-                scope[fault.name] = fault.type
                 args = (fault, *args)
             n = Op("if",args=(Op("claim", BOOL, args, ticket, site=site),),body=(n,))
             if probe:

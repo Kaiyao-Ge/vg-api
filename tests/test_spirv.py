@@ -15,7 +15,7 @@ from compiler import codegen
 from .cases import each
 from .differential import mismatch, observe
 from .reference import evaluate
-from .shaders import calls, instructions, names, opcodes
+from .shaders import calls, instructions, names, opcodes, operand
 from .test_shapes import PROGRAMS as SHAPES
 
 INTEGERS = """
@@ -636,6 +636,32 @@ FAULTS = {
                       "at index [1, 0] with iteration"),
     "device count": (fault(calls="key[0] = -7; add(); again(total);"), "E0202", "GPU range out of bounds (count -1"),
 }
+# One lane or the first vertex fails. What it leaves behind must not reach the limit, which only protects the device.
+LATER = {
+    "two entries": ("""
+gpu void one(int far) { parallel for (int i : range(4)) step[i] = a[i+far]; }
+gpu void two() { parallel for (int i : range(4)) WALK }
+cpu void main() { one(1); two(); print(n[3]); }""", 3),
+    "one entry": ("""
+gpu void run(int far) {
+    parallel for (int i : range(4)) step[i] = a[i+far];
+    parallel for (int i : range(4)) WALK
+}
+cpu void main() { run(1); print(n[3]); }""", 3),
+    "vertex to fragment": ("""struct V { vec2 p; int k; }; struct Pay { vec2 p; int step; };
+Mesh<V> screen = { {vec2(-1,-1),4}, {vec2(3,-1),0}, {vec2(-1,3),0} }; Image<vec4> c(2,2);
+gpu vec4 place(V v) { return vec4(v.p,0.5,1); }
+gpu Pay pay(V v) { return Pay{v.p,a[v.k]}; }
+gpu void paint() {
+    parallel for (auto f : coverage(map(screen.vertices,place), map(screen.vertices,pay), target(c))) {
+        int rounds = 0; for (int k=0; k<9 && rounds<100000; k += f.step) ++rounds;
+        f.emit(vec4(rounds));
+    }
+}
+cpu void main() { paint(); present(c); }""", 0)}
+LATER = {name: ("Array<int> a = {3,3,3,3}; Array<int> step(4); Array<int> n(4);" + source.replace(
+    "WALK", "for (int k=0; k<9 && n[i]<100000; k += step[i]) n[i] += 1;"), lane) for name, (source, lane) in LATER.items()}
+FAULTS |= {name: (source, "E0201", "(index 4, length 4)") for name, (source, _) in LATER.items()}
 PROGRAMS.update((name, SHAPES[name]) for name in ("jumps", "bits", "lazy", "steps"))
 PROGRAMS["untaken"] = fault(
     "if (i > 100) dst[i] = a[i+n]; if (i < 0) dst[0] = fetch(-1); dst[i] += i > 9 ? a[i*n] : 2;",
@@ -676,6 +702,51 @@ class SpirvTest(unittest.TestCase):
         self.assertEqual(default[:8], f"VG {code}")
         # Either lane of a conflict may report the other. The words stay the same.
         self.assertEqual(sorted(default.split()), sorted(reference.split()))
+
+    @each(LATER)
+    def test_later_loops_read_the_record(self, name, source, lane):
+        """The loop has no check, so its launch neither writes the record nor needs a ticket."""
+        ir = demo.parse(source)
+        module = list(codegen.lower(ir)[1].values())[-1]
+        self.assertEqual(opcodes(module).count("AtomicLoad"), 1)
+        self.assertNotIn("vgReport", names(module))
+        self.assertEqual(operand(module, "Load", 2).count("vgIntact"), 1)
+        if name != "vertex to fragment":
+            self.assertEqual([at is None for at in ir.layout.tickets], [False, True])
+
+    def test_only_loops_that_may_not_end_test_for_a_failure(self):
+        for loops, header in ((0, "int k=0; k<m; ++k"), (0, "int k=m; k>=0; k-=2"), (0, "int k=0; s<9 && k<=4; k+=3"),
+                              (0, "int k=0; m>k; ++k"), (0, "int k=0; k<a.length(); ++k"), (0, "int k=p.k; k<p.k+n; ++k"),
+                              (1, "int k=0; k<m; k-=1"), (1, "int k=0; k<m; k+=0"), (1, "int k=0; k<m; k+=n"),
+                              (1, "int k=1; k<m; k+=k"), (1, "int k=0; k!=m; ++k"), (1, "int k=0; k<m || s<9; ++k"),
+                              (1, "int k=0; k<a[0]; ++k"), (1, "int k=0; k<s; ++k"), (1, "int k=0; k<q.k; ++k"),
+                              (1, "int k=0; k<at(1); ++k"), (1, "float k=0; k<m; k+=1")):
+            with self.subTest(header):
+                module, = codegen.lower(demo.parse("""struct P { int k; int j; };
+Array<int> a(4); Array<int> b(4);
+gpu int at(int i) { return a[i]; }
+gpu void run(int n) {
+    parallel for (int i : range(4)) {
+        int m = n+i; int s = 0; P p = P{i,n}; P q = p;
+        for (HEADER) { s += at(s); q.k += 1; }
+        b[i] = s+q.k;
+    }
+}
+cpu void main() { run(4); }""".replace("HEADER", header)))[1].values()
+                self.assertIn("vgReport", names(module))
+                # Every report reads the flag too.
+                self.assertEqual(operand(module, "Load", 2).count("vgIntact"), 2*loops)
+
+    def test_lanes_leave_loops_with_barriers_together(self):
+        source = """Array<int> a(4); Array<int> at(400); int total = 0;
+gpu int search(int i) { int k = i; while (a[k] < 99) ++k; return k; }
+gpu void run() { total = sum(map(at,search)); }
+cpu void main() { run(); }"""
+        modules = [m for m in codegen.lower(demo.parse(source))[1].values() if "vgIntact" in names(m)]
+        self.assertTrue(modules)
+        for module in modules:
+            self.assertIn("ControlBarrier", opcodes(module))
+            self.assertEqual(operand(module, "Load", 2).count("vgIntact"), 2)  # The search and the report.
 
     def test_repeated_component(self):
         for target in ("v.xx", "v.xyz.zz", "v.yx.xx", "a[i].yxy"):
