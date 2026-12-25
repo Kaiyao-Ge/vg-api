@@ -1102,6 +1102,12 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertNotEqual(old.returncode, 0)
             self.assertIn("workgroup size", old.stderr)
 
+    def test_unknown_device(self):
+        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+            with redirect_stdout(io.StringIO()) as shown, self.assertRaises(subprocess.CalledProcessError):
+                demo.render(EYE + DRAW, Path(tmp), "Abacus")
+            self.assertRegex(shown.getvalue(), f"No GPU has Abacus in its name. Vulkan found: .*{self.device}")
+
     def test_reordered_gpu(self):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             def render(loops):

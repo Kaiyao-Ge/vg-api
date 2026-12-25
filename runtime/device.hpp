@@ -53,17 +53,18 @@ struct Device {
                                          .enabledExtensionCount = live ? 2u : 0u,
                                          .ppEnabledExtensionNames = surfaceExtensions});
     if (live) surface = window.open(*instance, options.width, options.height);
+    std::string found;
     for (auto choice : instance->enumeratePhysicalDevices()) {
-      auto info = choice.getProperties();
-      if (std::string(info.deviceName.data()).find(options.device) != std::string::npos) {
-        gpu = choice;
-        if (options.report)
-          std::cout << "Vulkan: " << info.deviceName.data() << '\n';
-        break;
-      }
+      const std::string name = choice.getProperties().deviceName.data();
+      found += (found.empty() ? "" : ", ") + name;
+      if (name.find(options.device) == std::string::npos) continue;
+      gpu = choice;
+      if (options.report) std::cout << "Vulkan: " << name << '\n';
+      break;
     }
     if (!gpu)
-      throw std::runtime_error("No matching GPU. Set --device to a Vulkan adapter name.");
+      throw std::runtime_error("No GPU has " + options.device + " in its name. Vulkan found: " +
+                               (found.empty() ? "none" : found));
     auto queues = gpu.getQueueFamilyProperties();
     auto find = [&](vk::QueueFlags needed) {
       for (family = 0; family < queues.size(); ++family)
