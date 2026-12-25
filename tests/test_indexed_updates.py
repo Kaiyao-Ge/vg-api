@@ -180,7 +180,7 @@ class ScatterAddTest(unittest.TestCase):
                     self.assertRegex(result.stderr, "iteration [14]")
 
     def test_merged_bins_stay_on_the_device(self):
-        use = array_uses(parse(SCATTERS["count"][0]))[0]
+        use = array_uses(parse(SCATTERS["count"][0]))
         self.assertEqual((use(None, "bins"), use(None, "values")), ("Gpu", "Host"))
 
     def test_invalid(self):

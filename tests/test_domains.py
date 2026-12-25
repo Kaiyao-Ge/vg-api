@@ -58,6 +58,11 @@ cpu void main() {
 }
 """.replace("FILL", FILL)
 
+SPLIT = ZIP.replace("    right =", "}\ngpu void nextStep() {\n    right =").replace(
+    "    result = map(left, right, plus);",
+    "}\ngpu void join(Array<int> a, Array<int> b) { result = map(a, b, plus);").replace(
+    "run();", "run(); nextStep(); join(left, right);")
+
 
 class DomainTest(unittest.TestCase):
     def test_liveness_covers_every_definition(self):
@@ -87,15 +92,6 @@ cpu void main() { choose(8); run(); print(total); }
         observed = src.replace("print(total);", "print(projected[0]); print(total);")
         self.assertIn("projected", demo.parse(observed).arrays)
 
-    def test_independent_lengths_are_not_equal(self):
-        for old, new in [
-            ("right = scan(selected);", "right = filter(data, keep, 12);"),
-            ("right = scan(selected);", "selected = filter(data, keep, 12); right = scan(selected);"),
-            ("right = scan(selected);", "right = map(data, twice);"),
-        ]:
-            with self.subTest(new=new), self.assertRaisesRegex(ValueError, "length"):
-                demo.parse(ZIP.replace(old, new))
-
     def test_implementation_selection_preserves_source(self):
         for source in (SUM, ZIP):
             a, b = [demo.parse(source, reference=r) for r in (False, True)]
@@ -107,12 +103,10 @@ cpu void main() { choose(8); run(); print(total); }
                 self.assertEqual(any("ControlBarrier" in opcodes(s) for s in shaders.values()), expected)
                 self.assertNotIn("vg.length(v_x)", host)
 
-    def test_empty_max_and_too_small_output(self):
+    def test_empty_max(self):
         with self.assertRaisesRegex(ValueError, "max|fixed-length"):
             demo.parse(BASE + "int peak = 1; gpu void score() { peak = max(selected); } "
                        "cpu void main() { choose(0); score(); }")
-        with self.assertRaisesRegex(ValueError, "capacity"):
-            demo.parse(ZIP.replace("int> right;", "int> right(65);"))
 
 
 class DomainGpuTest(GpuTest):
@@ -156,14 +150,7 @@ cpu void main() {
             self.assertEqual(self.compute(src, reference=reference), ["11", "22", "0", "0", "7", "14"])
 
     def test_shared_length_across_calls_and_reselection(self):
-        split = ZIP.replace("    right =", "}\ngpu void nextStep() {\n    right =")
-        split = split.replace("    result = map(left, right, plus);",
-                              "}\ngpu void join(Array<int> a, Array<int> b) { result = map(a, b, plus);")
-        split = split.replace("run();", "run(); nextStep(); join(left, right);")
-        self.assertEqual(self.compute(split), ["65", "2147", "3", "8", "0"])
-        bad = split.replace("run(); nextStep();", "run(); choose(20); nextStep();")
-        with self.assertRaisesRegex(ValueError, "equal lengths"):
-            demo.parse(bad)
+        self.assertEqual(self.compute(SPLIT), ["65", "2147", "3", "8", "0"])
 
     def test_reference_names_cannot_capture_the_caller(self):
         src = """

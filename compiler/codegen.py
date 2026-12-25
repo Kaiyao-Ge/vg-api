@@ -155,7 +155,8 @@ def emit(node, language):
     if op == "grow":
         return f"Array<int>{{vg.grow({args[0]}.view)}}"
     if op == "fits":
-        return f"vg.range({args[0]}.length(), {{{args[1]}.length()}}, {origin(node)})"
+        limit = args[1] if node.name == "equal" else f"{{{args[1]}}}"
+        return f"vg.{'mapSize' if node.name == 'equal' else 'range'}({args[0]}, {limit}, {origin(node)})"
     if op == "insert" or op == "snapshot" and len(args) == 2:
         args.append(origin(node))
     if op in ("pack", "snapshot", "share", "insert", "mipmaps"):
@@ -558,7 +559,7 @@ def host_code(program, overrides=None):
     layout, abi = program.layout, program.layout.types
     fields, init, methods = [records(program, abi)], [], []
     site_table(program, fields, init)
-    use, written = array_uses(program)
+    use = array_uses(program)
     controls = control_arrays(program)
     for name, (kind, length) in program.arrays.items():
         element = abi[kind.element]
@@ -668,11 +669,11 @@ def host_code(program, overrides=None):
         host = "\n".join([*fields, "void vgInit() {", f"vg.checkSize({layout.size});",
                           *init, "}", *methods]) + "\n"
     if program.exports:
-        host = module_header(program, host, written)
+        host = module_header(program, host)
     return host
 
 
-def module_header(program, host, written):
+def module_header(program, host):
     """The public C++ signature is independent of the selected GPU storage policy."""
     methods = []
     for name, location in program.exports.items():

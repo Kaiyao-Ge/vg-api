@@ -558,8 +558,10 @@ class Module:
             mine = self.op("IEqual", BOOL, old, self.value(binary("+", ITERATION, number(1))))
             other = self.op("ISub", I32, old, self.constant(I32, 1))
             return self.report(self.op("LogicalOr", BOOL, free, mine), fault, 3, node.name, i, [other])
-        n, limit = self.value(args[0]), self.value(element(fault, number(1)))
-        fits = self.report(self.op("ULessThanEqual", BOOL, n, limit), fault, 2, node.name, [n], [limit])
+        # The limit of the device, or another length that must be equal.
+        n, limit = self.value(args[0]), self.value(args[1] if args[1:] else element(fault, number(1)))
+        test, kind = ("IEqual", 4) if args[1:] else ("ULessThanEqual", 2)
+        fits = self.report(self.op(test, BOOL, n, limit), fault, kind, node.name, [n], [limit])
         return self.op("Select", I32, fits, n, self.constant(I32, 0))
 
     def report(self, test, fault, kind, site, i, n):

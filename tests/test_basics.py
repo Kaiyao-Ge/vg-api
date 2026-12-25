@@ -526,6 +526,10 @@ VECTORS["vector argument"] = """vec4 v = vec4(1,2,3,4); Array<vec4> out(2);
 gpu void fill(auto& y, auto c, auto m) { parallel for (int i : range(2)) y[i] = m*c; parallel for (int i : range(2)) y[i] += c; }
 gpu void run() { fill(&out,-v,mat4(v,v,v,v)); fill(&out,out[1]*0+v,mat4(v,v,v,v)); }
 cpu void main() { run(); print(out[1].x); print(out[1].w); }""", [11.0, 44.0]
+PROGRAMS["whole write before an indexed write"] = """Array<int> p = {3,2,1,0}; Array<int> b(4); Array<int> g(4); int n = 4;
+gpu void put() { parallel for (int i : range(4)) { g[i] = i; b[p[i]] = i; } }
+gpu void add(Array<int>& y) { parallel for (int i : range(n)) { int t = (i*3)%4; g[i] = 6; y[t] = y[t]+i; } }
+cpu void main() { put(); print(b[3]); print(g[3]); add(&b); print(b[3]); print(b[2]); print(g[3]); }""", [0, 3, 1, 3, 6]
 PROGRAMS["reads of the own write"] = """Array<int> b(6);
 gpu int own(int i) { return b[i]; }
 gpu void grow() { parallel for (int i : range(b.length())) { b[i] = 3; b[i] += own(i); b[i] += own(i); } }

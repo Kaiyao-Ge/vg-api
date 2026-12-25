@@ -8,7 +8,7 @@ import re
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
                  Op, Program, Type, attachments, branches, diagnostic, endings, ends, inspect, legacy_targets,
                  resource_name, temporary, updates)
-from .streams import STREAM_OPS, ZERO, defines, element, lower_streams, overwritten, rename, single, stream, substitute
+from .streams import STREAM_OPS, ZERO, element, lower_streams, overwritten, rename, single, stream, substitute
 from .domains import infer_lengths, inline_scalars
 from .targets import specialize
 from .access import check_access
@@ -705,11 +705,6 @@ class Parser:
         return {entry: kernel, name: wrapper}
 
     def gpu_body(self, name, output=None, scalar=False):
-        """A declaration that the next use replaces costs nothing."""
-        steps = list(self.gpu_steps(name, output, scalar))
-        return [s for i, s in enumerate(steps) if s.name != "declared" or not defines(steps[i+1:], s.args[0])]
-
-    def gpu_steps(self, name, output, scalar):
         while self.token and (not name or not self.accept("}")):
             if self.token == "parallel":
                 yield self.parallel()
@@ -1458,7 +1453,7 @@ class Parser:
                     self.fail("GPU region arguments require storage, functions or value snapshots", site=site)
                 elif p.name not in self.writable[name]:
                     self.vars[p.name] = self.keep(arg, p.name, private)
-            steps = self.gpu_body(name, output, output is not None and not result.array)
+            steps = list(self.gpu_body(name, output, output is not None and not result.array))
             value = (*before, *self.release(name, steps, private, site))
         else:
             self.take("return")

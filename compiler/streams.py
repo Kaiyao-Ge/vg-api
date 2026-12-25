@@ -131,7 +131,7 @@ def domain(step):
     return step.args[1:-1] if step.op == "reduce" else step.args[:-1]
 
 
-def materialize(steps, arrays, removed=()):
+def materialize(steps, arrays, live, removed=()):
     """Give each write a fresh element value, then inline single-use expressions."""
     index = Op("builtin_var", I32, name="vgIndex")
     latest, definitions = {}, []
@@ -169,11 +169,13 @@ def materialize(steps, arrays, removed=()):
         body.append(Op("store", args=(dst, address, value)))
 
     # Static graphs have one proven extent. Unresolved explicit operations keep all checks.
-    first = steps[0].args[1]
-    bounds = [first]
+    # A live result takes the length of the inputs. If it is one of them, its old length gives the count.
+    old = {a for inputs, _ in stream_edges(steps) for a, version in inputs if not version}
+    grown = {step.args[0] for step in steps if step.args[0].name in live and step.op != "reduce"}
+    bounds = [next((step.args[0] for step in steps if step.args[0] in old & grown), steps[0].args[1])]
     for step in steps:
-        if any(a.name not in arrays for a in domain(step)):
-            bounds.extend(domain(step))
+        if any(a.name not in arrays or a.name in live for a in domain(step)):
+            bounds.extend(a for a in domain(step) if a in old or a not in grown)
     sizes = tuple(Op("length", I32, (a,)) for a in dict.fromkeys(bounds))
     if last.op in ("reduce", "scan"):
         return Op(last.op, args=(index, *sizes), name=last.name, body=tuple(body), site=last.site)
@@ -392,13 +394,14 @@ def lower_streams(program, fuse, compact):
                     continue
                 ranks, src = statement.args[0], first.args[1]
                 owner = name if src in functions[name].params else None
-                capacity = arrays[src.name][1] if src.name in arrays else program.capacities[owner, src.name]
-                program.arrays[ranks.name] = ranks.type, capacity
-                program.entering[name] += Op("fits", args=(src, ranks), site=first.site),
+                sizes = {arrays[src.name][1]} if src.name in arrays else program.capacities[owner, src.name] - {None}
+                program.arrays[ranks.name] = ranks.type, max(sizes)
+                pair = tuple(Op("capacity", I32, (a,)) for a in (src, ranks))
+                program.entering[name] += Op("fits", args=pair, site=first.site),
                 for scan in lower(statement, arrays):  # Only the source has a length.
                     yield replace(scan, args=tuple(n for n in scan.args if n != Op("length", I32, (ranks,))))
         elif first.op in STREAM_OPS:
-            yield materialize(steps, arrays, hidden)
+            yield materialize(steps, arrays, live, hidden)
         else:
             yield first
 
@@ -409,8 +412,11 @@ def lower_streams(program, fuse, compact):
             program.entering.setdefault(name, ())
             body = tuple(op for group in regions[name] for op in lower(group, arrays))
             functions[name] = replace(fn, body=body)
+    # Without storage, a result still has a capacity.
+    sizes = {Op("capacity", I32, (a,)): Op("literal", I32, name=str(program.arrays[a.name][1])) for a in removed}
     for name, steps in program.entering.items():
-        program.entering[name] = tuple(s for s in steps if s.op != "assign" or s.args[0] not in removed - counts)
+        program.entering[name] = tuple(substitute(s, sizes) for s in steps
+                                       if s.op != "assign" or s.args[0] not in removed - counts)
     for array in removed:
         program.eliminated[array.name] = program.arrays.pop(array.name)
     return counts

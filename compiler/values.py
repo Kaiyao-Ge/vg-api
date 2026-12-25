@@ -1,7 +1,7 @@
 """A CPU call may forward a device scalar without observing its contents."""
 from dataclasses import replace
 
-from .access import fault_buffer
+from .access import fault_buffer, publish_count
 from .ir import BOOL, F32, I32, Function, Op, Type, diagnostic
 from .streams import ONE, ZERO, single, substitute
 from .versions import location
@@ -225,10 +225,9 @@ def launches(program, temporary, steps, bindings):
                 message = "vulkan: a range over several axes requires lengths known before the launch"
                 raise ValueError(diagnostic("E0102", message, count.site))
             elif any(x.op in ("word", "load", "select") for x in count.walk()):
-                packet = temporary("vgWork", 4)
-                n = Op("builtin_var", I32, name="vgN")
                 checked = Op("checked_count", I32, (fault_buffer(program, temporary), count), site=loop.site)
-                yield single(Op("let", args=(n, checked)), Op("publish", args=(packet, n)))
+                packet, check = publish_count(temporary, checked)
+                yield check
             else:
                 yield loop
                 continue

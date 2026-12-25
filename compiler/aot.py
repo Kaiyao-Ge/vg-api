@@ -286,8 +286,7 @@ class Code:
         if op == "grow":
             return self.rt("grow", ptr, self.expr(a[0]))
         if op == "fits":
-            sizes = (self.capacity(x.name) for x in a)
-            return self.rt("range", void, *sizes, zero, self.origin(node))
+            return self.rt("range", void, *map(self.expr, a), i32(int(name == "equal")), self.origin(node))
         if op == "pack":
             return self.rt("pack", ptr, b.bitcast(self.expr(a[0]), i32))
         if op == "word":
@@ -716,7 +715,7 @@ class Code:
     def host(self):
         p = self.p
         vulkan = p.target == "vulkan"
-        use = array_uses(p)[0] if vulkan else lambda *_: "Host"
+        use = array_uses(p) if vulkan else lambda *_: "Host"
         for name, (kind, _) in p.arrays.items():
             self.global_var(name, kind)
         for name, value in p.values.items():
@@ -814,27 +813,27 @@ class Code:
         b = self.b
         access = batch.accesses[0]
         covers = batch.loops[0].args[1].op in ("length", "literal", "range")
-        for key, kind, mode in batch.arrays:
-            if key in batch.versions:
-                prev, preserve = batch.versions[key]
-                keep = i32(int(preserve)) if preserve is not None else b.zext(
-                    b.icmp_signed("!=", n, lengths.get(key) or self.capacity(prev)), i32)
-                self.local(key, self.rt("successor", ptr, self.var(prev), keep))
-            elif key in batch.owners:
-                size = self.capacity(batch.owners[key])
-                if key in batch.sparse_keys:
-                    keys = self.capacity(batch.sparse_keys[key])
-                    size = b.select(b.icmp_unsigned("<=", keys, b.lshr(size, one)), b.add(keys, keys), size)
-                self.local(key, self.allocate(kind, [size], use="Gpu"))
-            elif "write" in mode:
+        given = [a for a in batch.arrays if a[0] not in batch.versions and a[0] not in batch.owners]
+        for key, kind, mode in given:
+            if "write" in mode:
                 extent = i32(-1)
                 if mode == "write" and key in access.writes_each and covers:
                     extent = n
                     # Another parameter may read the old contents through the same handle.
-                    for other, t, use in batch.arrays:
+                    for other, t, use in given:
                         if t == kind and "read" in use:
                             extent = b.select(b.icmp_unsigned("==", self.var(key), self.var(other)), i32(-1), extent)
                 self.rt("edit", void, self.var(key), extent)
+        for key, (prev, preserve) in batch.versions.items():
+            keep = i32(int(preserve)) if preserve is not None else b.zext(
+                b.icmp_signed("!=", n, lengths.get(key) or self.capacity(prev)), i32)
+            self.local(key, self.rt("successor", ptr, self.var(prev), keep))
+        for key, name in batch.owners.items():
+            size = self.capacity(name)
+            if key in batch.sparse_keys:
+                keys = self.capacity(batch.sparse_keys[key])
+                size = b.select(b.icmp_unsigned("<=", keys, b.lshr(size, one)), b.add(keys, keys), size)
+            self.local(key, self.allocate(Type("Array", I32), [size], use="Gpu"))
         for key, mode in batch.resources.items():
             if key.endswith(".vertices") and "write" in mode:
                 self.rt("edit", void, self.var(key.removesuffix(".vertices")), i32(-1))

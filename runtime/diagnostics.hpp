@@ -108,6 +108,8 @@ struct Diagnostics {
     auto origin = sites[size_t(site)];
     if (kind == 1) bounds(i, n, origin, iteration, row, &trace);
     if (kind == 3) collision(i, n0, origin, iteration, &trace);
+    if (kind == 4) fail(trace, "VG E0202  Expected equal array lengths (" + std::to_string(i0)
+                        + " vs " + std::to_string(n0) + ")", origin);
     fail(trace, "VG E0202  GPU range out of bounds (count " + std::to_string(i0)
          + ", limit " + std::to_string(limit) + ")", origin);
   }

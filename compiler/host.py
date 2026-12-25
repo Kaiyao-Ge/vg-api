@@ -1,7 +1,7 @@
 """Decisions about host access are made after scalar forwarding and GPU fusion."""
 from dataclasses import replace
 
-from .flow import reach, walk_calls
+from .flow import follow, reach
 from .ir import F32, I32, Op
 from .streams import substitute
 
@@ -62,18 +62,16 @@ def continuous(loop, fills=False):
 
 def array_uses(program):
     """Summarize actual objects, including aliases and arguments across calls."""
-    _, _, flow = walk_calls(program)
+    flow = follow(program.source, program.exports)
 
     def keys(fn, name):
         return set(reach(flow.sources, flow.variables(fn, name)))
 
-    gpu, host, traversed, written, merged = (set() for _ in range(5))
+    gpu, host, traversed, merged = (set() for _ in range(4))
     for batch in program.plan:
         for name, _, mode in batch.arrays:
             if mode != "size":
                 gpu.update(keys(batch.function, name))
-            if "write" in mode:
-                written.update(keys(batch.function, name))
         for node in batch.loops[0].walk():
             if node.op == "merge":
                 merged.update(keys(batch.function, node.args[0].name))
@@ -84,8 +82,6 @@ def array_uses(program):
             for param, mode in zip(function.params, function.external):
                 if mode:
                     host.update(keys(fn, param.name))
-                    if "write" in mode:
-                        written.update(keys(fn, param.name))
         for step in function.body:
             for node in step.walk():
                 if node.op in ("load", "store", "word"):
@@ -95,8 +91,6 @@ def array_uses(program):
                 if node.op == "build":
                     gpu.update(*(keys(fn, a.name) for a in node.args))
                     host.update(*(keys(fn, a.name) for a in node.args[1:]))  # The indices are checked once.
-                if node.op == "store":
-                    written.update(keys(fn, node.args[0].name))
                 if node.op == "for" and (span := continuous(node)):
                     traversed.update(keys(fn, span[0].name))
 
@@ -108,7 +102,7 @@ def array_uses(program):
             return "Host"
         return "Shared" if objects & host else "Gpu"
 
-    return use, written
+    return use
 
 
 def local_uses(node, function, use):

@@ -4,8 +4,11 @@ import unittest
 
 import demo
 from compiler.collectives import GROUP_SIZE
+from .differential import observe
 from .gpu import GpuTest
 from .shaders import operand
+from .test_app import APPLICATIONS
+from .test_domains import ZIP
 
 
 SOURCE = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf-8")
@@ -77,8 +80,6 @@ class FilterTest(unittest.TestCase):
 
     def test_errors(self):
         for before, after, error in [
-            ("Object> visible;", "Object> visible(64);", "capacity"),
-            ("int> transformed;", "int> transformed(129);", "capacity"),
             ("filter(objects, isVisible)", "filter(objects, transform)", "bool"),
             ("visible = filter", "objects = filter", "in.place"),
             ("transformed = map(visible, transform);", "", "transformed"),
@@ -86,6 +87,14 @@ class FilterTest(unittest.TestCase):
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
                 demo.parse(SOURCE.replace(before, after))
+
+    def test_too_small_results(self):
+        for source, before, after in ((SOURCE, "Object> visible;", "Object> visible(64);"),
+                                      (SOURCE, "int> transformed;", "int> transformed(129);"),
+                                      (ZIP, "int> right;", "int> right(65);")):
+            for target in APPLICATIONS:
+                with self.subTest(after=after, target=target):
+                    self.assertEqual(observe(source.replace(before, after), target, {}), ([], "E0202"))
 
 
 class FilterGpuTest(GpuTest):

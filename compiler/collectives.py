@@ -76,7 +76,7 @@ def split_collectives(program, reference):
         if loop.op not in ("reduce", "scan") or reference and integer_sum(loop):
             return (loop,)
         index, count, *_ = loop.args
-        src = count.args[0].name
+        src = count.args[0].name if count.op == "length" else None
         dst, _, value = loop.body[-1].args
         if loop.op == "scan":
             if src in fixed:

@@ -163,6 +163,12 @@ def fault_buffer(program, temporary):
     return program.fault
 
 
+def publish_count(temporary, count):
+    """Leave a checked count in a packet. Return the packet and the launch that writes it."""
+    packet, n = temporary("vgWork", 4), Op("builtin_var", I32, name="vgN")
+    return packet, single(Op("let", args=(n, count)), Op("publish", args=(packet, n)))
+
+
 def counted_range(loop):
     """At body entry, 0 <= i < bound. Callers must check bound invariance."""
     init, test, step = loop.args
@@ -271,11 +277,10 @@ def check_access(program, reference=False):
         if count.op != "length" or count.args[0].name not in unknown:
             return True
         source = count.args[0]
-        if source in fn.params:
-            most = program.capacities.get((name, source.name))
-        else:  # Another array may have replaced a global one.
-            most = None if (None, source.name) in program.capacities else program.arrays[source.name][1]
-        return most is not None and most <= (fixed(a) or 0)
+        sizes = program.capacities.get((name if source in fn.params else None, source.name))
+        if sizes is None:
+            sizes = {program.arrays[source.name][1]}
+        return bool(sizes) and None not in sizes and max(sizes) <= (fixed(a) or 0)
 
     def inside(i, n):
         """0 <= i < n as two forms that must not be negative."""

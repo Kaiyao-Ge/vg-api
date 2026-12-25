@@ -580,7 +580,10 @@ class Machine:
             shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
             n = extent(shape, least) if sizes else 0
             first = 1.0 if t == "float:depth" else zero
-            return Array(t, [deepcopy(first) for _ in range(n)], shape, capacity=n if sizes else math.inf)
+            room = n if sizes else math.inf
+            if sizes and not least and sizes[0][0] == "len":
+                room = get(sizes[0][1]).capacity  # A temporary as long as another array has as much room.
+            return Array(t, [deepcopy(first) for _ in range(n)], shape, capacity=room)
         if op == "zero":
             return self.zero(args[0])
         if op == "list":

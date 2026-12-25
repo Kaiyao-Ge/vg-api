@@ -7,7 +7,6 @@ from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, module
                       prepare_versions, commit_versions, extents, hidden_axes, same_size,
                       origin, records, signature, site_table, typename)
 from .collectives import integer_sum, serial
-from .host import array_uses
 from .ir import I32, helpers
 from .shapes import unfold
 
@@ -55,11 +54,7 @@ def dispatch_shape(program, batch):
     if loop.op == "parallel" and loop.name != "map":
         # Equal lengths already cover every array that the index addresses.
         return count, () if checks else dispatch_arrays(program, batch, loop), checks, None
-    dst = loop.body[-1].args[0] if loop.op != "reduce" else None
-    # A live output acquires a new length, independent of its previous value.
-    if dst and (name := batch.origin(dst.name)) in program.live(batch.function):
-        checks = [size for size in checks if size.args[0].name != name]
-    return count, None, checks, dst
+    return count, None, checks, loop.body[-1].args[0] if loop.op != "reduce" else None
 
 
 def kernel(program, batch, number):
@@ -167,5 +162,5 @@ def host_code(program, overrides):
     host.extend(kernels)
     text = "\n".join(host) + "\n"
     if program.exports:
-        text = module_header(program, text, array_uses(program)[1])
+        text = module_header(program, text)
     return text

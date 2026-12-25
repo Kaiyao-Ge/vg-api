@@ -421,7 +421,7 @@ class Program:
     eliminated: dict = field(default_factory=dict)
     # Both name an array by its function, or None if it is global.
     lengths: set[tuple] = field(default_factory=set)  # A launch may have written the length.
-    capacities: dict[tuple, int] = field(default_factory=dict)  # Parameters and globals that are assigned another array.
+    capacities: dict[tuple, set] = field(default_factory=dict)  # Parameters and globals that are assigned another array.
     plan: list[Batch] = field(default_factory=list, init=False, repr=False)
     source: dict[str, Function] = field(default_factory=dict)
     fault: Op | None = None
