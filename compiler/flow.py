@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 import math
 
-from .ir import Op, VOID, arguments, branches, ends, inspect, resource_name
+from .ir import I32, Op, VOID, arguments, branches, ends, inspect, resource_name
 
 
 class Definitions:
@@ -267,7 +267,7 @@ def walk_calls(program, *, explain=False):
                 key = fresh(name)
                 if var.type.array and init.op == "allocate":
                     size = init.args[0]
-                    if all(n.op == "literal" for n in init.args):
+                    if all(n.op == "literal" and n.type == I32 for n in init.args):  # Not the value of an image.
                         flow.sizes[key] = math.prod(int(n.name) for n in init.args)
                     elif size.op in ("capacity", "length"):
                         src = size.args[0].name

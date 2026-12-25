@@ -731,7 +731,7 @@ gpu void draw(Image<vec4> color, Depth z, Image<vec4> tint, Image<vec4> a) {
         f.emit(a[1,0].rgb*sample(tint,vec2(0.5)).rgb);
 }
 cpu void main() {
-    Image<vec4> tint(vec4(1,1,0,1)); Depth z(1);
+    Image<vec4> tint(vec4(1,1,0,1)); Depth z(1.0);
     Image<vec4> color(SIZE);
     fill(); draw(color,z,tint,pixels); present(color);
 }
