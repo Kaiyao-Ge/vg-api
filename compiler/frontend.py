@@ -1464,15 +1464,12 @@ class Parser:
                         self.array_sites[tmp.name] = site
                         copies[arg] = tmp
                     self.vars[p.name] = copies[arg]
-                read = p.type in (I32, F32) and arg.op in ("load", "length", "axis")
-                if not read and arg.op != "stream" and any(
-                        n.op not in ("var", "global", "literal", "mesh", "function", "cast", "neg")
-                        for n in arg.walk()):
+                if arg.type in (I32, F32):
+                    if arg.op not in ("literal", "var"):
+                        self.vars[p.name] = self.temporary("vgArg", None, arg.type)
+                        bindings[self.vars[p.name]] = arg
+                elif arg.op != "stream" and any(n.op not in ("var", "global", "mesh", "function") for n in arg.walk()):
                     self.fail("GPU region arguments require storage, functions or value snapshots")
-                if read or (arg.type in (I32, F32) and any(n.op == "global" for n in arg.walk())):
-                    var = self.temporary("vgArg", None, arg.type)
-                    bindings[var] = arg
-                    self.vars[p.name] = var
             value = tuple(self.gpu_body(name, output, output is not None and not result.array))
 
             def resized(a):
@@ -1503,8 +1500,8 @@ class Parser:
                     # A length may live on the device, but several axes must be known before the launch.
                     known = (arg.op == "axis" or arg.op == "length" and var in spans) and not resized(arg.args[0])
                     size = any_layer(arg)
-                    if (arg.op in ("load", "length", "axis") and not known or size != arg
-                            or any(n in writes for n in arg.walk())):
+                    if size != arg or not known and any(n.op in ("load", "length", "axis") or n in writes
+                                                        for n in arg.walk()):
                         slot = self.temporary("vgSaved", 1, Type("Array", arg.type))
                         prefix.append(single(Op("store", args=(slot, ZERO, arg))))
                         bindings[var] = size if size != arg else Op("load", arg.type, (slot, ZERO))

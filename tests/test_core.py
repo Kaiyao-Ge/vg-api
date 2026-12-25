@@ -150,14 +150,6 @@ cpu void main() { run(); }
         with self.assertRaisesRegex(ValueError, "single input"):
             demo.parse(src)
 
-    def test_unsafe_generic_arguments_are_rejected(self):
-        # A changing array element must not be re-evaluated in each invocation.
-        src = MULTI.replace("auto& dst", "auto& dst, auto x").replace(" + 1;", " + x;")
-        src = src.replace("integral(data, &result)", "integral(data, &result, data[0])")
-        src = src.replace("integral(result, &data)", "integral(result, &data, 1)")
-        with self.assertRaisesRegex(ValueError, "argument|snapshot"):
-            demo.parse(src)
-
     def test_expanded_regions_have_private_temporaries(self):
         ir = demo.parse(MULTI)
         self.assertEqual(len(ir.source["run"].body), 4)

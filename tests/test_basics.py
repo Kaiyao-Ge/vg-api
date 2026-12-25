@@ -442,6 +442,19 @@ cpu void main() {
     one(); print(m); mixed(1); print(n); print(x); print(m); mixed(2); print(n); print(x);
     after(); print(n); print(m); print(a[1]); print(copied(a,&few)); print(few[1]); print(larger(P{2,7}));
 }""", [5, 9, 5.0, 2, 8, 9.0, 11, 33, 19, 22, 19, 7]
+PROGRAMS["expressions as values of scatterAdd"] = """Array<int> k = {1,1,3}; Array<int> b(4); int g = 2;
+gpu void add(int n) { scatterAdd(k,n+1,&b); }
+gpu void more(int n) { scatterAdd(k,n*g+b[1],&b); }
+cpu void main() { add(1); print(b[1]); more(3); print(b[1]); print(b[3]); }
+""", [4, 24, 12]
+PROGRAMS["arguments that the callee changes"] = """Array<int> data = {5,1,2,3};
+gpu void twice(auto& dst, auto x) {
+    parallel for (int i : range(4)) { dst[i] = dst[i] + x; }
+    parallel for (int i : range(4)) { dst[i] = dst[i] * x; }
+}
+gpu void run() { twice(&data,data[0]); }
+cpu void main() { run(); for (int i=0; i<4; ++i) print(data[i]); }
+""", [50, 30, 35, 40]
 PROGRAMS["reads of the own write"] = """Array<int> b(6);
 gpu int own(int i) { return b[i]; }
 gpu void grow() { parallel for (int i : range(b.length())) { b[i] = 3; b[i] += own(i); b[i] += own(i); } }
