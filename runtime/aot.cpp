@@ -166,6 +166,7 @@ void vg_range(State* s, int n, int limit, int equal, const char* site) {
   if (equal) s->f.mapSize(n,limit,site);
   else s->f.range(n,{limit},site);
 }
+void vg_fit(State* s, ArrayView* v, const char* site) { s->f.fit(*v, site); }
 void vg_conflict(State* s, const char* message, const char* site) { s->f.fail(message, site); }
 void vg_bounds(State* s, int rank, int i0, int i1, int i2, int, int n0, int n1, int n2, int origin, int lane) {
   s->f.diag.bounds(subscript(rank, i0, i1, i2), subscript(rank, n0, n1, n2), s->f.diag.sites[origin], lane);

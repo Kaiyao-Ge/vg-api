@@ -82,7 +82,7 @@ class ArrayStore {
         continue;
       auto prior = a.view.storage->access.lastUse;
       if (a.buffer.capacity < bytes) {
-        if (jobs.ready(prior) && (!grow || grow->buffer.capacity < a.buffer.capacity))
+        if (jobs.ready(a.view.storage->access.bound) && (!grow || grow->buffer.capacity < a.buffer.capacity))
           grow = &a;
         continue;
       }
@@ -141,9 +141,8 @@ class ArrayStore {
       std::memset(a.mapped, 0, bytes);
     a.view = {a.view.storage, n, stride, role};
     a.lengthWriter = 0;
+    replace(a);
     a.zero = !overwrite;
-    a.pending.clear();
-    a.offset = 0;
     return a.view;
   }
 
@@ -153,6 +152,13 @@ class ArrayStore {
     history.record(mode, serial);
     ++transfers;
     return serial;
+  }
+
+  // Every byte gets a new value. Drop the zeros and host writes that wait for the first use.
+  static void replace(Allocation& a) {
+    a.zero = false;
+    a.pending.clear();
+    a.offset = 0;
   }
 
   void flush(Allocation& a) {
@@ -177,9 +183,7 @@ class ArrayStore {
         count(a.view).upload.add(a.pending.size());
       }
     });
-    a.zero = false;
-    a.pending.clear();
-    a.offset = 0;
+    replace(a);
   }
 
   void write(const ArrayView& v, size_t at, std::span<const std::byte> src) {
@@ -261,8 +265,7 @@ class ArrayStore {
 
   void snapshot(const ArrayView& src, const ArrayView& dst, size_t offset) {
     flush(pool.at(src.storage->slot));
-    // This operation defines all bytes of its freshly allocated result.
-    pool.at(dst.storage->slot).zero = false;
+    replace(pool.at(dst.storage->slot));
     schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {},
                     [&](uint64_t dependency, auto&&) {
       ++transfers;
@@ -312,9 +315,7 @@ public:
               return &arg != &other && other.view.storage == v.storage && other.access != AccessMode::Size;
             })) {
           // Discard only the contents. The queue still waits for earlier readers.
-          a.zero = false;
-          a.pending.clear();
-          a.offset = 0;
+          replace(a);
         } else {
           flush(a);
         }
@@ -336,7 +337,7 @@ public:
     IdleBudget budget;
     for (auto& a : pool) {
       const auto& ref = a.view.storage;
-      if (&a == reserved || ref.use_count() != 1 || !jobs.ready(ref->access.lastUse))
+      if (&a == reserved || ref.use_count() != 1 || !jobs.ready(ref->access.bound))
         continue;
       if (!budget.keep(a.buffer.bytes)) release(a);
     }

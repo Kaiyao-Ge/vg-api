@@ -68,6 +68,7 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
 """
         host = lower(source, target="vulkan")[-1].split("void fn_update")[-1].split("void main")[0]
         self.assertIn("DeviceRange{", host)
+        self.assertIn("vg.fit(v_a.view, ", host)  # The host knows this length if it is not live.
         self.assertIn("vg.successor(v_a.view, false)", host)
         self.assertNotIn("vg.length(", host)
 

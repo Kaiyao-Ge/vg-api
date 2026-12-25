@@ -309,10 +309,10 @@ def extent(program, batch, loop):
     if count.op == "device_length":
         size = f"v_{count.name}.length()"
     elif count.op == "indirect":
-        command = emit(count, HOST)
-        if not limits:
-            return command
-        return f"(vg.range(v_{count.name}.length(), {{{', '.join(sizes.values())}}}, {origin(loop)}), {command})"
+        steps = [f"vg.fit(v_{count.name}.view, {origin(loop)})"] if count.name else []
+        if limits:
+            steps.append(f"vg.range(v_{count.name}.length(), {{{', '.join(sizes.values())}}}, {origin(loop)})")
+        return f"({', '.join([*steps, emit(count, HOST)])})"
     elif complete(loop):
         def fixed_length(node):
             if node.op == "length":
@@ -695,33 +695,23 @@ def module_header(program, host, written):
     methods = []
     for name, location in program.exports.items():
         fn = program.functions[name]
-        params, args, bindings = [], [], []
+        params, args, outputs, inputs = [], [], [], []
         for i, p in enumerate(fn.params):
             arg = "v_" + p.name
             if p.type.array:
-                const = "" if p.name in fn.writable else "const "
+                const, bindings = ("", outputs) if p.name in fn.writable else ("const ", inputs)
                 params.append("auto&& " + arg)
-                arg = f"call.bind<{const}{typename(p.type.element)}>({arg})"
-                bindings.append(f"auto arg{i} = {arg};")
+                bindings.append(f"auto& arg{i} = call.bind<{const}{typename(p.type.element)}>({arg});")
                 arg = f"arg{i}"
             else:
                 params.append(f"{typename(p.type)} {arg}")
             args.append(arg)
-        outputs = [i for i,p in enumerate(fn.params) if p.name in fn.writable]
-        for i in outputs:
-            bindings.append(f"call.output(arg{i});")
-            for j, p in enumerate(fn.params):
-                if j not in outputs and p.type == fn.params[i].type:
-                    bindings.append(f"if (arg{j}.view.storage == arg{i}.view.storage) arg{j} = frames.share(arg{i});")
-        call = f"impl.{function_name(name)}({', '.join(args)})"
-        if outputs:
-            call = f"call.run([&]() {{ return {call}; }}, " + ", ".join(f"arg{i}" for i in outputs) + ")"
         origin = json.dumps(f"{location} {name}")
         methods.append(f"""
   {typename(fn.result)} {name}({', '.join(params)}) {{
     return invoke({origin}, [&]([[maybe_unused]] Call& call) {{
-      {' '.join(bindings)}
-      return {call};
+      {' '.join(outputs + inputs)}
+      return impl.{function_name(name)}({', '.join(args)});
     }});
   }}""")
     includes = ""

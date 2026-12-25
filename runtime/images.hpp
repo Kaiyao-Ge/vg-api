@@ -116,8 +116,8 @@ struct ImagePool {
   // Free idle images that no job issued after this serial has used.
   void dropImages(uint64_t serial) {
     for (auto& t : targets)
-      if (t.kind > Surface::Shadow && t.ref.use_count() == 1 && t.ref->access.lastUse <= serial &&
-          jobs.ready(t.ref->access.lastUse)) {
+      if (t.kind > Surface::Shadow && t.ref.use_count() == 1 && t.ref->access.bound <= serial &&
+          jobs.ready(t.ref->access.bound)) {
         imageBytes -= t.resolved.bytes;
         Target retired{};
         std::swap(retired, t);

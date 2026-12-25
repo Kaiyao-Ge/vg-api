@@ -893,6 +893,8 @@ class Code:
             n = self.capacity(count.name)
         elif count.op == "indirect":
             command = [self.expr(x) for x in count.args]
+            if count.name:
+                self.rt("fit", void, self.var(count.name), site)
             n = self.capacity(count.name) if limits else zero
         elif complete(loop):
             n = fixed(count.args[0].name) if count.op == "length" else self.expr(count)

@@ -20,10 +20,11 @@
 
 enum class AccessMode { Size, Read, Write, ReadWrite };
 
-// A queue completion covers the entire prefix. Two serial numbers per storage
+// A queue completion covers the entire prefix. Three serial numbers per storage
 // suffice even when the same allocation is passed to several formal parameters.
 struct AccessHistory {
   uint64_t writer = 0, lastUse = 0;
+  uint64_t bound = 0;  // The last job that names the storage, even if it only needs the size.
 
   uint64_t dependency(AccessMode access) const {
     if (access == AccessMode::Size)
@@ -31,6 +32,7 @@ struct AccessHistory {
     return access == AccessMode::Read ? writer : lastUse;
   }
   void record(AccessMode access, uint64_t serial) {
+    bound = serial;
     if (access != AccessMode::Size)
       lastUse = serial;
     if (access == AccessMode::Write || access == AccessMode::ReadWrite)
@@ -441,6 +443,16 @@ struct Frames {
     const auto& n = a.shape.at;
     if (n[0] != 6 || n[1] != n[2])
       fail("VG E0202  cube expects six square images, got " + a.shape.show(), site);
+  }
+  // A device limits the iterations of one dispatch.
+  void fit(Index n, Index most, const char* site = nullptr) const {
+    if (n.at[0] > most.at[0] || n.at[1] > most.at[1])
+      fail("VG E0202  Too many iterations for one dispatch (" + std::string(n.rank > 1 ? "shape " : "count ")
+           + n.show() + ", limit " + most.show() + ")", site);
+  }
+  // A live length was the count of the loop that produced it, or less.
+  void fit(const ArrayView& a, const char* site) const {
+    if (!a.length) fit(a.count, maxItems, site);
   }
   // Runs before a dispatch, so faults know how to print an iteration.
   int range(Index n, const char* site) const {

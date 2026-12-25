@@ -1,10 +1,12 @@
 """Regression tests for composition, attachment contents and actual storage identity."""
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import demo
 from .gpu import GpuTest
@@ -321,6 +323,18 @@ cpu void main() {
 }
 """
         self.assertEqual(self.compute(src, reads=3), ["9", "1", "0"])
+
+    @patch.dict(os.environ, VK_INSTANCE_LAYERS="VK_LAYER_KHRONOS_validation")
+    def test_array_of_a_recorded_loop_that_reads_only_its_length(self):
+        source = """
+Array<int> out(4);
+gpu void count(Array<int> x) { parallel for (int i : range(4)) out[i] += x.length(); }
+cpu void step(int n) { Array<int> x(n); count(x); }
+cpu void main() { step(100); step(200); print(out[0]); }
+"""
+        for storage in ("mapped", "device", "auto"):
+            with self.subTest(storage=storage):
+                self.assertEqual(self.run_program(source, storage)[0], [300])
 
     def test_multiple_output_alias_is_rejected_before_dispatch(self):
         source = """

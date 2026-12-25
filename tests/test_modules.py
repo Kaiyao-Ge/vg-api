@@ -8,6 +8,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .test_app import BACKENDS, DEVICE
 
 
 class ModuleTest(unittest.TestCase):
@@ -59,11 +60,148 @@ class ModuleTest(unittest.TestCase):
             self.load('import "sub.vg";', "api")
 
 
-def build_app(project, out, target="app"):
+def build_app(project, out, target="app", backend="vulkan"):
     subprocess.run(["cmake", "-S", project, "-B", out, "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
+                    "-DCMAKE_BUILD_TYPE=Release", f"-DVG_TARGET={backend}",
+                    f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
     subprocess.run(["cmake", "--build", out, "--target", target], check=True)
     return out / (target + demo.EXE.suffix)
+
+
+class HostArrayTest(unittest.TestCase):
+    """A host array follows the value rules of the language, whatever stores it."""
+
+    def test_host_arrays_are_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.write_project(root)
+            for backend in BACKENDS:
+                app = build_app(root, root / backend, backend=backend)
+                for storage in ("mapped", "device", "auto") if backend == "vulkan" else ("mapped",):
+                    with self.subTest(backend=backend, storage=storage):
+                        p = subprocess.run([app, DEVICE or "", storage], text=True, capture_output=True)
+                        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                        self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
+                        lines = [line for line in p.stdout.splitlines() if ": " in line and "Vulkan" not in line]
+                        self.assertEqual(len(lines), 24, p.stdout)
+                        self.assertFalse([line for line in lines if len(set(line.split(": ")[1:])) > 1])
+
+    def write_project(self, root):
+        (root / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.25)
+project(client LANGUAGES CXX)
+add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_executable(app main.cpp)
+vg_add_module(app ops.vg copy keep put first keepPut mirror turn pick both exchange select)
+""")
+        (root / "ops.vg").write_text("""
+Array<int> saved(2);
+Array<int> row(2);
+cpu void copy(Array<int> a, Array<int>& b) { b = a; }
+cpu void keep(Array<int> a) { saved = a; }
+cpu void put(Array<int>& a, int v) { a[0] = v; }
+cpu int first() { return saved[0]; }
+cpu void keepPut(Array<int>& a, int v) { saved = a; a[0] = v; }
+cpu void exchange(Array<int>& a) { Array<int> t = a; a = saved; saved = t; }
+cpu void mirror(Array<int> a, Array<int>& b) { for (int i=0; i<b.length(); ++i) b[i] = a[a.length()-1-i]; }
+gpu void turn(Array<int>& b, Array<int> a) {
+    parallel for (int i : range(b.length())) b[i] = a[a.length()-1-i];
+}
+gpu bool good(int x) { return x > 2; }
+gpu void large(Array<int>& b) { b = filter(row, good); }
+cpu void pick(Array<int> a, Array<int>& b) { row = a; large(&b); }
+Array<int> source = {0,1,2,3,4,5,6,7};
+Array<int> chosen(8);
+gpu bool high(int x) { return x > 4; }
+gpu void choose() { chosen = filter(source, high); }
+cpu void select(Array<int>& a) { choose(); a = chosen; }
+cpu void both(Array<int> a, Array<int>& b, Array<int>& c) { b = a; pick(a, &c); }
+""")
+        (root / "main.cpp").write_text(r"""
+#include "vg_module.hpp"
+#include <iostream>
+using Ints = std::vector<int>;
+std::string show(const Ints& a) {
+    std::string s;
+    for (size_t i = 0; i < std::min(a.size(), size_t(5)); ++i) s += std::to_string(a[i]) + " ";
+    return s;
+}
+void expect(const char* name, const Ints& got, const Ints& want) {
+    std::cout << name << ": " << (got == want ? show(want) : show(got) + "(wrong)") << ": " << show(want) << "\n";
+}
+void refuse(const char* name, auto body) {
+    std::string got = "accepted";
+    try { body(); } catch (const std::exception& e) { got = e.what(); }
+    const bool refused = got.find("VG E0202  host output length changed") != got.npos;
+    std::cout << name << ": " << (refused ? "E0202" : got) << ": E0202\n";
+}
+int main(int, char** argv) try {
+    vg::run({.device=argv[1], .storage=argv[2]}, [](vg::Module& m) {
+        for (int n : {2, 20000}) {
+            const Ints a(n, 1);
+            Ints b(n, 8);
+            m.copy(a, b);
+            expect("copy between spans", b, a);
+            auto r = m.array(a), s = m.array(Ints(n, 8)), t = s;
+            m.copy(r, s);
+            m.put(r, 9);
+            expect("copy between persistent arrays", m.values(s), a);
+            expect("copied handle", m.values(t), a);
+        }
+        auto r = m.array(Ints{1,2});
+        m.keep(r);
+        m.put(r, 9);
+        expect("saved from a persistent array", {m.first()}, {1});
+        expect("persistent array after the save", m.values(r), {9,2});
+        Ints a{3,4};
+        m.keepPut(a, 9);
+        expect("saved from a span", {m.first()}, {3});
+        expect("span after the save", a, {9,4});
+
+        Ints next{5,6};
+        m.exchange(a);
+        m.exchange(next);
+        expect("swapped with stored values", {a[0], a[1], next[0], next[1], m.first()}, {3,4,9,4,5});
+        auto held = m.array(Ints{7,8});
+        m.exchange(held);
+        m.put(held, 1);
+        expect("persistent array swapped with stored values", {m.values(held)[0], m.values(held)[1], m.first()}, {1,6,7});
+
+        Ints b{1,2,3}, c{1,2,3};
+        auto p = m.array(b), q = m.array(b);
+        m.mirror(b, b);
+        m.turn(c, c);
+        m.mirror(p, p);
+        m.turn(q, q);
+        expect("same span, CPU", b, {3,2,1});
+        expect("same span, GPU", c, {3,2,1});
+        expect("same persistent array, CPU", m.values(p), {3,2,1});
+        expect("same persistent array, GPU", m.values(q), {3,2,1});
+
+        const Ints all{5,6}, some{1,5};
+        Ints x{7,8}, y{7,8};
+        auto z = m.array(x);
+        m.pick(all, x);
+        m.pick(all, z);
+        expect("filter result that fits", x, all);
+        expect("filter result that fits a persistent array", m.values(z), all);
+        Ints three(3);
+        auto same = m.array(three);
+        m.select(three);
+        m.select(same);
+        expect("filter result of a larger array", three, {5,6,7});
+        expect("filter result of a larger array in a persistent one", m.values(same), {5,6,7});
+        x = y;
+        refuse("short filter result", [&] { m.pick(some, x); });
+        refuse("second of two results", [&] { m.both(some, x, y); });
+        expect("spans after an error", {x[0], x[1], y[0], y[1]}, {7,8,7,8});
+        refuse("short filter result in a persistent array", [&] { m.pick(some, z); });
+    });
+} catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+}
+""")
 
 
 class ExternalTest(GpuTest):

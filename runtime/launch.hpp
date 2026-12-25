@@ -67,9 +67,8 @@ struct Launch {
       return;
     const auto [across, down] = loop.tile;
     const auto most = across ? Index(device.mostItems(1, down), device.mostItems(0, across)) : Index(frames.maxItems);
-    if (loop.kind == "kernel" && (shape.at[0] > most.at[0] || shape.at[1] > most.at[1]))
-      frames.fail("VG E0202  Too many iterations for one dispatch (" + std::string(across ? "shape " : "count ") +
-                  shape.show() + ", limit " + most.show() + ")", nullptr);
+    if (loop.kind == "kernel")
+      frames.fit(shape, most);
     for (const auto& arg : args)
       if (arg.view.image() && arg.access != AccessMode::Read &&
           targets.at(arg.view.storage->slot).resolved.format == colorFormat)
