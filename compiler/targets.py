@@ -7,6 +7,7 @@ from .collectives import serial, split_collectives
 from .domains import bind_lengths, bind_scalars
 from .values import forward_values
 from .ir import diagnostic
+from .streams import substitute
 
 TARGETS = ("vulkan", "cpu-ref")
 
@@ -51,6 +52,40 @@ def check_compute(program):
     program.startup = tuple(s for s in program.startup if s.args[0].name in objects)
 
 
+def place_arrays(program):
+    """A shader cannot pass arrays or images. A helper gets a copy for every set of them that an entry gives it."""
+    copies = {}
+
+    def place(node, owner):
+        if not (node.args or node.body):
+            return node
+        args, body = (tuple(place(x, owner) for x in xs) for xs in (node.args, node.body))
+        node = replace(node, args=args, body=body)
+        fn = helpers.get(node.name) if node.op == "call" else None
+        arrays = {p: a for p, a in zip(fn.params, args) if p.type.resource} if fn else {}
+        if not arrays:
+            return node
+        key = owner, node.name, *arrays.values()
+        if key not in copies:
+            free = node.name not in program.functions
+            name = copies[key] = node.name if free else program.temporary(node.name, None).name
+            # The helper may use the name of such an array for a value of its own.
+            taken = {a.name for a in arrays.values()}
+            values = [*fn.params, *(n.args[0] for s in fn.body for n in s.walk() if n.op == "let")]
+            names = {v: program.temporary(v.name, None, v.type) for v in values if v.name in taken} | arrays
+            program.functions[name] = replace(
+                fn, owner=owner, params=tuple(names.get(p, p) for p in fn.params if p not in arrays),
+                body=tuple(place(substitute(s, names), owner) for s in fn.body))
+        return replace(node, args=tuple(a for a in args if not a.type.resource), name=copies[key])
+
+    helpers = {name: fn for name, fn in program.functions.items()
+               if fn.stage == "gpu" and not fn.entry and any(p.type.resource for p in fn.params)}
+    program.functions = {name: fn for name, fn in program.functions.items() if name not in helpers}
+    for name, fn in list(program.functions.items()):
+        if fn.stage == "gpu":
+            program.functions[name] = replace(fn, body=tuple(place(s, name if fn.entry else "") for s in fn.body))
+
+
 def specialize(ir, target="vulkan", reference=False):
     if ir.target or target not in TARGETS:
         raise ValueError(f"Expected a logical program and a supported target, got {target}")
@@ -86,6 +121,7 @@ def specialize(ir, target="vulkan", reference=False):
         for name, fn in program.functions.items():
             if fn.stage == "gpu" and any(n.op == "valid" for s in fn.body for n in s.walk()):
                 program.functions[name] = replace(fn, body=tuple(map(check, fn.body)))
+    place_arrays(program)
     program.arrays.update(counted)
     bind_scalars(program)
     bind_lengths(program, program.temporary)

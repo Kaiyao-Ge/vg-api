@@ -147,12 +147,12 @@ class ValueGpuTest(GpuTest):
     def test_typed_region_arguments(self):
         self.assertEqual(self.compute(REGION, reads=3), ["17", "1", "0"])
 
-    def test_element_as_whole_function_result(self):
+    def test_element_result(self):
         code = COMPOSE.replace("return sum(src);", "return src[0];")
         self.assertEqual(self.compute(code), ["2", "3"])
         host = code.replace("total = measure(chosen);", "").replace(
             "print(total);", "print(measure(chosen));")
-        self.assertEqual(self.compute(host, reads=2), ["2", "3"])
+        self.assertEqual(self.compute(host, reads=3), ["2", "3"])  # The CPU reads the element itself.
 
     def test_capture_in_gpu_region(self):
         for call in ("wrap();", "save(total);"):

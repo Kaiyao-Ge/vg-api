@@ -5,7 +5,7 @@ import struct
 from .access import counted_range
 from .collectives import GROUP_SIZE, TILE
 from .ir import (BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VOID, Op, Type, attachments, branches, colors, helpers,
-                 inspect, resource_name, step_first)
+                 resource_name, step_first)
 from .layout import constant
 from .shapes import axes, unfold
 from .streams import substitute
@@ -140,7 +140,6 @@ class Module:
         self.bound = 1
         self.known, self.strings, self.names, self.marks, self.globals = {}, [], [], {}, []
         self.functions, self.calls, self.interface = [], {}, []
-        self.cubes = {}  # The parameters that each helper also needs as a cube.
         self.shared, self.places, self.exits = {}, {}, {}
         self.stored, self.samplers, self.capabilities = set(), {}, {1}
         self.matrices = set()  # Types whose columns need a stride in memory.
@@ -300,29 +299,23 @@ class Module:
 
     def function(self, label, result, params, body):
         """Build one function while its caller is suspended."""
-        outer = self.places, self.code, self.locals, self.block, self.site, self.line, self.stored
+        outer = self.places, self.code, self.locals, self.block, self.site, self.line
         self.places, self.code, self.locals, self.site = self.shared.copy(), [], [], None
-        self.stored = self.stored - {place_name(p) for p in params}  # A loop may write an image of that name.
-        bound = [p.type.image or p.type == CUBE for p in params]
-        kinds = [self.declare("TypePointer", UNIFORM, self.type(p.type)) if image else self.type(p.type)
-                 for p, image in zip(params, bound)]
+        kinds = [self.type(p.type) for p in params]
         kind, name = self.type(result), self.new()
         head = [("Function", kind, name, 0, self.declare("TypeFunction", kind, *kinds))]
         self.names.append(("Name", name, *text(label)))
         values = [self.new() for _ in params]
         head.extend(("FunctionParameter", kind, value) for kind, value in zip(kinds, values))
         self.label(self.new())
-        for param, value, image in zip(params, values, bound):
-            if image:
-                self.places[place_name(param)] = value, UNIFORM, ()
-            else:
-                self.let(param, value)
+        for param, value in zip(params, values):
+            self.let(param, value)
         body()
         if self.block:
             self.do("Return")
         entry, *rest = self.code
         self.functions.extend((*head, entry, *self.locals, *rest, ("FunctionEnd",)))
-        self.places, self.code, self.locals, self.block, self.site, self.line, self.stored = outer
+        self.places, self.code, self.locals, self.block, self.site, self.line = outer
         return name
 
     # Storage
@@ -454,7 +447,7 @@ class Module:
             args = [a if a.type == kind else Op("construct", kind, (a,)) for a in args]
         if op == "/" and kind != I32 and (factor := reciprocal(args[1])):
             return self.op("FMul", kind, self.value(args[0]), self.constant(kind, factor))
-        values = [self.locate(a)[0] if a.type.image or a.op == "image" else self.value(a) for a in args]
+        values = [self.value(a) for a in args]
         first = args[0].type if args else None
         if op == "neg":
             return self.op("SNegate" if kind == I32 else "FNegate", kind, *values)
@@ -475,7 +468,6 @@ class Module:
         if op in ("cast", "construct"):
             return self.construct(kind, values, [a.type for a in args])
         if op == "call":
-            values += [self.places[place_name(faces(args[i]))][0] for i in self.cubes[node.name]]
             return self.op("FunctionCall", kind, self.calls[node.name], *values)
         if op == "builtin" and node.name in BUILTINS:
             return self.op(BUILTINS[node.name], kind, *values)
@@ -692,10 +684,7 @@ class Module:
     def finish(self, program, roots, body):
         """Add the entry point, after the helpers that its statements call."""
         for name, fn in helpers(program, *roots).items():
-            cubes = inspect(Op("region", body=fn.body), program.functions).cubes
-            self.cubes[name] = [i for i, p in enumerate(fn.params) if p.name in cubes]
-            params = (*fn.params, *(faces(fn.params[i]) for i in self.cubes[name]))
-            self.calls[name] = self.function(name, fn.result, params, lambda: self.region(fn.body))
+            self.calls[name] = self.function(name, fn.result, fn.params, lambda: self.region(fn.body))
         main = self.function("main", VOID, (), body)
         modes = {VERTEX: (), FRAGMENT: ((7,),), COMPUTE: ((17, *self.group, 1),)}  # Upper left origin, local size.
         if "gl_FragDepth" in self.shared:

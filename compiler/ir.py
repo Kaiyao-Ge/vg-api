@@ -115,6 +115,7 @@ class Function:
     external: tuple[str, ...] | None = None  # One access mode per parameter, empty for values.
     writable: frozenset[str] = frozenset()
     provided: bool = False  # Declared in lib/, so VG itself defines this external function.
+    owner: str = ""  # The GPU entry whose arrays this helper reads.
 
     @property
     def entry(self):
@@ -223,8 +224,8 @@ def inspect(root, functions):
 
     def visit(node, bindings):
         args = node.args
-        if node.op in ("load", "axis", "length") and args[0].type == DEPTH:
-            node = replace(node, op="sample")  # A depth image is always bound whole.
+        if node.op in ("load", "axis", "length") and (args[0].type == DEPTH or args[0].op == "image"):
+            node = replace(node, op="sample")  # These images are always bound whole.
         if node.op in ("instance", "load", "store", "length"):
             key = args[0].name
             access.lengths[bindings.get(key, key)] = None
@@ -537,7 +538,7 @@ class Program:
                     batch.resources[target.name] = "write"
         for name, fn in self.functions.items():
             if fn.stage == "gpu" and not fn.entry:
-                self.functions[name] = replace(fn, body=tuple(flatten(self, s, queried=fn.params) for s in fn.body))
+                self.functions[name] = replace(fn, body=tuple(flatten(self, s) for s in fn.body))
         for batch in batches[:]:
             loop, tests = unchecked(batch.loops[0])
             if tests:

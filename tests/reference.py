@@ -622,7 +622,8 @@ class Machine:
                     active.update(parts(x))
                 else:
                     saved.update(parts(x))
-                values.append(x if mut else deepcopy(x))
+                # Within a parallel loop the callee only reads, and must see what this lane wrote.
+                values.append(x if mut or self.accesses is not None else deepcopy(x))
             self.modified.extend(active)
             outer = self.borrowed
             self.borrowed = outer | active

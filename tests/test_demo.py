@@ -468,12 +468,13 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(indir
 """
         program = demo.parse(source)
         self.assertEqual(program.samples(program.batches()[-1].loops[0]), ["zmap"])
-        # Even a constant filter is still called with the sampler in its signature.
-        constant = source.replace("return value(s);", "return 1.0;")
-        fragment = demo.lower(constant)[1]["1.frag"]
+        fragment = demo.lower(source)[1]["1.frag"]
         self.assertIn("v_zmap", marked(fragment, BINDING))
         self.assertIn(("v_zmap", "TypeImage"), list(zip(operand(fragment, "Variable", 1),
                                                                operand(fragment, "Variable", 0))))
+        # A filter that never samples needs no image.
+        constant = source.replace("return value(s);", "return 1.0;")
+        self.assertNotIn("v_zmap", marked(demo.lower(constant)[1]["1.frag"], BINDING))
         with self.assertRaisesRegex(ValueError, "cannot use pic"):
             demo.parse(source.replace("indirect(zmap)", "indirect(pic)"))
 
@@ -580,7 +581,7 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
         self.assertTrue(all("nextFrame" not in names(stage) for stage in shaders.values()))
         for change, error in [
             (self.live.replace("cpu void main()", "cpu void other()"), "main"),
-            (self.live.replace("gpu void render()", "gpu float render(float t)"), "void"),
+            (self.live.replace("gpu void render()", "gpu float render()"), "Missing return"),
             (self.live + DRAW, "top-level"),
             (self.live + "gpu void render() {" + DRAW + "}", "Duplicate"),
         ]:

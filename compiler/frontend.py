@@ -398,16 +398,11 @@ class Parser:
                 self.signatures[name] = (stage, tuple(params.values()), result, self.pos)
                 self.take(";")
                 continue
-            if stage == "gpu" and (result.name == "Array" or
-                                   (result != VOID and any(p.type.name == "Array" for p in params.values()))):
-                if not result.array and result not in (I32, F32):
-                    self.fail("Expected an array or scalar GPU result")
+            if stage == "gpu" and result.name == "Array":
                 self.results.add(name)
             elif stage == "gpu" and result.resource:
                 self.fail("Only CPU functions return image or mesh storage")
             self.take("{")
-            if result != VOID and name not in self.results and self.token == "parallel":
-                self.fail("GPU loop function must return void")
             self.signatures[name] = (stage, tuple(params.values()), result, self.pos)
             level = 1
             while level:
@@ -440,6 +435,11 @@ class Parser:
         self.globals = {n: Op("var", kind, name=n) for n, (kind, _) in self.arrays.items()}
         self.globals.update((n, Op("var", v.type, name=n)) for n, v in self.initializers.items())
         self.globals.update((n, Op("global", v.type, name=n)) for n, v in self.values.items())
+        for name in self.whole_arrays():
+            *_, result, start = self.signatures[name]
+            if result not in (I32, F32):
+                self.fail("Expected an array or scalar GPU result", start - 1)
+            self.results.add(name)
         functions = {}
         self.work = list(self.signatures)
         for name in self.work:
@@ -525,6 +525,45 @@ class Parser:
         program.reserved = self.reserved
         self.check_images(program)
         return program
+
+    def whole_arrays(self):
+        """The GPU functions with one result that use a whole array, such as x in sum(x), or start a loop.
+
+        They run as launches of their own. The others read single elements and run wherever they are called.
+        """
+        uses, whole = [], set()
+        for name, (stage, params, result, pos) in self.signatures.items():
+            if stage == "cpu":
+                continue
+            names = {n: n for n, v in self.globals.items() if v.type.name == "Array" and pos >= self.library_end}
+            names |= {p.name: k for k, p in enumerate(params)}
+            if result == VOID or result.array:
+                whole.update((name, k) for k in names.values())
+                continue
+            calls, level = [("", 0)], 1
+            while level:
+                before, token, after = (self.tokens[pos + k][0] for k in (-1, 0, 1))
+                pos += 1
+                level += (token == "{") - (token == "}")
+                callee, k = calls[-1]
+                if token in ("(", "[", "{"):
+                    calls.append((before, 0))
+                elif token in (")", "]", "}"):
+                    calls[1:] = calls[1:-1]
+                elif token == ",":
+                    calls[-1] = callee, k + 1
+                elif token == "parallel":
+                    whole.add((name, token))
+                elif token in names and before != "." and after in (",", ")", "=", ";") and callee != "for":
+                    uses.append(((name, names[token]), (callee, k) if after in (",", ")") else (after, 0)))
+        while found := {use for use, into in uses if into in whole or into[0] not in self.signatures} - whole:
+            whole |= found
+
+        def launched(name, k):
+            _, params, result, _ = self.signatures[name]
+            return result not in (VOID, AUTO) and not result.array and (type(k) is str or params[k].type.name == "Array")
+
+        return sorted({name for name, k in whole if launched(name, k)})
 
     def check_images(self, program):
         entries = [fn for fn in program.functions.values() if fn.entry]
@@ -750,7 +789,7 @@ class Parser:
             return steps
         value = self.expr()
         self.take(";")
-        if scalar and value.op != "aggregate":
+        if (scalar or dst.op == "global" and kind in (I32, F32)) and value.op != "aggregate":
             expr = self.convert(value, kind)
             write = (Op("store", args=(dst, ZERO, expr)) if dst.type.array
                      else Op("assign", args=(dst, expr)))
@@ -1349,6 +1388,8 @@ class Parser:
         uses = [] if inline else self.body_uses.setdefault(name, [])  # Each expansion has its own callbacks.
         self.uses.append(Call(name, actual, site, uses))
         if not inline:
+            if self.stage == "gpu" and any(a.type.resource and a.op not in ("var", "image") for a in actual):
+                self.fail("Expected the name of an array")
             return Op("call", result, actual, self.hosted(name) if hosted else name)
         if name in self.expanding:
             self.fail(f"Recursive GPU helper {name}")

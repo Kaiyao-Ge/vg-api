@@ -19,7 +19,7 @@ def shape(a):
     return Op("range", I32, tuple(Op("axis", I32, (a,), str(k)) for k in range(a.type.rank)))
 
 
-def flatten(program, node, params=(), sources={}, queried=()):
+def flatten(program, node, params=(), sources={}):
     """Kernels receive extents as hidden integers and only compute flat addresses."""
     index = node.args[0]
 
@@ -34,7 +34,7 @@ def flatten(program, node, params=(), sources={}, queried=()):
 
     def extent(a, k):
         a = sources.get(a.name, a)
-        if a.type == DEPTH or a in queried:
+        if a.type == DEPTH or a.op == "image":
             return Op("axis", I32, (a,), str(k))  # The shader asks the image itself.
         if a not in params and a.name in program.shapes and (None, a.name) not in program.capacities:
             return Op("literal", I32, name=str(program.shapes[a.name][k]))

@@ -259,6 +259,14 @@ VECTORS = {
     "matrix": (MATRIX, [0.0]*4 + [0.0] + [21.0*3, 4.0*3, 9.0*3, 17.0*3] + [21.0, 4.0, 9.0, 17.0] + [28.0, 12.0, 18.0, 18.0]
                + [49.0, 16.0, 27.0, 35.0] + [5.0, 0.0, 0.0, 4.0]),
 }
+VECTORS["vectors of an element function"] = """Array<vec2,2> u(2,2); Array<vec4> out(4);
+gpu vec2 taken(Array<vec2,2> field, vec2 out) { int y = int(out.y); return field[y,0]*(1-out.x)+field[y,1]*out.x; }
+gpu void run(Array<vec2,2> u) { parallel for (int i : range(4)) out[i] = vec4(taken(u,vec2(0.5,i/2)),taken(u,vec2(i%2,0))); }
+cpu void main() {
+    u[0,1] = vec2(2,4); u[1,0] = vec2(6,8); run(u);
+    for (int i=1; i<4; i += 2) { print(out[i].x); print(out[i].y); print(out[i].z); print(out[i].w); }
+    print(taken(u,vec2(0.25,1)).x);
+}""", [1.0, 2.0, 2.0, 4.0, 3.0, 4.0, 2.0, 4.0, 4.5]
 VECTORS |= {
     "full block": (FILL.replace(", PARAM", "").replace(", ARG", "").replace("VALUE", ""),
                    [-2.0, 0.0, -2.0, -4.0, -2.0, -4.0, -6.0, -4.0, -6.0]),
@@ -269,6 +277,7 @@ VECTORS |= {
 }
 PROGRAMS["early return"] = loop("b[i] = pick(i);", "print(a[1]);", """Array<int> few(2);
 gpu int pick(int i) { if (i < 100) return a[i]; return few[5]; }"""), [-3, 5, 0, 7, -2, 4, 5]
+FAULTS["array of an element function"] = loop("b[i] = at(a,i+n);", "", "gpu int at(Array<int> x, int i) { return x[i]; }"), "E0201"
 FAULTS["late return"] = loop("b[i] = pick(i+98);", "", """Array<int> few(2);
 gpu int pick(int i) { if (i < 100) return 1; return few[5]; }"""), "E0201"
 VECTORS["CPU components"] = """struct P { vec4 a; vec2 b; };
@@ -321,6 +330,52 @@ cpu void main() {
     Array<int> d(5); keep(c,&d); print(d.length()); print(d[0]); print(total(c));
     fill(&c,10); print(c[1]); print(c[4]); set(&c,8); print(c[0]); print(a[0]);
 }""", [13, 15, 12, 12, 3, 3, 65, 21, 40, 5, 8, 10]
+# A function that reads elements of its arrays runs once per element, one that sums a whole array is a launch.
+PROGRAMS["arrays of an element function"] = """struct Flow { float x; float y; };
+Array<Flow,2> u(3,4); Array<float> out(12); Array<int> kept(12); Array<int> all(12); Array<int> few = {7,9};
+gpu Flow mixed(Flow a, Flow b, float t) { return Flow{a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t}; }
+gpu Flow at(Array<Flow,2> field, float v, float u) {
+    int y = clamp(int(floor(v)),0,field.length(0)-1); int x = clamp(int(floor(u)),0,field.length(1)-1);
+    int r = min(x+1,field.length(1)-1);
+    return mixed(field[y,x],field[y,r],u-x);
+}
+gpu float slope(Array<Flow,2> w, int y, int x) { return at(w,y,x+0.5).x-at(w,y,x).x+at(u,y,x).y*0; }
+gpu bool inside(Array<int> a, int i) { return i < a.length(); }
+gpu int item(Array<int> a, int i) { if (inside(a,i)) return a[i]; return -1; }
+gpu int span(Array<int> a, Array<int> b, int i) { int s = 0; for (int j=0; j<=i; ++j) s += item(a,j)*item(b,j); return s; }
+gpu bool even(int x) { return x%2 == 0; }
+gpu void fill(Array<Flow,2>& u) { parallel for (int y, int x : range(u.length(0),u.length(1))) u[y,x] = Flow{y*x,x}; }
+gpu void slopes(Array<Flow,2> u, Array<float>& to) { parallel for (int i : range(to.length())) to[i] = slope(u,i/4,i%4); }
+gpu void choose(Array<int> from, Array<int>& to) { to = filter(from,even); }
+gpu void look(Array<int> a, Array<int>& to) { parallel for (int i : range(to.length())) to[i] = item(a,i)+10*span(few,a,i%2); }
+gpu void shift(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = item(a,i+1); }
+gpu void twice(Array<int>& a) { parallel for (int i : range(a.length())) { a[i] = a[i]+1; a[i] = same(a,i)*2; } }
+gpu int same(Array<int> a, int i) { return a[i]; }
+gpu float energy(Array<Flow,2> u) { return sum(map(u,size)); }
+gpu float size(Flow f) { return f.x+f.y; }
+cpu void main() {
+    fill(&u); slopes(u,&out); print(out[5]); print(out[10]); print(out[11]); print(energy(u));
+    Array<Flow,2> v(3,4); slopes(v,&out); print(out[10]);
+    for (int i=0; i<12; ++i) all[i] = i*i;
+    choose(all,&kept); print(kept.length()); Array<int> seen(8); look(kept,&seen);
+    for (int i=0; i<8; ++i) print(seen[i]);
+    shift(&seen); print(seen[0]); print(seen[7]); twice(&seen); print(seen[7]); print(seen[0]);
+    print(item(all,3)); print(item(kept,6)); print(span(few,all,1)); print(at(u,2,1.5).x); print(inside(kept,5));
+}""", [0.5, 1.0, 0.0, 36.0, 0.0, 6, 0, 364, 16, 396, 64, 460, -1, 359, 364, -1, 0, 730, 9, -1, 9, 3.0, 1]
+PROGRAMS["single values of an entry"] = """Array<int> a = {3,0,4}; Array<int> few(3); int n = 5; int m = 0; float x = 0.5;
+gpu int item(Array<int> a, int i) { if (i < a.length()) return a[i]; return -1; }
+gpu bool some(int v) { return v > 0; }
+struct P { int a; int k; };
+gpu int larger(P p) { return max(p.a,p.k); }
+gpu int copied(Array<int> x, Array<int>& to) { to = x; return x[0]; }
+gpu void one() { m = item(a,2)+larger(P{1,0}); }
+gpu void mixed(int k) { few = filter(a,some); n = item(few,k)+n; x = n*0.5+x; m = few.length(); }
+gpu void after() { a = map(a,plus); n = a[0]; a = map(a,plus); m = n+a[0]; }
+gpu int plus(int v) { return v+n; }
+cpu void main() {
+    one(); print(m); mixed(1); print(n); print(x); print(m); mixed(2); print(n); print(x);
+    after(); print(n); print(m); print(a[1]); print(copied(a,&few)); print(few[1]); print(larger(P{2,7}));
+}""", [5, 9, 5.0, 2, 8, 9.0, 11, 33, 19, 22, 19, 7]
 PROGRAMS["reads of the own write"] = """Array<int> b(6);
 gpu int own(int i) { return b[i]; }
 gpu void grow() { parallel for (int i : range(b.length())) { b[i] = 3; b[i] += own(i); b[i] += own(i); } }
@@ -379,6 +434,18 @@ REJECTED = {
     "constant row": ("struct V { vec2 p; }; Mesh<V> m = { {vec2(1)}, {vec2(1)}, {vec2(1/0)} }; cpu void main() { }",
                      "vertex 2 of m: division by zero"),
     "bool field": ("struct S { bool b; }; cpu void main() { }", "Unsupported field"),
+    "record of a whole array": ("struct P { int n; }; gpu P f(Array<int> a) { return P{sum(a)}; } cpu void main() { }",
+                                "Expected an array or scalar GPU result"),
+    "write in an element function": (loop("b[i] = at(a,i);", helpers="gpu int at(Array<int> x, int i) { x[i] = 1; return 1; }"),
+                                     "Cannot assign to x"),
+    "whole array in a loop": (loop("b[i] = all(a);", helpers="gpu int all(Array<int> x) { return sum(x); }"),
+                              "Calls returning storage require a whole GPU entry"),
+    "choice of arrays": (loop("b[i] = at(n > 1 ? a : b,i);", helpers="gpu int at(Array<int> x, int i) { return x[i]; }"),
+                         "Expected the name of an array"),
+    "counter named like an array": (loop("b[i] = f(i);", "", "gpu int f(int n) { for (int a=0; a<n; ++a) n; return 0; }"),
+                                    "Duplicate variable a"),
+    "list in a shader": (loop("b[i] = at({1,2},i);", helpers="gpu int at(Array<int> x, int i) { return x[i]; }"),
+                         "Expected an expression, got {"),
     "return in a loop": (loop("if (i == 2) return; b[i] = i;"), "Use continue"),
     "return with a value": ("cpu void f() { return 1; } cpu void main() { f(); }", "Expected void, got i32"),
     "return without the value": ("cpu int f() { return; } cpu void main() { print(f()); }", "Expected an expression, got ;"),

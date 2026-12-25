@@ -208,7 +208,7 @@ def bind_lengths(program, temporary):
     vulkan, packets = program.target == "vulkan", {}
 
     def packet(a):
-        key = name if a in fn.params else None, a
+        key = owner if a in program.functions[owner].params else None, a
         if key not in packets:
             packets[key] = temporary("vgLength_" + a.name, None)
         return packets[key]
@@ -251,7 +251,8 @@ def bind_lengths(program, temporary):
     for name, fn in sorted(program.functions.items(), key=lambda item: item[1].entry):
         if fn.stage != "gpu":
             continue
-        live, before, bounds, results = program.live(name), [], {}, []
+        owner = fn.owner or name
+        live, before, bounds, results = program.live(owner), [], {}, []
         for step in program.source[name].body if fn.entry and name in program.source else ():
             if step.op in ("map", "filter", "scan"):
                 dst, src = step.args[:2]
