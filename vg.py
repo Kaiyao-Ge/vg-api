@@ -94,7 +94,7 @@ def build(source, target, out, native, dump_plan=False):
     if target != "cpu-ref":
         return package(ir, source, out, target, sources)
     key = hashlib.sha256(str(source).encode()).hexdigest()[:16]
-    cache = demo.HERE / "build/apps" / target / key
+    cache = demo.BUILD.parent / "apps" / target / key
     cache.mkdir(parents=True, exist_ok=True)
     uses_args = any(name in ir.functions and ir.functions[name].provided for name in ("argumentCount", "argument"))
     for module in ("system", "input", "image"):
@@ -102,27 +102,28 @@ def build(source, target, out, native, dump_plan=False):
         if path in ir.files:
             sources.append(path.with_suffix(".cpp"))
     png = LIB / "image.cpp" in sources
+    exe = source.stem + demo.EXE.suffix
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
-        assets = Path(tmp)
-        host = demo.codegen.host_code(ir)
-        update(cache / "app.hpp", f"""constexpr auto defaultMode = vg::Mode::Compute;
+        product = Path(tmp)  # The next build may change the cache as soon as this one is done with it.
+        with demo.alone(demo.BUILD.parent):
+            host = demo.codegen.host_code(ir)
+            update(cache / "app.hpp", f"""constexpr auto defaultMode = vg::Mode::Compute;
 constexpr bool usesArguments = {str(uses_args).lower()};
 struct Program : Host {{
   vg_context& native;
 {host}
 }};
 """)
-        update(cache / "vg_native.h", header(ir))
-        demo.cmake("-S", demo.HERE / "runtime/app", "-B", cache, "-G", "Ninja",
-                   "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target,
-                   "-DVG_PNG=" + ("ON" if png else "OFF"),
-                   "-DVG_NATIVE_SOURCES=" + ";".join(p.as_posix() for p in sources))
-        demo.cmake("--build", cache, "--target", "application")
-        exe = source.stem + demo.EXE.suffix
-        product = cache
-        if os.name == "nt" and png:
-            product = assets / "bin"
-            demo.cmake("--install", cache, "--prefix", product)
+            update(cache / "vg_native.h", header(ir))
+            demo.cmake("-S", demo.HERE / "runtime/app", "-B", cache, "-G", "Ninja",
+                       "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target,
+                       "-DVG_PNG=" + ("ON" if png else "OFF"),
+                       "-DVG_NATIVE_SOURCES=" + ";".join(p.as_posix() for p in sources))
+            demo.cmake("--build", cache, "--target", "application")
+            if os.name == "nt" and png:
+                demo.cmake("--install", cache, "--prefix", product)
+            else:
+                shutil.copy2(cache / ("application" + demo.EXE.suffix), product)
         files = {exe: product / ("application" + demo.EXE.suffix)}
         files.update((dll.name, dll) for dll in product.glob("*.dll"))
         demo.publish(files, out, exe)
@@ -161,6 +162,7 @@ def main(argv):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")  # The code page of the console may lack a character of a path.
     try:
         sys.exit(main(sys.argv[1:]))
     except subprocess.CalledProcessError:

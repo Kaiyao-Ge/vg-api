@@ -1,5 +1,6 @@
 #include "native.hpp"
 #include "host.hpp"
+#include <charconv>
 #include <cstdio>
 #ifdef VG_AOT
 #include "loader.hpp"
@@ -132,10 +133,14 @@ int main(int argc, char** argv) try {
     } else if (arg == "--headless") {
       if (options.mode == vg::Mode::Window) options.mode = vg::Mode::Offscreen;
     } else if (!usesArguments && arg == "--frames") {
-      auto frames = std::stoi(value());
-      if (frames < 1) throw std::invalid_argument("Expected a positive frame count");
+      const auto text = value();
+      const auto end = text.data() + text.size();
+      int frames = 0;
+      if (std::from_chars(text.data(), end, frames) != std::from_chars_result{end, std::errc{}} || frames < 1)
+        throw std::invalid_argument("--frames expects a positive frame count, got " + text);
       options.frames = size_t(frames);
-    } else context.args.push_back(std::move(arg));
+    } else if (usesArguments) context.args.push_back(std::move(arg));
+    else throw std::invalid_argument("This program takes no argument " + arg);
   }
   context.window = options.mode == vg::Mode::Window;
   options.input = &context.input;

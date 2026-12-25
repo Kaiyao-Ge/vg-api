@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import demo
 import package
-from .test_app import APPLICATIONS, CLI, HAS_LLVM, build, run
+from .test_app import APPLICATIONS, CLI, DEVICE, HAS_LLVM, build, run
 
 
 class HostBuildTest(unittest.TestCase):
@@ -32,19 +32,30 @@ class HostBuildTest(unittest.TestCase):
         self.assertEqual(first.stat().st_mtime_ns, stamp)
 
     def test_builds_take_turns(self):
-        """Two processes must never link the same launcher at once."""
-        with tempfile.TemporaryDirectory() as folder:
-            log = Path(folder) / "log"
-            code = ("import os, sys, time, demo\n"
-                    "def cmake(*args):\n"
-                    "    with open(sys.argv[1], 'a') as log: print(os.getpid(), file=log)\n"
-                    "    time.sleep(0.3)\n"
-                    "demo.cmake = cmake\n"
-                    "demo.build('cpu-ref')\n")
-            jobs = [subprocess.Popen([sys.executable, "-c", code, log], cwd=demo.HERE,
-                                     env=os.environ | {"VG_BUILD_DIR": folder}) for _ in range(3)]
-            self.assertEqual([job.wait() for job in jobs], [0]*3)
-            self.assertEqual([len(list(steps)) for _, steps in groupby(log.read_text().split())], [2]*3)
+        """Two processes must never write the same launcher, application cache or output folder at once."""
+        code = """
+import os, shutil, sys, time, demo, vg
+from pathlib import Path
+def step(*args):
+    for pause in (0.2, 0):
+        with open(sys.argv[1], "a") as log: print(os.getpid(), file=log)
+        time.sleep(pause)
+demo.cmake = shutil.copy2 = os.replace = step
+out = Path(sys.argv[1]).parent / "out"
+def publish(): demo.publish({"a": demo.__file__}, out, "app")
+def app():
+    demo.publish = lambda *args: None
+    vg.build(demo.EXAMPLES / "chain.vg", "cpu-ref", out, [])
+"""
+        # Each step writes two lines.
+        cases = [("demo.build('cpu-ref')", 2), ("publish()", 2), ("app()", 3)]
+        for call, steps in cases:
+            with self.subTest(call), tempfile.TemporaryDirectory() as folder:
+                log = Path(folder) / "log"
+                jobs = [subprocess.Popen([sys.executable, "-c", code + call, log], cwd=demo.HERE,
+                                         env=os.environ | {"VG_BUILD_DIR": folder}) for _ in range(3)]
+                self.assertEqual([job.wait() for job in jobs], [0]*3)
+                self.assertEqual([len(list(lines)) for _, lines in groupby(log.read_text().split())], [2*steps]*3)
 
     def test_missing_launcher_names_what_is_needed(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(demo, "LAUNCHERS", Path(folder)), \
@@ -58,6 +69,58 @@ class HostBuildTest(unittest.TestCase):
                     os.utime(path, (0, 0))
                 with self.assertRaisesRegex(ValueError, "native.*is missing or old. Building it needs CMake"):
                     demo.launcher("native")
+
+    def test_launcher_is_older_than_any_of_its_sources(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(demo, "HERE", Path(folder)), \
+                patch.object(demo, "LAUNCHERS", Path(folder)), \
+                patch.object(demo, "build", side_effect=FileNotFoundError("cmake")):
+            path = Path(folder) / ("native" + demo.EXE.suffix)
+            path.touch()
+            names = ("symbols.def", "app/CMakeLists.txt", "app/main.cpp")
+            sources = [Path(folder) / "runtime" / name for name in names]
+            for source in sources:
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.touch()
+                os.utime(source, (0, 0))
+            self.assertEqual(demo.launcher("native"), path)
+            for source in sources:
+                newer = path.stat().st_mtime + 10
+                os.utime(source, (newer, newer))
+                with self.subTest(source.name), self.assertRaisesRegex(ValueError, "missing or old"):
+                    demo.launcher("native")
+                os.utime(source, (0, 0))
+
+
+class RunnerTest(unittest.TestCase):
+    def test_text_is_utf8(self):
+        """In the sources and in the output, whatever the code page is. Editors may add a byte order mark."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "part.vg").write_text('cpu string part() { return "温度"; }', encoding="utf-8-sig")
+            app = root / "app.vg"
+            app.write_text('import "part.vg";\ncpu void main() { print(part()); print("中"); }', encoding="utf-8-sig")
+            env = os.environ | {"PYTHONUTF8": "0", "PYTHONIOENCODING": "gbk"}
+            for command in ([demo.HERE / "demo.py"], [demo.HERE / "vg.py", "run"]):
+                with self.subTest(command[0].name):
+                    result = subprocess.run([sys.executable, "-B", *command, app, "--target", "cpu-ref",
+                                             "--out", root / "out"], capture_output=True, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines()[:2], ["温度".encode(), "中".encode()])
+
+    @unittest.skipUnless("vulkan" in APPLICATIONS, "images need the Vulkan target")
+    def test_the_output_folder_gets_only_the_image(self):
+        """Programs that run at the same time must not read each other's files."""
+        with tempfile.TemporaryDirectory() as folder:
+            mine = [Path(folder) / name for name in ("app.o", "plan.txt", "globals.bin", "frame.rgba")]
+            for path in mine:
+                path.write_text("mine")
+            result = subprocess.run([sys.executable, "-B", demo.HERE / "demo.py", "lanterns.vg", "--headless",
+                                     "--device", DEVICE or "RTX", "--out", folder], capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            image = Path(folder) / "lanterns.png"
+            self.assertEqual(set(Path(folder).iterdir()), {*mine, image})
+            self.assertTrue(image.read_bytes().startswith(b"\x89PNG"))
+            self.assertEqual([path.read_text() for path in mine], ["mine"] * len(mine))
 
 
 WALK = """
@@ -171,6 +234,8 @@ class OutputTest(unittest.TestCase):
             (root / "a").write_text("new")
             (out / "res").write_text("mine")
             (out / "folder/mine").mkdir(parents=True)
+            (out / (demo.MANIFEST + ".new")).mkdir()
+            (out / (demo.MANIFEST + ".new") / "notes.txt").write_text("mine")
             before = contents()
             for bad, error in (("res/b", ValueError), ("folder", ValueError), ("sub/missing", OSError)):
                 with self.subTest(bad), self.assertRaises(error):
@@ -313,6 +378,19 @@ class LauncherTest(unittest.TestCase):
             source = f'import "{(demo.LIB / "system.vg").as_posix()}";\ncpu void main() {{ print(argument(0)); }}'
             exe = self.program(folder, "native", source)
             self.assertIn("--raw", run(exe, "native", "--raw", "photo").stdout.splitlines())
+
+    def test_only_known_options(self):
+        with tempfile.TemporaryDirectory() as folder:
+            exe = self.program(folder, "native", "cpu void main() { while (nextFrame()) print(7); }")
+            self.assertEqual(run(exe, "native", "--frames", "5").stdout.splitlines().count("7"), 5)
+            for options in (("--frames", "5abc"), ("--frames", "1.5"), ("--frames", "abc"), ("--frames", "0"),
+                            ("--frames", "99999999999"), ("--bogus",), ("word",)):
+                with self.subTest(options):
+                    result = run(exe, "native", *options)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertNotIn("7\n", result.stdout)
+                    self.assertIn(options[-1], result.stderr)
+                    self.assertIn("--frames expects" if options[1:] else "takes no argument", result.stderr)
 
     def test_missing_definition(self):
         with tempfile.TemporaryDirectory() as folder:

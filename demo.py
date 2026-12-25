@@ -12,6 +12,7 @@ import sqlite3
 import struct
 import subprocess
 import sys
+import tempfile
 import zlib
 
 from compiler import codegen
@@ -44,60 +45,68 @@ def update(path, text):
 
 def publish(files, out, owner):
     """Copy {name: source} into a folder. Only the files that an earlier build of the same owner listed are replaced."""
-    manifest = out / MANIFEST
-    first, *old = manifest.read_text(encoding="utf8").splitlines() if manifest.is_file() else [None]
-    if (first != owner and out.is_dir() and any(out.iterdir())
-            or any((out / name).exists() for name in files.keys() - set(old))
-            or any((out / name).is_dir() for name in old)
-            or any(p.exists() and not p.is_dir() for p in {p for name in [*old, *files] for p in (out / name).parents})):
-        raise ValueError(f"{out} holds files that no earlier build of {owner} wrote. "
-                         "Choose another output folder (--out of vg.py)")
+    with alone(out):
+        manifest = out / MANIFEST
+        first, *old = manifest.read_text(encoding="utf8").splitlines() if manifest.is_file() else [None]
+        if (first != owner and out.is_dir() and any(out.iterdir())
+                or any((out / name).exists() for name in files.keys() - set(old))
+                or any((out / name).is_dir() for name in old)
+                or any(p.exists() and not p.is_dir()
+                       for p in {p for name in [*old, *files] for p in (out / name).parents})):
+            raise ValueError(f"{out} holds files that no earlier build of {owner} wrote. "
+                             "Choose another output folder (--out of vg.py)")
 
-    def record(names):
-        manifest.write_text("\n".join([owner, *dict.fromkeys(names)]), encoding="utf8")
+        def record(names):
+            manifest.write_text("\n".join([owner, *dict.fromkeys(names)]), encoding="utf8")
 
-    names, done = sorted(files, key=lambda name: name.count("/")), []
-    stage = out / (MANIFEST + ".new")
-    out.mkdir(parents=True, exist_ok=True)
-    record(old + names)  # A killed build leaves the list of both.
-    try:
-        for name in names:
-            (stage / name).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(files[name], stage / name)
-        # The program comes before its resources: it cannot be replaced while it runs, and then nothing has changed yet.
-        for name in names:
-            (out / name).parent.mkdir(parents=True, exist_ok=True)
-            os.replace(stage / name, out / name)
-            done.append(name)
-        for name in set(old) - files.keys():
-            (out / name).unlink(missing_ok=True)
-        old = []
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
-        record(old + done)  # After a failure the list still names the old files.
+        names, done = sorted(files, key=lambda name: name.count("/")), []
+        out.mkdir(parents=True, exist_ok=True)
+        record(old + names)  # A killed build leaves the list of both.
+        # Not a folder from tempfile: that one is private, and files keep their permissions when they move.
+        stage = out / ("vg-" + os.urandom(8).hex())
+        stage.mkdir()
+        try:
+            for name in names:
+                (stage / name).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(files[name], stage / name)
+            # The program comes before its resources: it cannot be replaced while it runs, and then nothing has changed.
+            for name in names:
+                (out / name).parent.mkdir(parents=True, exist_ok=True)
+                os.replace(stage / name, out / name)
+                done.append(name)
+            for name in set(old) - files.keys():
+                (out / name).unlink(missing_ok=True)
+            old = []
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+            record(old + done)  # After a failure the list still names the old files.
 
 
 def cmake(*args):
     if not (HERE / "CMakeLists.txt").is_file():
         raise ValueError("This VG package has no C++ sources. --target cpu-ref needs the VG source tree")
     result = subprocess.run(["cmake", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, errors="replace")
+                            encoding="utf-8", errors="replace")
     if result.returncode or "warning" in result.stdout.lower():
         sys.stderr.write(result.stdout)
     result.check_returncode()
 
 
 @contextmanager
-def alone():
-    """Builds take turns, also between processes. The system frees this lock if its process ends."""
-    BUILD.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(BUILD.parent / "build.lock", timeout=3600, isolation_level=None)) as lock:
+def alone(folder):
+    """Writers of one shared folder take turns, also between processes. The system frees the lock if its process ends.
+
+    The lock file is not in the folder, which may belong to the user. Do not nest these locks: two builds could then
+    wait for each other."""
+    name = hashlib.sha256(os.path.normcase(folder.resolve()).encode()).hexdigest()[:24]
+    path = Path(tempfile.gettempdir()) / f"vg-{name}.lock"
+    with closing(sqlite3.connect(path, timeout=3600, isolation_level=None)) as lock:
         lock.execute("BEGIN EXCLUSIVE")
         yield
 
 
 @cache
-@alone()
+@alone(BUILD.parent)
 def build(target="vulkan"):
     """Bring the runtime up to date. Only VG developers and the cpu-ref target need this."""
     folder = build_dir(target)
@@ -125,17 +134,17 @@ def build(target="vulkan"):
         # Windows cannot replace a launcher while another process runs it.
         if not new.is_file() or not filecmp.cmp(path, new, shallow=False):
             os.replace(shutil.copy2(path, folder / "new"), new)
+    new.touch()  # It is as new as its sources, even if they gave the same program.
 
 
 def launcher(target):
     """The prebuilt program that loads and runs compiled VG code."""
     path = LAUNCHERS / (target + EXE.suffix)
-    # A source checkout may have changed since. The release folder holds no C++ files.
-    sources = [*(HERE / "runtime").rglob("*.[ch]pp"), *LIB.glob("*.cpp")]
+    # A source checkout may have changed since. The files in the release folder are older than its launchers.
+    sources = [*(HERE / "runtime").rglob("*.*"), *LIB.glob("*.cpp")]
     if not path.is_file() or any(p.stat().st_mtime > path.stat().st_mtime for p in sources):
         try:
             build(target)
-            path.touch()
         except (OSError, sqlite3.Error, subprocess.CalledProcessError) as error:
             raise ValueError(f"{path} is missing or old. Building it needs CMake, Ninja, a C++20 compiler, libpng and, "
                              "for Vulkan, the SDK") from error
@@ -162,7 +171,7 @@ def host_executable(host, target="cpu-ref"):
     name = "vg_" + hashlib.sha256(source).hexdigest()[:24]
     path = build_dir(target) / "hosts" / (name + ".cpp")
     path.parent.mkdir(exist_ok=True)
-    with alone():
+    with alone(BUILD.parent):
         if not path.exists() or path.read_bytes() != source:
             path.write_bytes(source)
         cmake("--build", build_dir(target), "--target", name)
@@ -236,8 +245,8 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         command += (["--frames", str(frames)] if frames else []) + ["--headless"] * (not window)
     else:
         command = [host_executable(codegen.host_code(ir, overrides), target), device, str(frames or 1), storage]
-    run = subprocess.run(command, cwd=out, text=True,
-                         errors="replace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    run = subprocess.run(command, cwd=out, encoding="utf-8", errors="surrogateescape",
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode and "VG E0" in run.stdout:
         prefix, message = run.stdout.split("VG E0", 1)
         prefix = re.sub(r"(?m)^(?:Vulkan: |\d+ (?:kernel|compute|depth|color|over|add) ).*\n", "", prefix)
@@ -301,15 +310,23 @@ def main():
     overrides = {"sunAngle": opts.sun} if opts.sun is not None else {}
     if opts.target == "cpu-ref":
         build(opts.target)
-    opts.out.mkdir(parents=True, exist_ok=True)
-    pixels = render(source, opts.out, opts.device, overrides, opts.source,
-                    frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
-                    reference=opts.reference, storage=opts.storage, target=opts.target)
-    if pixels is not None:
-        print(opts.out.resolve() / (opts.source.stem + ".png"))
+    # Programs may run at the same time, so the output folder gets only the result.
+    with tempfile.TemporaryDirectory() as tmp:
+        pixels = render(source, Path(tmp), opts.device, overrides, opts.source,
+                        frames=opts.frames, headless=opts.headless, fuse=not opts.no_fuse,
+                        reference=opts.reference, storage=opts.storage, target=opts.target)
+        if pixels is not None:
+            image = opts.source.stem + ".png"
+            with alone(opts.out):
+                opts.out.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(Path(tmp) / image, opts.out / image)
+            print(opts.out.resolve() / image)
 
 
 if __name__ == "__main__":
+    # The bytes of a program pass through unchanged, whatever the code page of the console is.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="surrogateescape")
     try:
         main()
     except subprocess.CalledProcessError:

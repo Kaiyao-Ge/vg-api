@@ -69,11 +69,18 @@ int32_t vg_ext_makeDirectory(vg_context* c, const char* path) {
 }
 int32_t vg_ext_readText(vg_context* c, const char* path, const char** result) {
   return c->invoke([&] {
-    std::ifstream in(vg::fromUtf8(path));
+    // In text mode, Windows would end the file at the first byte 0x1A.
+    std::ifstream in(vg::fromUtf8(path), std::ios::binary);
     if (!in) throw std::runtime_error(std::string("Cannot open ") + path);
     std::string data{std::istreambuf_iterator<char>(in), {}};
     if (in.bad() || data.find('\0') != std::string::npos)
       throw std::runtime_error(std::string("Cannot read text from ") + path);
+#ifdef _WIN32
+    size_t n = 0;
+    for (size_t i = 0; i < data.size(); ++i)
+      if (data[i] != '\r' || data[i+1] != '\n') data[n++] = data[i];
+    data.resize(n);
+#endif
     c->give(result, std::move(data));
   });
 }

@@ -64,7 +64,7 @@ class NativeTest(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 exe = build(Path(folder), demo.EXAMPLES/(name+".vg"), "native")
                 self.assertEqual([p.name for p in (exe.parent/"resources").iterdir()], ["app.o"])
-                result = run(exe, "native", "cubic")
+                result = run(exe, "native", *["cubic"]*(name == "micrograd/main"))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("VG native", result.stdout)
                 values = [float(x) for x in result.stdout.splitlines() if not x.startswith("VG ")]

@@ -43,6 +43,7 @@ def parse(source, *, target="vulkan", reference=False, **options):
 
 
 def tokenize(source):
+    source = source.removeprefix("\ufeff")  # Some editors start a UTF-8 file with a byte order mark.
     line = 1
     lines = source.split("\n")
     for match in TOKEN.finditer(source):

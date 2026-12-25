@@ -120,6 +120,9 @@ cpu void main() {
 cpu void main() {
     string path = argument(0);
     if (argumentCount() > 1) {
+        string text = "a\u001ab\r\nc\rd\n\n";
+        writeText(path,text);
+        if (readText(path) != text) fail("changed");
         writeText(path,argument(1));
         appendText(path,"\n\"VG\"");
     }
@@ -132,6 +135,8 @@ cpu void main() {
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('文件内容\n"VG"', result.stdout)
             exe = out / ("text"+demo.EXE.suffix)
+            file.write_bytes(("ab\x1acd" + os.linesep + "ef").encode())
+            self.assertIn("ab\x1acd\nef\n", run(exe, "cpu-ref", file).stdout)
             for bad in (b"bad\x00text", b"\xed\xa0\x80", b"\xf0\x90", b"\xc0\x80"):
                 file.write_bytes(bad)
                 result = run(exe, "cpu-ref", file)
