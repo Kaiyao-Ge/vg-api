@@ -1,5 +1,6 @@
 """Compile and run a trusted VG program."""
 import argparse
+from contextlib import closing, contextmanager
 import filecmp
 from functools import cache
 import hashlib
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sqlite3
 import struct
 import subprocess
 import sys
@@ -85,7 +87,17 @@ def cmake(*args):
     result.check_returncode()
 
 
+@contextmanager
+def alone():
+    """Builds take turns, also between processes. The system frees this lock if its process ends."""
+    BUILD.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(BUILD.parent / "build.lock", timeout=3600, isolation_level=None)) as lock:
+        lock.execute("BEGIN EXCLUSIVE")
+        yield
+
+
 @cache
+@alone()
 def build(target="vulkan"):
     """Bring the runtime up to date. Only VG developers and the cpu-ref target need this."""
     folder = build_dir(target)
@@ -102,18 +114,17 @@ def build(target="vulkan"):
           "-DVG_TARGET=" + ("vulkan" if target == "vulkan" else "cpu-ref"))
     goals = ("application", "sample_assets") if target == "vulkan" else ("application",)
     cmake("--build", folder, "--target", *goals)
-    files = [folder / ("application" + EXE.suffix)]
-    if target == "vulkan":
-        files.append(folder / "vg/courtyard.bin")
+    files = [folder / "vg/courtyard.bin"] if target == "vulkan" else []
     if os.name == "nt":
         cmake("--install", folder, "--prefix", folder / "bin")
         files += (folder / "bin").glob("*.dll")
     LAUNCHERS.mkdir(exist_ok=True)
-    for path in files:
+    # The launcher comes last and all at once: another process may start it as soon as it is there.
+    for path in [*files, folder / ("application" + EXE.suffix)]:
         new = LAUNCHERS / path.name.replace("application", target)
         # Windows cannot replace a launcher while another process runs it.
         if not new.is_file() or not filecmp.cmp(path, new, shallow=False):
-            shutil.copy2(path, new)
+            os.replace(shutil.copy2(path, folder / "new"), new)
 
 
 def launcher(target):
@@ -125,7 +136,7 @@ def launcher(target):
         try:
             build(target)
             path.touch()
-        except (OSError, subprocess.CalledProcessError) as error:
+        except (OSError, sqlite3.Error, subprocess.CalledProcessError) as error:
             raise ValueError(f"{path} is missing or old. Building it needs CMake, Ninja, a C++20 compiler, libpng and, "
                              "for Vulkan, the SDK") from error
     return path
@@ -151,9 +162,10 @@ def host_executable(host, target="cpu-ref"):
     name = "vg_" + hashlib.sha256(source).hexdigest()[:24]
     path = build_dir(target) / "hosts" / (name + ".cpp")
     path.parent.mkdir(exist_ok=True)
-    if not path.exists() or path.read_bytes() != source:
-        path.write_bytes(source)
-    cmake("--build", build_dir(target), "--target", name)
+    with alone():
+        if not path.exists() or path.read_bytes() != source:
+            path.write_bytes(source)
+        cmake("--build", build_dir(target), "--target", name)
     return path.with_suffix(EXE.suffix)
 
 

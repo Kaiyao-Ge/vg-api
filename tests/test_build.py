@@ -1,8 +1,10 @@
 """Prebuilt launchers, the objects they load, and the C++ hosts of the reference target."""
+from itertools import groupby
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -28,6 +30,21 @@ class HostBuildTest(unittest.TestCase):
         self.assertTrue(second.is_file())
         self.assertEqual(executable(a), first)
         self.assertEqual(first.stat().st_mtime_ns, stamp)
+
+    def test_builds_take_turns(self):
+        """Two processes must never link the same launcher at once."""
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "log"
+            code = ("import os, sys, time, demo\n"
+                    "def cmake(*args):\n"
+                    "    with open(sys.argv[1], 'a') as log: print(os.getpid(), file=log)\n"
+                    "    time.sleep(0.3)\n"
+                    "demo.cmake = cmake\n"
+                    "demo.build('cpu-ref')\n")
+            jobs = [subprocess.Popen([sys.executable, "-c", code, log], cwd=demo.HERE,
+                                     env=os.environ | {"VG_BUILD_DIR": folder}) for _ in range(3)]
+            self.assertEqual([job.wait() for job in jobs], [0]*3)
+            self.assertEqual([len(list(steps)) for _, steps in groupby(log.read_text().split())], [2]*3)
 
     def test_missing_launcher_names_what_is_needed(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(demo, "LAUNCHERS", Path(folder)), \
