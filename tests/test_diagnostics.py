@@ -93,6 +93,27 @@ class DiagnosticTest(unittest.TestCase):
                 specialize(analyze(setup + "gpu int keep2(int i) { return i; }\ngpu void run(Array<int>& t) { " + body +
                                    " }\ncpu void main() { int k = a[0]; Array<int> t(k); run(&t); }"))
 
+    def test_the_message_names_the_cause(self):
+        for source, place, message in (
+                ("float q = 1 + 2*seconds() + 3;", "1:17", "q: expected a constant expression"),
+                ("float q = max(2);", "1:17", "max expects one Array stream"),
+                ("gpu float f(float x) { float y = x; return y; }\nfloat q = 1 + f(1)*2;", "2:15", "expected a constant"),
+                ("gpu auto f(auto x) { return dFdx(x)*2; }\nfloat q = 1 + f(2.0);", "1:29", "expected a constant"),
+                ("cpu void f() { mat3 m = mat3(vec3(1),vec3(1),vec3(1)); }", "1:25", r"mat3 is a struct, write mat3\{...}"),
+                ("cpu void f() { Images<vec4> e(1,4,4);\nImages<vec4,f32> p = mipmaps(e); }", "2:20",
+                 "p takes the format of its value, leave out f32"),
+                ("int r = 4;\ncpu void f() { vec3 r = vec3(1); }", "2:23", "Duplicate variable r, see <source>:1"),
+                ("Array<int> r(4);\ngpu void f() { int r = sum(r); }", "2:22", "Duplicate variable r, see <source>:1"),
+                ("struct V { vec2 p; }; Mesh<V> r = {{vec2(1)},{vec2(1)},{vec2(1)}};\ncpu void f() { Array<int> r(3); }",
+                 "2:28", "Duplicate variable r, see <source>:1"),
+                ("struct V { vec2 p; }; Mesh<V> m = {{vec2(1)},{vec2(1)},{vec2(1)}};\n"
+                 "gpu vec4 bad(V v) { return vec4(v.p, dFdx(v.p.x), 1); }\ngpu void f(Image<vec4>& image) {\n"
+                 "parallel for (auto f : rasterize(m, bad, target(image))) f.emit(vec3(1)); }", "4:1",
+                 "bad requires a fragment of a draw")):
+            call = "Image<vec4> image(4,4); f(&image);" if "rasterize" in source else ""
+            with self.subTest(source), self.assertRaisesRegex(ValueError, f"E0101  <source>:{place} .*{message}"):
+                analyze(source + f"\ncpu void main() {{ {call} }}")
+
     def test_image_read_points_at_sample(self):
         from .test_demo import EYE, COPY, DRAW
         with self.assertRaisesRegex(ValueError, r"VG E0101.*image.vg:9:12.*pic read before first write"):

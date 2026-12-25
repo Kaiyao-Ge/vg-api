@@ -58,11 +58,12 @@ RULES = {
     "cast": lambda x: x, "construct": lambda x: x}
 
 
-def rule(node):
+def rule(node, records):
     """How a constant expression computes this operation, None if it cannot."""
-    if node.op == "member" and node.args[0].type in WIDTH:
-        places = components(node.name)
-        return lambda vector: tuple(vector[i] for i in places) if places[1:] else vector[places[0]]
+    if node.op == "member":
+        fields = records.get(node.args[0].type.name)
+        places = [list(fields).index(node.name)] if fields else components(node.name)
+        return lambda parts: tuple(parts[i] for i in places) if places[1:] else parts[places[0]]
     entry = node.op == "builtin" and instruction(node)
     return entry.value if entry else RULES.get(node.op)
 
@@ -77,15 +78,16 @@ def step(kind, rule, *args):
     return value
 
 
-def constant(node):
+def constant(node, records={}):
     """The value of a constant expression. Vectors, matrices and records are tuples."""
     # An arm that is not chosen may have no value, but it is a constant expression as well.
-    if any(n.op not in ("literal", "select") and not rule(n) or n.type in (IVEC2, STRING) for n in node.walk()):
-        raise ValueError("expected a constant expression")
-    return evaluate(node)
+    for n in node.walk():
+        if n.op not in ("literal", "select") and not rule(n, records) or n.type in (IVEC2, STRING):
+            raise ValueError("expected a constant expression", n.site)
+    return evaluate(node, records)
 
 
-def evaluate(node):
+def evaluate(node, records):
     op, kind, args = node.op, node.type, node.args
     if op == "literal":
         text = node.name.rstrip("fF")
@@ -94,20 +96,20 @@ def evaluate(node):
         return step(kind, RULES["cast"], int(text) if kind == I32 else float(text))
     if op == "select":
         test, yes, no = args
-        return evaluate(yes if evaluate(test) else no)
-    values = [evaluate(a) for a in args]
+        return evaluate(yes if evaluate(test, records) else no, records)
+    values = [evaluate(a, records) for a in args]
     if op == "*" and args[0].type == MAT4:
         columns = [[step(F32, mul, x, scale) for x in column] for column, scale in zip(*values)]
         return tuple(reduce(partial(step, F32, add), row) for row in zip(*columns))
     if op == "member":
-        return rule(node)(*values)
+        return rule(node, records)(*values)
     if kind in WIDTH:
         if op == "construct":
             parts = sum((v if isinstance(v, tuple) else (v,) for v in values), ())
             values = [parts if parts[1:] else parts[0]]
         rows = zip(*(v if isinstance(v, tuple) else (v,)*WIDTH[kind] for v in values))
-        return tuple(step(F32, rule(node), *row) for row in rows)
-    return step(kind, rule(node), *values) if kind in (BOOL, I32, F32) else tuple(values)
+        return tuple(step(F32, rule(node, records), *row) for row in rows)
+    return step(kind, rule(node, records), *values) if kind in (BOOL, I32, F32) else tuple(values)
 
 
 def pack(node, abi):

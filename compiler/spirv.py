@@ -107,17 +107,17 @@ def assign(target, value):
     return Op("assign", args=(target, value))
 
 
-def folded(node):
+def folded(node, records):
     """The value of a constant float or vector expression. Drivers may round it differently."""
     try:
-        return constant(node)
+        return constant(node, records)
     except (ArithmeticError, ValueError):
         return None
 
 
-def reciprocal(divisor):
+def reciprocal(divisor, records):
     """The factor that replaces a constant divisor. A device may flush a very small one to zero."""
-    value = folded(Op("/", divisor.type, (real(1), divisor)))
+    value = folded(Op("/", divisor.type, (real(1), divisor)), records)
     lanes = value if divisor.type in WIDTH else (value,)
     return value if value and all(abs(x) >= 2**-126 for x in lanes) else None
 
@@ -403,7 +403,7 @@ class Module:
             return self.sample(node, *args)
         if place := self.locate(node):
             return self.read(kind, place)
-        if (kind == F32 or kind in WIDTH) and (known := folded(node)) is not None:
+        if (kind == F32 or kind in WIDTH) and (known := folded(node, self.records)) is not None:
             return self.constant(kind, known)
         if op == "literal" and kind == BOOL:
             return self.declare("ConstantTrue" if node.name == "true" else "ConstantFalse", self.type(kind))
@@ -438,7 +438,7 @@ class Module:
             return self.value(total)
         if op in BINARY and kind in WIDTH and args[0].type != MAT4:
             args = [a if a.type == kind else Op("construct", kind, (a,)) for a in args]
-        if op == "/" and kind != I32 and (factor := reciprocal(args[1])):
+        if op == "/" and kind != I32 and (factor := reciprocal(args[1], self.records)):
             return self.op("FMul", kind, self.value(args[0]), self.constant(kind, factor))
         values = [self.value(a) for a in args]
         first = args[0].type if args else None

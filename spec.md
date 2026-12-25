@@ -159,7 +159,7 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 2. 可移植整数计算要求每一步以及归约允许的中间和都在表示范围内。除数不得为零，`INT_MIN / -1`、`INT_MIN % -1`、最小值取负、溢出和超范围转换均在定义域外。编译器拒绝越界整数字面量。当前没有一般的运行时算术陷阱，也不承诺回绕、饱和或跨平台相同的溢出结果。参考解释器在测试越界时中止该样本。
 3. 可移植浮点测试使用有限值、有限中间量和有定义的函数输入。不要依赖 NaN 载荷、有符号零的位模式、次正规数保留，也不要依赖除法和超越函数的末位一致。允许目标指令融合和归约重分组。依赖近似浮点结果的分支或筛选临界值必须另作稳定性分析。第 11 节的比较阈值只用于给定样本。
 4. 同宽向量或向量与标量的加减乘除按分量进行。单标量构造复制到所有分量，多参数构造按次序填满。`v.xy`、`v.rgb` 等分量选择来自同一套字母，长度 1 到 4，分量必须存在。也可以给几个不重复的分量赋值，例如 `v.zx = vec2(1,2);`。选择可以连写，`v.zy.x` 就是 `v.z`。`mat4` 由四列 `vec4` 构造，支持矩阵乘 `vec4`。
-5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格的初值是常量表达式，由文字、转换、构造、分量、运算符、条件表达式和函数调用组成。能调用的是函数体只有一条 `return` 的 `gpu` 函数，库中的也一样，如 `radians(90)`，以及 [math.vg](lib/math.vg) 中没有函数体的函数，`smoothstep`、`reflect`、`transpose`、`inverse` 和导数除外。每一步与运行时一样取 32 位结果。只计算条件表达式选中的一侧，但两侧都要是常量表达式。算到的某一步没有定义或超出范围时报 `E0101`，例如 `1/0` 和 `int(3e9)`。全局值不写初值时全部为零，例如 `mat4 camera;`。
+5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格的初值是常量表达式，由文字、转换、构造、分量、字段、运算符、条件表达式和函数调用组成。能调用的是函数体只有一条 `return` 的 `gpu` 函数，库中的也一样，如 `radians(90)`，以及 [math.vg](lib/math.vg) 中没有函数体的函数，`smoothstep`、`reflect`、`transpose`、`inverse` 和导数除外。每一步与运行时一样取 32 位结果。只计算条件表达式选中的一侧，但两侧都要是常量表达式。算到的某一步没有定义或超出范围时报 `E0101`，例如 `1/0` 和 `int(3e9)`。全局值不写初值时全部为零，例如 `mat4 camera;`。
 6. 一维数组可以写成元素列表，例如 `Array<int> a = {1,2,3};` 和 `Array<P> p = { {1,0.5}, {2,1} };`，长度即元素个数，不能为空。列表可用于全局数组、CPU 局部数组、赋值、返回值和 CPU 中的函数实参，例如 `total({1,2,3})`。全局列表的元素不能调用程序中的函数。
 
 <a id="s4"></a>
@@ -450,7 +450,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | 作用 | 接口与约束 |
 |---|---|
 | CPU 时间与输出 | `nextFrame()`、`seconds()`、`deltaTime()`、`print(x)`、`clear(image,value)`、`present(image)` |
-| 数值与向量 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`log`、`pow`、`fract`、`floor`、`ceil`、`round`、`exp`、`abs`、`sign`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`，以及片元中的 `dFdx`、`dFdy`、`fwidth` |
+| 数值与向量 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`log`、`log2`、`pow`、`fract`、`floor`、`ceil`、`round`、`exp`、`abs`、`sign`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`，以及片元中的 `dFdx`、`dFdy`、`fwidth` |
 | 几何 | `dot`、`length`、`distance`、`normalize`、`cross`、`reflect`、`refract`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
 | 采样 | `sample`、`tile`、`cube`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
@@ -460,16 +460,16 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 
 | 签名 | 结果和定义域 |
 |---|---|
-| `sin(F)`、`cos(F)`、`fract(F)`、`floor(F)`、`exp(F)`、`abs(F)`、`sqrt(F)` | 返回 `F`，向量逐分量求值。角度以弧度计，`fract(x)=x-floor(x)`，平方根的输入非负 |
-| `tan(F)`、`atan(F)`、`atan(F,F)`、`log(F)`、`pow(F,F)` | 返回 `F`，逐分量求值。`atan(y,x)` 是点 `(x,y)` 的方位角，范围 −π 到 π，两者不得同时为零。`log` 是自然对数，要求输入为正。`pow(x,y)` 要求 `x>0`，或 `x=0` 且 `y>0` |
+| `sin(F)`、`cos(F)`、`fract(F)`、`floor(F)`、`exp(F)`、`abs(F)`、`sqrt(F)` | 返回 `F`，向量逐分量求值。角度以弧度计，`fract(x)` 为 `x-floor(x)`，结果总小于 1，平方根的输入非负 |
+| `tan(F)`、`atan(F)`、`atan(F,F)`、`log(F)`、`log2(F)`、`pow(F,F)` | 返回 `F`，逐分量求值。`atan(y,x)` 是点 `(x,y)` 的方位角，范围 −π 到 π，两者不得同时为零。`log` 是自然对数，`log2` 以 2 为底，都要求输入为正。`pow(x,y)` 要求 `x>0`，或 `x=0` 且 `y>0` |
 | `abs(int)`、`min(int,int)`、`max(int,int)`、`clamp(int,int,int)` | 返回 `int`。`abs` 对最小值回绕，结果仍为最小值。`clamp(x,low,high)` 要求 `low≤high` |
 | `clamp(F,F,F)` | 即 `min(max(x,low),high)`，要求 `low≤high` |
 | `min(F,F)`、`max(F,F)` | 返回极值 |
 | `ceil(F)`、`round(F)`、`sign(F)`、`asin(F)`、`acos(F)` | 向上取整、取最近的整数（一半时向上）、符号 −1、0 或 1、反正弦和反余弦。反三角函数的输入在 −1 到 1 之间 |
 | `dFdx(F)`、`dFdy(F)`、`fwidth(F)` | 相邻像素之间的差：向右、向下、以及两者绝对值之和。只能在绘制的片元中调用，在别处报 `E0101` |
 | `mix(F,F,F)`、`smoothstep(F,F,F)` | `mix(a,b,t)` 为 `a+(b-a)*t`。平滑阶跃要求每个下边界小于相应上边界，将归一化位置夹在 [0,1] 得 `t`，结果为 `t*t*(3-2*t)` |
-| `radians(F)`、`mod(F,F)`、`step(F,F)` | 分别为度转弧度、`x-y*floor(x/y)`（`y≠0`）、`step(edge,x)` 在 `x<edge` 时为 0，其余为 1 |
-| `length(V)`、`dot(V,V)`、`normalize(V)`、`cross(vec3,vec3)` | 前两者返回浮点长度和内积。归一化要求非零向量并保持类型。叉乘返回 `vec3` |
+| `radians(F)`、`mod(F,F)`、`step(F,F)` | 分别为度转弧度、`x-y*floor(x/y)`（`y≠0`）、`step(edge,x)` 在 `x<edge` 时为 0，其余为 1。舍入不会使 `mod` 超出范围：`y>0` 时结果从 0 到 `y`，不含 `y`，`y<0` 时符号相反。`x/y` 超过约一百万时结果不再准确 |
+| `length(V)`、`dot(V,V)`、`normalize(V)`、`cross(vec3,vec3)` | 前两者返回浮点长度和内积。归一化要求非零向量并保持类型。长度应在约 1e-18 到 1e18 之间，否则平方会溢出或成为零。叉乘返回 `vec3` |
 | `distance(V,V)` | 两点的距离 |
 | `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
 | `refract(V,V,float)` | 单位向量 `v` 穿过法线为 `n` 的表面后的方向，第三个实参为两侧折射率之比。全反射时为零向量 |
@@ -631,7 +631,7 @@ VG E0201  GPU array index out of bounds (index [3, -1], shape [4, 4], axis 1)
 | 能力 | Vulkan（`vulkan`） | CPU 参考目标（`cpu-ref`） | LLVM 原生 CPU（`native`） |
 |---|---|---|---|
 | 普通标量、标量字段结构体、数值数组、含数组的 CPU 记录和 CPU 控制流 | 支持 | 支持 | 支持 |
-| `exp`、`sqrt`、`abs`、`floor`、`sin`、`cos`、`tan`、`atan`、`log`、`pow`、`clamp` 的 `float` 形式 | 支持 | 支持 | 支持 |
+| `exp`、`sqrt`、`abs`、`floor`、`sin`、`cos`、`tan`、`atan`、`log`、`log2`、`pow`、`clamp` 的 `float` 形式 | 支持 | 支持 | 支持 |
 | 有效长度、标量流、筛选、扫描和归约 | 支持 | 顺序循环 | 顺序循环 |
 | 向量图形数学、网格、图像、绘制、窗口 | 支持，窗口可用于 Windows 和 Linux 的 X11 | 不支持 | 不支持 |
 | 存储策略选择、间接图形派发 | 支持 | 不适用 | 不适用 |

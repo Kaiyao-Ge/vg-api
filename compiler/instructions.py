@@ -63,6 +63,7 @@ INSTRUCTIONS = {
     ("atan", F32, F32): Instruction(25, "atan2f", "atan2f", angle),
     ("exp", F32): Instruction(27, "llvm.exp.f32", "expf", math.exp),
     ("log", F32): Instruction(28, "llvm.log.f32", "logf", math.log),
+    ("log2", F32): Instruction(30, "llvm.log2.f32", "log2f", math.log2),
     ("pow", F32, F32): Instruction(26, "llvm.pow.f32", "powf", power),
     ("sqrt", F32): Instruction(31, "llvm.sqrt.f32", "sqrtf", math.sqrt),
     ("floor", F32): Instruction(8, "llvm.floor.f32", "floorf", math.floor),

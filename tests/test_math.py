@@ -1,4 +1,5 @@
 """lib/math.vg: its values, what a program may replace, and what its errors say."""
+from ctypes import c_float
 import math
 import re
 import unittest
@@ -6,6 +7,7 @@ import unittest
 import demo
 from compiler.frontend import LIB
 from .cases import each
+from .differential import observe
 from .gpu import GpuTest
 from .reference import evaluate
 from .shaders import instructions
@@ -15,7 +17,7 @@ V, W = (0.4, -1.7, 2.25), (0.6, 0.0, 0.8)
 SMOOTH = (X + 1)/(Y + 1)
 VALUES = {  # Of x, y, the integers k and m, and the vectors v and w.
     "sin(x)": math.sin(X), "cos(x)": math.cos(X), "tan(x)": math.tan(X), "atan(y)": math.atan(Y),
-    "atan(-x,-y)": math.atan2(-X, -Y), "exp(x)": math.exp(X), "log(y)": math.log(Y), "pow(x,y)": X**Y,
+    "atan(-x,-y)": math.atan2(-X, -Y), "exp(x)": math.exp(X), "log(y)": math.log(Y), "log2(y)": math.log2(Y), "pow(x,y)": X**Y,
     "sqrt(k)": math.sqrt(3), "floor(-y)": -2, "ceil(x)": 1, "ceil(-y)": -1, "round(y)": 2, "round(-x)": 0,
     "fract(-x)": 0.6, "sign(-x)": -1, "sign(x)": 1, "sign(0)": 0, "abs(-x)": X, "abs(m)": 5, "min(x,y)": X,
     "max(x,k)": 3, "min(k,m)": -5, "max(k,m)": 3, "clamp(y,0,1)": 1, "clamp(m,0,k)": 0, "clamp(-x,-1,1)": -X,
@@ -75,6 +77,71 @@ cpu void main() { print(a); print(b[0]); print(b[1]); print(b[2]); print(c); }""
         self.assertEqual(self.compute(source), ["3.14159", "2", "2", "1.5708", "1.5"])
         with self.assertRaisesRegex(ValueError, "E0101 .*:2:.*Invalid initializer for q: expected a const"):
             demo.analyze("gpu float f(float x) { float y = x; return y; }\nfloat q = f(1);\ncpu void main() {}")
+
+    def test_rounding_keeps_the_range(self):
+        """mod and fract often choose the entry of a table, round and log2 a level."""
+        whole = [0.49999997, -0.49999997, 0.5, -0.5, 8388609, -8388609, 16777213]
+        near = [0.9999, 0.99987876, -0.99987876]
+        source = """Array<int> wrong(300); Array<int> logs(31); Array<float> whole = {WHOLE}; Array<float> near = {NEAR};
+Array<float> small = {-0.00000001}; Array<float> a(COUNT); Array<float> b(3); Array<float> c(3); Array<float> d(1);
+gpu int failed(float x, float y, float scale) {
+    float r = mod(x*scale, y*0.3);
+    float s = mod(x*scale, -(y*0.3));
+    return r < 0 || r >= y*0.3 || s > 0 || s <= -(y*0.3) ? 1 : 0;
+}
+gpu void run(int sign) {
+    parallel for (int i : range(300)) {
+        int n = 0;
+        for (int k = 1; k <= 300; ++k) {
+            int r = (sign*k % (i+1) + i+1) % (i+1);
+            if (mod(float(sign*k), float(i+1)) != r) ++n;
+            if (mod(sign*k + 0.25, float(i+1)) != r + 0.25) ++n;
+            n += failed(float(sign*k), float(i+1), 0.1) + failed(float(sign*k), float(i+1), 1e-9);
+        }
+        wrong[i] = n;
+    }
+    parallel for (int i : range(31)) logs[i] = int(log2(float(1<<i))) - i;
+    parallel for (int i : range(whole.length())) a[i] = round(whole[i]) - whole[i];
+    parallel for (int i : range(3)) { b[i] = acos(near[i]); c[i] = asin(near[i]); }
+    parallel for (int i : range(1)) d[i] = fract(small[i]) < 1 && mod(small[i],3) < 3 ? 1 : 0;
+}
+gpu int total(Array<int> x) { return sum(map(x,size)); }
+gpu int size(int x) { return abs(x); }
+cpu void main() {
+    run(1); print(total(wrong)); run(-1); print(total(wrong)); print(total(logs)); print(d[0]);
+    print(fract(small[0]) < 1 && mod(small[0],3) < 3); print(int(log2(8)));
+    for (int i=0; i<whole.length(); ++i) { print(a[i]); print(round(whole[i]) - whole[i]); }
+    for (int i=0; i<3; ++i) { print(b[i]*100); print(acos(near[i])*100); print(c[i]*100); print(asin(near[i])*100); }
+}""".replace("WHOLE", ",".join(map(str, whole))).replace("NEAR", ",".join(map(str, near))).replace("COUNT", str(len(whole)))
+        expected = [0, 0, 0, 1, 1, 3]
+        for x in (c_float(x).value for x in whole):
+            expected += [math.floor(x + 0.5) - x]*2
+        for x in (c_float(x).value for x in near):
+            expected += [100*math.acos(x)]*2 + [100*math.asin(x)]*2
+        for target in ("vulkan", "native", "cpu-ref"):
+            found, fault = observe(source, target, {})
+            self.assertIsNone(fault)
+            self.assertEqual(len(found), len(expected))
+            for i, (x, y) in enumerate(zip(found, expected)):
+                with self.subTest(target=target, i=i):
+                    self.assertAlmostEqual(x, y, delta=6e-6*max(1, abs(y)))
+
+    def test_constant_records(self):
+        """A constant expression computes with structs and their operators, also inside each other."""
+        source = """struct P { float a; float b; };
+gpu float ratio(P p) { return p.a/p.b; }
+gpu P operator+(P x, P y) { return P{x.a + y.a, x.b + y.b}; }
+float one = ratio(P{3,2});
+P two = P{1,2} + P{3,4};
+Array<float> list = {ratio(P{-1,4}) - ratio(P{-1,2}), (true ? P{1,2} : P{3,4}).b, mod(mod(mod(mod(47,30),9),5),2)};
+mat3 turn = mat3{vec3(0,1,0),vec3(-1,0,0),vec3(0,0,1)}*mat3{vec3(0,1,0),vec3(-1,0,0),vec3(0,0,1)};
+mat3 back = transpose(mat3{vec3(1,2,3),vec3(4,5,6),vec3(7,8,9)});
+vec3 v = TURN*TURN*TURN*TURN*TURN*TURN*vec3(1,2,3);
+cpu void main() {
+    print(one); print(two.b); print(list[0]); print(list[1]); print(list[2]); print(turn.x.x); print(back.x.y); print(v.x);
+}""".replace("TURN", "mat3{vec3(0,1,0),vec3(-1,0,0),vec3(0,0,1)}")
+        self.assertEqual(evaluate(source)[0], [1.5, 6, 0.25, 2, 1, -1, 4, -1])
+        self.assertEqual(self.compute(source), ["1.5", "6", "0.25", "2", "1", "-1", "4", "-1"])
 
     def test_only_the_library_declares_instructions(self):
         with self.assertRaisesRegex(ValueError, "E0101  <source>:1:8  Expected cpu, got gpu"):

@@ -7,6 +7,7 @@ extern gpu float atan(float x);
 extern gpu float atan(float y, float x);
 extern gpu float exp(float x);
 extern gpu float log(float x);
+extern gpu float log2(float x);
 extern gpu float pow(float x, float y);
 extern gpu float sqrt(float x);
 extern gpu float floor(float x);
@@ -34,14 +35,18 @@ gpu int clamp(int x, int low, int high) { return min(max(x, low), high); }
 gpu float clamp(float x, float low, float high) { return min(max(x, low), high); }
 gpu float mix(float a, float b, float t) { return a + (b - a)*t; }
 gpu float step(float edge, float x) { return x < edge ? 0 : 1.0; }
-gpu float mod(float x, float y) { return x - y*floor(x/y); }
-gpu float fract(float x) { return x - floor(x); }
+// The quotient may round to the next whole number, and then the remainder lies next to its range from 0 to y.
+gpu bool vgWithin(float r, float y) { return abs(r) < abs(y) && (r < 0) == (y < 0); }
+gpu float vgNearer(float r, float y) { return vgWithin(r, y) ? r : abs(r) < abs(y) ? r + y : r - y; }
+gpu float vgRemainder(float r, float y) { return vgWithin(r, y) ? r : 0.0; }
+gpu float mod(float x, float y) { return vgRemainder(vgNearer(x - y*floor(x/y), y), y); }
+gpu float fract(float x) { return min(x - floor(x), 0.99999994); }  // The difference may round to 1.
 gpu float ceil(float x) { return -floor(-x); }
-gpu float round(float x) { return floor(x + 0.5); }
+gpu float round(float x) { return floor(x) + step(0.5, x - floor(x)); }
 gpu float sign(float x) { return x > 0 ? 1 : x < 0 ? -1 : 0.0; }
 gpu float radians(float degrees) { return degrees*0.017453292519943295; }
-gpu float asin(float x) { return atan(x, sqrt(max(1 - x*x, 0))); }
-gpu float acos(float x) { return atan(sqrt(max(1 - x*x, 0)), x); }
+gpu float asin(float x) { return atan(x, sqrt(max((1 - x)*(1 + x), 0))); }
+gpu float acos(float x) { return atan(sqrt(max((1 - x)*(1 + x), 0)), x); }
 gpu float fwidth(float x) { return abs(dFdx(x)) + abs(dFdy(x)); }
 
 gpu vec3 cross(vec3 a, vec3 b) { return a.yzx*b.zxy - a.zxy*b.yzx; }

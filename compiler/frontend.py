@@ -161,6 +161,7 @@ class Parser:
         self.arrays = {}
         self.shapes, self.formats = {}, {}
         self.array_sites = {}
+        self.places = {}  # The line of each global name.
         self.names = {}
         self.declared = set()  # The temporaries of GPU entries that have a length of their own.
         self.values = {}
@@ -267,6 +268,8 @@ class Parser:
         if (any(name in table for table in (self.arrays, self.values, own, self.meshes))
                 or not function and name in self.overloads[self.library()]):
             self.fail(f"Duplicate declaration {name}")
+        path, line, *_ = self.tokens[self.pos - 1][1]
+        self.places[name] = f"{path.name}:{line}"
         if name in self.signatures and self.library(self.signatures[name][3]) and not self.library():
             # The program keeps its names. A function of the library steps aside.
             new = self.separate(name)
@@ -276,6 +279,12 @@ class Parser:
             family = self.overloads[True][name]
             family[family.index(name)] = new
         return name
+
+    def fresh(self, name):
+        """A new variable cannot hide another one."""
+        if name in self.vars:
+            hidden = self.vars[name] is self.globals.get(name)
+            self.fail(f"Duplicate variable {name}" + (f", see {self.places[name]}" if hidden else ""))
 
     def library(self, pos=None):
         return shipped(self.tokens[self.pos if pos is None else pos][1][0])
@@ -758,9 +767,9 @@ class Parser:
                       and any(reaches(n) for s in fn.body for n in s.walk())}:
             found |= new
         for fn in program.functions.values():
-            for root in (s.args[2] if s.op == "coverage" else s for s in fn.body if fn.entry or fn.stage == "cpu"):
-                for n in filter(reaches, root.walk()):
-                    self.fail(f"{self.title(n.name)} requires a fragment of a draw", site=n.site or root.site)
+            for s in fn.body if fn.entry or fn.stage == "cpu" else ():
+                for n in filter(reaches, (s.args[2] if s.op == "coverage" else s).walk()):
+                    self.fail(f"{self.title(n.name)} requires a fragment of a draw", site=n.site or s.site)
 
     def image(self, role):
         name = self.identifier()
@@ -848,8 +857,7 @@ class Parser:
                 return
             elif self.token in ("int", "float"):
                 kind, local = self.kind(), self.identifier()
-                if local in self.vars:
-                    self.fail(f"Duplicate variable {local}")
+                self.fresh(local)
                 self.take("=")
                 slot = self.local("vg_" + local, 1, Type("Array", kind))
                 yield from self.steps(self.stream_assignment(slot, scalar=True))
@@ -858,8 +866,7 @@ class Parser:
                 kind = self.kind()
                 local = self.identifier()
                 site = self.site(self.pos - 1)
-                if local in self.vars:
-                    self.fail(f"Duplicate variable {local}")
+                self.fresh(local)
                 if kind.rank > 1:
                     self.fail("A temporary with several dimensions requires CPU scope")
                 if self.accept("="):
@@ -1315,9 +1322,17 @@ class Parser:
     def static(self, kind, name):
         value = self.initializer(kind)
         try:
-            return filled(kind, self.records, constant(value))
+            return filled(kind, self.records, constant(value, self.records))
         except (ArithmeticError, ValueError) as error:
-            self.fail(f"Invalid initializer for {name}: {error}")
+            reason, *site = error.args
+            self.fail(f"Invalid initializer for {name}: {reason}", site=site[0] if site else None)
+
+    def computed(self, value):
+        """The result of a constant expression. Everything else stays as it is."""
+        try:
+            return filled(value.type, self.records, constant(value, self.records))
+        except (ArithmeticError, ValueError):
+            return value
 
     def expr(self, minimum=1):
         return self.operators(self.primary(), minimum)
@@ -1476,6 +1491,8 @@ class Parser:
                 if place := next((place for borrow, place in marks if borrow), None):
                     borrow_error("Unexpected writable argument", place)
                 return value
+            if name in self.records and not functions:
+                self.fail(f"{name} is a struct, write {name}{{...}}", site=site)
             if not functions:
                 self.fail(f"Unknown function {name}")
             if len(functions) > 1:
@@ -1694,7 +1711,8 @@ class Parser:
         self.uses = uses
         self.pos = start
         self.vars = {} if self.library() else self.globals.copy()
-        self.vars.update((p.name, a) for p, a in zip(params, actual))
+        # The formula can use an argument many times.
+        self.vars.update((p.name, self.computed(a) if formula else a) for p, a in zip(params, actual))
         if region:
             before, private = [], {}
             for p, arg in zip(params, actual):
@@ -2027,12 +2045,15 @@ class Parser:
                 self.fail("Local storage requires CPU scope")
             kind = self.kind(formats=True)
             name = self.identifier()
-            if name in self.vars or name in self.meshes:
-                self.fail(f"Duplicate variable {name}")
+            self.fresh(name)
+            if name in self.meshes:
+                self.fail(f"Duplicate variable {name}, see {self.places[name]}")
             if not self.format and self.accept("="):
                 value = self.initializer(kind)
             elif kind.name == "Mesh":
                 self.fail("Local Mesh requires an initial value")
+            elif self.token == "=":
+                self.fail(f"{name} takes the format of its value, leave out {self.format}")
             else:
                 value = self.allocation(kind, name)
             var = Op("mesh" if kind.name == "Mesh" else "var", kind, name=name)
@@ -2042,8 +2063,7 @@ class Parser:
               or self.token in self.records and self.tokens[self.pos + 1][0].isidentifier()):
             kind = BOOL if self.accept("bool") else self.kind(self.stage)
             name = self.identifier()
-            if name in self.vars:
-                self.fail(f"Duplicate variable {name}")
+            self.fresh(name)
             self.take("=")
             value = self.initializer(kind)
             var = self.temporary("vg_" + name, None, kind) if self.expanding else Op("var", kind, name=name)

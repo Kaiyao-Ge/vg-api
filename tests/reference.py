@@ -512,13 +512,18 @@ def smooth(low, high, x):
     return t*t*(3 - 2*t)
 
 
+def remainder(x, y):
+    r = number(x % y)
+    return 0.0 if r == y else r
+
+
 # Of numbers. Vectors use them for each component.
 FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor, "sin": math.sin, "cos": math.cos,
-             "tan": math.tan, "log": math.log, "pow": math.pow, "atan": lambda y, x=1.0: math.atan2(y, x),
-             "radians": lambda x: x*number(math.pi/180), "min": min, "max": max,
+             "tan": math.tan, "log": math.log, "log2": math.log2, "pow": math.pow,
+             "atan": lambda y, x=1.0: math.atan2(y, x), "radians": lambda x: x*number(math.pi/180), "min": min, "max": max,
              "clamp": lambda x, low, high: min(max(x, low), high), "ceil": math.ceil, "asin": math.asin,
-             "acos": math.acos, "round": lambda x: math.floor(x + 0.5), "fract": lambda x: x - math.floor(x),
-             "sign": lambda x: (x > 0) - (x < 0), "mod": lambda x, y: x - y*math.floor(x/y),
+             "acos": math.acos, "round": lambda x: math.floor(x + 0.5), "mod": remainder,
+             "fract": lambda x: min(x - math.floor(x), 1 - 2**-24), "sign": lambda x: (x > 0) - (x < 0),
              "step": lambda edge, x: x >= edge, "mix": lambda a, b, t: a + (b - a)*t, "smoothstep": smooth}
 GEOMETRY = {"length": lambda v: math.hypot(*v), "distance": math.dist,
             "normalize": lambda v: tuple(x/math.hypot(*v) for x in v),
