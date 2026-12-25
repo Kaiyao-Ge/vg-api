@@ -1,7 +1,6 @@
 """Shared std430 layouts for records, array elements, Mesh data and value arguments."""
 from ctypes import c_float, c_int32
 from dataclasses import dataclass
-from functools import partial, reduce
 from math import isfinite
 from operator import add, and_, eq, ge, gt, invert, le, lt, mul, ne, neg, not_, or_, sub, truediv, xor
 from pathlib import Path
@@ -61,8 +60,10 @@ RULES = {
 def rule(node, records):
     """How a constant expression computes this operation, None if it cannot."""
     if node.op == "member":
-        fields = records.get(node.args[0].type.name)
-        places = [list(fields).index(node.name)] if fields else components(node.name)
+        kind = node.args[0].type
+        fields = records.get(kind.name)
+        places = ([list(fields).index(node.name)] if fields else [int(node.name)] if kind == MAT4
+                  else components(node.name))
         return lambda parts: tuple(parts[i] for i in places) if places[1:] else parts[places[0]]
     entry = node.op == "builtin" and instruction(node)
     return entry.value if entry else RULES.get(node.op)
@@ -98,11 +99,12 @@ def evaluate(node, records):
         test, yes, no = args
         return evaluate(yes if evaluate(test, records) else no, records)
     values = [evaluate(a, records) for a in args]
-    if op == "*" and args[0].type == MAT4:
-        columns = [[step(F32, mul, x, scale) for x in column] for column, scale in zip(*values)]
-        return tuple(reduce(partial(step, F32, add), row) for row in zip(*columns))
     if op == "member":
         return rule(node, records)(*values)
+    if op == "builtin" and instruction(node).whole:
+        result = rule(node, records)(*values)
+        cast = RULES["cast"]
+        return tuple(step(F32, cast, x) for x in result) if kind in WIDTH else step(kind, cast, result)
     if kind in WIDTH:
         if op == "construct":
             parts = sum((v if isinstance(v, tuple) else (v,) for v in values), ())

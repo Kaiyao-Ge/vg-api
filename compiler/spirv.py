@@ -332,6 +332,8 @@ class Module:
 
     def field(self, node):
         kind = node.args[0].type
+        if kind == MAT4:
+            return int(node.name)
         return components(node.name)[0] if kind in WIDTH else list(self.records[kind.name]).index(node.name)
 
     def pointer(self, kind, place):
@@ -436,7 +438,7 @@ class Module:
             for n in args[1:]:
                 total = binary("*", total, n)
             return self.value(total)
-        if op in BINARY and kind in WIDTH and args[0].type != MAT4:
+        if op in BINARY and kind in WIDTH:
             args = [a if a.type == kind else Op("construct", kind, (a,)) for a in args]
         if op == "/" and kind != I32 and (factor := reciprocal(args[1], self.records)):
             return self.op("FMul", kind, self.value(args[0]), self.constant(kind, factor))
@@ -455,8 +457,6 @@ class Module:
             multiple = self.op("IMul", kind, values[1], self.op("SDiv", kind, *values))
             return self.op("ISub", kind, values[0], multiple)
         if op in BINARY:
-            if first == MAT4:
-                return self.op("MatrixTimesVector", kind, *values)
             return self.op(BINARY[op][first != I32], kind, *values)
         if op in ("cast", "construct"):
             return self.construct(kind, values, [a.type for a in args])

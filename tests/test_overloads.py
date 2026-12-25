@@ -134,9 +134,10 @@ class OverloadTest(GpuTest):
 
     @each({
         "gpu A operator+(A a, A b) { return a; }\ncpu void main() { A a = {1}; A b = a*a; }":
-            (2, r"No operator\* takes \(A, A\). There is operator\*\(mat3, vec3\) at math.vg"),
+            (2, r"No operator\* takes \(A, A\). There is .*operator\*\(mat3, vec3\) at math.vg"),
         "\ncpu void main() { A a = {1}; A b = a+a; }": (2, r"Invalid operands of \+"),
         "\ncpu void main() { A a = {1}; A b = -a; }": (2, "Expected number|No operator-"),
+        "\ncpu void main() { mat4 a = mat4(vec4(1),vec4(1),vec4(1),vec4(1)); vec3 b = a*vec3(1); }": (2, r"No operator\* takes \(mat4, vec3\)"),
         "gpu float operator+(float a, float b) { return 1; }": (1, "at least one of them a struct"),
         "gpu A operator+(A a) { return a; }": (1, "expects a GPU function of two operands"),
         "gpu A operator-(A a, A b, A c) { return a; }": (1, "expects a GPU function of two operands"),

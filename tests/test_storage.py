@@ -84,7 +84,7 @@ struct Pair { float x; int n; };
 Array<Pair> a(1);
 cpu void main() { a[0].n=17; a[0].x=sqrt(4.0); print(a[0].n); }
 """
-        self.assertIn("vg.write<float>(v_a, 0, sqrtf(4.0f), offsetof(T_Pair, m_x)", demo.lower(source)[-1])
+        self.assertIn("vg.write<float>(v_a, 0, sqrtf(4.0f), offsetOf<T_Pair>([](auto& v) -> auto& { return v.m_x; })", demo.lower(source)[-1])
 
 
 class BindingGpuTest(GpuTest):

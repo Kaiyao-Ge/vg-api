@@ -568,6 +568,44 @@ REJECTED = {
     "extern": ("extern cpu int f(in Image<float> a); cpu void main() {}", "E0101"),
 }
 
+# Draws the direction from eye into every pixel of the six faces, then samples them. Prints the largest error.
+CUBE = """struct Corner { vec3 p; };
+struct Way { vec3 d; };
+Mesh<Corner> box = {
+    {vec3(1,-1,-1)}, {vec3(1,1,-1)}, {vec3(1,1,1)}, {vec3(1,-1,-1)}, {vec3(1,1,1)}, {vec3(1,-1,1)},
+    {vec3(-1,-1,-1)}, {vec3(-1,1,1)}, {vec3(-1,1,-1)}, {vec3(-1,-1,-1)}, {vec3(-1,-1,1)}, {vec3(-1,1,1)},
+    {vec3(-1,1,-1)}, {vec3(1,1,1)}, {vec3(1,1,-1)}, {vec3(-1,1,-1)}, {vec3(-1,1,1)}, {vec3(1,1,1)},
+    {vec3(-1,-1,-1)}, {vec3(1,-1,-1)}, {vec3(1,-1,1)}, {vec3(-1,-1,-1)}, {vec3(1,-1,1)}, {vec3(-1,-1,1)},
+    {vec3(-1,-1,1)}, {vec3(1,-1,1)}, {vec3(1,1,1)}, {vec3(-1,-1,1)}, {vec3(1,1,1)}, {vec3(-1,1,1)},
+    {vec3(-1,-1,-1)}, {vec3(1,1,-1)}, {vec3(1,-1,-1)}, {vec3(-1,-1,-1)}, {vec3(-1,1,-1)}, {vec3(1,1,-1)}
+};
+vec3 eye = vec3(3,-2,5);
+gpu vec4 seen(Corner c, vec3 center, mat4 view) { return view*vec4(center + 4*c.p, 1); }
+gpu Way way(Corner c, vec3 center) { return Way{ center + 4*c.p - eye }; }
+gpu void draw(Mesh<Corner> mesh, Array<vec3> centers, mat4 view, Image<vec4>& map, Depth& z) {
+    parallel for (auto f : instances(CULL(mesh), centers, seen, way, view, target(map, z)))
+        f.emit(vec4(normalize(f.d), 1));
+}
+Array<float> errors(4096); Array<vec3> centers(1);
+gpu float hash(int i, int k) { return fract(sin(12.9898*i + 78.233*k)*4358.5453); }
+gpu void compare(Images<vec4> m, Array<float>& e) {
+    parallel for (int i : range(e.length())) {
+        vec3 d = normalize(vec3(hash(i,1), hash(i,2), hash(i,3)) - 0.5);
+        e[i] = distance(cube(m, d, 0).xyz, d);
+    }
+}
+gpu float most(Array<float> e) { return max(e); }
+cpu void main() {
+    centers[0] = eye;
+    Images<vec4,f32> m(6,64,64);
+    for (int k = 0; k < 6; ++k) { Depth z(64,64); draw(box, centers, cubeFace(eye,k,0.1,50), &m[k], &z); }
+    compare(m, &errors); print(most(errors));
+    vec4 p = cubeFace(eye,3,0.5,50)*vec4(eye + vec3(0,-0.5,0),1); print(p.z/p.w);
+    p = cubeFace(eye,3,0.5,50)*vec4(eye + vec3(0,-50,0),1); print(p.z/p.w);
+    present(m[0]);
+}
+"""
+
 
 class ImagesTest(GpuTest):
     @each(PROGRAMS)
@@ -619,6 +657,13 @@ class ImagesTest(GpuTest):
         with redirect_stderr(io.StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):
             self.compute(FAULTS["cube of rectangles"][0])
         self.assertRegex(log.getvalue(), r"VG E0202  cube expects six square images, got \[6, 2, 3\]\n.* in see\(\)")
+
+    @each({"front": (True,), "back": (False,)})
+    def test_draw_a_cube(self, side, inside):
+        """The box around the eye turns its back to it, but the faces of a cube image are mirrored."""
+        found, _ = observe(CUBE.replace("CULL", side), "vulkan", {})
+        self.assertLess(abs(found[1]) + abs(found[2] - 1), 1e-5)  # The depth of the near and the far plane.
+        self.assertLess(found[0], 0.01) if inside else self.assertAlmostEqual(found[0], 1, delta=1e-5)
 
     def test_cube_seams(self):
         """Halfway between two faces both weigh the same."""

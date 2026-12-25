@@ -254,6 +254,14 @@ gpu void lookUp(Images<float> m) { parallel for (int i : range(1)) seen[i] = cub
 gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][9,18]; }
 Array<int> table = {4,-5,6};
 mat4 camera;
+struct Look { float near; mat4 view; };
+Array<Look> looks(1);
+Array<mat4> turns(2);
+cpu float columns() {
+    looks[0].view.y = vec4(1,2,3,4); looks[0].view.y.w += 1; turns[1].z.x = 6;
+    mat4 m = looks[0].view; m.x = m.y; m.x.zw = vec2(7,8);
+    return m.x.z*100 + looks[0].view.y.w*10 + turns[1].z.x - (turns[1]*m).x.x;
+}
 gpu float shade(vec3 v) { return mix(1,3,fract(v.x))+smoothstep(0,1,v.y)+step(0.5,v.z)+max(v.x,0); }
 cpu float basics(int k) {
     string s = "abc"; bool late = false;
@@ -261,7 +269,7 @@ cpu float basics(int k) {
     camera = perspective(vec3(0,0,2),vec3(0),1,1.5,1,9);
     vec4 p = inverse(camera)*(camera*vec4(0.25,1,0.5,1));
     for (int i=0; i<s.length(); ++i) late = late || s[i] == 99;
-    return late ? shade(vec3(p.x,p.y,p.z))+float(list[1]*10+list[2]) : 0;
+    return late ? shade(vec3(p.x,p.y,p.z))+float(list[1]*10+list[2])+columns() : 0;
 }
 Image<vec4> paper(vec4(1));
 gpu void lookPaper(Image<vec4> c) { parallel for (int i : range(1)) seen[i] = c[0,0].x; }
@@ -366,7 +374,7 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\ncorner=3109\npieces=27203\nbasics=68.75\norder=779\n", log)
+                self.assertIn("sum=32\ncorner=3109\npieces=27203\nbasics=782.75\norder=779\n", log)
                 self.assertIn("dispatches=20 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)

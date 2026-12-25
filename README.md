@@ -286,7 +286,7 @@ gpu void draw(float t) {
 cpu void main() { while (nextFrame()) { draw(seconds()); present(color); } }
 ```
 
-`sample(a,uv)` 在像素之间插值，`tile(a,uv)` 让图像重复，都可用于绘制和并行循环。`a = mipmaps(a);` 生成较小的级别，供远处的表面使用。`Images<vec4> m(n,h,w);` 保存 `n` 张同样大小的图像，用 `sample(m[i],uv)` 按编号选取。CPU 代码中，层 `m[i]` 和级别 `a.level(k)` 可以像图像变量一样传递和赋值，因此 `draw(&m[i]);` 直接画入一层，`shrink(a.level(k-1), &a.level(k));` 由上一级算出下一级。六张正方形图像也可作环境贴图，写 `cube(m,dir)` 按方向采样。[floor.vg](examples/floor.vg) 读取 PNG，把它铺在地面上，再用循环柔化远处：
+`sample(a,uv)` 在像素之间插值，`tile(a,uv)` 让图像重复，都可用于绘制和并行循环。`a = mipmaps(a);` 生成较小的级别，供远处的表面使用。`Images<vec4> m(n,h,w);` 保存 `n` 张同样大小的图像，用 `sample(m[i],uv)` 按编号选取。CPU 代码中，层 `m[i]` 和级别 `a.level(k)` 可以像图像变量一样传递和赋值，因此 `draw(&m[i]);` 直接画入一层，`shrink(a.level(k-1), &a.level(k));` 由上一级算出下一级。六张正方形图像也可作环境贴图，写 `cube(m,dir)` 按方向采样，`cubeFace` 给出画入各面所用的矩阵。[floor.vg](examples/floor.vg) 读取 PNG，把它铺在地面上，再用循环柔化远处：
 
 ```cpp
 Image<vec4> photo = mipmaps(readImage("assets/coffee.png"));

@@ -87,6 +87,8 @@ class Code:
 
     def field(self, kind, name):
         """The position of a member. Vectors take their first letter."""
+        if kind == MAT4:
+            return int(name)
         if kind in WIDTH:
             return next(group.index(name[0]) for group in ("xyzw", "rgba", "stpq") if name[0] in group)
         return 2 * list(self.p.records[kind.name]).index(name)
@@ -201,6 +203,8 @@ class Code:
             k = self.field(ty, name)
             if ty in WIDTH:
                 offset, ty = offset + 4*k, F32
+            elif ty == MAT4:
+                offset, ty = offset + 16*k, VEC4
             else:
                 offset, ty = offset + self.layout[ty].offsets[k//2], self.p.records[ty.name][name]
         tmp = self.entry.alloca(self.type(ty))
@@ -439,6 +443,9 @@ class Code:
         ty = matrix.type
         return self.join(ty, [self.join(ty.element, row) for row in zip(*map(self.parts, self.parts(matrix)))])
 
+    def turn(self, matrix, v):
+        return self.join(v.type, [self.dot(row, v) for row in self.parts(self.transpose(matrix))])
+
     def vector(self, node):
         b, op, ty = self.b, node.op, self.type(node.type)
         args = [self.expr(x) for x in node.args]
@@ -449,9 +456,6 @@ class Code:
             return self.join(ty, values if len(values) > 1 else values*ty.count)
         if op == "builtin" and instruction(node).whole:
             return self.apply(instruction(node), ty, args)
-        if op == "*" and node.args[0].type == MAT4:
-            rows = zip(*map(self.parts, self.parts(args[0])))
-            return self.join(ty, [self.dot(self.join(ty, row), args[1]) for row in rows])
         # Every other operation works on each component as on scalars.
         return self.lanes(ty, lambda *row: self.expr(replace(node, type=F32, args=tuple(
             Op("value", F32, name=x) for x in row))), args)

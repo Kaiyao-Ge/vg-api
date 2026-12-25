@@ -340,7 +340,7 @@ def member(x, name):
 
 
 def replaced(x, name, value):
-    lanes = dict(zip(swizzle(name), value if isinstance(value, tuple) else (value,)*len(name)))
+    lanes = dict(zip(swizzle(name), value if isinstance(value, tuple) and name[1:] else (value,)*len(name)))
     return tuple(lanes.get(k, old) for k, old in enumerate(x))
 
 
@@ -350,6 +350,8 @@ def wrap(x):
 
 def binary(op, a, b):
     if op == "*" and isinstance(a, tuple) and isinstance(a[0], tuple):
+        if isinstance(b[0], tuple):
+            return tuple(binary("*", a, column) for column in b)
         total, *rest = (binary("*", column, x) for column, x in zip(a, b, strict=True))
         for part in rest:
             total = binary("+", total, part)
@@ -686,7 +688,7 @@ class Machine:
             return cast(kind, value)
         name, *rest = fields
         if isinstance(old, tuple):
-            part = f"vec{len(name)}" if len(name) > 1 else "float"
+            part = "vec4" if kind == "mat4" else f"vec{len(name)}" if len(name) > 1 else "float"
             return cast(kind, replaced(old, name, self.updated(part, member(old, name), rest, value)))
         kind = next(t for t, k in self.records[kind] if k == name)
         return Record(old.kind, old | {name: self.updated(kind, old[name], rest, value)})
@@ -917,10 +919,10 @@ class Machine:
             rows = zip(*(a if isinstance(a, tuple) else (a,)*max(wide, 1) for a in args))
             lanes = tuple(number(float(FUNCTIONS[name](*row))) for row in rows)
             return lanes if wide else lanes[0]
-        if name in MATRIX and isinstance(args[0], Record) or name == "tangentFrame":
+        if name in MATRIX:
             columns = [tuple(a.values()) if isinstance(a, Record) else a for a in args]
             result = MATRIX[name](*columns)
-            return Record("mat3", zip("xyz", result)) if isinstance(result[0], tuple) else result
+            return Record("mat3", zip("xyz", result)) if len(result) == 3 and isinstance(result[0], tuple) else result
         if name in GEOMETRY:
             result = GEOMETRY[name](*args)
             return tuple(map(number, result)) if isinstance(result, tuple) else number(result)

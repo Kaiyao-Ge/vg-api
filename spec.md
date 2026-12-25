@@ -158,7 +158,7 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
    整数还支持 `%`、`&`、`|`、`^`、`~`、`<<`、`>>`，两侧都必须是 `int`。余数的符号跟随被除数，`-7 % 3` 得 `-1`，与浮点的 `mod` 不同。移位数须在 0 到 31 之间，`<<` 丢弃移出的高位，`>>` 保留符号。
 2. 可移植整数计算要求每一步以及归约允许的中间和都在表示范围内。除数不得为零，`INT_MIN / -1`、`INT_MIN % -1`、最小值取负、溢出和超范围转换均在定义域外。编译器拒绝越界整数字面量。当前没有一般的运行时算术陷阱，也不承诺回绕、饱和或跨平台相同的溢出结果。参考解释器在测试越界时中止该样本。
 3. 可移植浮点测试使用有限值、有限中间量和有定义的函数输入。不要依赖 NaN 载荷、有符号零的位模式、次正规数保留，也不要依赖除法和超越函数的末位一致。允许目标指令融合和归约重分组。依赖近似浮点结果的分支或筛选临界值必须另作稳定性分析。第 11 节的比较阈值只用于给定样本。
-4. 同宽向量或向量与标量的加减乘除按分量进行。单标量构造复制到所有分量，多参数构造按次序填满。`v.xy`、`v.rgb` 等分量选择来自同一套字母，长度 1 到 4，分量必须存在。也可以给几个不重复的分量赋值，例如 `v.zx = vec2(1,2);`。选择可以连写，`v.zy.x` 就是 `v.z`。`mat4` 由四列 `vec4` 构造，支持矩阵乘 `vec4`。
+4. 同宽向量或向量与标量的加减乘除按分量进行。单标量构造复制到所有分量，多参数构造按次序填满。`v.xy`、`v.rgb` 等分量选择来自同一套字母，长度 1 到 4，分量必须存在。也可以给几个不重复的分量赋值，例如 `v.zx = vec2(1,2);`。选择可以连写，`v.zy.x` 就是 `v.z`。`mat4` 由四列 `vec4` 构造，`m.x`、`m.y`、`m.z`、`m.w` 依次是这四列，可以读写，也可以接着选分量，如 `m.w.xyz`。`mat4` 可以乘 `vec4` 或另一个 `mat4`。
 5. 结构体按声明顺序初始化。`S{a,b}` 或已知目标类型处的 `{a,b}` 逐字段转换。普通标量、向量和结构体传递时复制其值。全局普通数据与文字网格的初值是常量表达式，由文字、转换、构造、分量、字段、运算符、条件表达式和函数调用组成。能调用的是函数体只有一条 `return` 的 `gpu` 函数，库中的也一样，如 `radians(90)`，以及 [math.vg](lib/math.vg) 中没有函数体的函数，`smoothstep`、`reflect`、`transpose`、`inverse` 和导数除外。每一步与运行时一样取 32 位结果。只计算条件表达式选中的一侧，但两侧都要是常量表达式。算到的某一步没有定义或超出范围时报 `E0101`，例如 `1/0` 和 `int(3e9)`。全局值不写初值时全部为零，例如 `mat4 camera;`。
 6. 一维数组可以写成元素列表，例如 `Array<int> a = {1,2,3};` 和 `Array<P> p = { {1,0.5}, {2,1} };`，长度即元素个数，不能为空。列表可用于全局数组、CPU 局部数组、赋值、返回值和 CPU 中的函数实参，例如 `total({1,2,3})`。全局列表的元素不能调用程序中的函数。
 
@@ -173,7 +173,7 @@ binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">="
 - 元素函数可以有数组形参，在函数内读取元素和长度，例如 `gpu Flow at(Array<Flow,2> u, float y, float x)`。GPU 调用处的数组实参必须是数组的名称。返回单个值的 GPU 函数含有 `parallel for`、给整个数组赋值，把整个数组交给 `sum` 等整组运算，或调用另一个整组函数时，是整组函数。整组函数的结果只能是 `int` 或 `float`，每次调用启动一次计算，不能在循环体内调用。区分只看函数本身，与调用位置无关。
 - 同一阶段的函数可以同名，只要形参类型不同。调用先在程序的函数中选择，没有适用的才看标准库，最后才是语言自带的函数，如 `sample`、`cube`、`sum`。同一范围内，实参类型完全相同的优先，其次是只需把 `int` 转成 `float` 的，再次是逐分量计算的，最后是实参个数相符的 `auto` 函数。同样合适的有两个时报 `E0101`，列出两处声明。函数作为实参时，按它收到的元素选择。标准库里的调用只看标准库，因此程序中的同名函数不改变库的行为。`extern` 函数、`main` 和导出的入口各自只能有一个同名函数。
 - 形参和结果都是 `float` 的 `gpu` 函数也接受同样大小的向量，逐分量计算，结果是向量。其中的 `float` 和 `int` 实参用于每个分量。例如 `clamp(color,0,1)`、`mix(a,b,t)` 和 `pow(color,vec3(2.2))`。每个实参只求值一次。
-- 名为 `operator+`、`operator-`、`operator*`、`operator/` 的 `gpu` 函数定义结构体的运算，例如 `gpu Dual operator*(Dual a, Dual b) { … }`。它有两个形参，取负的 `operator-` 只有一个，其中至少一个是结构体。除了用运算符调用，它与其他函数相同，优先级不变。`a *= b` 即 `a = a*b`。
+- 名为 `operator+`、`operator-`、`operator*`、`operator/` 的 `gpu` 函数定义结构体和 `mat4` 的运算，例如 `gpu Dual operator*(Dual a, Dual b) { … }`。它有两个形参，取负的 `operator-` 只有一个，其中至少一个是结构体或 `mat4`。除了用运算符调用，它与其他函数相同，优先级不变。`a *= b` 即 `a = a*b`。
 - 在 GPU 入口内调用另一个整组函数时，编译器可将其展开。要在调用点固定标量值，不能让后续写入改变已捕获的实参。按值传入的数组和流（如 `map(c,add,a[0])`）同样取调用时的元素：被调函数在最后一次读取之前改写其来源时，编译器先保存旧值，不能保存时（多维数组、图像，或流中的函数自己读取的全局变量）为 `E0103`。资源实参必须能绑定到已有对象。`gpu auto` 函数对每组实参类型各生成一个普通的元素函数，规则与写明类型时相同，CPU 也能调用。结果类型取自第一条 `return`，其余 `return` 须与它一致。实参按原有类型传入，整数文字也是 `int`。结果是流（`map`、`filter`、`sum` 等）或读取 `instance` 的 `gpu auto` 函数在调用处展开，函数体只能是一条 `return`。带 `auto` 形参的 `gpu void` 函数也在调用处展开。流的实参何时求值见第 7 节。这些函数都不能递归。
 - `cpu` 可请求局部存储，`gpu` 不能在每个迭代中动态申请数组。整组临时数组须有可推导的正容量上界。单元素计算可以用局部数值。`print(x)` 接受 CPU 标量或字符串，每次追加换行，布尔值为 0 或 1。诊断和执行统计与程序输出分开解释。
 
@@ -433,7 +433,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 - `target(a,b,z)` 向一张或多张图像绘制，图像用颜色或长度创建都可以，最后可有一个 `Depth`。视口等于图像大小，所有图像大小须相同，否则为 `E0202`。绘制只改变覆盖到的像素。`target(a)` 不使用深度，`target(a,in z)` 只比较而不写深度，此时仍可读取 `z`，`target(z)` 只写深度，与 `depthOnly(z)` 相同。
 - 绘制到形参图像或清除它时，形参和实参都要写 `&`，否则为 `E0103`。把同一张图像同时作为只读实参和 `&` 实参传入时，只读形参保持调用时的内容。
 - `target(smooth(a),z)` 每个像素用四个样本，绘制结束时取平均写入 `a`，深度取第一个样本。`a` 必须用长度创建，否则为 `E0102`，因为用颜色创建的图像已有四个样本。多张颜色图像须全部标 `smooth`。样本不保留到下次绘制。`a` 若不是刚清除，所有样本从 `a` 和 `z` 当时的像素开始，因此循环写入的新像素不会丢失。目标相同的相邻绘制共用一组样本。
-- [graphics.vg](lib/graphics.vg) 的 `rasterize` 用顶点映射和 `coverage` 组合出片元域。`instances` 用同一个实例序号取位置和属性的输入，实例数取数组有效长度，空时不绘制实例。`instance` 只能用于顶点表达式。
+- [graphics.vg](lib/graphics.vg) 的 `rasterize` 用顶点映射和 `coverage` 组合出片元域。`instances` 用同一个实例序号取位置和属性的输入，实例数取数组有效长度，空时不绘制实例。写 `instances(mesh, items, project, payload, view, destination)` 时，`project` 多收到一个值 `view`，例如光源的矩阵。`instance` 只能用于顶点表达式。
 - 两者的网格参数都可以写成 `front(mesh)` 或 `back(mesh)`，只绘制朝向观察者或背向观察者的三角形。直接写 `mesh` 时两面都绘制。三个顶点在屏幕上看是逆时针排列时，三角形朝向观察者。裁剪空间的 Y 轴朝下，所以 `(-1,-1)`、`(-1,1)`、`(1,1)` 是逆时针，`(-1,-1)`、`(1,1)`、`(-1,1)` 是顺时针。库中的 `ortho` 已经翻转 Y 轴，从外面看为逆时针的模型，画出来仍是逆时针。
 - 投影返回 `vec4`。有颜色输出时，属性的浮点和浮点向量字段按位置插值。有多个样本时，字段在像素中心取值，在边缘处可能略微超出三个顶点的范围。整数字段不插值，取三角形第一个顶点的值。片元体的每条路径都以恰好一次输出或 `discard` 结束，至少一条路径有输出。因此输出不能写在循环里，它之后也不能再有语句。各分支可以分别输出，如 `if (c) f.emit(x); else f.emit(y);`，但一次绘制只能用 `emit`、`over`、`add` 中的一种。纯深度体只写 `f.emit()`。
   - `f.emit(value)` 替换像素。一张 `vec4` 图像接受 `vec3` 或 `vec4`，`vec3` 的 alpha 为 1。其他图像要求类型与像素相同。
@@ -451,7 +451,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 |---|---|
 | CPU 时间与输出 | `nextFrame()`、`seconds()`、`deltaTime()`、`print(x)`、`clear(image,value)`、`present(image)` |
 | 数值与向量 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`log`、`log2`、`pow`、`fract`、`floor`、`ceil`、`round`、`exp`、`abs`、`sign`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`，以及片元中的 `dFdx`、`dFdy`、`fwidth` |
-| 几何 | `dot`、`length`、`distance`、`normalize`、`cross`、`reflect`、`refract`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`shadowTest` 属于库 |
+| 几何 | `dot`、`length`、`distance`、`normalize`、`cross`、`reflect`、`refract`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`cubeFace`、`shadowTest` 属于库 |
 | 采样 | `sample`、`tile`、`cube`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
 数值函数对向量逐分量计算，见第 4 节。数值与几何函数都声明在 [math.vg](lib/math.vg) 中。`extern gpu` 声明一条硬件指令，只有标准库可以这样写。其余是普通的 VG 函数。
@@ -474,9 +474,11 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `reflect(V,V)` | `v-2*dot(n,v)*n`，第二实参 `n` 应为单位向量 |
 | `refract(V,V,float)` | 单位向量 `v` 穿过法线为 `n` 的表面后的方向，第三个实参为两侧折射率之比。全反射时为零向量 |
 | `transpose(mat4)`、`inverse(mat4)`、`rotateY(vec3,float)` | 分别返回转置矩阵、逆矩阵和绕 Y 轴旋转指定度数的向量。求逆要求矩阵可逆 |
-| `mat3{x,y,z}`、`mat3*vec3`、`mat3*mat3`、`transpose(mat3)` | 库中的结构体，三个 `vec3` 字段为各列。程序可以声明自己的 `mat3` |
+| `mat4*vec4`、`mat4*mat4` | 矩阵乘法，`(a*b)*v` 先用 `b` 再用 `a` |
+| `mat3{x,y,z}`、`mat3*vec3`、`mat3*mat3`、`transpose(mat3)` | 库中的结构体，三个 `vec3` 字段为各列。程序可以声明自己的 `mat3`。`mat4` 左上角的 3×3 部分写成 `mat3{m.x.xyz,m.y.xyz,m.z.xyz}` |
 | `tangentFrame(vec3)` | 返回一个旋转 `mat3`，第三列为给定的单位向量 |
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
+| `cubeFace(eye,face,near,far)` | 从 `eye` 透过立方体图像第 `face` 面看出去的 `mat4`，`face` 为 0 到 5，深度与 `perspective` 相同。用它画入 `m[face]` 的点 `p`，由 `cube(m,p-eye)` 取回。立方体的面左右相反，所以要用 `back(mesh)` 保留平时 `front(mesh)` 保留的三角形 |
 | `linear(F)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 | `cube(images,vec3)`、`cube(images,vec3,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |

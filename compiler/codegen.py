@@ -5,7 +5,7 @@ import json
 
 from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, F32, I32, I64, NUMERIC, PARTS, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
+from .ir import (BOOL, F32, I32, I64, MAT4, NUMERIC, PARTS, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
                  helpers, step_first)
 from .instructions import instruction
 from .layout import PUSH_BYTES, globals_data, layouts, mesh_data
@@ -61,8 +61,9 @@ def host_access(node):
     if field:
         if not write:
             method = f"read<{typename(node.type)}>"
-        path = ("" if kind in WIDTH else "m_") + field
-        args.append(f"offsetof({typename(kind)}, {path})")
+        names = (("" if kind in WIDTH or kind == MAT4 else "m_") + field).split(".")
+        path = "".join(f"[{name}]" if name.isdigit() else f".{name}" for name in names)
+        args.append(f"offsetOf<{typename(kind)}>([](auto& v) -> auto& {{ return v{path}; }})")
     if base.site:
         if not field:
             if not write:
@@ -171,6 +172,8 @@ def emit(node, language):
     if op == "member":
         if node.type in WIDTH and node.args[0].type in WIDTH:
             return f"swizzled<{', '.join(map(str, components(node.name)))}>({args[0]})"
+        if node.args[0].type == MAT4:
+            return f"{args[0]}[{node.name}]"
         prefix = "" if node.args[0].type in WIDTH else "m_"
         return f"{args[0]}.{prefix}{node.name}"
     if op in ("cast", "construct"):

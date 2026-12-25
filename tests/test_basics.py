@@ -579,6 +579,37 @@ cpu void main() {{
     R here = {ROW}; show(one); show(other); show(here); show(rows[1]); run();
     for (int i=0; i<2; ++i) {{ print(out[i].x); print(out[i].y); print(out[i].z); print(out[i].w); }}
 }}""", [0.1, -0.3, 6.0, 11.0, 3]*4 + [11.9, 13.3, 14.7, 17.6]*2
+VECTORS["columns of matrices"] = """struct Look { float near; mat4 camera; };
+Array<float> out(24);
+Array<mat4> many(2);
+Array<Look> looks(2);
+mat4 fixed = mat4(vec4(1,2,3,4),vec4(5,6,7,8),vec4(9,10,11,12),vec4(13,14,15,16));
+mat4 square = mat4(vec4(1,2,0,0),vec4(0,1,0,0),vec4(0,0,1,3),vec4(0,0,0,1))*
+    mat4(vec4(1,2,0,0),vec4(0,1,0,0),vec4(0,0,1,3),vec4(0,0,0,1));
+float corner = mat4(vec4(1),vec4(2),vec4(3),vec4(4)).z.y;
+gpu vec4 swap(mat4 m, vec4 v) { mat4 n = m; n.x = n.y; n.z.w = 100; return n*v; }
+gpu void run(mat4 a, mat4 b) {
+    parallel for (int i : range(1)) {
+        mat4 c = a*b; vec4 v = vec4(1,2,3,4);
+        out[0] = (c*v).x; out[1] = (a*(b*v)).x; out[2] = c.w.z; out[3] = a.y.xw.y; out[4] = swap(a,v).x;
+        out[5] = swap(a,v).w;
+        out[6] = many[1].y.z; out[7] = looks[1].camera.z.x; many[0].x = vec4(7); many[0].y.w = 8;
+        looks[0].camera.w = vec4(9);
+        out[8] = (a*b*v).w; out[9] = square.x.y; out[10] = dot(a.x,b.y);
+        mat4 d = a; for (int k = 0; k < 2; ++k) d = d*b; out[11] = d.x.x;
+    }
+}
+cpu void main() {
+    many[0] = fixed; many[1] = fixed; many[1].y.z = 70; looks[1].camera = fixed; looks[1].camera.z = vec4(-1,-2,-3,-4);
+    run(fixed, transpose(fixed));
+    for (int i = 0; i < 12; ++i) print(out[i]);
+    mat4 c = fixed*transpose(fixed); vec4 v = vec4(1,2,3,4);
+    print((c*v).x); print(c.w.z); print(many[0].x.y); print(many[0].y.w); print(many[0].y.x);
+    print(looks[0].camera.w.z); print(swap(fixed,v).w);
+    c.y.zw = vec2(5,6); c.x.x += 1; print(c.y.w); print(c.x.x); print(corner); print(square.x.y); print((square*v).w);
+}""", [
+    3320.0, 3320.0, 440.0, 8.0, 94.0, 388.0, 70.0, -1.0, 4400.0, 4.0, 100.0, 9464.0,
+    3320.0, 440.0, 7.0, 8.0, 5.0, 9.0, 388.0, 6.0, 277.0, 3.0, 4.0, 22.0]
 PRODUCTS = {"mat4(vec4(1,2,3,4),vec4(5,6,7,8),vec4(9,10,11,12),vec4(13,14,15,16))*vec4(1,2,3,4)": [90.0, 100.0, 110.0, 120.0],
             "mat4(vec4(16777216),vec4(1),vec4(-16777216),vec4(1))*vec4(1)": [1.0]*4}
 for _text, _lanes in PRODUCTS.items():

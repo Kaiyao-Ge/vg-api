@@ -26,6 +26,7 @@ extern gpu vec4 reflect(vec4 v, vec4 n);
 extern gpu int abs(int x);
 extern gpu int min(int a, int b);
 extern gpu int max(int a, int b);
+extern gpu vec4 operator*(mat4 m, vec4 v);
 extern gpu mat4 transpose(mat4 m);
 extern gpu mat4 inverse(mat4 m);
 
@@ -60,6 +61,7 @@ gpu auto refract(auto v, auto n, float eta) {
     return k < 0 ? 0*v : eta*v - (eta*c + sqrt(max(k, 0)))*n;
 }
 
+gpu mat4 operator*(mat4 a, mat4 b) { return mat4(a*b.x, a*b.y, a*b.z, a*b.w); }
 struct mat3 { vec3 x; vec3 y; vec3 z; };  // The columns.
 gpu vec3 operator*(mat3 m, vec3 v) { return m.x*v.x + m.y*v.y + m.z*v.z; }
 gpu mat3 operator*(mat3 a, mat3 b) { return mat3{a*b.x, a*b.y, a*b.z}; }

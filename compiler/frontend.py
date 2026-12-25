@@ -499,8 +499,8 @@ class Parser:
             self.take(")")
             if not name.isidentifier() and (
                     stage == "cpu" or len(params) != 2 and (len(params) != 1 or name != "operator-")
-                    or not any(p.type.name in self.records for p in params.values())):
-                self.fail(f"{name} expects a GPU function of two operands, at least one of them a struct")
+                    or not any(self.composite(p.type) for p in params.values())):
+                self.fail(f"{name} expects a GPU function of two operands, at least one of them a struct or a mat4")
             if not self.library() and (name in RESERVED or external and name == "main"):
                 self.fail(f"Reserved function name {name}")
             name = self.overload(name, stage, params.values(), external and stage == "cpu" or name == "main")
@@ -1108,9 +1108,12 @@ class Parser:
             return Op("cast", target, (value,))
         self.fail(f"Expected {target}, got {value.type}")
 
+    def composite(self, kind):
+        return kind.name in self.records or kind == MAT4
+
     def operator(self, name, *args):
-        """The function that a struct has for this operator, None for the types that the language knows."""
-        if any(a.type.name in self.records for a in args) and (functions := self.visible("operator" + name)):
+        """The function that a struct or a matrix has for this operator, None for the types that the language knows."""
+        if any(self.composite(a.type) for a in args) and (functions := self.visible("operator" + name)):
             known = self.resolve(functions, args)
             return self.invoke(known, args, site=self.site(self.pos - 1)) if known else self.unfit(functions, args)
 
@@ -1133,8 +1136,6 @@ class Parser:
             return Op(op, I32, (left, right))
         if a == b == STRING and op in ("+", "==", "!="):
             return Op(op, STRING if op == "+" else BOOL, (left, right))
-        if a == MAT4 and b == VEC4 and op == "*":
-            return Op(op, VEC4, (left, right))
         if a in WIDTH or b in WIDTH:
             kind = a if a in WIDTH else b
             if PREC[op] < PREC["+"] or any(t not in (kind, I32, F32) for t in (a, b)):

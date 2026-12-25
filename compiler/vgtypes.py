@@ -31,6 +31,8 @@ def member(base, field, records, fail):
         if base.op == "member" and base.args[0].type in WIDTH:
             base, field = base.args[0], "".join(base.name[group.index(c)] for c in field)  # p.yx.x is p.y
         result = VECTORS.get(len(field), F32)
+    elif base.type == MAT4 and field in (*"xyzw", *"0123"):
+        result, field = VEC4, str("xyzw0123".index(field) % 4)  # The number tells a column from other members.
     else:
         result = records.get(base.type.name, {}).get(field)
         if base.type.array or result is None:

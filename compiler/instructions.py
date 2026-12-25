@@ -54,6 +54,10 @@ def dot(a, b):
     return total
 
 
+def turn(m, v):
+    return tuple(dot(row, v) for row in zip(*m))
+
+
 # By name and the types of the arguments. A vector stands for its components.
 INSTRUCTIONS = {
     ("sin", F32): Instruction(13, "llvm.sin.f32", "sin", math.sin),
@@ -73,6 +77,8 @@ INSTRUCTIONS = {
     ("smoothstep", F32, F32, F32): Instruction(49, smoothstep, "smoothstep"),
     ("dot", F32, F32): Instruction("Dot", lambda code, x, y: code.dot(x, y), "dot", dot, whole=True),
     ("reflect", F32, F32): Instruction(71, reflect, whole=True),  # About 8 % faster than the formula on Radeon.
+    ("operator*", MAT4, F32): Instruction("MatrixTimesVector", lambda code, m, v: code.turn(m, v),
+                                           value=turn, whole=True),
     ("dFdx", F32): Instruction("DPdx"),
     ("dFdy", F32): Instruction("DPdy"),
     ("abs", I32): Instruction(5, magnitude, "std::abs", lambda x: c_int32(abs(x)).value),

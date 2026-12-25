@@ -9,6 +9,12 @@ gpu auto instances(auto mesh, auto items, auto project, auto payload, auto desti
                     map(mesh.vertices, payload, instance(items)), destination);
 }
 
+// The projection takes one more value, such as the matrix of a light.
+gpu auto instances(auto mesh, auto items, auto project, auto payload, auto view, auto destination) {
+    return coverage(map(mesh.vertices, project, instance(items), view),
+                    map(mesh.vertices, payload, instance(items)), destination);
+}
+
 gpu vec3 rotateY(vec3 p, float degreesY) {
     float a = radians(mod(degreesY, 360.0));
     float c = cos(a);
@@ -35,6 +41,18 @@ gpu mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float near
     mat4 rows = transpose(ortho(eye, target, vec2(h * aspect, h), 0.0, 1.0));
     vec4 depth = rows * vec4(0, 0, 1, 0);
     return transpose(mat4(rows * vec4(1, 0, 0, 0), rows * vec4(0, 1, 0, 0),
+        (depth - vec4(0, 0, 0, nearPlane)) * farPlane / (farPlane - nearPlane), depth));
+}
+
+// The view from eye through one face of a cube image, so that cube(m,p-eye) finds what was drawn into m[face].
+// Depth is that of perspective. Such a face is mirrored: "back" keeps the triangles that "front" keeps elsewhere.
+gpu mat4 cubeFace(vec3 eye, int face, float nearPlane, float farPlane) {
+    float s = face % 2 == 0 ? 1 : -1.0;
+    vec3 forward = face < 2 ? vec3(s, 0, 0) : face < 4 ? vec3(0, s, 0) : vec3(0, 0, s);
+    vec3 right = face < 2 ? vec3(0, 0, -s) : vec3(face < 4 ? 1 : s, 0, 0);
+    vec3 down = cross(right, forward);
+    vec4 depth = vec4(forward, -dot(forward, eye));
+    return transpose(mat4(vec4(right, -dot(right, eye)), vec4(down, -dot(down, eye)),
         (depth - vec4(0, 0, 0, nearPlane)) * farPlane / (farPlane - nearPlane), depth));
 }
 
