@@ -23,7 +23,7 @@ from .vgtypes import CPU, FORMATS, IVEC2, REPLACED, SAMPLES, WIDTH, constructor,
 NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?")
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
                    + NUMBER.pattern + r"|"
-                   r"\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|.", re.S)
+                   r"\+\+|--|&&|\|\||<<|>>|[-+*/%<>=!]=|.", re.S)
 PREC = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, "<=": 7, ">": 7, ">=": 7,
         "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 INTEGER = {"%", "&", "|", "^", "<<", ">>"}
@@ -833,7 +833,9 @@ class Parser:
     def gpu_body(self, name, output=None, scalar=False):
         while self.token and (not name or not self.accept("}")):
             if self.token == "parallel":
-                yield self.parallel()
+                before = []
+                loop = self.parallel(before)
+                yield from (*before, loop)
             elif self.accept("return"):
                 if output is None:
                     self.fail("A GPU entry requires an output to return a stream")
@@ -974,7 +976,7 @@ class Parser:
         return Op("map", args=(dst, *sources, self.convert(expr, dst.type.element)))
 
     @located
-    def parallel(self):
+    def parallel(self, before):
         self.fragment = None
         self.take("parallel")
         self.take("for")
@@ -995,12 +997,13 @@ class Parser:
             sizes = [self.expr()]
             while self.accept(","):
                 sizes.append(self.expr())
-            if any(n.type != I32 or n.op not in ("literal", "var", "global", "load", "length", "axis")
-                   and not (n.op == "neg" and n.args[0].op == "literal") for n in sizes):
+            if any(n.type != I32 for n in sizes):
                 self.fail("range expects an integer value or array.length()")
             if len(sizes) != len(names) or len(sizes) > 3:
                 self.fail("range expects one length for each of 1 to 3 loop variables")
             self.take(")")
+            sizes = [n if whole(n) or n.op in ("global", "load", "length", "axis") else self.save(n, before, site)
+                     for n in sizes]
             count = sizes[0] if len(sizes) == 1 else Op("range", I32, tuple(sizes), site=site)
             op, kind, args = "parallel", I32, (count,)
         else:
@@ -1103,6 +1106,8 @@ class Parser:
     def binary(self, op, left, right):
         if value := self.operator(op, left, right):
             return value
+        if left.type == right.type == BOOL and op in ("==", "!="):
+            left, right = (Op("cast", I32, (x,)) for x in (left, right))
         a, b = left.type, right.type
         if op in ("&&", "||"):
             if a != BOOL or b != BOOL:
@@ -1925,7 +1930,7 @@ class Parser:
             self.fail(f"A loop writes images created with two lengths, not {base.args[0].name}")
         if op in ("++", "--"):
             value = self.binary(op[0], target, Op("literal", I32, name="1"))
-        elif op in ("=", "+=", "-=", "*=", "/="):
+        elif op in ("=", "+=", "-=", "*=", "/=", "%="):
             value = self.initializer(target.type) if op == "=" else self.binary(op[0], target, self.expr())
         else:
             self.fail("Expected assignment")

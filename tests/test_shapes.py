@@ -751,7 +751,7 @@ class ShapesTest(unittest.TestCase):
         for loop, column, message in (("int i, int i : range(2)", 26, "Loop variable i is repeated"),
                                       ("int i, int j, int i : range(2,3)", 33, "Loop variable i is repeated"),
                                       ("int i, int j : range(2)", 37, "range expects one length for each"),
-                                      ("int i : range(-(1)-1)", 35, "range expects an integer value")):
+                                      ("int i : range(2.5)", 32, "range expects an integer value")):
             with self.subTest(loop), self.assertRaisesRegex(ValueError, f"E0101 .*:2:{column} in run.*{message}"):
                 demo.parse(f"gpu void run() {{\nparallel for ({loop}) int k = 0;\n}}\ncpu void main() {{ run(); }}")
 

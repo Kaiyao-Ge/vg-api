@@ -526,6 +526,26 @@ VECTORS["vector argument"] = """vec4 v = vec4(1,2,3,4); Array<vec4> out(2);
 gpu void fill(auto& y, auto c, auto m) { parallel for (int i : range(2)) y[i] = m*c; parallel for (int i : range(2)) y[i] += c; }
 gpu void run() { fill(&out,-v,mat4(v,v,v,v)); fill(&out,out[1]*0+v,mat4(v,v,v,v)); }
 cpu void main() { run(); print(out[1].x); print(out[1].w); }""", [11.0, 44.0]
+PROGRAMS["expressions as lengths"] = """Array<int> a(5); Array<int> b(5); Array<int,2> g(2,3); int m = 3;
+gpu int twice(int x) { return 2*x; }
+gpu void run(int n, Array<int>& a) {
+    parallel for (int i : range(n+1)) a[i] += 1;
+    parallel for (int i : range(a.length()-1)) b[i] = a[i+1]+10;
+    parallel for (int i : range(2*n-3)) b[i] += 100;
+    parallel for (int i : range(a[0]+a[1])) b[i] += 1000;
+    parallel for (int i : range(twice(m)-1)) b[i] += 10000;
+    parallel for (int y, int x : range(n-1,m)) if ((x > 0) == (y > 0)) g[y,x] = x != y ? 1 : 7;
+}
+cpu void main() {
+    run(3,&a);
+    for (int i=0; i<5; ++i) { print(a[i]); print(b[i]); }
+    print(g[0,0]); print(g[0,1]); print(g[1,0]); print(g[1,1]); print(g[1,2]);
+}""", [1, 11111, 1, 11111, 1, 10111, 1, 10010, 0, 10000, 7, 0, 0, 7, 1]
+PROGRAMS["bools and remainders"] = loop(
+    """b[i] = a[i]; b[i] %= n+1; bool low = a[i] < 0; bool odd = a[i]%2 != 0;
+        if (low != odd) b[i] += 100; if (low == false) b[i] += 1000;""",
+    "int k = 17; k %= 5; print(k); bool p = k == 2; print(p == true); print(p != (k > 1));"), [
+    -3, 1101, 1000, 1103, 98, 1000, 2, 1, 0]
 PROGRAMS["whole write before an indexed write"] = """Array<int> p = {3,2,1,0}; Array<int> b(4); Array<int> g(4); int n = 4;
 gpu void put() { parallel for (int i : range(4)) { g[i] = i; b[p[i]] = i; } }
 gpu void add(Array<int>& y) { parallel for (int i : range(n)) { int t = (i*3)%4; g[i] = 6; y[t] = y[t]+i; } }

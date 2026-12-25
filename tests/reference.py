@@ -26,7 +26,7 @@ class Parser:
         self.records, self.functions, self.kinds = {"mat3": [("vec3", c) for c in "xyz"]}, {}, {}
         self.least = 1
         pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
-                   r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|\S")
+                   r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/%<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
 
     def peek(self):
@@ -189,7 +189,7 @@ class Parser:
         if self.peek() == ";":
             return "do", target
         op = self.take()
-        if op not in ("=", "+=", "-=", "*=", "/="):
+        if op not in ("=", "+=", "-=", "*=", "/=", "%="):
             raise SyntaxError(op)
         return "write", target, op[:-1], self.expr(expected=self.kinds.get(target[1]) if target[0] == "var" else None)
 
