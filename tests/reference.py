@@ -99,8 +99,8 @@ class Parser:
                     break
             self.take(")")
             self.result = result
-            self.functions[name] = params, result, []
-            self.functions[name][2].extend(self.block())
+            self.functions.setdefault(name, []).append((params, result, []))
+            self.functions[name][-1][2].extend(self.block())
         return globals_, self.functions
 
     def expr(self, priority=0, expected=None):
@@ -135,10 +135,11 @@ class Parser:
             if w in self.records:
                 self.take("{")
             end = "}" if w in self.records else ")"
-            kinds = [kind for kind, *_ in self.records.get(w) or self.functions.get(w, [()])[0]]
+            choices = [self.records[w]] if w in self.records else [f[0] for f in self.functions.get(w, ())]
             args = []
             while self.peek() != end:
-                args.append(self.expr(expected=kinds[len(args)] if kinds else None))
+                kinds = [c[len(args)][0] for c in choices if len(args) < len(c)]
+                args.append(self.expr(expected=next((k for k in kinds if k.endswith("]") or k in self.records), None)))
                 if not self.eat(","):
                     break
             self.take(end)
@@ -257,9 +258,40 @@ def number(x):
     return x
 
 
+class Record(dict):
+    def __init__(self, kind, fields):
+        super().__init__(fields)
+        self.kind = kind
+
+
+def plain(kind):
+    """The type without the form in which an image stores it."""
+    base, bracket, axes = kind.partition("[")
+    return base.partition(":")[0] + bracket + axes
+
+
 def kind_of(x):
-    """The type that an auto function returned."""
-    return f"vec{len(x)}" if isinstance(x, tuple) and not isinstance(x[0], tuple) else type(x).__name__
+    """The type of a value as a parameter would name it. Nothing is known of a stream with an error."""
+    if isinstance(x, tuple):
+        return "mat4" if isinstance(x[0], tuple) else f"vec{len(x)}"
+    if isinstance(x, (Failed, Fault)):
+        return ""
+    if isinstance(x, Array):
+        return plain(x.kind) + "[" + ","*(len(x.shape)-1) + "]"
+    if isinstance(x, Mesh):
+        return "Mesh " + x.vertices.kind
+    return x.kind if isinstance(x, Record) else {bytes: "string", str: "function"}.get(type(x), type(x).__name__)
+
+
+def closest(functions, args):
+    """The function with the same types, else one that takes integers as floats, else one with auto."""
+    def rank(function):
+        kinds = [(plain(param[0]), kind_of(x)) for param, x in zip(function[0], args)]
+        return max((0 if want == got else 1 if (want, got) == ("float", "int") else 2 if want == "auto" or not got else 3
+                    for want, got in kinds), default=0)
+
+    fitting = [f for f in functions if len(f[0]) == len(args) and rank(f) < 3]
+    return min(fitting, key=rank, default=None)
 
 
 def cast(kind, x):
@@ -495,7 +527,7 @@ class Machine:
             elif op == "return":
                 flows.append(((function, ""), function, args[0]))
             elif op == "call" and args[0] in self.functions:
-                for (_, _, name), arg in zip(self.functions[args[0]][0], args[1]):
+                for (_, _, name), arg in (pair for f in self.functions[args[0]] for pair in zip(f[0], args[1])):
                     if arg[0] == "borrow":
                         arg = arg[1]
                         if arg[0] == "var":
@@ -517,7 +549,7 @@ class Machine:
                 return tuple(n[1] for n in args[1])
             return (0,)
 
-        for name, (params, _, body) in self.functions.items():
+        for name, params, body in ((name, f[0], f[2]) for name, family in self.functions.items() for f in family):
             sizes |= {(name, p): (0,) for _, _, p in params}
             if body:
                 visit(name, body)
@@ -598,7 +630,7 @@ class Machine:
             part = f"vec{len(name)}" if len(name) > 1 else "float"
             return cast(kind, replaced(old, name, self.updated(part, member(old, name), rest, value)))
         kind = next(t for t, k in self.records[kind] if k == name)
-        return old | {name: self.updated(kind, old[name], rest, value)}
+        return Record(old.kind, old | {name: self.updated(kind, old[name], rest, value)})
 
     def value(self, node, env):
         op, *args = node
@@ -671,7 +703,7 @@ class Machine:
             if isinstance(env.get(name, ("", 0))[1], str):
                 name = env[name][1]  # A function passed as an argument.
             if name in self.records:
-                return {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)}
+                return Record(name, {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)})
             if name == "scatterAdd":
                 keys, values, bins = actual
                 if bins[0] != "borrow" or id(get(bins[1])) in self.readonly:
@@ -688,10 +720,8 @@ class Machine:
                 return self.call(name, [read(a, env) for a in actual])
             values, saved, active, places = [], set(), set(), []
             read = self.captured if self.streams(name) else self.value
-            for (_, mut, _), arg in zip(self.functions[name][0],actual,strict=True):
-                if mut != (arg[0] == "borrow"):
-                    raise Fault("E0103")
-                start = len(self.modified)
+            for arg in actual:
+                mut, start = arg[0] == "borrow", len(self.modified)
                 if mut:
                     arg = arg[1]
                     if part := self.part(arg, env):
@@ -719,6 +749,9 @@ class Machine:
             for part, x in places:  # A later argument may have written it.
                 now = self.value(part, env)
                 x.items, x.levels = now.items, now.levels
+            function = closest(self.functions[name], values)
+            if function and any(mut != (arg[0] == "borrow") for (_, mut, _), arg in zip(function[0], actual)):
+                raise Fault("E0103")
             self.modified.extend(active)
             outer = self.borrowed
             self.borrowed = outer | active
@@ -741,10 +774,9 @@ class Machine:
 
     def streams(self, name):
         """Is the result of this function a stream? Then its arguments belong to the stream."""
-        _, kind, body = self.functions[name]
-        node = body[0][1] if kind == "auto" and body[0][0] == "return" else ()
-        return node[:1] == ("call",) and (node[1] in ("map", "filter", "scan", "sum")
-                                          or node[1] in self.functions and self.streams(node[1]))
+        return any(kind == "auto" and body[0][0] == "return" and body[0][1][0] == "call" and (
+            body[0][1][1] in ("map", "filter", "scan", "sum")
+            or body[0][1][1] in self.functions and self.streams(body[0][1][1])) for _, kind, body in self.functions[name])
 
     def captured(self, node, env):
         """A value from the time of the call. An error in it matters only to an element that needs it."""
@@ -756,7 +788,7 @@ class Machine:
             return fault
 
     def zero(self, kind):
-        return {k: self.zero(t) for t, k in self.records[kind]} if kind in self.records else cast(kind, 0)
+        return Record(kind, {k: self.zero(t) for t, k in self.records[kind]}) if kind in self.records else cast(kind, 0)
 
     def scatter(self, keys, values, bins):
         self.modified.append(id(bins))
@@ -769,8 +801,8 @@ class Machine:
         bins.items = merged
 
     def call(self, name, args):
-        if name in self.functions:
-            params, kind, body = self.functions[name]
+        if function := closest(self.functions.get(name, ()), args):
+            params, kind, body = function
             local = {key: (t, cast(t, x)) for (t,_,key), x in zip(params, args, strict=True)}
             outer = self.readonly
             self.readonly = {i for (_,mut,k) in params if not mut for i in parts(local[k][1])}
@@ -842,7 +874,7 @@ class Machine:
         if name == "map":
             split = next(i for i, x in enumerate(args) if isinstance(x, str))
             fn, extra = args[split], args[split+1:]
-            kind, shape = self.functions[fn][1], None
+            kind, shape = self.functions[fn][0][1] if len(self.functions[fn]) == 1 else "auto", None
             try:
                 shape = args[0].shape
                 same(args[:split])

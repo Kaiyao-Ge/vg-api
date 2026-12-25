@@ -693,9 +693,8 @@ class BasicsTest(unittest.TestCase):
                     self.assertEqual(observe(source, target, options), expected)
 
     def test_reserved_functions(self):
-        """The language and its library keep these names."""
-        for name in ("print", "clear", "present", "target", "depthOnly", "seconds", "nextFrame", "vec2", "vgSum",
-                     "vgScan", "vgCompact", "scatterAdd", "exclusive"):
+        """The language keeps these names."""
+        for name in ("print", "clear", "present", "target", "depthOnly", "seconds", "nextFrame", "vec2"):
             for stage in ("cpu", "gpu"):
                 with self.subTest(name, stage=stage), self.assertRaisesRegex(ValueError, f"E0101.*{name}"):
                     demo.parse(f"{stage} int {name}(int x) {{ return x; }} cpu void main() {{ print(1); }}")
@@ -710,7 +709,8 @@ gpu void run() { USES } cpu void main() { run(); }"""
         kinds = ("gpu int NAME(int x) { return x; }", "gpu auto NAME(auto x) { return x; }", "struct NAME { int x; };",
                  "gpu int NAME(Array<int> x) { parallel for (int i : range(1)) b[i] = x[i]; return 5; }",
                  "gpu Array<int> NAME(Array<int> x) { return filter(x,pos); }")
-        for name in ("sum", "scan", "map", "dot", "max", "publish", "merge", "range", "length", "filter", "dst", "key", "lane"):
+        for name in ("sum", "scan", "map", "dot", "max", "publish", "merge", "range", "length", "filter", "dst", "key",
+                     "lane", "exclusive", "scatterAdd", "vgSum", "vgCompact"):
             text = source.replace("USES", " ".join(use for k, use in uses.items() if k != name))
             for kind in kinds if name != "filter" else kinds[:4]:
                 with self.subTest(name, kind=kind):

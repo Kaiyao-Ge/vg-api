@@ -1,0 +1,83 @@
+"""Functions with one name: which one a call means, and what happens if none or two fit."""
+import unittest
+
+import demo
+from .cases import each
+from .gpu import GpuTest
+from .reference import evaluate
+
+FUNCTIONS = """struct A { float x; };
+struct B { float x; };
+gpu int one(int x) { return 1; }
+gpu int one(float x) { return 2; }
+gpu int one(vec3 x) { return 3; }
+gpu int one(A x) { return 4; }
+gpu int one(B x) { return 5; }
+gpu int one(float x, float y) { return 6; }
+gpu int one(int x, float y) { return 7; }
+gpu int one(Array<int> x, int i) { return 8; }
+gpu int one(Array<float> x, int i) { return 9; }
+gpu auto one(auto x) { return 10; }
+gpu auto one(auto x, auto y) { return 11; }
+gpu int pair(int x, float y) { return 12; }
+gpu int pair(float x, int y) { return 13; }
+gpu int linear(A x) { return 14; }
+gpu int ortho(vec3 x, float y) { return 15; }
+gpu auto twice(auto f, auto x) { return f(x)+f(x); }
+"""
+CALLS = {
+    "one(1)": 1, "one(k)": 1, "one(-k)": 1, "one(1.0)": 2, "one(float(k))": 2, "one(vec3(1))": 3, "one(vec2(1))": 10,
+    "one(A{1})": 4, "one(B{1})": 5, "one(vec4(k))": 10, "one(1.0,2.0)": 6, "one(k,2.0)": 7,
+    "one(1.0,k)": 6, "one(ints,0)": 8, "one(floats,k)": 9, "one(vec3(1),k)": 11, "one(A{1},B{2})": 11,
+    "pair(k,1.0)": 12, "pair(1.0,k)": 13, "linear(A{1})": 14, "int(linear(vec3(1)).x)": 1,
+    "ortho(vec3(1),k)": 15, "twice(one,k)": 2, "twice(one,1.0)": 4, "twice(one,vec3(1))": 6, "twice(one,A{1})": 8,
+    "twice(one,vec2(1))": 20}
+ERRORS = {
+    "pair(k,k)": r"This call equally means pair\(i32, f32\) at \S+:14 and pair\(f32, i32\) at \S+:15",
+    "pair(1.0,2.0)": r"No pair takes \(f32, f32\). There is pair\(i32, f32\) at \S+:14, pair\(f32, i32\) at",
+    "one(k,k)": r"one\(f32, f32\) at \S+:8 and one\(i32, f32\) at \S+:9", 
+    "one()": r"No one takes \(\)", "one(k,k,k)": r"No one takes \(i32, i32, i32\)",
+    "linear(vec2(1))": r"No linear takes \(vec2\). There is linear\(A\) at \S+:16, linear\(vec3\) at graphics.vg:\d+",
+    "one({1})": "The type of this list is not clear"}
+
+
+def program(values):
+    prints = "".join(f"    print({x});\n" for x in values)
+    return FUNCTIONS + f"cpu void main() {{\n    int k=1; Array<int> ints(1); Array<float> floats(1);\n{prints}}}"
+
+
+class OverloadTest(GpuTest):
+    def test_the_closest_function_counts(self):
+        source = program(CALLS).replace("print(int(linear(vec3(1)).x));", "print(1);")
+        self.assertEqual(evaluate(source), ([*CALLS.values()], None))
+        self.assertEqual(list(map(int, self.compute(program(CALLS)))), [*CALLS.values()])
+
+    @each({call: (error,) for call, error in ERRORS.items()})
+    def test_error(self, call, error):
+        with self.assertRaisesRegex(ValueError, "E0101  <source>:.*" + error):
+            demo.analyze(program([call]))
+
+    def test_an_image_that_a_call_creates(self):
+        """Its name is still unknown when the arguments decide which function is meant."""
+        path = demo.EXAMPLES/"live.vg"
+        source = path.read_text(encoding="utf8") + "\nstruct A { float x; }; gpu int shadowTest(A x) { return 1; }"
+        self.assertEqual(demo.parse(source, source_path=path).images["shadow"], "depth")
+
+    def test_the_language_has_the_name_too(self):
+        source = """struct A { float x; }; gpu int max(A a) { return 1; } Array<int> a = {3,5,4};
+gpu int largest(Array<int> x) { return max(x); }
+cpu void main() { print(largest(a)); print(max(A{1})); }"""
+        self.assertEqual(evaluate(source), ([5, 1], None))
+        self.assertEqual(self.compute(source), ["5", "1"])
+
+    def test_duplicates(self):
+        first = "gpu int f(int x) { return x; }\n"
+        for second in (first, "gpu float f(int y) { return 1; }", "cpu int f(float x) { return 1; }",
+                       "extern cpu int f(float x);", "int f = 1;", "struct f { int x; };"):
+            for source in (first + second, second + first):
+                with self.subTest(source), self.assertRaisesRegex(ValueError, "E0101 .*Duplicate declaration f"):
+                    demo.analyze(source + "cpu void main() { print(f(1)); }")
+
+
+if __name__ == "__main__":
+    unittest.main()

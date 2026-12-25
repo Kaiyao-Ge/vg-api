@@ -530,7 +530,7 @@ class Code:
             dest = self.entry.alloca(self.type(fn.result))
             self.b.store(dest.type.pointee(None), dest)
             native.append(dest)
-        status = self.call(("vg_ext_" if fn.provided else "vg_user_")+name, i32, *native)
+        status = self.call("vg_ext_"+fn.provided if fn.provided else "vg_user_"+name, i32, *native)
         text = fn.result == STRING
         result = self.rt("end", ptr, status, self.b.load(dest) if text else null, i32(int(text)))
         if fn.result != VOID:
@@ -1142,8 +1142,7 @@ def compile_object(program):
     module.triple = cpu.triple
     module.data_layout = str(cpu.target_data)
     Code(program, module).host()
-    uses_args = any(name in program.functions and program.functions[name].provided
-                    for name in ("argumentCount", "argument"))
+    uses_args = any(fn.provided in ("argumentCount", "argument") for fn in program.functions.values())
     mode = (1 if program.interactive else 2) if program.graphics else 0
     version = int(re.search(r"VG_ABI (\d+)", SYMBOLS.read_text())[1])
     for name, value in (("vg_abi", version), ("usesArguments", int(uses_args)), ("defaultMode", mode)):

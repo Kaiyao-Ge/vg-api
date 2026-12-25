@@ -96,7 +96,7 @@ def build(source, target, out, native, dump_plan=False):
     key = hashlib.sha256(str(source).encode()).hexdigest()[:16]
     cache = demo.BUILD.parent / "apps" / target / key
     cache.mkdir(parents=True, exist_ok=True)
-    uses_args = any(name in ir.functions and ir.functions[name].provided for name in ("argumentCount", "argument"))
+    uses_args = any(fn.provided in ("argumentCount", "argument") for fn in ir.functions.values())
     for module in ("system", "input", "image"):
         path = LIB / (module + ".vg")
         if path in ir.files:

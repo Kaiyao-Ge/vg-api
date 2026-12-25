@@ -114,7 +114,7 @@ class Function:
     result: Type = VOID
     external: tuple[str, ...] | None = None  # One access mode per parameter, empty for values.
     writable: frozenset[str] = frozenset()
-    provided: bool = False  # Declared in lib/, so VG itself defines this external function.
+    provided: str = ""  # The name of an external function declared in lib/, which VG itself defines.
     owner: str = ""  # The GPU entry whose arrays this helper reads.
 
     @property

@@ -20,7 +20,7 @@ def header(program):
                 args.append(C_TYPE[p.type] + " v_" + p.name)
         if fn.result != VOID:
             args.append(C_TYPE[fn.result] + "* result")
-        declarations.append(f"int32_t vg_ext_{name}({', '.join(args)});")
+        declarations.append(f"int32_t vg_ext_{fn.provided or name}({', '.join(args)});")
     return """#pragma once
 #include <stdint.h>
 #ifdef __cplusplus
@@ -57,7 +57,7 @@ def wrapper(name, fn):
     if fn.result != VOID:
         lines.append(C_TYPE[fn.result] + " result{};")
         args.append("&result")
-    lines.append(f"call.check(vg_ext_{name}({', '.join(args)}));")
+    lines.append(f"call.check(vg_ext_{fn.provided or name}({', '.join(args)}));")
     if fn.result == STRING:
         lines.append("auto value = call.copyString(result);")
     lines.extend(outputs)
