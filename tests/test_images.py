@@ -601,7 +601,7 @@ cpu void main() {
 """
         for kind in ("Array<float,2>", "Image<float>"):
             for call, expected, copies in (("all(&a,2,3);", [5, 2], 0), ("all(&a,2,2);", [5, 1], 1),
-                                           ("some(&a,2,3);", [5, 2], 1)):
+                                           ("some(&a,2,3);", [5, 2], 0), ("some(&a,2,2);", [5, 1], 1)):
                 with self.subTest(kind=kind, call=call):
                     values, stats = self.run_program(source.replace("KIND", kind).replace("CALL", call))
                     self.assertEqual((values, stats["copies"]), (expected, copies))

@@ -376,7 +376,7 @@ class Batch:
     def storage_plan(self):
         for dst, (src, preserve) in self.versions.items():
             if preserve is None:
-                action = f"dynamic overwrite if extent == {src}.length(), otherwise preserve by copy"
+                action = f"dynamic overwrite if the range covers {src}, otherwise preserve by copy"
             elif preserve:
                 action = "preserve by copy (full coverage not proven)"
             else:

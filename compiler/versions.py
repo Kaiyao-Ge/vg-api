@@ -1,9 +1,10 @@
 """Logical array slots, call-duration borrows and parallel versions."""
 from dataclasses import dataclass, replace
-from itertools import chain, combinations
+from itertools import chain
 
 from .ir import BOOL, I32, VOID, Op, attachments, diagnostic, inspect, step_first, updates
-from .access import affine, counted_range, fault_buffer, linear_forms
+from .access import affine, fault_buffer
+from .disjoint import disjoint
 from .shapes import axes, shape
 from .streams import substitute
 
@@ -321,53 +322,6 @@ def share_values(program):
             program.functions[name] = replace(fn, body=tuple(unshare(tuple(map(rewrite, fn.body)))))
 
 
-def disjoint(loop, accesses):
-    """Each lane addresses either a packed record or one row of a matrix."""
-    lane = loop.args[0]
-    linear, resolve, locals_ = linear_forms(loop)
-
-    def owned(node):
-        """For each loop variable, one axis k*v+b that no other lane value can reach."""
-        found = {}
-        for axis, x in enumerate(axes(node.args[1])):
-            form = linear(x) or {}
-            offset = form.pop(None, 0)
-            mine = [v for v in axes(lane) if v in form]
-            fixed = {t: k for t, k in form.items() if t not in mine}
-            if len(mine) == 1 and not any(n in locals_ or n in axes(lane) for t in fixed for n in t.walk()):
-                found.setdefault(mine[0], (offset, form[mine[0]], axis, frozenset(fixed.items())))
-        return tuple(found.get(v) for v in axes(lane))
-
-    forms = {owned(s) for s in accesses}
-    if not any(None in form for form in forms):
-        # Different offsets must never meet on every axis at once.
-        return len({tuple(f[1:] for f in form) for form in forms}) == 1 and all(
-            any((a[0] - b[0]) % a[1] for a, b in zip(*pair)) for pair in combinations(forms, 2))
-
-    # A live column implies width > 0. The same width must apply to every
-    # lane, and the column bound only holds inside that particular for body.
-    rows = {}
-    for n in loop.walk():
-        if n.op != "for" or not (bounds := counted_range(n)):
-            continue
-        column, width = bounds
-        width = resolve(width)
-        if width.op not in ("length", "axis", "literal", "global") and not (
-                width.op == "var" and width != lane and width not in locals_):
-            continue
-        for stmt in n.body:
-            for op in stmt.walk():
-                if op.op not in ("load", "store"):
-                    continue
-                index = resolve(op.args[1])
-                if index.op == "+" and resolve(index.args[1]) == column:
-                    base = resolve(index.args[0])
-                    if base.op == "*" and tuple(map(resolve, base.args)) == (lane, width):
-                        rows[id(op)] = width
-    widths = {rows.get(id(op)) for op in accesses}
-    return None not in widths and len(widths) == 1
-
-
 def guarded_updates(stores, loads):
     """All reads occur after claiming their own store's destination."""
     return len(loads) == sum(n.op == "load" and n.args == s.args[:2]
@@ -397,6 +351,17 @@ def reserve_writer(program, owner, index, sparse):
                                              Op("assign", args=(old, reserve))))), old
 
 
+def covers(program, name, count, a):
+    """Does this range visit every element? None lets the host compare the sides before the launch."""
+    if count.op in ("indirect", "device_length"):
+        return count.op == "indirect" and count.name == a.name  # Never read back a count just for this.
+    fixed = program.fixed(name)
+    known = program.shapes.get(a.name, fixed[a.name][1:]) if a.name in fixed else ()
+    sides = [n == side or (int(n.name) == known[k] if known and n.op == "literal" else None)
+             for k, (n, side) in enumerate(zip(axes(count), axes(shape(a))))]
+    return False if False in sides else None if None in sides else True
+
+
 def version_loop(program, batch, loop, access, scope):
     """Read the entry version. Only cross-lane reads require a second buffer."""
     lane, count = loop.args[:2]
@@ -410,15 +375,16 @@ def version_loop(program, batch, loop, access, scope):
             writes.setdefault(x.args[0], []).append(x)
         elif x.op == "call":
             reads[x] = captured_reads(program, x)
+    steady = {n.args[0] for n in nodes if n.op == "load" and access.uses.get(n.args[0].name) == "read"}
     outputs, owners, prefix = {}, {}, []
     for a, stores in writes.items():
         direct = all(affine(n.args[1],lane) == (1,0) for n in stores)
         loads = [n for n in nodes if n.op == "load" and n.args[0] == a]
         captured = a.name in access.samples or any(a.name in names for names in reads.values())
         # The library proves that a compaction gives every kept element a place of its own.
-        separate = direct or loop.name == "compact" or disjoint(loop, stores)
+        separate = direct or loop.name == "compact" or disjoint(loop, a, steady, False)
         inplace = not captured and (not loads or guarded_updates(stores, loads)
-                                    or separate and disjoint(loop, stores + loads))
+                                    or separate and disjoint(loop, a, steady, True))
         if not direct and stores[0].op == "store":
             # A single final store cannot be read back in the same lane.
             readback = not inplace and not (len(stores) == 1 and stores[0] is loop.body[-1])
@@ -436,34 +402,23 @@ def version_loop(program, batch, loop, access, scope):
             continue
         output = outputs[a] = program.temporary("vgNext_" + a.name, None, a.type)
         scope[output.name] = a.type
-        fixed = a.name in program.fixed(batch.function)
-        full_range = (count == shape(a) or
-                      count.op == "indirect" and count.name == a.name or
-                      fixed and count.op == "literal" and int(count.name) == program.arrays[a.name][1])
         first = stores[0]
         whole = not first.name and any(
             first is s or s.op == "if" and s.args[0].op == "valid" and first is s.body[0]
             for s in loop.body)
-        # An explicit range can be checked at launch. Never read back a device
-        # count just to decide whether the untouched suffix needs copying.
-        # As many lanes as elements, but in another shape, stop the program at the first store outside.
-        check_range = count.op not in ("indirect", "device_length") and not (
-            fixed and count.op == "literal") and (whole or count.op != "range")
-        preserve = True
-        if direct and (full_range or check_range):
-            preserve = False if full_range else None
-            if not whole:
-                # A conditional or field store needs the old element in this
-                # lane. A guarded user loop may legally run past the array.
-                seed = Op("store", args=(output,lane,Op("load",a.type.element,(a,lane))))
-                if not full_range:
-                    # Vulkan length binding ran before version lowering.
-                    packet = program.packets(batch.function).get(a)
-                    length = Op("device_length", I32, (packet,)) if packet else Op("length", I32, (a,))
-                    valid = Op("<", BOOL, (lane, length))
-                    seed = Op("if", args=(valid,), body=(seed,))
-                prefix.append(seed)
-        batch.versions[output.name] = a.name, preserve
+        full = direct and covers(program, batch.function, count, a)
+        if full is not False and not whole:
+            # A conditional or field store needs the old element in this
+            # lane. A guarded user loop may legally run past the array.
+            seed = Op("store", args=(output,lane,Op("load",a.type.element,(a,lane))))
+            if not full:
+                # Vulkan length binding ran before version lowering.
+                packet = program.packets(batch.function).get(a)
+                size = Op("device_length", I32, (packet,)) if packet else shape(a)
+                for i, n in zip(axes(lane), axes(size)):
+                    seed = Op("if", args=(Op("<", BOOL, (i, n)),), body=(seed,))
+            prefix.append(seed)
+        batch.versions[output.name] = a.name, None if full is None else not full
 
     if not outputs and not owners:
         return loop, access

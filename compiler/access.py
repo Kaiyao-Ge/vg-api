@@ -259,11 +259,11 @@ def any_layer(size):
     return replace(size, args=tuple(map(any_layer, size.args))) if size.args else size
 
 
-def linear_forms(root, constant=lambda length: None):
-    """Integers as {term: coefficient}, over terms that cannot change while they are in scope."""
+def linear_forms(root, constant=lambda length: None, steady=()):
+    """Integers as {term: coefficient}, over terms that cannot change while they are in scope. Nothing writes steady arrays."""
     nodes = list(root.walk())
     counters = [b[0] for n in nodes if n.op == "for" and (b := counted_range(n))]
-    writes = Counter(n.args[0] for n in nodes if n.op == "assign")
+    writes = Counter(assigned_variable(n) for n in nodes if n.op == "assign")
     writes.subtract(counters)
     lets = {}
     for n in nodes:
@@ -276,7 +276,8 @@ def linear_forms(root, constant=lambda length: None):
         return x
 
     def term(x):
-        if not any(n.op in ("load", "call", "word") or writes[n] > 0 for n in x.walk()):
+        if not any(n.op in ("call", "word") or n.op == "load" and n.args[0] not in steady or writes[n] > 0
+                   for n in x.walk()):
             return {x: 1}
 
     def linear(expr):

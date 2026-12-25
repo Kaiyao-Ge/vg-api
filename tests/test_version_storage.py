@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 from compiler.frontend import LIB, parse
 from .cases import each
+from .differential import mismatch
+from .reference import evaluate
 from .test_app import APPLICATIONS, DEVICE, build, run
 
 
@@ -52,6 +54,32 @@ cpu void main() {
     }
 }
 """
+
+# The guards let every range run, but only one with the sides of the array visits each element.
+SIDES = """
+struct Pair { int u; int v; };
+TYPE grid(4,6);
+gpu void part(GRID& a, int h, int w) {
+    parallel for (int y, int x : range(h,w)) if (x>0 && y<a.length(0) && x<a.length(1)) a[y,x]FIELD = a[y,x-1]FIELD+1;
+}
+gpu void whole() { parallel for (int y, int x : range(4,6)) if (x>0) grid[y,x]FIELD = grid[y,x-1]FIELD+1; }
+gpu void turned() { parallel for (int y, int x : range(6,4)) if (x>0 && y<4) grid[y,x]FIELD = grid[y,x-1]FIELD+1; }
+gpu void fill(GRID& a) { parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x]FIELD = y*y*5+x*7%4; }
+gpu void read(GRID a, Array<int,2>& b) { parallel for (int y, int x : range(4,6)) b[y,x] = int(a[y,x]FIELD); }
+cpu void show(GRID a) { Array<int,2> b(4,6); read(a,&b); for (int i=0; i<24; ++i) print(b[i/6,i%6]); }
+cpu void trial(int h, int w) {
+    TYPE a(4,6);
+    fill(&a); part(&a,h,w); show(a);
+}
+cpu void main() {
+    fill(&grid);
+    CALLS
+}
+"""
+KINDS = {"elements": ("Array<int,2>", "Array<int,2>", ""), "field": ("Array<Pair,2>", "Array<Pair,2>", ".v"),
+         "image": ("Image<float,f32>", "Image<float>", "")}
+CALLS = {"covered": ("trial(4,6); whole(); show(grid);", 0),
+         "partial": ("trial(6,4); trial(2,12); trial(4,5); trial(5,7); turned(); show(grid);", 5)}
 
 
 class VersionStorageTest(unittest.TestCase):
@@ -121,6 +149,24 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
                 self.assertNotEqual(bad.returncode, 0)
                 self.assertIn("E0201", bad.stderr)
                 self.assertIn("storage.vg:", bad.stderr)
+
+    @each({f"{name} {kind}": (*KINDS[kind], *call) for kind in KINDS for name, call in CALLS.items()})
+    def test_sides(self, name, declared, kind, field, calls, copies):
+        source = SIDES
+        for word, text in (("CALLS", calls), ("TYPE", declared), ("GRID", kind), ("FIELD", field)):
+            source = source.replace(word, text)
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
+            path = Path(folder) / "sides.vg"
+            path.write_text(source)
+            for target in APPLICATIONS if "Image" not in kind else ["vulkan"] * bool(DEVICE):
+                with self.subTest(target=target):
+                    result = run(build(Path(folder), path, target), target)
+                    log = result.stdout + result.stderr
+                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
+                    shown = [int(v) for v in re.findall(r"(?m)^-?\d+$", log)]
+                    self.assertFalse(mismatch(evaluate(source), (shown, None)))
+                    if target == "vulkan":
+                        self.assertIn(f" copies={copies} ", log)
 
     def test_loop_step_releases_its_values(self):
         source = """

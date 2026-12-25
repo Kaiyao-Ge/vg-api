@@ -343,7 +343,9 @@ def prepare_versions(batch, count, lengths=None):
             a, preserve = batch.versions[n]
             if preserve is None:
                 length = lengths[n] if lengths and n in lengths else f"v_{a}.length()"
-                test = f"{count} != {length}"
+                sides = batch.loops[0].args[1]
+                test = (f"{count} != {length}" if sides.op != "range" else
+                        " || ".join(f"{emit(x, HOST)} != v_{a}.length({k})" for k, x in enumerate(sides.args)))
             else:
                 test = str(preserve).lower()
             yield f"{typename(t)} v_{n}{{vg.successor(v_{a}.view, {test})}};"

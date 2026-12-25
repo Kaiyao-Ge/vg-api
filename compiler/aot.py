@@ -1,6 +1,7 @@
 """Typed VG host code, and compute bodies for the CPU, as one object file via LLVM."""
 import copy
 from dataclasses import replace
+from functools import reduce
 import os
 from pathlib import Path
 import re
@@ -825,9 +826,14 @@ class Code:
                             extent = b.select(b.icmp_unsigned("==", self.var(key), self.var(other)), i32(-1), extent)
                 self.rt("edit", void, self.var(key), extent)
         for key, (prev, preserve) in batch.versions.items():
-            keep = i32(int(preserve)) if preserve is not None else b.zext(
-                b.icmp_signed("!=", n, lengths.get(key) or self.capacity(prev)), i32)
-            self.local(key, self.rt("successor", ptr, self.var(prev), keep))
+            keep = i1(int(preserve is not False))
+            if preserve is None:
+                count = batch.loops[0].args[1]
+                sides = ([(n, lengths.get(key) or self.capacity(prev))] if count.op != "range" else
+                         [(self.expr(x), self.call("vg_axis", i32, self.var(prev), i32(k)))
+                          for k, x in enumerate(count.args)])
+                keep = reduce(b.or_, (b.icmp_signed("!=", x, y) for x, y in sides))
+            self.local(key, self.rt("successor", ptr, self.var(prev), b.zext(keep, i32)))
         for key, name in batch.owners.items():
             size = self.capacity(name)
             if key in batch.sparse_keys:

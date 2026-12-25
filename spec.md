@@ -347,7 +347,7 @@ cpu void main() {
 | `a[0] = i;` | 至少两次迭代时冲突，即使写入值恰好相同也不允许 |
 | `if (i < dst.length()) dst[i] = src[i];` | 只要求实际进入分支的访问合法，允许目标比整个执行域短 |
 
-已证明互斥的写入无需检查。多维写入中，每个循环变量各占一维，且那一维写成 `k*v+b`，就能证明互斥，例如 `c[y,x]`，以及一次写两列的 `c[y,2*x]` 和 `c[y,2*x+1]`。又如每次迭代负责一行，内层 `for (int j=0; j<width; ++j)` 只访问 `a[i*width+j]`，行间没有交叉读写，可以就地更新。只读回自己写入的元素也可就地执行。单次间接写入仍需检查其他迭代是否写到同一元素，即使只做 `+=`。读取其他迭代可能修改的元素时，需要保留循环入口的值。
+已证明互斥的写入无需检查。两次迭代的下标在每一维上都相等，才是同一个元素。编译器由循环变量和内层计数器的范围推断这是否可能，对所有迭代相同的值可以是未知数，例如形参、长度和本循环不写的数组的元素。能证明互斥的有 `c[y,x]`，一次写两列的 `c[y,2*x]` 和 `c[y,2*x+1]`，对角线 `t[i,d-i]`，`range(h,w)` 中的 `a[y*w+x]`，以及内层 `for (int j=0; j<width; ++j)` 中的 `a[i*width+j]`。如果读取也碰不到其他迭代写入的元素，就可以就地更新，例如 `t[d,i] = t[d-1,i]`。只读回自己写入的元素也可就地执行。单次间接写入仍需检查其他迭代是否写到同一元素，即使只做 `+=`。读取其他迭代可能修改的元素时，需要保留循环入口的值。
 
 越界检查能省则省。编译器先去掉可证明的检查，依据是循环范围、外层 `if` 和 `else`、`&&` 和 `||` 的左侧、条件表达式和内层顺序循环，例如 `if (x > 0) s += p[y,x-1];` 和 `p[y, x > 0 ? x-1 : 0]`。对多维数组，若剩下的检查可以由派发前的比较代替，Vulkan 就再保留一份不做这些检查的着色器。派发前比较各维长度和整数实参，全部满足才使用它。比较本身从不报错。不能证明的下标，例如从数组读出的下标，总是逐次检查。`--dump-plan` 列出比较的条件。`--reference` 只用检查版，也保留可证明的检查。
 
@@ -642,7 +642,7 @@ python -m tests.differential --targets cpu-ref vulkan native --extended
 | 对象生命周期、存储替换与连续访问 | [生命周期](tests/test_lifetime.py)、[存储](tests/test_storage.py)、[传输](tests/test_movement.py) |
 | 受保护下标、别名与并行冲突 | [访问分析](tests/test_access.py)、[独立解释器测试](tests/test_reference.py) |
 | 含数组的 CPU 记录、构造和返回值 | [记录返回与借用](tests/test_record_returns.py)、[micrograd](examples/micrograd/engine.vg) |
-| 数组值、借用与并行版本 | [独立解释器与各后端对照](tests/test_versions.py)、[流体回归](tests/test_fluid.py) |
+| 数组值、借用与并行版本 | [独立解释器与各后端对照](tests/test_versions.py)、[就地更新的证明与枚举对照](tests/test_disjoint.py)、[流体回归](tests/test_fluid.py) |
 | 变长、筛选、扫描和归约 | [长度](tests/test_lengths.py)、[等长关系](tests/test_domains.py)、[筛选](tests/test_filter.py)、[扫描](tests/test_scan.py)、[归约](tests/test_reductions.py) |
 | 实例、历史与呈现 | [实例](tests/test_instances.py)、[双视角](tests/test_views.py)、[热扩散](tests/test_heat.py) |
 | 位置、帧、错误前缀、自动生成与缩减 | [诊断](tests/test_diagnostics.py)、[差分测试](tests/test_differential.py) |

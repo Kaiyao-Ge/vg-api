@@ -765,6 +765,7 @@ class ShapesTest(unittest.TestCase):
                                 ("dst[y,x] = dst[y,max(y,x)];", 1, 0, 2),
                                 ("for (int j=-1; j<2; ++j) dst[y,x] += dst[y,clamp(x+j,0,dst.length(1)-1)];", 0, 3),
                                 ("for (int j=-1; j<2; ++j) dst[y,x] += dst[y,min(x+j,dst.length(1)-1)];", 1, 3),
+                                ("vec2 v = vec2(1.0,1.0); if (int(v.r) == 1) { v.x = float(x*9); dst[y,int(v.r)] = 1; }", 2, 2),
                                 ("for (int j=0; j<x; ++j) { if (j == y) break; dst[y,x] += dst[y,j]; }", 0, 3)):
             with self.subTest(body):
                 source = step(body, span="dst.length(0),dst.length(1)")
