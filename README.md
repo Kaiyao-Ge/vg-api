@@ -375,12 +375,12 @@ totalWeight = sum(weights);
 cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
     Image<vec4> layer(vec4(0));
     Depth z(1);
-    draw(visibleLights, layer, z);
+    draw(visibleLights, &layer, &z);
     return layer;
 }
 ```
 
-`Array<T>` 按值传递。CPU 上 `Array<int> b = a;` 之后修改 `b` 不影响 `a`，长度也随值保存。数组形参默认只读，可写形参和对应实参都标 `&`。写出高和宽的图像和深度也按值传递。网格的规则与数组相同。用颜色或数值创建的图像和深度仍按对象身份传递。声明和 `clear` 决定图像的初始内容。对同一张显式声明的图像连续绘制时，跨过函数边界也能保留之前的结果。
+`Array<T>` 按值传递。CPU 上 `Array<int> b = a;` 之后修改 `b` 不影响 `a`，长度也随值保存。数组形参默认只读，可写形参和对应实参都标 `&`。图像、深度和网格的规则与数组相同。声明和 `clear` 决定图像的初始内容，绘制保留之前的结果。
 
 二维和三维数组写作 `Array<float,2>`、`Array<float,3>`，形状跟着数组走，不用再传宽度，也不用手算 `y*w+x`。[heat.vg](examples/heat.vg) 的扩散步骤这样写：
 

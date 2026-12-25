@@ -258,7 +258,7 @@ def walk_calls(program, *, explain=False):
             var, init = args
             name = resource_name(var)
             init = evaluate(init, scope, owner)
-            if var.type.resource and init.op not in ("allocate", "shadow", "slot", "reshape", "build"):
+            if var.type.resource and init.op not in ("allocate", "slot", "reshape", "build"):
                 key = resource_name(init)
                 scope[name] = scope.get(key, key)
                 if var.type.array:
@@ -324,8 +324,6 @@ def walk_calls(program, *, explain=False):
         returned = active.pop(name)
         return choice(name + ".result", returned) if returned else result
 
-    for name in program.initializers:
-        show("init", (), (name,))
     if program.exports:
         for name in program.exports:
             calls.append(None)  # Calls from C++ have no fixed relative order.

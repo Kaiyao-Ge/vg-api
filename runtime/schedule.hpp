@@ -9,7 +9,7 @@
 // Symbolic names belong to the plan. Resolve them once at each call.
 struct Batch {
   size_t begin, end;
-  std::string output;
+  std::string output;  // The image to show if nothing is presented.
   std::vector<std::pair<std::string, AccessMode>> effects;
 };
 

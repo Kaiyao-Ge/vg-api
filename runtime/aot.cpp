@@ -88,7 +88,6 @@ int vg_length(State* s, ArrayView* v) { return s->f.length(*v); }
 int vg_capacity(ArrayView* v) { return v->count; }
 int vg_axis(ArrayView* v, int k) { return v->shape.at[k]; }
 ArrayView* vg_share(State* s, ArrayView* v) { return &s->save(s->f.share(*v)); }
-ArrayView* vg_value(State* s, ArrayView* v) { return &s->save(s->f.value(*v)); }
 ArrayView* vg_reshape(State* s, ArrayView* v, int rank, int n0, int n1, int n2, const char* site) {
   Array<int> a{s->f.share(*v)};  // Mark the caller's handle, not a copy of it.
   return &s->save((rank ? s->f.reshape(a, subscript(rank, n0, n1, n2), site) : s->f.reshape(a)).view);
@@ -191,11 +190,6 @@ void vg_print_string(State* s, const char* v) { s->f.check(); std::cout << v << 
 
 // Images and Vulkan launches.
 ArrayView* vg_lookup(State* s, const char* name) { return &s->save(s->f.lookup(name)); }
-ArrayView* vg_target(State* s, const char* name, int kind, const Color* value) {
-  auto& view = s->save(s->f.surface(name, Surface(kind), {}, 4));
-  s->f.reset(view.storage, *value);
-  return &view;
-}
 ArrayView* vg_image(State* s, const char* name, int kind, int rank, int n0, int n1, int n2, int channels,
                     const char* site) {
   const auto shape = subscript(rank, n0, n1, n2);
@@ -207,11 +201,7 @@ void vg_insert(State* s, ArrayView* v, int i, ArrayView* image, const char* site
 }
 ArrayView* vg_mipmaps(State* s, ArrayView* v) { return &s->save(s->f.levels(*v)); }
 Ref* vg_storage(ArrayView* v) { return &v->storage; }
-void vg_own(State* s, ArrayView* v, int borrowed) { s->f.own(*v, borrowed); }
-void vg_clear(State* s, ArrayView* v, const Color* value, int borrowed) {
-  s->f.own(*v, borrowed, true);
-  s->f.reset(v->storage, *value);
-}
+void vg_clear(State* s, ArrayView* v, const Color* value) { s->f.clear(*v, *value); }
 void vg_present(State* s, Ref* ref, const char* site) { s->f.present(*ref, site); }
 
 void vg_check_size(State* s, int bytes) { s->f.checkSize(bytes); }

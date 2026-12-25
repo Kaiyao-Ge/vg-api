@@ -361,7 +361,7 @@ class Batch:
     loops: list[Op] = field(default_factory=list)
     resources: dict[str, str] = field(default_factory=dict)
     arrays: list[tuple[str, Type, str]] = field(default_factory=list)
-    output: str = ""
+    output: str = ""  # The image to show if nothing is presented.
     accesses: list[Access] = field(default_factory=list)
     # output -> (input, copy old contents). None compares extents at dispatch.
     versions: dict[str, tuple[str, bool | None]] = field(default_factory=dict)
@@ -417,7 +417,6 @@ class Program:
     records: dict[str, dict[str, Type]] = field(default_factory=dict)
     meshes: dict[str, Mesh] = field(default_factory=dict)
     images: dict[str, str] = field(default_factory=dict)
-    initializers: dict[str, Op] = field(default_factory=dict)
     merge: bool = True
     eliminated: dict = field(default_factory=dict)
     # Both name an array by its function, or None if it is global.
@@ -437,7 +436,7 @@ class Program:
     target: str = ""
     sites: tuple[str, ...] = ()
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
-    formats: dict[str, str] = field(default_factory=dict)  # What the pixels of a global image are stored as.
+    formats: dict[str, str] = field(default_factory=dict)  # The Surface of each global image.
     axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> axis at entry.
     layout: object = None  # See codegen.Layout.
 
@@ -502,18 +501,18 @@ class Program:
             previous = ()
             for loop in fn.body:
                 targets = loop.args[3:] if loop.op == "coverage" else ()
-                if not self.merge or not targets or targets != previous:
+                # Draws that share samples are one pass by definition.
+                if not targets or targets != previous or not self.merge and targets[0].op != "smooth":
                     batches.append(Batch(name))
                 previous = targets
                 batch = batches[-1]
                 batch.loops.append(loop)
-                if colors(loop):
+                if colors(loop) and (not name or targets[0].op == "image"):
                     batch.output = colors(loop)[0].name
         for batch in batches:
             # Capture values by copy, but resolve array identities at the call site.
             params = self.functions[batch.function].params
             scope = {n: t for n, (t, _) in self.arrays.items()}
-            scope.update((n, v.type) for n, v in self.initializers.items() if v.type.array)
             scope.update((p.name, p.type) for p in params if p.type.array)
             scope.update((n.name, n.type) for n in self.packets(batch.function).values())
             scope.update((n, dst.type) for n, dst in self.levels.items())
@@ -542,7 +541,7 @@ class Program:
                     batch.arrays.append((resource, kind, mode))
                     continue
                 if (resource.endswith(".vertices") or resource in self.images
-                      or resource in self.initializers or resource in self.arrays
+                      or resource in self.arrays
                       or any(p.type.image and p.name == resource for p in params)):
                     batch.resources[resource] = mode
             first = batch.loops[0]
@@ -568,7 +567,6 @@ class Program:
         for name, mesh in self.meshes.items():
             lines.append(f"storage {name}: Mesh<{mesh.vertex}>({mesh.path or len(mesh.vertices)})")
         lines.extend(f"storage {name}: {kind}({count})" for name, (kind, count) in self.arrays.items())
-        lines.extend(f"storage {name} = {init.dump()}" for name, init in self.initializers.items())
         lines.extend(f"global {name} = {init.dump()}" for name, init in self.values.items())
         for name, fn in self.functions.items():
             params = ", ".join(("&" if p.name in fn.writable else "") + p.dump() for p in fn.params)

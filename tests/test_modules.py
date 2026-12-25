@@ -249,7 +249,15 @@ cpu float basics(int k) {
     for (int i=0; i<s.length(); ++i) late = late || s[i] == 99;
     return late ? shade(vec3(p.x,p.y,p.z))+float(list[1]*10+list[2]) : 0;
 }
+Image<vec4> paper(vec4(1));
+gpu void lookPaper(Image<vec4> c) { parallel for (int i : range(1)) seen[i] = c[0,0].x; }
 cpu float corner(int n) {
+    Image<vec4> page = paper;
+    clear(paper,vec4(0));
+    lookPaper(paper);
+    float black = seen[0];
+    lookPaper(page);
+    float white = seen[0];
     Image<float> p(n+8,n+17);
     Image<float> q = p;
     ramp(&q);
@@ -263,7 +271,7 @@ cpu float corner(int n) {
     Images<float> sky(6,1,1);
     clear(sky,3);
     lookUp(sky);
-    return 100*before+layer+1000*seen[0];
+    return 100*before+layer+1000*seen[0]+white-black;
 }
 gpu void scatter(Array<int>& x, int k) {
     parallel for(int i:range(1)) { x[0]=99; x[k]=77; }
@@ -320,8 +328,8 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\ncorner=3108\nbasics=68.75\norder=779\n", log)
-                self.assertIn("dispatches=12 ", log)
+                self.assertIn("sum=32\ncorner=3109\nbasics=68.75\norder=779\n", log)
+                self.assertIn("dispatches=14 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("escaped", p.stdout)

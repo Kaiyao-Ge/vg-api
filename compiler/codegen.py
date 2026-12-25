@@ -5,13 +5,13 @@ import json
 
 from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, DEPTH, F32, I32, I64, NUMERIC, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
+from .ir import (BOOL, F32, I32, I64, NUMERIC, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
                  helpers, resource_name, step_first)
 from .layout import PUSH_BYTES, globals_data, layouts, mesh_data
 from .collectives import GROUP_SIZE, TILE
 from .native import wrapper
 from .spirv import BUFFER, PUSH, compute_shader, fragment_shader, load_shaders, vertex_shader
-from .vgtypes import WIDTH, surface
+from .vgtypes import WIDTH
 
 HOST, KERNEL = "host", "kernel"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
@@ -100,26 +100,24 @@ def emit(node, language):
     args = [emit(a, language) for a in node.args]
     if op == "slot":
         return "{}"
-    if op in ("allocate", "shadow"):
-        if node.type.image and len(args) > 1:
-            *shape, form = args
-            return (f'vg.image<{typename(node.type.element)}>("{node.name}", {form}, {{{", ".join(shape)}}}, '
-                    f"{origin(node)})")
-        if node.type.name == "Array":
-            t = typename(node.type.element)
-            stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
+    if op == "allocate":
+        if node.type.image:
             rank = node.type.rank
-            size, hint = args[0], f", ArrayRole::Data, {args[rank]}" if len(args) > rank else ""
-            if rank > 1:
-                size = f"Index{{{', '.join(args[:rank])}}}, {origin(node)}"
-            elif node.site and node.args[0].op != "literal":
-                size = f"vg.capacity({size}, {origin(node)})"
-            return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
-        kind = "Shadow" if op == "shadow" else "Depth" if node.type == DEPTH else "Color"
-        return f'vg.makeImage("{node.name}", Surface::{kind}, {args[0]})'
+            shape, form, initial = args[:rank], args[rank], args[rank+1:]
+            return (f'vg.image<{typename(node.type.element)}>("{node.name}", {form}, {{{", ".join(shape)}}}, '
+                    f"{', '.join([origin(node), *initial])})")
+        t = typename(node.type.element)
+        stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
+        rank = node.type.rank
+        size, hint = args[0], f", ArrayRole::Data, {args[rank]}" if len(args) > rank else ""
+        if rank > 1:
+            size = f"Index{{{', '.join(args[:rank])}}}, {origin(node)}"
+        elif node.site and node.args[0].op != "literal":
+            size = f"vg.capacity({size}, {origin(node)})"
+        return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
     if op in ("clear", "present"):
         if op == "clear":
-            return f"vg.clear({args[0]}.view, {args[1]}, {'false' if node.name else 'true'})"
+            return f"vg.clear({args[0]}, {args[1]})"
         return f"vg.present({handle(node.args[0])}, {origin(node)})"
     if op in ("var", "global", "image", "mesh", "partials"):
         return "v_" + node.name
@@ -437,12 +435,10 @@ def places(program, base):
     return result, slots, images, samplers, stores
 
 
-def drawn_targets(program, batch):
-    """The declared images a batch writes. A parameter without & may only stand for a fixed one."""
-    fn, loop = program.functions[batch.function], batch.loops[0]
-    readonly = {p.name for p in fn.params} - fn.writable
-    return [(t, t.name not in readonly) for t, use in zip(attachments(loop), loop.args[3:])
-            if t.op == "var" and use.op != "in"]
+def drawn_targets(batch):
+    """The declared images a batch writes."""
+    loop = batch.loops[0]
+    return [t for t, use in zip(attachments(loop), loop.args[3:]) if t.op == "var" and use.op != "in"]
 
 
 def draw_row(loop, reads):
@@ -569,7 +565,7 @@ def host_code(program, overrides=None):
         fields.append(f"{typename(kind)} v_{name}{{}};")
         if kind.image:
             init.append(f'v_{name} = vg.image<{typename(kind.element)}>("{name}", '
-                        f"{surface(kind, program.formats[name])}, {extents(program, name)});")
+                        f"{program.formats[name]}, {extents(program, name)});")
             continue
         if name in program.count_only:
             init.append(f"v_{name}.view.count = {length};")
@@ -591,9 +587,6 @@ def host_code(program, overrides=None):
     for n in used_meshes(program):
         fields.append(f"ArrayView v_{n}{{}};")
         init.append(f'v_{n} = vg.lookup("{n}");')
-    for n, value in program.initializers.items():
-        fields.append(f"{typename(value.type)} v_{n}{{}};")
-        init.append(f"v_{n} = {emit(value, HOST)};")
     one_frame = program.graphics and not program.interactive
     for name, fn in program.functions.items():
         if not fn.entry:
@@ -651,14 +644,12 @@ def host_code(program, overrides=None):
             if batch.fast:
                 quick = batches[batch.fast]
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
-            refs = {n: handle(Op("var", v.type, name=n)) for n, v in program.initializers.items()}
-            refs.update((n, handle(Op("var", kind, name=n))) for n, (kind, _) in program.arrays.items() if kind.image)
+            refs = {n: handle(Op("var", kind, name=n)) for n, (kind, _) in program.arrays.items() if kind.image}
             refs.update((p.name, handle(p)) for p in fn.params if p.type.image)
             drawn = ", ".join([f'{{"{n}", {refs[n]}}}' for n in batch.resources if n in refs]
                               + [f'{{"{n}", v_{m}.storage, v_{m}}}' for n in batch.resources
                                  if (m := n.removesuffix(".vertices")) != n])
-            methods.extend(f"vg.own(v_{t.name}.view, {str(borrowed).lower()});"
-                           for t, borrowed in drawn_targets(program, batch))
+            methods.extend(f"vg.detach(v_{t.name});" for t in drawn_targets(batch))
             methods.extend(f"vg.cube(v_{n}.view, {json.dumps(place.show())});"
                            for access in batch.accesses for n, place in access.cubes.items())
             methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
@@ -670,7 +661,7 @@ def host_code(program, overrides=None):
                 methods.append("}}")
         methods.append("}")
     host = None
-    if program.exports or "main" in program.functions or program.arrays or program.initializers:
+    if program.exports or "main" in program.functions or program.arrays:
         init.extend(emit(stmt, HOST) + ";" for stmt in program.startup)
         if "" in program.functions:
             methods.append("void main() { if (nextFrame()) fn_(); }")

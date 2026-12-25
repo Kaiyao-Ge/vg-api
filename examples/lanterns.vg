@@ -44,7 +44,7 @@ gpu vec4 place(Corner v, Lamp l) {
     return vec4(l.center + offset * vec2(0.75,1) * l.size, 0.9 - l.size, 1);
 }
 gpu vec3 paper(Corner v, Lamp l) { return vec3(v.p, l.warmth); }
-gpu void draw(Array<Lamp> lights, Image<vec4> layer, Depth z) {
+gpu void draw(Array<Lamp> lights, Image<vec4>& layer, Depth& z) {
     parallel for (auto f : instances(quad, lights, place, paper, target(layer, z))) {
         vec2 p = f.xy;
         float y = abs(p.y);
@@ -75,7 +75,7 @@ gpu vec3 dusk(vec2 p) {
     }
     return sky;
 }
-gpu void compose(Image<vec4> lights, Image<vec4> picture, Depth z) {
+gpu void compose(Image<vec4> lights, Image<vec4>& picture, Depth& z) {
     parallel for (auto f : rasterize(screen, project, target(picture,z))) {
         vec2 uv = f.pixel / vec2(lights.length(1), lights.length(0));
         vec4 lamp = lights[int(f.pixel.y),int(f.pixel.x)];
@@ -95,7 +95,7 @@ gpu void compose(Image<vec4> lights, Image<vec4> picture, Depth z) {
 cpu Image<vec4> illuminate(Array<Lamp> visibleLights) {
     Image<vec4> layer(vec4(0));
     Depth z(1);
-    draw(visibleLights, layer, z);
+    draw(visibleLights, &layer, &z);
     return layer;
 }
 cpu void main() {
@@ -104,7 +104,7 @@ cpu void main() {
         Image<vec4> layer = illuminate(lamps);
         Image<vec4> picture(vec4(0));
         Depth z(1);
-        compose(layer, picture, z);
+        compose(layer, &picture, &z);
         present(picture);
     }
 }

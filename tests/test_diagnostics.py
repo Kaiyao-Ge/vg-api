@@ -238,7 +238,7 @@ gpu vec4 project(Point v, int k) {
     return vec4(v.p,0.5+VERTEX,1);
 }
 gpu int here(vec2 p) { return int(p.x>700.0)*int(p.x<701.0)*int(p.y>500.0)*int(p.y<501.0); }
-gpu void draw(Image<vec4> image, Depth z, int k) {
+gpu void draw(Image<vec4>& image, Depth& z, int k) {
     parallel for (auto f : coverage(map(screen.vertices,project,k),screen.vertices,target(image,z))) {
         f.emit(vec3(PIXEL));
     }
@@ -249,7 +249,7 @@ cpu void main() {
         Image<vec4> image(vec4(0));
         Depth z(1);
         print(k);
-        draw(image,z,k);
+        draw(&image,&z,k);
         present(image);
         print(91);
         ++k;

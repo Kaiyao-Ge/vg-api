@@ -12,10 +12,10 @@ from .codegen import complete, control_arrays, drawn_targets, hidden_axes, launc
 from .collectives import GROUP_SIZE
 from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, DEPTH, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
+from .ir import (BOOL, F32, I32, I64, MAT4, STRING, VEC4, VOID, Op, Type, branches, diagnostic, resource_name,
                  step_first)
 from .shapes import unfold
-from .vgtypes import LIMITS, WIDTH, surface
+from .vgtypes import LIMITS, WIDTH
 
 i1, i8, i32, i64 = map(ir.IntType, (1, 8, 32, 64))
 fp, void = ir.FloatType(), ir.VoidType()
@@ -25,12 +25,12 @@ zero, one = i32(0), i32(1)
 INTEGER = {"%": "srem", "&": "and_", "|": "or_", "^": "xor", "<<": "shl", ">>": "ashr"}
 
 VECTORS = {ir.ArrayType(fp, n) for n in WIDTH.values()} | {ir.ArrayType(ir.ArrayType(fp, 4), 4)}
-HANDLES = {"allocate", "shadow", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
+HANDLES = {"allocate", "share", "reshape", "slot", "pack", "snapshot", "packet", "build",
            "mipmaps"}
 
 # Values of the enumerations in frames.hpp.
 SURFACE = {name: k for k, name in enumerate(
-    ("Color", "Depth", "Shadow", "Half", "Float", "Unorm8", "Srgb8", "Depth32"))}
+    ("Color", "Depth", "Half", "Float", "Unorm8", "Srgb8", "Depth32"))}
 ACCESS = {"size": 0, "read": 1, "write": 2, "read_write": 3}
 ROLE = {"Data": 0, "Control": 1, "Diagnostic": 2}
 USE = {"Host": 0, "Gpu": 1, "Shared": 2, "Overwrite": 3}
@@ -264,14 +264,14 @@ class Code:
             if a[0].type not in WIDTH or len(name) == 1:
                 return b.extract_value(value, self.field(a[0].type, name))
             return self.join(ty, [b.extract_value(value, self.field(a[0].type, c)) for c in name])
-        if op in ("allocate", "shadow") and node.type.image:
+        if op == "allocate" and node.type.image:
             return self.image(node)
         if op == "allocate":
             shape, hint = a[:node.type.rank], a[node.type.rank:]
             return self.allocate(node.type, [self.expr(x) for x in shape], self.origin(node),
                                  use=hint[0].name.split("::")[1] if hint else "Host")
         if op == "clear":
-            return self.rt("clear", void, self.expr(a[0]), self.color(a[1]), i32(int(not node.name)))
+            return self.rt("clear", void, self.expr(a[0]), self.color(a[1]))
         if op == "insert":
             array, i, image = map(self.expr, a)
             return self.rt("insert", void, array, i, image, self.origin(node))
@@ -306,7 +306,7 @@ class Code:
         if op in ("load", "store"):
             return self.access(node)
         if op == "share":
-            return self.rt(name or op, ptr, self.expr(a[0]))
+            return self.rt(op, ptr, self.expr(a[0]))
         if op == "unshare":
             return self.call("vg_unshare", void, self.expr(a[0]))
         if op == "reshape":
@@ -388,11 +388,13 @@ class Code:
 
     # Images. A program holds handles, as for arrays.
     def image(self, node):
-        if len(node.args) > 1:
-            *shape, form = node.args
-            return self.sized(node.type, node.name, list(map(self.expr, shape)), form.name, self.origin(node))
-        kind = SURFACE["Shadow" if node.op == "shadow" else "Depth" if node.type == DEPTH else "Color"]
-        return self.rt("target", ptr, self.string(node.name), i32(kind), self.color(node.args[0]))
+        rank = node.type.rank
+        form, *initial = node.args[rank:]
+        shape = list(map(self.expr, node.args[:rank]))
+        result = self.sized(node.type, node.name, shape, form.name, self.origin(node))
+        for value in initial:
+            self.rt("clear", void, result, self.color(value))
+        return result
 
     def sized(self, kind, name, shape, form, site=null):
         return self.rt("image", ptr, self.string(name), i32(SURFACE[form[9:]]), *pack(shape),
@@ -717,7 +719,7 @@ class Code:
         use = array_uses(p)[0] if vulkan else lambda *_: "Host"
         for name, (kind, _) in p.arrays.items():
             self.global_var(name, kind)
-        for name, value in (*p.values.items(), *p.initializers.items()):
+        for name, value in p.values.items():
             self.global_var(name, value.type)
         for name in used_meshes(p):
             self.global_var(name, Type("Mesh"))
@@ -769,7 +771,7 @@ class Code:
         for name, (kind, n) in p.arrays.items():
             if kind.image:
                 shape = [i32(x) for x in p.shapes[name]]
-                b.store(self.sized(kind, name, shape, surface(kind, p.formats[name])), self.globals[name])
+                b.store(self.sized(kind, name, shape, p.formats[name]), self.globals[name])
                 continue
             if name in p.count_only:
                 b.store(self.rt("prefix", ptr, self.rt("slot", ptr), i32(n)), self.globals[name])
@@ -783,8 +785,6 @@ class Code:
             self.rt("sites", void, table.gep([zero,zero]), i32(len(rows)))
         if p.fault:
             self.rt("fault", void, self.var(p.fault.name))
-        for name, value in p.initializers.items():
-            b.store(self.expr(value), self.globals[name])
         for stmt in p.startup:
             self.stmt(stmt)
         if "main" not in functions:
@@ -938,10 +938,9 @@ class Code:
                                                  n, i32(GROUP_SIZE)))
             for key, _, mode in batch.arrays:
                 self.rt("bind", void, self.var(key), i32(ACCESS[mode]), i32(int(key in batch.accesses[0].writes_each)))
-            for target, borrowed in drawn_targets(p, batch):
-                self.rt("own", void, self.expr(target), i32(int(borrowed)))
-            drawn = {name: Op("var", value.type, name=name) for name, value in p.initializers.items()}
-            drawn.update((name, Op("var", kind, name=name)) for name, (kind, _) in p.arrays.items() if kind.image)
+            for target in drawn_targets(batch):
+                self.rt("edit", void, self.expr(target), i32(-1))
+            drawn = {name: Op("var", kind, name=name) for name, (kind, _) in p.arrays.items() if kind.image}
             drawn.update((resource_name(q), q) for q in fn.params if q.type.resource)
             for key in batch.resources:
                 if key.endswith(".vertices"):

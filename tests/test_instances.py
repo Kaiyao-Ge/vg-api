@@ -28,13 +28,13 @@ gpu void prepare() {
 }
 gpu vec4 position(Corner v, Tile t) { return vec4(t.p + v.p * 0.22, 0.5, 1); }
 gpu vec3 ink(Corner v, Tile t) { return t.rgb; }
-gpu void draw(Mesh<Corner> mesh, Array<Tile> items, Image<vec4> picture, Depth z) {
+gpu void draw(Mesh<Corner> mesh, Array<Tile> items, Image<vec4>& picture, Depth& z) {
     parallel for (auto rgb : instances(mesh, items, position, ink, target(picture,z))) {
         rgb.emit(rgb);
     }
 }
 gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
-gpu void post(Image<vec4> src, Image<vec4> dst, Depth z) {
+gpu void post(Image<vec4> src, Image<vec4>& dst, Depth& z) {
     parallel for (auto f : rasterize(screen, project, target(dst,z))) {
         f.emit(src[int(f.pixel.y),int(f.pixel.x)].gbr);
     }
@@ -44,9 +44,9 @@ cpu void main() {
     while (nextFrame()) {
         prepare();
         Image<vec4> scene(vec4(0,1,0,1)); Depth z(1);
-        draw(triangle, tiles, scene, z);
+        draw(triangle, tiles, &scene, &z);
         Image<vec4> result(vec4(0)); clear(z,1);
-        post(scene, result, z);
+        post(scene, &result, &z);
         present(result);
     }
 }
@@ -168,7 +168,7 @@ class InstanceGpuTest(GpuTest):
         extra = SCENE.replace("        present(result);", """
         Image<vec4> another(vec4(0));
         clear(z,1);
-        post(scene, another, z);
+        post(scene, &another, &z);
         present(result);""")
         self.assertTrue(reference == self.frame(extra, 2))
         split = SCENE.replace("    tiles = map", "} gpu void transform() { tiles = map").replace(

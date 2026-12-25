@@ -8,9 +8,9 @@ inline vk::Format pixelFormat(Surface kind, int channels) {
   constexpr F formats[][3] = {{F::eR16Sfloat, F::eR16G16Sfloat, F::eR16G16B16A16Sfloat},
                               {F::eR32Sfloat, F::eR32G32Sfloat, F::eR32G32B32A32Sfloat},
                               {F::eR8Unorm, F::eR8G8Unorm, F::eR8G8B8A8Unorm}};
-  if (kind == Surface::Srgb8)
+  if (kind == Surface::Color || kind == Surface::Srgb8)
     return colorFormat;
-  if (kind == Surface::Depth32)
+  if (kind == Surface::Depth || kind == Surface::Depth32)
     return depthFormat;
   return formats[int(kind) - int(Surface::Half)][channels / 2];
 }
@@ -23,6 +23,7 @@ struct Image {
   vk::ImageSubresourceRange range;
   vk::Extent2D extent;
   vk::Format format;
+  Samples rate;
   size_t bytes;
   uint32_t layers;  // Zero without a layer axis.
   bool filtered = false;  // The other levels match level 0.
@@ -43,6 +44,7 @@ struct Target {
   std::optional<Color> initial{};
   bool readable = false;
 
+  size_t bytes() const { return resolved.bytes + samples.bytes; }
   // Its pixels are defined. Samples are not, so they still need the initial value.
   void define() {
     readable = true;
@@ -71,13 +73,14 @@ struct ImagePool {
 
   // Only color targets use MSAA. Sampled depth images remain single-sampled.
   Samples colorSamples() const {
-    auto supported = [&](vk::Format fmt, Usage usage) {
+    auto supported = [&](vk::Format fmt, vk::ImageUsageFlags usage) {
       return device.gpu
           .getImageFormatProperties(fmt, vk::ImageType::e2D, vk::ImageTiling::eOptimal, usage, {})
           .sampleCounts;
     };
-    if (!computeOnly && (supported(colorFormat, Usage::eColorAttachment) &
-                         supported(depthFormat, Usage::eDepthStencilAttachment) & Samples::e4))
+    const auto copied = Usage::eTransferSrc | Usage::eTransferDst;
+    if (!computeOnly && (supported(colorFormat, copied | Usage::eColorAttachment) &
+                         supported(depthFormat, copied | Usage::eDepthStencilAttachment) & Samples::e4))
       return Samples::e4;
     return Samples::e1;
   }
@@ -110,28 +113,26 @@ struct ImagePool {
     range.levelCount = levels;
     auto all = view();
     return Image{std::move(mem), std::move(img), std::move(all), std::move(first), {}, range, {w, h}, fmt,
-                 size_t(req.size), layers};
+                 samples, size_t(req.size), layers};
   }
 
   // Free idle images that no job issued after this serial has used.
   void dropImages(uint64_t serial) {
     for (auto& t : targets)
-      if (t.kind > Surface::Shadow && t.ref.use_count() == 1 && t.ref->access.bound <= serial &&
-          jobs.ready(t.ref->access.bound)) {
-        imageBytes -= t.resolved.bytes;
+      if (t.ref.use_count() == 1 && t.ref->access.bound <= serial && jobs.ready(t.ref->access.bound)) {
+        imageBytes -= t.bytes();
         Target retired{};
         std::swap(retired, t);
       }
   }
 
-  Ref acquire(const std::string& name, Surface kind, vk::Extent2D extent = {},
-              vk::Format format = {}, uint32_t layers = 0, uint32_t levels = 1) {
-    const bool sized = kind > Surface::Shadow;
+  Ref acquire(const std::string& name, Surface kind, vk::Extent2D extent, vk::Format format,
+              uint32_t layers = 0, uint32_t levels = 1) {
     // The next GPU use is ordered after this slot's previous users by Schedule.
     for (auto& target : targets) {
-      if (target.ref.use_count() == 1 && target.kind == kind &&
-          (!sized || (target.resolved.extent == extent && target.resolved.format == format &&
-                      target.resolved.layers == layers && target.resolved.range.levelCount == levels))) {
+      if (target.ref.use_count() == 1 && target.kind == kind && target.resolved.extent == extent &&
+          target.resolved.format == format && target.resolved.layers == layers &&
+          target.resolved.range.levelCount == levels) {
         target.ref->name = name;
         return target.ref;
       }
@@ -140,8 +141,8 @@ struct ImagePool {
     dropImages(frameStart);
     size_t waiting = 0;
     for (const auto& t : targets)
-      if (t.kind > Surface::Shadow && t.ref.use_count() == 1)
-        waiting += t.resolved.bytes;
+      if (t.ref.use_count() == 1)
+        waiting += t.bytes();
     if (waiting > waitingBytes) {
       jobs.wait(jobs.issued);
       dropImages(jobs.issued);
@@ -154,37 +155,27 @@ struct ImagePool {
     auto ref = std::make_shared<Storage>(slot, name);
     auto& t = targets[slot];
     t.kind = kind;
-    if (sized) {
-      if (std::max(extent.width, extent.height) > limits.maxImageDimension2D)
-        throw std::runtime_error("VG E0202  Image exceeds the device limit of " +
-                                 std::to_string(limits.maxImageDimension2D) + " pixels per axis");
-      if (layers > limits.maxImageArrayLayers)
-        throw std::runtime_error("VG E0202  Images exceeds the device limit of " +
-                                 std::to_string(limits.maxImageArrayLayers) + " layers");
-      vk::ImageUsageFlags usage{};
-      if (format == depthFormat)
-        usage |= Usage::eDepthStencilAttachment;
-      else if (!computeOnly)
-        usage |= Usage::eColorAttachment;
-      if (kind != Surface::Samples)
-        usage |= Usage::eSampled | Usage::eTransferSrc | Usage::eTransferDst;
-      if (kind != Surface::Samples && kind != Surface::Srgb8 && kind != Surface::Depth32)
-        usage |= Usage::eStorage;
-      t.resolved = image(extent.width, extent.height, format, usage,
-                         kind == Surface::Samples ? Samples::e4 : Samples::e1, layers, levels);
-    } else if (kind == Surface::Shadow)
-      t.resolved = image(shadowSize, shadowSize, depthFormat,
-                         Usage::eDepthStencilAttachment | Usage::eTransferSrc | Usage::eSampled |
-                             Usage::eTransferDst);
-    else if (kind == Surface::Color) {
-      t.resolved = image(width, height, colorFormat,
-                         Usage::eColorAttachment | Usage::eTransferSrc | Usage::eSampled |
-                             Usage::eTransferDst);
-      if (samples != Samples::e1)
-        t.samples = image(width, height, colorFormat, Usage::eColorAttachment, samples);
-    } else {
-      t.resolved = image(width, height, depthFormat, Usage::eDepthStencilAttachment, samples);
-    }
+    if (std::max(extent.width, extent.height) > limits.maxImageDimension2D)
+      throw std::runtime_error("VG E0202  Image exceeds the device limit of " +
+                               std::to_string(limits.maxImageDimension2D) + " pixels per axis");
+    if (layers > limits.maxImageArrayLayers)
+      throw std::runtime_error("VG E0202  Images exceeds the device limit of " +
+                               std::to_string(limits.maxImageArrayLayers) + " layers");
+    vk::ImageUsageFlags usage{};
+    if (format == depthFormat)
+      usage |= Usage::eDepthStencilAttachment;
+    else if (!computeOnly)
+      usage |= Usage::eColorAttachment;
+    if (kind != Surface::Samples)
+      usage |= Usage::eTransferSrc | Usage::eTransferDst;
+    if (kind == Surface::Color && samples != Samples::e1)
+      t.samples = image(extent.width, extent.height, format, usage, samples);
+    if (kind != Surface::Samples && kind != Surface::Depth)
+      usage |= Usage::eSampled;
+    if (kind == Surface::Half || kind == Surface::Float || kind == Surface::Unorm8)
+      usage |= Usage::eStorage;
+    const auto rate = kind == Surface::Samples ? Samples::e4 : kind == Surface::Depth ? samples : Samples::e1;
+    t.resolved = image(extent.width, extent.height, format, usage, rate, layers, levels);
     t.ref = ref;
     return ref;
   }
@@ -235,60 +226,57 @@ struct ImagePool {
 
   void bind(Frames& frames) {
     frames.surface = [&](const std::string& name, Surface kind, Index shape, int channels) {
-      if (kind <= Surface::Shadow) {
-        auto ref = acquire(name, kind);
-        const auto size = targets.at(ref->slot).resolved.extent;
-        const int h = int(size.height), w = int(size.width);
-        return ArrayView{ref, h * w, 4, ArrayRole::Target, {}, {}, {h, w}};
-      }
       const auto [layers, h, w] = shape.rank > 2 ? shape.at : std::array{0, shape.at[0], shape.at[1]};
       auto ref = acquire(name, kind, {uint32_t(w), uint32_t(h)}, pixelFormat(kind, channels), uint32_t(layers));
       auto& t = targets.at(ref->slot);
-      t.initial = Color{kind == Surface::Depth32 ? 1.0f : 0.0f};
+      const bool depth = t.resolved.format == depthFormat;
+      t.initial = Color{depth ? 1.0f : 0.0f};
       t.readable = false;
-      const bool full = kind == Surface::Float || kind == Surface::Depth32;
+      const bool full = depth || kind == Surface::Float;
       const size_t texel = channels * (full ? 4 : kind == Surface::Half ? 2 : 1);
       return ArrayView{ref, std::max(layers, 1) * h * w, texel, ArrayRole::Image, {}, {}, shape};
     };
-    // An image for the same pixels. It is a value, even if the source has an identity.
+    // An image of the same kind. If the source waits for its initial value, so does the new one.
     auto another = [&](const ArrayView& src, uint32_t levels = 1) {
-      const auto& from = targets.at(src.storage->slot);
-      if (from.kind == Surface::Depth)
-        frames.fail("VG E0102  Cannot copy camera depth " + src.storage->name, nullptr);
-      const auto kind = from.kind == Surface::Color    ? Surface::Srgb8
-                        : from.kind == Surface::Shadow ? Surface::Depth32
-                                                       : from.kind;
+      const auto slot = src.storage->slot;
+      const auto& img = targets.at(slot).resolved;
       auto dst = src;
-      dst.role = ArrayRole::Image;
       dst.version.reset();
-      dst.storage = acquire(src.storage->name, kind, from.resolved.extent, from.resolved.format,
-                            from.resolved.layers, levels);
+      dst.storage = acquire(src.storage->name, targets.at(slot).kind, img.extent, img.format, img.layers, levels);
+      auto& to = targets.at(dst.storage->slot);
+      to.initial = targets.at(slot).initial;
+      to.readable = !to.initial;
       return dst;
     };
-    // Copy level 0 of all layers, then record more work on the new image.
+    // Copy level 0 of all layers and the samples, then record more work on the new image.
     auto copy = [&](const ArrayView& src, const ArrayView& dst, auto finish) {
       schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {}, [&](uint64_t dependency, auto&&) {
         return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
-          auto& a = readable(cmd, targets.at(src.storage->slot));
-          auto& b = targets.at(dst.storage->slot).resolved;
-          use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
-          use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
-          const vk::ImageSubresourceLayers all{a.range.aspectMask, 0, 0, a.range.layerCount};
-          vk::ImageCopy region{.srcSubresource = all, .dstSubresource = all,
-                               .extent = {a.extent.width, a.extent.height, 1}};
-          cmd.copyImage(*a.image, a.layout, *b.image, b.layout, region);
-          finish(cmd, b);
-          arrays.imageCopy(size_t(src.count) * src.stride);
+          auto& from = targets.at(src.storage->slot);
+          auto& to = targets.at(dst.storage->slot);
+          size_t texels = 0;
+          auto move = [&](Image& a, Image& b) {
+            use(cmd, a, Layout::eTransferSrcOptimal, Stage::eTransfer, Access::eTransferRead);
+            use(cmd, b, Layout::eTransferDstOptimal, Stage::eTransfer, Access::eTransferWrite);
+            const vk::ImageSubresourceLayers all{a.range.aspectMask, 0, 0, a.range.layerCount};
+            vk::ImageCopy region{.srcSubresource = all, .dstSubresource = all,
+                                 .extent = {a.extent.width, a.extent.height, 1}};
+            cmd.copyImage(*a.image, a.layout, *b.image, b.layout, region);
+            texels += size_t(src.count) * size_t(a.rate);
+          };
+          if (!from.readable)
+            readable(cmd, from);
+          move(from.resolved, to.resolved);
+          if (from.samples.image && !from.initial)
+            move(from.samples, to.samples);
+          finish(cmd, to.resolved);
+          arrays.imageCopy(texels * src.stride);
         });
       });
     };
     frames.nextImage = [&, another, copy](const ArrayView& src, bool preserve) {
       auto dst = another(src);
-      const auto& from = targets.at(src.storage->slot);
-      auto& to = targets.at(dst.storage->slot);
-      to.initial = from.readable ? std::nullopt : from.initial;
-      to.readable = !to.initial;
-      if (preserve && to.readable)
+      if (preserve && !targets.at(dst.storage->slot).initial)
         copy(src, dst, [](vk::CommandBuffer, Image&) {});
       return dst;
     };

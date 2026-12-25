@@ -73,7 +73,7 @@ gpu vec4 place(V v, Tile t) { return vec4(v.p.x + t.x, v.p.y, 0.5, 1); }
 gpu int number(V v, Tile t) { return t.id; }
 gpu Paint paint(V v, Tile t) { return Paint{vec3(1), t.id}; }
 gpu vec3 color(int id) { return id == 1 ? vec3(1,0,0) : id == 2 ? vec3(0,1,0) : vec3(0,0,1); }
-gpu void draw(Mesh<V> m, Image<vec4> dst, Depth z, int id) {
+gpu void draw(Mesh<V> m, Image<vec4>& dst, Depth& z, int id) {
     parallel for (auto f : rasterize(m, project, target(dst,z))) f.emit(color(id));
 }
 gpu void slide(Mesh<V>& m, float x) { parallel for (auto v : m.vertices) { v.p.x += x; } }
@@ -140,48 +140,50 @@ class MeshTest(GpuTest):
         return "".join(names.get(tuple(image[4*(row+x):4*(row+x)+3]), "?") for x in (180, 540, 900, 1260)), stats
 
     def test_draw_indexed(self):
-        colors, stats = self.pixels("draw(box(-1,0), dst, z, 1); draw(box(0.5,1), dst, z, 2);")
+        colors, stats = self.pixels("draw(box(-1,0), &dst, &z, 1); draw(box(0.5,1), &dst, &z, 2);")
         self.assertEqual(colors, "RRKG")
         self.assertEqual(stats["triangles"], 4)
 
     def test_draw_keeps_the_value(self):
         colors, _ = self.pixels("Mesh<V> a = box(-1,-0.5); Mesh<V> b = a; slide(&b, 1.5);"
-                                "draw(a, dst, z, 1); draw(b, dst, z, 2); slide(&a, 0.5); draw(a, dst, z, 3);", frames=3)
+                                "draw(a, &dst, &z, 1); draw(b, &dst, &z, 2); slide(&a, 0.5); draw(a, &dst, &z, 3);",
+                                frames=3)
         self.assertEqual(colors, "RBKG")
 
     def test_replace_global(self):
-        colors, _ = self.pixels("draw(clockwise, dst, z, 1); clockwise = box(-1,0); clear(z, 1);"
-                                "draw(clockwise, dst, z, 2);")
+        colors, _ = self.pixels("draw(clockwise, &dst, &z, 1); clockwise = box(-1,0); clear(z, 1);"
+                                "draw(clockwise, &dst, &z, 2);")
         self.assertEqual(colors, "GGRR")
 
     def test_facing(self):
         """Clip space points down, so the first triangle runs clockwise on the screen."""
-        draw = """gpu void side(Mesh<V> m, Image<vec4> dst, Depth z, int id) {
+        draw = """gpu void side(Mesh<V> m, Image<vec4>& dst, Depth& z, int id) {
     parallel for (auto f : rasterize(SIDE(m), project, target(dst,z))) f.emit(color(id)); }"""
         for side, mesh, colors in (("front", "clockwise", "KKKK"), ("back", "clockwise", "RRRR"),
                                    ("front", "counter", "RRRR"), ("back", "counter", "KKKK"),
                                    ("front", "box(-1,0)", "RRKK"), ("back", "box(-1,0)", "KKKK")):
             with self.subTest(side=side, mesh=mesh):
-                self.assertEqual(self.pixels(f"side({mesh}, dst, z, 1);", draw.replace("SIDE", side))[0], colors)
+                self.assertEqual(self.pixels(f"side({mesh}, &dst, &z, 1);", draw.replace("SIDE", side))[0], colors)
 
     def test_facing_depth_only(self):
-        code = """gpu void cast(Mesh<V> m, Depth s) {
+        code = """gpu void cast(Mesh<V> m, Depth& s) {
     parallel for (auto f : rasterize(front(m), project, depthOnly(s))) f.emit();
 }
-gpu void look(Depth s, Image<vec4> dst, Depth z) {
+gpu void look(Depth s, Image<vec4>& dst, Depth& z) {
     parallel for (auto f : rasterize(clockwise, project, target(dst,z)))
         f.emit(sample(s, vec2(0.5)) < 0.75 ? vec3(1,0,0) : vec3(0,1,0));
 }"""
         for mesh, colors in (("clockwise", "GGGG"), ("counter", "RRRR")):
-            self.assertEqual(self.pixels(f"Depth s(shadowSize,1); cast({mesh}, s); look(s, dst, z);", code)[0], colors)
+            self.assertEqual(self.pixels(f"Depth s(shadowSize,1); cast({mesh}, &s); look(s, &dst, &z);",
+                                         code)[0], colors)
 
     def test_integer_attributes(self):
         """The first vertex decides, while the float beside it still varies."""
-        code = """gpu void ids(Mesh<V> m, Image<vec4> dst, Depth z) {
+        code = """gpu void ids(Mesh<V> m, Image<vec4>& dst, Depth& z) {
     parallel for (auto f : rasterize(m, project, target(dst,z))) f.emit(f.u < 0.5 ? color(f.id) : vec3(0,0,1)); }"""
-        self.assertEqual(self.pixels("ids(clockwise, dst, z);", code)[0], "RRBB")
+        self.assertEqual(self.pixels("ids(clockwise, &dst, &z);", code)[0], "RRBB")
         # The two triangles of the box start at its first vertex.
-        self.assertEqual(self.pixels("ids(box(-1,1), dst, z);", code)[0], "RRBB")
+        self.assertEqual(self.pixels("ids(box(-1,1), &dst, &z);", code)[0], "RRBB")
 
     def test_gpu_indices(self):
         """Indices and vertices from the GPU, replaced while earlier frames still draw."""
@@ -196,13 +198,13 @@ cpu Mesh<V> bent(float x) {
     return mesh(a, b);
 }
 int frame = 0;"""
-        self.assertEqual(self.pixels("draw(bent(frame*0.5), dst, z, frame+1); ++frame;", code, frames=3)[0], "KKBB")
+        self.assertEqual(self.pixels("draw(bent(frame*0.5), &dst, &z, frame+1); ++frame;", code, frames=3)[0], "KKBB")
 
     def test_instances(self):
-        code = """gpu void tiles(Mesh<V> m, Array<Tile> t, Image<vec4> dst, Depth z) {
+        code = """gpu void tiles(Mesh<V> m, Array<Tile> t, Image<vec4>& dst, Depth& z) {
     parallel for (auto f : instances(front(m), t, place, PAYLOAD, target(dst,z))) f.emit(color(FIELD)); }"""
         body = """Array<Tile> t(3); t[0] = Tile{0,1}; t[1] = Tile{0.5,2}; t[2] = Tile{1.5,3};
-        tiles(box(-1,-0.5), TILES, dst, z);"""
+        tiles(box(-1,-0.5), TILES, &dst, &z);"""
         for payload, field in (("number", "f"), ("paint", "f.id")):
             draw = code.replace("PAYLOAD", payload).replace("FIELD", field)
             with self.subTest(payload):

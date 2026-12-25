@@ -671,7 +671,7 @@ class Machine:
         if name == "clear":
             a, value = args
             if id(a) in self.readonly:
-                raise Fault("E0102")
+                raise Fault("E0103")
             self.modified.append(id(a))
             a.items = [cast(a.kind, value)] * len(a.items)
             return None

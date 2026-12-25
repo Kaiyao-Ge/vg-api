@@ -19,8 +19,9 @@ from .values import order_values
 from .vgtypes import (CPU, FORMATS, IVEC2, LIMITS, REPLACED, SAMPLES, SIGNATURES, WIDTH, builtin, constructor, member,
                       filled, surface, whole)
 
+NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?")
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
-                   r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?|"
+                   + NUMBER.pattern + r"|"
                    r"\+\+|--|&&|\|\||<<|>>|[-+*/<>=!]=|.", re.S)
 PREC = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, "<=": 7, ">": 7, ">=": 7,
         "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
@@ -31,6 +32,7 @@ AUTO = Type("auto")
 SAMPLED = Type("sampled")
 # The height and width of undeclared images, as in runtime/device.hpp.
 FIXED = {"color": (1080, 1440), "camera-depth": (1080, 1440), "depth": (2048, 2048)}
+STORED = {"color": "Surface::Color", "camera-depth": "Surface::Depth", "depth": "Surface::Depth32"}
 HOSTED = "vgHost_"
 # A call of one of these always means the language's own function.
 RESERVED = {"print", "clear", "present", "target", "depthOnly", "ivec2", *CPU, *NUMERIC}
@@ -128,10 +130,10 @@ class Parser:
         self.values = {}
         self.vars = {}
         self.records, self.meshes, self.images = {}, {}, {}
-        self.initializers = {}
+        self.clears = []
         self.signatures = {}
         self.work = []
-        self.writable, self.fixed = {}, set()
+        self.writable = {}
         self.state = {}
         self.body_uses = {}  # The uses of each function body, see versions.Call.
         self.uses = []  # Those of the body being parsed.
@@ -218,7 +220,7 @@ class Parser:
     def declaration(self):
         name = self.identifier()
         if any(name in table for table in
-               (self.signatures, self.arrays, self.values, self.records, self.meshes, self.initializers)):
+               (self.signatures, self.arrays, self.values, self.records, self.meshes)):
             self.fail(f"Duplicate declaration {name}")
         return name
 
@@ -292,7 +294,9 @@ class Parser:
                     self.fail(f"{name} requires two lengths")
                 initial = self.convert(initial, kind.element)
                 self.take(")")
-                return Op("shadow" if shadow else "allocate", kind, (initial,), name)
+                role = "depth" if shadow else "camera-depth" if kind == DEPTH else "color"
+                shape = (Op("literal", I32, name=str(n)) for n in FIXED[role])
+                return Op("allocate", kind, (*shape, Op("builtin_var", name=STORED[role]), initial), name)
             self.pos = start
         first, sizes = self.site(), []
         while len(sizes) < kind.rank:
@@ -323,8 +327,14 @@ class Parser:
                 name = self.declaration()
                 first, after = (self.tokens[self.pos + i][0] for i in (1, 2))
                 if kind.image and not (first.isdecimal() and (kind != DEPTH or after == ",")):
-                    self.initializers[name] = self.allocation(kind, name)
+                    *sizes, form, initial = self.allocation(kind, name).args
+                    if len(sizes) != kind.rank:
+                        self.fail(f"Array {name}: invalid length")
                     self.take(";")
+                    self.shapes[name] = tuple(int(n.name) for n in sizes)
+                    self.arrays[name] = kind, math.prod(self.shapes[name])
+                    self.formats[name] = form.name
+                    self.clears.append(Op("clear", args=(Op("var", kind, name=name), initial)))
                     continue
                 self.array_sites[name] = self.site(self.pos - 1)
                 if self.accept("="):
@@ -347,7 +357,8 @@ class Parser:
                         self.fail(f"Array {name}: invalid length")
                     sizes.append(int(self.take()))
                 self.arrays[name] = (kind, math.prod(sizes))
-                self.formats[name] = self.format
+                if kind.image:
+                    self.formats[name] = surface(kind, self.format)
                 if kind.rank > 1:
                     self.shapes[name] = tuple(sizes)
                 self.take(")")
@@ -443,7 +454,6 @@ class Parser:
             self.fail("Expected cpu void main()")
 
         self.globals = {n: Op("var", kind, name=n) for n, (kind, _) in self.arrays.items()}
-        self.globals.update((n, Op("var", v.type, name=n)) for n, v in self.initializers.items())
         self.globals.update((n, Op("global", v.type, name=n)) for n, v in self.values.items())
         for name in self.whole_arrays():
             *_, result, start = self.signatures[name]
@@ -491,9 +501,9 @@ class Parser:
                     if op.op == "var" and op.type.array:
                         used.add(op.name)
         program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
-                          initializers=self.initializers, merge=fuse, source=functions.copy(),
+                          merge=fuse, source=functions.copy(),
                           exports=public, files=self.files, shapes=self.shapes, formats=self.formats,
-                          startup=tuple(s for s in setup if s.args[0].name in used))
+                          startup=tuple(s for s in (*self.clears, *setup) if s.args[0].name in used))
         infer_lengths(program, self.declared, self.array_sites, reached, used)
         program.functions, program.source = ({n: f for n, f in table.items() if n in reached}
                                              for table in (program.functions, program.source))
@@ -530,7 +540,6 @@ class Parser:
         params = tuple(replace(p, name=own[p.name]) for p in params)
         writable = frozenset(own[n] for n in self.writable.get(name, ()))
         self.vars.update(zip(own, params), **functions)
-        self.fixed = {p for p in params if p.name not in writable}
         self.readonly = {n for n, v in self.vars.items() if not v.type.array}
         self.fragment = None
         return params, writable
@@ -649,6 +658,8 @@ class Parser:
             use = next((w for w in ("in", "smooth") if self.word(w)), "")
             if use == "smooth":
                 self.take("(")
+            if use != "in":
+                self.check_writable(self.token)
             image = self.image_argument(None)
             if use == "smooth":
                 self.take(")")
@@ -1166,7 +1177,7 @@ class Parser:
             except ValueError:
                 self.fail("Expected a UTF-8 string without NUL", self.pos - 1)
             value = Op("literal", STRING, name=text)
-        elif token[0].isdigit() or token.startswith("."):
+        elif NUMBER.fullmatch(token):
             kind = I32 if token.isdecimal() else F32
             if kind == I32 and int(token) >= 2**31:
                 self.fail("Integer outside i32 range")
@@ -1239,6 +1250,7 @@ class Parser:
             if name == "target":
                 targets = self.target()
             elif self.token in self.vars:
+                self.check_writable(self.token)
                 targets = self.convert(self.image_argument(None), DEPTH),
             else:
                 targets = self.image("depth"),
@@ -1290,7 +1302,7 @@ class Parser:
                 if not args[0].type.image:
                     self.fail("clear expects an image")
                 args = args[0], self.convert(args[1], args[0].type.element)
-            return Op(name, args=args, name="fixed" if args[0] in self.fixed else "")
+            return Op(name, args=args)
         if (name in ("vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne")
                 and self.pos >= self.library_end):
             self.fail(f"{name} is private to the stream library")
@@ -1662,9 +1674,7 @@ class Parser:
             location = replace(base, args=(array, saved))
             target = substitute(target, {base: location})
             base = location
-        if base.op == "load" and base.args[0].type.image and (
-                base.args[0].type.rank != 2 or base.args[0].name in self.initializers
-                and base.args[0] is self.globals[base.args[0].name]):
+        if base.op == "load" and base.args[0].type.image and base.args[0].type.rank != 2:
             self.fail(f"A loop writes images created with two lengths, not {base.args[0].name}")
         if op in ("++", "--"):
             value = self.binary(op[0], target, Op("literal", I32, name="1"))

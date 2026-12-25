@@ -57,7 +57,7 @@ gpu vec4 place(Corner v, Lamp l) {
     return vec4(l.center + q * vec2(1.5,1) * l.size, 0.95 - l.size, 1);
 }
 gpu vec3 paper(Corner v, Lamp l) { return vec3(v.p, l.warmth); }
-gpu void draw(Array<Lamp> items, Image<vec4> layer, Depth z) {
+gpu void draw(Array<Lamp> items, Image<vec4>& layer, Depth& z) {
     parallel for (auto f : instances(quad, items, place, paper, target(layer,z))) {
         vec2 p = f.xy;
         float y = abs(p.y);
@@ -91,7 +91,7 @@ gpu vec3 landscape(vec2 p, Camera c) {
     }
     return sky;
 }
-gpu void expose(Image<vec4> layer, Camera c, int previous, int energy, Image<vec4> picture, Depth z) {
+gpu void expose(Image<vec4> layer, Camera c, int previous, int energy, Image<vec4>& picture, Depth& z) {
     parallel for (auto f : rasterize(screen, fullscreen, target(picture,z))) {
         vec2 uv = f.pixel / vec2(layer.length(1), layer.length(0));
         vec4 lamp = layer[int(f.pixel.y),int(f.pixel.x)];
@@ -111,12 +111,12 @@ cpu Image<vec4> render(Array<Lamp> lights, Camera c, int previous, int energy) {
     Image<vec4> layer(vec4(0));
     Image<vec4> picture(vec4(0));
     Depth z(1);
-    draw(lights, layer, z);
+    draw(lights, &layer, &z);
     clear(z,1);
-    expose(layer, c, previous, energy, picture, z);
+    expose(layer, c, previous, energy, &picture, &z);
     return picture;
 }
-gpu void combine(Image<vec4> a, Image<vec4> b, Image<vec4> picture, Depth z) {
+gpu void combine(Image<vec4> a, Image<vec4> b, Image<vec4>& picture, Depth& z) {
     parallel for (auto f : rasterize(screen, fullscreen, target(picture,z))) {
         vec2 uv = vec2(fract(f.p.x+1.0), 0.5*f.p.y+0.5);
         vec3 color = f.p.x < 0.0 ? sample(a,uv,0).rgb : sample(b,uv,0).rgb;
@@ -140,7 +140,7 @@ cpu void main() {
         Image<vec4> left = render(a, west, prevA, history[0]);
         Image<vec4> picture(vec4(0));
         Depth z(1);
-        combine(left, right, picture, z);
+        combine(left, right, &picture, &z);
         present(picture);
     }
 }

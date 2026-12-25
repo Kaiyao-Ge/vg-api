@@ -77,14 +77,14 @@ Mesh<Corner> screen = {
 Look look;
 gpu vec4 project(Corner v) { return look.camera*vec4(v.p,0.5,1); }
 gpu void lift() { parallel for (auto v : screen.vertices) { v.p.x += 1; if (v.p.y > 0) continue; v.p.x += 0; } }
-gpu void draw(Image<vec4> color, Depth z, mat4 paint) {
+gpu void draw(Image<vec4>& color, Depth& z, mat4 paint) {
     parallel for (auto f : rasterize(screen, project, target(color,z))) f.emit((paint*(f.tint*vec4(0,0,0,1))).xyz);
 }
 cpu void main() {
     Image<vec4> color(vec4(0)); Depth z(1);
     lift();
     look.camera = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(-11,0,0,1));
-    draw(color,z,mat4(vec4(1,0,0,0),vec4(0,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1))); present(color);
+    draw(&color,&z,mat4(vec4(1,0,0,0),vec4(0,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1))); present(color);
 }"""
 # Every launch of a loop in one frame has its own values, also after more launches than the queue has slots.
 WIDE = """struct Look { mat4 camera; vec4 light; int kind; };
@@ -116,14 +116,14 @@ mat4 shared = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
 Look look;
 int on = 0;
 gpu vec4 project(Place v) { return shared*(look.camera*(look.back*vec4(v.p,0.5,1))); }
-gpu void draw(Image<vec4> color, Depth z, mat4 paint, float scale) {
+gpu void draw(Image<vec4>& color, Depth& z, mat4 paint, float scale) {
     parallel for (auto f : rasterize(half, project, target(color,z))) f.emit((paint*look.light*scale).xyz*on);
 }
 cpu void main() {
     Image<vec4> color(vec4(0)); Depth z(1); on = 1;
-    look = Look{shared,shared,vec4(1,0,0,0)}; draw(color,z,shared,1);
+    look = Look{shared,shared,vec4(1,0,0,0)}; draw(&color,&z,shared,1);
     look.camera = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,1,0),vec4(1,0,0,1)); look.light = vec4(0,2,0,0);
-    draw(color,z,mat4(vec4(0),vec4(0,0,1,0),vec4(0),vec4(0)),0.5); present(color);
+    draw(&color,&z,mat4(vec4(0),vec4(0,0,1,0),vec4(0),vec4(0)),0.5); present(color);
 }"""
 FILL = """mat4 turn = mat4(vec4(0,1,0,0),vec4(-1,0,0,0),vec4(0,0,1,0),vec4(0,0,0,1));
 Array<vec4> out(3);
@@ -555,6 +555,7 @@ REJECTED = {
     "recursion through an auto function": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? g(x-1) : 0; } "
                                                 "gpu auto g(auto x) { return f(x); }"), "Recursive GPU helper"),
     "recursion": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? f(x-1) : 0; }"), "Recursive GPU helper"),
+    "lone dot": ("cpu void main() { float a = . ; }", ""),
     "list with a call": ("cpu int one() { return 1; } Array<int> a = {one(),2}; cpu void main() { }", "cannot call functions"),
     "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
     "variables stay integers": (loop("float x = 1.5; b[i] = int(max(x,a[i]));"), "invalid arguments for max"),

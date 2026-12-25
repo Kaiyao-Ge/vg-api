@@ -15,7 +15,7 @@ gpu vec4 eye(Vertex v) {
     return ortho(viewpoint, focus, vec2(8.4, 6.3), 0.1, 55.0) * vec4(v.position, 1.0);
 }
 
-gpu void morning(Image<vec4> day, Depth z) {
+gpu void morning(Image<vec4>& day, Depth& z) {
     parallel for (auto f : rasterize(scene, lightView, depthOnly(occlusion))) {
         f.emit();
     }
@@ -27,7 +27,7 @@ gpu void morning(Image<vec4> day, Depth z) {
     }
 }
 
-gpu void evening(Image<vec4> day, Image<vec4> split, Depth z) {
+gpu void evening(Image<vec4> day, Image<vec4>& split, Depth& z) {
     parallel for (auto v : scene.vertices) {
         v.albedo *= vec3(0.19, 0.48, 1.0);
     }
@@ -44,8 +44,8 @@ cpu void main() {
     Image<vec4> day(vec4(0));
     Image<vec4> split(vec4(0));
     Depth z(1);
-    morning(day, z);
+    morning(&day, &z);
     clear(z, 1);
-    evening(day, split, z);
+    evening(day, &split, &z);
     present(split);
 }

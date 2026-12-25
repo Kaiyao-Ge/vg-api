@@ -10,7 +10,7 @@ Mesh<Corner> ground = {
 gpu vec4 eye(Corner v) {
     return perspective(vec3(0, 1.6, 3), vec3(0, 0.7, 0), 0.9, 4.0 / 3.0, 0.1, 100.0) * vec4(v.at, 1);
 }
-gpu void draw(Image<vec4> photo, Image<vec4> scene, Depth z) {
+gpu void draw(Image<vec4> photo, Image<vec4>& scene, Depth& z) {
     // One tile is 3 x 2 units, like the photo. Distant tiles come from its smaller levels.
     parallel for (auto f : rasterize(ground, eye, target(scene, z))) {
         f.emit(tile(photo, f.at.xz / vec2(3, 2)).rgb);
@@ -33,7 +33,7 @@ cpu void main() {
     Image<vec4> photo = mipmaps(readImage("assets/coffee.png"));
     Image<vec4> scene(vec4(0.55, 0.62, 0.72, 1));
     Depth z(1);
-    draw(photo, scene, z);
+    draw(photo, &scene, &z);
     Image<vec4> result(1080, 1440);
     soften(scene, &result);
     present(result);

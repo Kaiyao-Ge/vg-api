@@ -49,8 +49,8 @@ struct Storage {
 };
 using Ref = std::shared_ptr<Storage>;
 using Color = std::array<float, 4>;
-// The first three have fixed sizes and keep their identity. The others are values.
-enum class Surface { Color, Depth, Shadow, Half, Float, Unorm8, Srgb8, Depth32, Samples };
+// The first two keep four samples per pixel between draws.
+enum class Surface { Color, Depth, Half, Float, Unorm8, Srgb8, Depth32, Samples };
 // C++ callers pass a braced list, the C interface a vector.
 template<class T> struct List : std::span<const T> {
   List() = default;
@@ -58,7 +58,7 @@ template<class T> struct List : std::span<const T> {
   List(const std::vector<T>& x) : std::span<const T>(x) {}
 };
 
-enum class ArrayRole { Data, Control, Diagnostic, Image, Target };
+enum class ArrayRole { Data, Control, Diagnostic, Image };
 enum class ArrayUse { Host, Gpu, Shared, Overwrite };
 
 // Unused storage of other sizes that may wait for unfinished jobs before a new allocation waits for them.
@@ -83,7 +83,7 @@ struct ArrayView {
   mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
   Index shape{};  // Used when the rank is above one.
   std::shared_ptr<ArrayView> indices{};  // The corners of the triangles, if this is an indexed mesh.
-  bool image() const { return role == ArrayRole::Image || role == ArrayRole::Target; }
+  bool image() const { return role == ArrayRole::Image; }
 };
 // An image, or the vertices of a mesh.
 struct Binding {
@@ -181,7 +181,6 @@ struct Frames {
     writeBytes(dst, 0, bytes);
   }
   ArrayView share(const ArrayView& src) const {
-    if (src.role == ArrayRole::Target) return src;
     if (!src.version) src.version = std::make_shared<char>();
     auto dst = src;
     if (src.length) {
@@ -200,11 +199,6 @@ struct Frames {
     return dst;
   }
   template<class T> Array<T> share(const Array<T>& src) const { return {share(src.view)}; }
-  // What an assignment stores. An image with an identity can change in place, so its pixels are copied now.
-  ArrayView value(const ArrayView& src) const {
-    return src.role == ArrayRole::Target ? nextImage(src, true) : share(src);
-  }
-  template<class T> Array<T> value(const Array<T>& src) const { return {value(src.view)}; }
   ArrayView successor(const ArrayView& src, bool preserve) const {
     if (src.role == ArrayRole::Image) return nextImage(src, preserve);
     auto dst = allocate(src.count, src.stride, src.role, ArrayUse::Overwrite);
@@ -242,30 +236,24 @@ struct Frames {
   }
   template <typename T> Array<T> mipmaps(const Array<T>& a) const { return {levels(a.view)}; }
 
-  // A draw or a clear changes a value, so an earlier copy must keep its own pixels.
-  template <typename View> void own(View& a, bool borrowed, bool discard = false) const {
-    if (a.role != ArrayRole::Image) return;
-    if (!borrowed)
-      fail("VG E0102  Cannot draw into " + a.storage->name + " or clear it, mark the parameter with &", nullptr);
-    if constexpr (!std::is_const_v<View>) detach(a, discard);
+  void clear(ArrayView& a, const Color& color) const {
+    detach(a, true);
+    reset(a.storage, color);
   }
-  template <typename View, typename T> void clear(View& a, const T& value, bool borrowed) const {
-    own(a, borrowed, true);
+  template <typename T> void clear(Array<T>& a, const std::type_identity_t<T>& value) const {
     Color color{};
     if constexpr (std::is_same_v<T, float>)
       color[0] = value;
     else
       for (size_t i = 0; i < sizeof(T) / sizeof(float); ++i) color[i] = value[int(i)];
-    reset(a.storage, color);
+    clear(a.view, color);
   }
-  template <typename T> Array<T> makeImage(const std::string& name, Surface kind, const T& value) const {
-    auto view = surface(name, kind, {}, 4);
-    clear(view, value, true);
-    return {view};
-  }
-  template <typename T> Array<T> image(const std::string& name, Surface format, Index shape, const char* site) const {
+  template <typename T> Array<T> image(const std::string& name, Surface format, Index shape, const char* site,
+                                       std::optional<T> initial = {}) const {
     capacity(shape, site);
-    return {surface(name, format, shape, int(sizeof(T) / sizeof(float)))};
+    Array<T> a{surface(name, format, shape, int(sizeof(T) / sizeof(float)))};
+    if (initial) clear(a, *initial);
+    return a;
   }
 
   // The backend controls how much metadata precedes the live count.

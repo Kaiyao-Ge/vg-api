@@ -80,9 +80,10 @@ struct Launch {
       auto& ref = schedule.globals[name];
       const bool color = name == batch.output;
       if (!ref)
-        ref = images.acquire(name, color                  ? Surface::Color
-                                   : batch.output.empty() ? Surface::Shadow
-                                                          : Surface::Depth);
+        ref = batch.output.empty()
+                  ? images.acquire(name, Surface::Depth32, {shadowSize, shadowSize}, depthFormat)
+                  : images.acquire(name, color ? Surface::Color : Surface::Depth, {width, height},
+                                   color ? colorFormat : depthFormat);
       frames.reset(ref, {color ? 0.f : 1.f});
     }
     findTargets();
@@ -104,7 +105,7 @@ struct Launch {
   void findTargets() {
     auto multisampled = [&](const std::string& name) {
       const auto& pixels = targets.at(schedule.resolve(bindings, name)->slot);
-      if (pixels.kind <= Surface::Shadow)
+      if (pixels.kind <= Surface::Depth)
         frames.fail("VG E0102  smooth expects images created with lengths, not " + name, nullptr);
       scratch.push_back(images.acquire("samples", Surface::Samples, pixels.resolved.extent, pixels.resolved.format));
     };
@@ -139,14 +140,8 @@ struct Launch {
     if (colors.size() > limits.maxColorAttachments)
       frames.fail("VG E0102  This device draws into " + std::to_string(limits.maxColorAttachments) +
                   " images at once, not " + std::to_string(colors.size()), nullptr);
-    if (!loop.depth.empty()) {
-      const auto& ref = schedule.resolve(bindings, loop.depth);
-      const auto kind = targets.at(ref->slot).kind;
-      if (kind != Surface::Depth32 && kind != (colors.empty() ? Surface::Shadow : Surface::Depth))
-        throw std::runtime_error("Wrong depth extent for " + ref->name +
-                                 (colors.empty() ? ": expected shadowSize" : ": expected size"));
+    if (!loop.depth.empty())
       depth = attach(loop.depth);
-    }
   }
 
   void checkFeedback(const Ref& ref) const {
@@ -422,7 +417,7 @@ struct Launch {
       else
         zOut = result;
     }
-    if (!colors.empty() && (function.empty() || schedule.globals.contains(batch.output))) {
+    if (!batch.output.empty()) {
       if (!presenter.active)
         frames.fail("Draw into the undeclared image " + batch.output + " inside nextFrame()", nullptr);
       if (!presenter.presented)

@@ -48,7 +48,7 @@ def check_compute(program):
     program.records = {n: r for n, r in program.records.items() if n in types}
     program.arrays = {n: a for n, a in program.arrays.items() if n in objects}
     program.values = {n: v for n, v in program.values.items() if n in objects}
-    program.images, program.meshes, program.initializers = {}, {}, {}
+    program.images, program.meshes = {}, {}
     program.startup = tuple(s for s in program.startup if s.args[0].name in objects)
 
 

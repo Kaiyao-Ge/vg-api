@@ -16,11 +16,11 @@ SCREEN = """
 struct V { vec2 p; };
 Mesh<V> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
 gpu vec4 project(V v) { return vec4(v.p, 0.5, 1); }
-gpu void paint(Mesh<V> m, Image<vec4> dst, Depth z, vec3 ink) {
+gpu void paint(Mesh<V> m, Image<vec4>& dst, Depth& z, vec3 ink) {
     parallel for (auto f : rasterize(m, project, target(dst,z))) { f.emit(ink); }
 }
 gpu vec3 pixel(Image<vec4> src) { return sample(src, vec2(0.5)).rgb; }
-gpu void copy(Image<vec4> src, Image<vec4> dst, Depth z) {
+gpu void copy(Image<vec4> src, Image<vec4>& dst, Depth& z) {
     parallel for (auto f : rasterize(screen, project, target(dst,z))) { f.emit(pixel(src)); }
 }
 """
@@ -75,9 +75,9 @@ cpu void main() { update(&a,a); change(&a); print(a[1]); }
     def test_draw_reads_previous_definitions_and_clear_breaks_only_depth(self):
         src = main("""
             Image<vec4> pic(size, vec4(0)); Depth test(size, 1);
-            paint(screen,pic,test,vec3(1));
+            paint(screen,&pic,&test,vec3(1));
             clear(test, 1);
-            paint(screen,pic,test,vec3(0));
+            paint(screen,&pic,&test,vec3(0));
             present(pic);
         """)
         program = demo.parse(src)
@@ -137,7 +137,7 @@ parallel for (auto f : rasterize(screen,project,target(bg,z))) { f.emit(vec3(1,0
 Image<vec4> picture(vec4(0));
 Depth z(1);
 Depth shadow(shadowSize, 1);
-gpu void fill(Depth mask) {
+gpu void fill(Depth& mask) {
     parallel for (auto f : rasterize(screen,project,depthOnly(mask))) { f.emit(); }
 }
 gpu void inspect(Depth mask) {
@@ -152,25 +152,25 @@ cpu void main() {
 }
 """
         self.assertEqual(self.frame(src)[0][:4], RED)
-        self.assertEqual(self.frame(src.replace("inspect(shadow);", "fill(shadow); inspect(shadow);"))[0][:4], GREEN)
+        self.assertEqual(self.frame(src.replace("inspect(shadow);", "fill(&shadow); inspect(shadow);"))[0][:4], GREEN)
 
     def test_present_observes_call_site_and_sampling_can_be_first_use(self):
         src = main("""
             Image<vec4> a(vec4(1,0,0,1)); Image<vec4> b(vec4(0)); Depth z(1);
-            copy(a, b, z);
+            copy(a, &b, &z);
             present(b);
             clear(b, vec4(0,1,0,1));
             clear(z, 1);
-            paint(screen, b, z, vec3(0,1,0));
+            paint(screen, &b, &z, vec3(0,1,0));
         """)
         self.assertEqual(self.frame(src)[0][:4], RED)
 
     def test_colour_and_depth_can_be_reset_separately(self):
         src = main("""
             Image<vec4> a(vec4(0)); Depth z(1);
-            paint(screen,a,z,vec3(1,0,0));
+            paint(screen,&a,&z,vec3(1,0,0));
             RESET
-            paint(screen,a,z,vec3(0,1,0));
+            paint(screen,&a,&z,vec3(0,1,0));
             present(a);
         """)
         for reset, expected in [("", RED), ("clear(z,1);", GREEN),
@@ -181,7 +181,7 @@ cpu void main() {
         src = SCREEN + """
 cpu Image<vec4> saved(Image<vec4> input) {
     Image<vec4> result(vec4(0)); Depth z(1);
-    copy(input,result,z);
+    copy(input,&result,&z);
     return result;
 }
 cpu void main() {
@@ -198,32 +198,31 @@ cpu void main() {
         self.assertEqual(pixels[:4], GREEN)
         self.assertIn("targets=4 ", log)
 
-    def test_alias_feedback_fails_at_binding(self):
-        src = main("Image<vec4> a(vec4(1)); Depth z(1); copy(a,a,z); present(a);")
-        with self.assertRaises(subprocess.CalledProcessError) as error:
-            self.frame(src)
-        self.assertRegex(error.exception.stdout, "copy.*feedback.*a")
+    def test_source_and_target_can_be_one_image(self):
+        src = main("Image<vec4> a(vec4(0)); Depth z(1); paint(screen,&a,&z,vec3(1,0,0)); clear(z,1);"
+                   "copy(a,&a,&z); present(a);")
+        self.assertEqual(self.frame(src)[0][:4], RED)
 
     def test_sail_survives_interleaved_targets_and_unmerged_passes(self):
         source = (demo.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
         reference, _ = self.frame(source)
         source = source.replace("parallel for (auto v : boat.vertices)", """
-gpu void objects(Image<vec4> picture, Depth z) {
+gpu void objects(Image<vec4>& picture, Depth& z) {
 parallel for (auto v : boat.vertices)""")
         source = source.replace("parallel for (auto f : rasterize(sky", """
 }
-gpu void other(Image<vec4> picture, Depth z) {
+gpu void other(Image<vec4>& picture, Depth& z) {
     parallel for (auto f : rasterize(sky,project,target(picture,z))) { f.emit(vec3(0,1,0)); }
 }
-gpu void background(Image<vec4> picture, Depth z) {
+gpu void background(Image<vec4>& picture, Depth& z) {
 parallel for (auto f : rasterize(sky""") + """
 }
 cpu void main() {
     Image<vec4> a(vec4(0)); Depth z(1);
     Image<vec4> b(vec4(0)); Depth zb(1);
-    objects(a,z);
-    other(b,zb);
-    background(a,z);
+    objects(&a,&z);
+    other(&b,&zb);
+    background(&a,&z);
     present(a);
 }
 """
@@ -236,7 +235,7 @@ cpu void main() {
         src = (demo.EXAMPLES / "split.vg").read_text(encoding="utf-8")
         reference, _ = self.frame(src)
         fresh = src.replace("clear(z, 1);", "Depth fresh(1);").replace(
-            "evening(day, split, z);", "evening(day, split, fresh);")
+            "evening(day, &split, &z);", "evening(day, &split, &fresh);")
         self.assertTrue(reference == self.frame(fresh)[0])
         self.assertTrue(reference != self.frame(src.replace("clear(z, 1);", ""))[0])
 
@@ -352,8 +351,8 @@ cpu void main() { writeBoth(&data, &data); }
 cpu void main() {
     Image<vec4> p(vec4(0)); Depth z(1);
     while (nextFrame()) {
-        if (seconds() == 0) paint(screen,p,z,vec3(1,0,0));
-        paint(screen,p,z,vec3(0,1,0));
+        if (seconds() == 0) paint(screen,&p,&z,vec3(1,0,0));
+        paint(screen,&p,&z,vec3(0,1,0));
         present(p);
     }
 }
@@ -370,9 +369,9 @@ cpu void main() {
     move(&screen);
     while(nextFrame()) {
         Image<vec4> p(vec4(0)); Depth z(1);
-        paint(other,p,z,vec3(1,0,0));
+        paint(other,&p,&z,vec3(1,0,0));
         clear(z, 1);
-        paint(screen,p,z,vec3(0,1,0));
+        paint(screen,&p,&z,vec3(0,1,0));
         present(p);
     }
 }

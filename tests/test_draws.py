@@ -162,6 +162,16 @@ gpu int deep(Depth d) { return d.length(1); }"""), [444, 444, 0.25, 0.25]),
         draw("part", "middle", "smooth(a),smooth(b)", "add(Two{vec3(1),vec3(2)})"),
         "clear(b, vec4(1)); draw(); reds(a); show(4); reds(b); show(4);",
         "struct Two { vec3 a; vec3 b; }; Image<vec4,f32> b(1,4);"), [1, 1, 0.25, 0, 3, 3, 1.5, 1]),
+    # Both draws cover their own samples of pixel 2, so nothing of the old color remains there.
+    "smooth draws share samples": (draws(
+        draw("part", "middle", "smooth(a)", "emit(vec4(4))") + draw("rest", "middle", "smooth(a)", "emit(vec4(8))"),
+        "draw(); reds(a); show(4);", "Mesh<Corner> rest = { {vec2(0.125,-1)}, {vec2(1,-1)}, {vec2(0.125,1)}, "
+        "{vec2(1,-1)}, {vec2(1,1)}, {vec2(0.125,1)} };"), [4, 4, 7, 8]),
+    # A fixed-point format limits the output before it blends.
+    "blend bytes": (draws(
+        draw("screen", "middle", "a", "add(vec3(-0.5))") + draw("screen", "middle", "b", "add(vec3(-0.5))"),
+        "clear(a, vec4(1)); clear(b, vec4(1)); draw(); reds(a); show(1); reds(b); show(1);",
+        "Image<vec4,unorm8> b(1,4);"), [0.5, 1]),
 }
 
 ANY = "Image<vec4> b(1,4); Images<vec4> m(2,1,4); Image<float> s(1,4); Depth w(1,4); struct Two { vec4 a; vec3 b; };"\
@@ -172,7 +182,9 @@ FAULTS = {
     "depth size": (draws(draw("left", "middle", "a,d", "emit(vec3(1))"), "draw();", "Depth d(1,5);"), "E0202"),
     "parameter without &": (draws("", "paint(a);", """
 gpu void paint(Image<vec4> c) { parallel for (auto f : rasterize(left, middle, target(c))) f.emit(vec3(1)); }
-""").replace("gpu void draw() {  }\n", ""), "E0102"),
+""").replace("gpu void draw() {  }\n", ""), "E0103"),
+    "loop writes an image made from a color": (draws("parallel for (int i : range(2)) c[i,i] = vec4(1);", "draw();",
+                                                     "Image<vec4> c(vec4(0));"), "E0102"),
     "smooth image of fixed size": (draws(draw("left", "middle", "smooth(c)", "emit(vec3(1))"), "draw();",
                                          "Image<vec4> c(vec4(0));"), "E0102"),
 }
@@ -210,7 +222,7 @@ class DrawsTest(GpuTest):
     @each(PROGRAMS)
     @patch.dict(os.environ, RESOLVES)
     def test_values(self, name, source, expected):
-        for options in ({}, {"reference": True}):
+        for options in ({}, {"reference": True, "fuse": False}):
             with self.subTest(options=options):
                 self.assertEqual(observe(source, "vulkan", options), (expected, None))
 
@@ -283,6 +295,13 @@ cpu void main() {
             with self.subTest(body), self.assertRaises(subprocess.CalledProcessError) as error:
                 self.run_program(implicit + "cpu void main() { " + body + " }", headless=True)
             self.assertRegex(error.exception.stdout, message)
+
+    def test_parameter_named_like_an_undeclared_target(self):
+        source = SHAPES + ("gpu void draw() {" + draw("left", "middle", "color,depth", "emit(vec3(1))") + "}"
+                           "gpu void paint(Image<vec4>& color) {" + draw("left", "middle", "color", "add(vec3(5))") + "}"
+                           "cpu void main() { while (nextFrame()) { draw(); paint(&a); } paint(&a); reds(a); show(4); }")
+        image, values, _ = self.execute(source, frames=2, headless=True)
+        self.assertEqual((len(image), values), (4*1440*1080, [15, 15, 0, 0]))
 
     def test_present_and_sample(self):
         source = SHAPES + """

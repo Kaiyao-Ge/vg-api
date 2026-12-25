@@ -363,7 +363,7 @@ FAULTS = {
     "same pixel": (step("a[y,x/2] = 1.0;"), "E0203"),
     "no length": (SHOW + "cpu void main() { int n = 0; Image<float> a(2,n); lane(a); }", "E0202"),
     "clear a parameter": (SHOW + "cpu void wipe(Image<float> a) { clear(a, 1); }"
-                          "cpu void main() { Image<float> a(1,1); wipe(a); lane(a); }", "E0102"),
+                          "cpu void main() { Image<float> a(1,1); wipe(a); lane(a); }", "E0103"),
     "layer index": (SHOW + LAYERS.format("sample(m[k],vec2(0.5))", "2,2"), "E0201"),
     "layer pixel": (SHOW + LAYERS.format("m[1][2,0]", "2,2"), "E0201"),
     "layer size": (SHOW + LAYERS.format("m[1][0,0]", "2,3"), "E0202"),
@@ -408,8 +408,6 @@ REJECTED = {
     "format of a parameter": ("gpu void f(Image<vec4,f32> a) {} cpu void main() {}", "E0101"),
     "CPU pixel": ("cpu void main() { Image<float> a(2,2); print(a[0,0]); }", "E0101.*CPU code cannot index an image"),
     "one index": ("Image<float> a(2,2);" + RUN.format("parallel for (int i : range(2)) a[i] = 1.0;"), "E0101"),
-    "fixed size": ("Image<vec4> a(vec4(0));" + RUN.format("parallel for (int i : range(2)) a[i,i] = vec4(1);"),
-                   "E0101.*created with two lengths, not a"),
     "write a layer": ("Images<float> a(2,2,2);" + RUN.format("parallel for (int i : range(2)) a[i][0,0] = 1.0;"),
                       "E0101.*created with two lengths, not a"),
     "layer as a value": ("Images<float> m(2,2,2); cpu void main() { Image<float> a = m[0]; }", "E0101.*Sample m"),
@@ -680,42 +678,74 @@ cpu void main() { while (nextFrame()) { draw(); present(color); } }
             demo.render(source.replace("WHEN", "i > 9"), Path(tmp), self.device, frames=2, headless=True)
         self.assertIn("without presenting an image", log.getvalue())
 
-    def test_assigned_fixed_images(self):
-        """An assignment copies the pixels of an image with an identity. An argument is still the same image."""
+    def test_images_made_from_colors(self):
+        """They follow the rules of other images. A copy keeps the four samples, so it can be drawn into again."""
         source = """
 import "../lib/graphics.vg";
 struct Corner { vec2 p; };
 Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
-Array<int> out(1);
+Mesh<Corner> edge = { {vec2(-1,-1)}, {vec2(0.0003472,-1)}, {vec2(-1,1)},
+                      {vec2(0.0003472,-1)}, {vec2(0.0003472,1)}, {vec2(-1,1)} };
+Array<int> out(3);
 Image<vec4> color(vec4(0)); Image<vec4> other(vec4(0)); Depth shadow(shadowSize,1); Depth z(1);
 gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
-gpu void draw(Image<vec4> c, float k) { parallel for (auto f : rasterize(screen, project, target(c))) f.emit(vec4(k)); }
+gpu vec4 behind(Corner v) { return vec4(v.p,0.75,1); }
+gpu void draw(Image<vec4>& c, float k) { parallel for (auto f : rasterize(screen, project, target(c))) f.emit(vec4(k)); }
+gpu void deeper(Image<vec4>& c, Depth& d, float k) {
+    parallel for (auto f : rasterize(screen, behind, target(c,d))) f.emit(vec4(k));
+}
+gpu void half(Image<vec4>& c, Depth& d) {
+    parallel for (auto f : rasterize(edge, project, target(c,d))) f.emit(vec4(1));
+}
+gpu void invert(Image<vec4> old, Image<vec4>& c) {
+    parallel for (auto f : rasterize(screen, project, target(c)))
+        f.emit(vec4(1)-old[int(f.pixel.y),int(f.pixel.x)]);
+}
 gpu void bake() { parallel for (auto f : rasterize(screen, project, target(shadow))) f.emit(); }
 gpu void red(Image<vec4> c) { parallel for (int i : range(1)) out[i] = int(c[1079,1439].x); }
+gpu void three(Image<vec4> c) { parallel for (int i : range(3)) out[i] = int(4.0*c[5,719+i].x+0.5); }
 gpu void deep(Depth d) { parallel for (int i : range(1)) out[i] = int(4*d[2047,2047]); }
 cpu void see(Image<vec4> c) { red(c); print(out[0]); }
-cpu void through(Image<vec4> c, float k) { draw(c, k); }
+cpu void middle(Image<vec4> c) { three(c); for (int i=0; i<3; ++i) print(out[i]); }
+cpu void both(Image<vec4> old, Image<vec4>& now) { draw(&now, 1.0); see(old); see(now); }
+cpu void global(Image<vec4> old) { draw(&color, 1.0); see(old); }
 cpu Image<vec4> current() { return color; }
+cpu Image<vec4> render(Image<vec4> old) { Image<vec4> next(vec4(0)); invert(old, &next); return next; }
 cpu void main() { BODY present(color); }
 """
         path = demo.EXAMPLES / "views.vg"
         for body, expected, copies in (
-                ("Image<vec4> old(2,2); draw(color,1.0); old = color; draw(color,0.0); see(old); see(color);", [1, 0], 1),
-                ("draw(color,1.0); Image<vec4> old = current(); draw(color,0.0); see(old); print(old.length());",
+                ("Image<vec4> old(2,2); draw(&color,1.0); old = color; draw(&color,0.0); see(old); see(color);",
+                 [1, 0], 1),
+                ("draw(&color,1.0); Image<vec4> old = current(); draw(&color,0.0); see(old); print(old.length());",
                  [1, 1080*1440], 1),
-                # A cleared image has no pixels to copy yet.
+                # A cleared image has no pixels to copy yet, and a clear needs none.
                 ("Image<vec4> old = color; clear(color, vec4(1)); see(old); see(color);", [0, 1], 0),
-                ("draw(color,1.0); Image<vec4> old = color; Image<vec4> more = old; draw(color,0.0); see(more);", [1], 1),
-                ("through(out[0] == 0 ? color : other, 1.0); see(color); see(other);", [1, 0], 0),
+                ("see(color); Image<vec4> old = color; draw(&color,1.0); see(old);", [0, 0], 0),
+                ("draw(&color,1.0); Image<vec4> old = color; clear(color, vec4(0)); see(old); see(color);", [1, 0], 0),
+                ("draw(&color,1.0); Image<vec4> old = color; Image<vec4> more = old; draw(&color,0.0); see(more);",
+                 [1], 1),
                 ("Depth none = shadow; bake(); Depth old = shadow; clear(shadow,0); deep(none); print(out[0]);"
-                 "deep(old); print(out[0]);", [4, 2], 1),
-                ("draw(color,1.0); Image<vec4> old = mipmaps(color); draw(color,0.0); see(old);", [1], 1)):
+                 "deep(old); print(out[0]);", [4, 2], 0),
+                ("draw(&color,1.0); Image<vec4> old = mipmaps(color); draw(&color,0.0); see(old);", [1], 1),
+                ("color = other; half(&color,&z); middle(color); see(other);", [4, 1, 0, 0], 0),
+                # The samples of the edge belong to the value.
+                ("half(&color,&z); Image<vec4> old = color; draw(&color,0.0); clear(z,1); deeper(&old,&z,0.0);"
+                 "half(&old,&z); middle(old);", [4, 1, 0], 1),
+                ("half(&color,&z); color = mipmaps(color); half(&color,&z); middle(color);", [4, 1, 0], 1),
+                ("for (int i=0; i<2; ++i) { clear(z,1); half(&color,&z); Image<vec4> t = color; color = other;"
+                 "other = t; } middle(other); middle(color);", [4, 1, 0]*2, 0),
+                # The saved depth still hides what lies behind the left half.
+                ("half(&color,&z); Depth old = z; clear(z,1); deeper(&color,&z,0.0); half(&color,&z);"
+                 "z = old; deeper(&color,&z,1.0); middle(color); deeper(&color,&old,0.0); middle(color);",
+                 [4, 4, 4, 4, 1, 0], 1),
+                ("both(color,&color); global(color);", [0, 1, 1], 1),
+                ("invert(color,&color); see(color); invert(color,&color); see(color);", [1, 0], 1),
+                ("for (int i=0; i<4; ++i) color = render(color); see(color);", [0], 0),
+                ("for (int i=0; i<3; ++i) { Image<vec4> now = render(color); see(now); color = now; }", [1, 0, 1], 0)):
             with self.subTest(body):
                 _, values, stats = self.execute(source.replace("BODY", body), source_path=path, headless=True)
                 self.assertEqual((values, stats["copies"]), (expected, copies))
-        with redirect_stderr(io.StringIO()), self.assertRaises(subprocess.CalledProcessError) as error:
-            self.execute(source.replace("BODY", "Depth old = z;"), source_path=path, headless=True)
-        self.assertIn("Cannot copy camera depth z", error.exception.stdout)
 
     def test_draws(self):
         # The sampler follows the images that the fragment loop fetches.
@@ -726,14 +756,14 @@ Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
 Image<vec4> pixels(2,2);
 gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
 gpu void fill() { parallel for (int y, int x : range(2,2)) pixels[y,x] = vec4(1.0,0.0,1.0,1.0); }
-gpu void draw(Image<vec4> color, Depth z, Image<vec4> tint, Image<vec4> a) {
+gpu void draw(Image<vec4>& color, Depth& z, Image<vec4> tint, Image<vec4> a) {
     parallel for (auto f : rasterize(screen, project, target(color,z)))
         f.emit(a[1,0].rgb*sample(tint,vec2(0.5)).rgb);
 }
 cpu void main() {
     Image<vec4> tint(vec4(1,1,0,1)); Depth z(1.0);
     Image<vec4> color(SIZE);
-    fill(); draw(color,z,tint,pixels); present(color);
+    fill(); draw(&color,&z,tint,pixels); present(color);
 }
 """
         path = demo.EXAMPLES / "views.vg"
@@ -742,8 +772,8 @@ cpu void main() {
                                 headless=True)
             self.assertEqual(list(image[:4]), [255, 0, 0, 255])
             with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(log):
-                demo.render(source.replace("SIZE", "4,4"), Path(tmp), self.device, source_path=path, headless=True)
-        self.assertIn("VG E0102  Cannot draw into color", log.getvalue())
+                demo.render(source.replace("SIZE", "1080,1440"), Path(tmp), self.device, source_path=path, headless=True)
+        self.assertIn("VG E0102  Cannot draw into z together with a target of the other kind", log.getvalue())
 
     def test_fragments(self):
         source = """
@@ -754,7 +784,7 @@ gpu vec4 project(Corner v) { return vec4(v.p + sample(mask,vec2(0.5)) - 0.25,0.5
 gpu void stripes(Image<vec4>& a) {
     parallel for (int y, int x : range(8,8)) a[y,x] = vec4(x%2,x%2,1.0-float(x%2),1.0);
 }
-gpu void draw(Image<vec4> color, Depth z, Images<vec4> m) {
+gpu void draw(Image<vec4>& color, Depth& z, Images<vec4> m) {
     parallel for (auto f : rasterize(screen, project, target(color,z))) {
         int x = int(f.pixel.x);
         vec3 rgb = tile(m[1],f.pixel/(f.pixel.y < 500.0 ? 8.0 : 4.0)).rgb;
@@ -768,7 +798,7 @@ cpu void main() {
     Image<vec4> a(8,8); stripes(&a);
     Images<vec4,srgb8> m(2,8,8); m[1] = a; m = mipmaps(m);
     Image<vec4> color(vec4(0)); Depth z(1);
-    draw(color,z,m); present(color);
+    draw(&color,&z,m); present(color);
 }
 """
         image, *_ = self.execute(source, headless=True)
@@ -786,7 +816,7 @@ gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
 gpu void face(Image<vec4>& a, int i) {
     parallel for (int y, int x : range(8,8)) a[y,x] = i == 4 ? vec4((x+y)%2,0,0,1) : vec4(0,0,1,1);
 }
-gpu void draw(Image<vec4> color, Depth z, Images<vec4> sky) {
+gpu void draw(Image<vec4>& color, Depth& z, Images<vec4> sky) {
     parallel for (auto f : rasterize(screen, project, target(color,z))) {
         vec2 at = f.pixel;
         vec3 rgb = cube(sky,vec3(1,at/1440.0)).rgb;
@@ -801,7 +831,7 @@ cpu void main() {
     for (int i=0; i<6; ++i) { face(&a,i); sky[i] = a; }
     sky = mipmaps(sky);
     Image<vec4> color(vec4(0)); Depth z(1);
-    draw(color,z,sky); present(color);
+    draw(&color,&z,sky); present(color);
 }
 """
         image, *_ = self.execute(source, headless=True)
