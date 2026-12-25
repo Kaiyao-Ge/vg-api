@@ -202,7 +202,8 @@ class Module:
         fields = [self.type(t, stored) for t in self.records[kind.name].values()]
         return self.struct(fields, self.abi[kind].offsets if stored else ())
 
-    def struct(self, fields, offsets, block=False):
+    def struct(self, fields, offsets, block=""):
+        # Every block has a type of its own. NVIDIA loses writes to buffers that share one.
         name = self.declare("TypeStruct", *fields, tag=(offsets, block))
         if block:
             self.mark("Decorate", name, BLOCK)
@@ -256,7 +257,7 @@ class Module:
             self.matrices.add(array)
         self.mark("Decorate", array, STRIDE, layout.align(layout.size))
         access = {"read_write": (), "write": ((WRITEONLY,),)}.get(mode, ((READONLY,),))
-        name = self.variable(self.struct((array,), (0,), True), BUFFER, label, (SET, 0), (BINDING, binding), *access)
+        name = self.variable(self.struct((array,), (0,), label), BUFFER, label, (SET, 0), (BINDING, binding), *access)
         self.shared[label] = name, BUFFER, (self.constant(I32, 0),)
 
     def picture(self, label, binding, kind=DEPTH, mode="read"):
@@ -272,7 +273,7 @@ class Module:
         """The values of a launch. A large block is a buffer instead of push constants."""
         kinds, offsets = [self.type(kind, True) for _, kind, _ in fields], tuple(offset for *_, offset in fields)
         marks = ((SET, 1), (BINDING, len(SAMPLERS)), (READONLY,)) if storage == BUFFER else ()
-        name = self.variable(self.struct(kinds, offsets, True), storage, "Args", *marks)
+        name = self.variable(self.struct(kinds, offsets, "Args"), storage, "Args", *marks)
         for i, (label, *_) in enumerate(fields):
             self.shared[label] = name, storage, (self.constant(I32, i),)
 

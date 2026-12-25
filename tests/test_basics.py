@@ -301,6 +301,11 @@ cpu void main() {
     Array<int> d(5); keep(c,&d); print(d.length()); print(d[0]); print(total(c));
     fill(&c,10); print(c[1]); print(c[4]); set(&c,8); print(c[0]); print(a[0]);
 }""", [13, 15, 12, 12, 3, 3, 65, 21, 40, 5, 8, 10]
+PROGRAMS["reads of the own write"] = """Array<int> b(6);
+gpu int own(int i) { return b[i]; }
+gpu void grow() { parallel for (int i : range(b.length())) { b[i] = 3; b[i] += own(i); b[i] += own(i); } }
+gpu void add() { parallel for (int i : range(b.length())) { int k = b[(i+1)%6]; b[i] = 3+k; b[i] += b[i]; } }
+cpu void main() { grow(); print(b[0]); print(b[5]); add(); print(b[0]); print(b[5]); }""", [12, 12, 30, 30]
 VECTORS["nested components"] = """struct P { vec4 a; vec2 b; };
 Array<P> p(2); Array<vec4> v(2); Array<vec4> out(2);
 gpu void run() { parallel for (int i : range(2)) {
