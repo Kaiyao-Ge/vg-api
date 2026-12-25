@@ -806,16 +806,19 @@ cpu void main() { run(); }""")
     def test_hidden_pixels(self):
         """Without discard the depth test comes first. An image is never empty, so limits need no check."""
         for body, early, checks in (("f.emit(vec4(a[f.k]));", True, 1), ("if (f.k > 1) discard; f.emit(vec4(1));", False, 0),
-                                    ("int x = clamp(f.k,0,z.length(1)-1); f.emit(vec4(z[0,x]));", True, 0)):
+                                    ("int x = clamp(f.k,0,z.length(1)-1); f.emit(vec4(z[0,x]));", True, 0),
+                                    ("vec3 p = vec3(f.k); mat4 v = mat4(vec4(1),vec4(1),vec4(1),vec4(1)); "
+                                     "f.emit(vec4(shadowTest(z,v,p,p) + shadowTest(m,f.k,v,p,p) + volume(m,p)));", True, 0)):
             with self.subTest(body):
                 ir = demo.parse("""struct V { vec4 at; int k; };
 Mesh<V> points = { {vec4(0),0}, {vec4(0),1}, {vec4(0),2} };
 Array<float> a(4);
 gpu vec4 place(V v) { return v.at; }
-gpu void draw(Depth z, Image<vec4>& c, Depth& own) {
+gpu void draw(Depth z, Images<float> m, Image<vec4>& c, Depth& own) {
     parallel for (auto f : rasterize(points, place, target(c,own))) { BODY }
 }
-cpu void main() { while (nextFrame()) { Depth z(4,4); Image<vec4> c(4,4); Depth own(4,4); draw(z,&c,&own); present(c); } }
+cpu void main() { while (nextFrame()) { Depth z(4,4); Images<float> m(2,4,4); Image<vec4> c(4,4); Depth own(4,4);
+    draw(z,m,&c,&own); present(c); } }
 """.replace("BODY", body))
                 module = codegen.lower(ir)[1]["0.frag"]
                 modes = [args[1] for op, args in instructions(module) if op == "ExecutionMode"]

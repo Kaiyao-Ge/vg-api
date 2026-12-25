@@ -691,6 +691,78 @@ class ImagesTest(GpuTest):
         self.assertLess(abs(found[1]) + abs(found[2] - 1), 1e-5)  # The depth of the near and the far plane.
         self.assertLess(found[0], 0.01) if inside else self.assertAlmostEqual(found[0], 1, delta=1e-5)
 
+    def test_volume(self):
+        """Between its pixels a field that grows evenly is known. Outside the outer centers it stays as it is there."""
+        values, error = observe("""
+Images<float,f32> v(4,8,16); Images<vec4> one(1,1,1); Array<float> off(343); Array<float> alone(1);
+gpu void fill(Image<float>& a, int k) {
+    parallel for (int y, int x : range(8,16)) a[y,x] = (x + 0.5)/16 + 2*(y + 0.5)/8 + 4*(k + 0.5)/4;
+}
+gpu void read(Images<float> v, Images<vec4> one, Array<float>& off) {
+    parallel for (int i : range(343)) {
+        vec3 p = vec3(i % 7, i/7 % 7, i/49)/5.0 - 0.1;
+        vec3 edge = 0.5/vec3(16,8,4);
+        off[i] = abs(volume(v, p) - dot(clamp(p, edge, 1 - edge), vec3(1,2,4)));
+        if (i == 0) alone[0] = volume(one, p).w;
+    }
+}
+gpu float most(Array<float> a) { return max(a); }
+cpu void main() {
+    for (int k = 0; k < 4; ++k) fill(&v[k], k);
+    clear(one[0], vec4(5));
+    read(v, one, &off); print(most(off)); print(alone[0]);
+}""", "vulkan", {})
+        self.assertIsNone(error)
+        self.assertLess(values[0], 0.002)  # A sampler has 256 steps between two pixels.
+        self.assertEqual(values[1], 5)
+
+    def test_shadow_layers(self):
+        """The part of 5 x 5 pixels that a place sees, after its move along the normal. A layer answers like the map."""
+        source = """
+struct Corner { vec2 p; };
+Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+const int h = 40; const int w = 64;
+const mat4 view = mat4(vec4(1,0,0,0),vec4(0,1,0,0),vec4(0,0,2,1),vec4(0,0,-1,0));  // depth 2 - 1/z
+const vec3 n = vec3(2,3,0);
+Depth z(h,w); Images<float,f32> maps(2,h,w); Array<float> off(5*80*80);
+gpu vec4 across(Corner c) { return vec4(c.p, 0.5*c.p.x + 0.5, 1); }
+gpu vec4 down(Corner c) { return vec4(c.p, 0.5*c.p.y + 0.5, 1); }
+gpu void castDown(Depth& z) { parallel for (auto f : rasterize(screen, down, target(z))) f.emit(); }
+gpu void castAcross(Depth& z) { parallel for (auto f : rasterize(screen, across, target(z))) f.emit(); }
+gpu vec3 place(int r, int c, float depth) {
+    return vec3((vec2(c,r) + 0.5)*2/vec2(w,h) - 1.0, 1)/(2 - depth) - 0.021*n;
+}
+gpu float lit(int at, int size, int first) {
+    float sum = 0;
+    for (int k = -2; k <= 2; ++k) sum += clamp(at + k, 0, size - 1) >= first ? 0.2 : 0.0;
+    return sum;
+}
+gpu void compare(Depth z, Images<float> maps, Array<float>& off) {
+    parallel for (int i : range(80*80)) {
+        int c = i % 80 - 8; int r = i/80 - 8;
+        bool on = min(c, r) >= 0 && c < w && r < h;
+        vec3 p = place(r, c, 18.5/w + 0.0002);  // just behind column 18, which still counts as equal
+        off[5*i] = abs(shadowTest(z, view, p, n) - (on ? lit(c,w,18) : 1.0));
+        off[5*i+1] = abs(shadowTest(maps, 2, view, p, n) - (on ? lit(c,w,18) : 1.0));
+        off[5*i+2] = abs(shadowTest(maps, 0, view, place(r, c, 11.5/h + 0.0002), n) - (on ? lit(r,h,11) : 1.0));
+        off[5*i+3] = abs(shadowTest(z, view, place(r, c, 1.2), n) - 1);
+        off[5*i+4] = abs(shadowTest(z, view, place(r, c, 18.5/w + 0.001), n) - (on ? lit(c,w,19) : 1.0));
+    }
+}
+gpu float most(Array<float> a) { return max(a); }
+cpu void main() {
+    clear(z, 1); castDown(&z); copy(z, &maps[0]);
+    clear(z, 1); castAcross(&z); copy(z, &maps[1]);
+    compare(z, maps, &off); print(most(off));
+    Image<vec4> picture(8,8); present(picture);
+}"""
+        for options in ({}, {"reference": True}):
+            values, error = observe(source, "vulkan", options)
+            self.assertIsNone(error)
+            self.assertLess(values[0], 1e-6)
+        for size in ("4,64", "80,64", "40,63", "40,65"):  # A copy has the size of its source.
+            self.assertEqual(observe(source.replace("maps(2,h,w)", f"maps(2,{size})"), "vulkan", {})[1], "E0201")
+
     def test_cube_seams(self):
         """Halfway between two faces both weigh the same."""
         self.close(observe(looks(FLAT, "1,0,1", "1,0,0-1", "0,1,1"), "vulkan", {}),
@@ -729,7 +801,7 @@ cpu void main() { Images<float> m(6,4,4); clear(m,2); Image<float> a(4,4); clear
 
     def test_limits(self):
         # Both counts fit an int. No device has an image axis this long.
-        for source in (step("", size="50000,50000"), step("a[y,x] = 1.0;", ramp=False, size="1,2000000"),
+        for source in (step("", size="40000,50000"), step("a[y,x] = 1.0;", ramp=False, size="1,2000000"),
                        step("if (x+y == 0) a[0,0] = 1.0;", span="600000,1")):
             self.assertEqual(observe(source, "vulkan", {}), ([], "E0202"))
 

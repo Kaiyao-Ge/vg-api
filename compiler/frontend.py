@@ -558,8 +558,8 @@ class Parser:
             if self.token:
                 self.fail("A module cannot contain top-level loops")
         elif self.token == "parallel":
-            if any(s == "cpu" or (t == VOID and not any(p.type == AUTO for p in params))
-                   for s, params, t, _ in self.signatures.values()):
+            if any(not self.library(start) and (s == "cpu" or t == VOID and not any(p.type == AUTO for p in params))
+                   for s, params, t, start in self.signatures.values()):
                 self.fail("Cannot mix top-level loops with function entries")
             self.signatures[""] = ("gpu", (), VOID, self.pos)
         elif "main" not in self.signatures or self.signatures["main"][:3] != ("cpu", (), VOID):

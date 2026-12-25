@@ -315,6 +315,7 @@ cpu void main() {
 
 - GPU 代码写 `sample(m[i],uv)`、`m[i][y,x]` 和 `m[i].length(k)`。每个片元的 `i` 可以不同，越界为 `E0201`。`m.length(0)` 是层数。
 - `mipmaps(m)` 逐层计算。
+- 库函数 `copy` 把深度图像存为一层，`volume` 把各层当作立体的切片来采样，见 8.2。
 
 **图像的一部分。** 在 CPU 代码中，层 `m[i]`、级别 `a.level(k)` 和两者的组合 `m[i].level(k)` 可以写在图像变量能出现的位置，包括 `&` 实参和赋值的左侧。函数得到的是普通的 `Image`，循环、`clear` 和绘制都不必改动。
 
@@ -454,7 +455,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | CPU 时间与输出 | `nextFrame()`、`seconds()`、`deltaTime()`、`print(x)`、`clear(image,value)`、`present(image)` |
 | 数值与向量 | `sin`、`cos`、`tan`、`asin`、`acos`、`atan`、`log`、`log2`、`pow`、`fract`、`floor`、`ceil`、`round`、`exp`、`abs`、`sign`、`sqrt`、`min`、`max`、`clamp`、`mix`、`smoothstep`、`mod`、`step`、`radians`，以及片元中的 `dFdx`、`dFdy`、`fwidth` |
 | 几何 | `dot`、`length`、`distance`、`normalize`、`cross`、`reflect`、`refract`、`transpose`、`inverse`、`mat4`。`rotateY` 按角度旋转，`ortho`、`perspective`、`cubeFace`、`shadowTest` 属于库 |
-| 采样 | `sample`、`tile`、`cube`，CPU 上的 `mipmaps`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
+| 图像 | `sample`、`tile`、`cube`，CPU 上的 `mipmaps`，库函数 `volume`、`copy`。`f.pixel` 是片元 `f` 的像素中心，类型为 `vec2`，如左上角为 `(0.5,0.5)` |
 
 数值函数对向量逐分量计算，见第 4 节。数值与几何函数都声明在 [math.vg](lib/math.vg) 中。`extern gpu` 声明一条硬件指令，只有标准库可以这样写。其余是普通的 VG 函数。
 
@@ -481,6 +482,10 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `tangentFrame(vec3)` | 返回一个旋转 `mat3`，第三列为给定的单位向量 |
 | `perspective(eye,target,fovY,aspect,near,far)` | 从 `eye` 看向 `target` 的 `mat4`。`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高，`0<near<far`。深度在 `near` 处为 0，在 `far` 处为 1。朝向约定与 `ortho` 相同 |
 | `cubeFace(eye,face,near,far)` | 从 `eye` 透过立方体图像第 `face` 面看出去的 `mat4`，`face` 为 0 到 5，深度与 `perspective` 相同。用它画入 `m[face]` 的点 `p`，由 `cube(m,p-eye)` 取回。立方体的面左右相反，所以要用 `back(mesh)` 保留平时 `front(mesh)` 保留的三角形 |
+| `shadowTest(shadow,view,p,n)` | 库函数，位置 `p` 受光的比例，由阴影图 `shadow` 中 5×5 个像素求平均。`view` 是绘制它的矩阵，`n` 是单位法线。为避免表面遮住自己，先把 `p` 沿 `n` 移动 0.021 个世界单位，深度再减去 0.00035。落在图外、超出远处或在光源背后的位置为 1 |
+| `shadowTest(shadows,k,view,p,n)` | 相同，阴影图是 `Images<float>` 的第 `k` 层，`k` 超出范围时取最近的一层。用六层表示点光源的六面时，应按移动后的位置 `p+0.021*n` 选面，否则接缝处会漏光 |
+| `copy(z,&a)` | 库函数，把深度图像 `z` 存入同样大小的 `Image<float>`，例如 `copy(z,&shadows[k])`，大小不同时报告 `E0201`。`a` 应使用 `f32` 格式，默认格式不足以比较深度 |
+| `volume(m,vec3)` | 库函数，把 `Images` 的 `n` 层当作立体的切片，在 x、y、z 三个方向插值。三个坐标都以 0 到 1 覆盖整个立体，第 `k` 层的中心在 `(k+0.5)/n`，边界外取最近的值。只读级别 0，返回像素类型 |
 | `linear(F)` | 库函数，把按屏幕值（sRGB）选的颜色精确换算成线性值，各分量在 0 到 1 之间 |
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 | `cube(images,vec3)`、`cube(images,vec3,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
