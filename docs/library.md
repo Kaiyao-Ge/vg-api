@@ -1,6 +1,6 @@
 # 库参考
 
-本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对写出 `import` 的文件：
+本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对于写有 `import` 的文件：
 
 ```cpp
 import "../lib/image.vg";
@@ -8,7 +8,7 @@ import "../lib/image.vg";
 
 签名中 `F` 表示 `float` 或任意一种浮点向量，`V` 表示浮点向量，`T` 表示元素或像素类型。对向量，数值函数逐分量计算，可以混用一种向量和 `float`。需要 `float` 的位置可以写整数。除非另外说明，函数在 CPU 和 GPU 代码中都能使用。
 
-不满足“要求”的输入没有确定的结果，运行时也不会报错。例外是数组下标和长度，它们总是被检查。
+输入不满足“要求”时结果不确定，运行时不报错。下标越界和长度不符例外，总会报错。
 
 ## 数值
 
@@ -58,7 +58,7 @@ import "../lib/image.vg";
 
 ### mix
 
-`F mix(F a, F b, F t)`。`a + (b - a)*t`。`t` 不必在 0 到 1 之间。
+`F mix(F a, F b, F t)`。`a + (b - a)*t`。`t` 可以超出 0 到 1。
 
 ### step, smoothstep
 
@@ -169,9 +169,9 @@ cpu void main() {
 
 ### sum, max, dot
 
-`T sum(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`max` 不接受 `filter` 的结果那样长度可变的输入。
+`T sum(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`max` 的输入须有固定的长度，`filter` 的结果不能传给它。
 
-浮点求和的次序由实现决定，因此不同设备的结果可能相差几个末位。
+浮点求和的次序由实现决定，因此不同设备的结果，最后几位可能不同。
 
 ### scatterAdd
 
@@ -204,7 +204,7 @@ cpu void main() {
 
 加第三个实参 `float level` 指定级别。不写时，片元按相邻片元的 `uv` 之差选择级别，其他代码使用级别 0。用于循环、顶点和片元。
 
-片元中不写级别的采样不要放在条件分支里，那里的级别不确定。深度图像只能用 `sample`，结果是最近的像素。
+在片元的条件分支里采样时要写明级别，否则级别不确定。深度图像只能用 `sample`，结果是最近的像素。
 
 ### cube
 
@@ -250,7 +250,7 @@ cpu void main() {
 
 ### coverage, instance
 
-`coverage(positions, values, destination)`。`rasterize` 和 `instances` 的基础。两路输入是同一个网格的两个 `map`。`instance(items)` 在这样的 `map` 中取当前实例的那一项。
+`coverage(positions, values, destination)`。`rasterize` 和 `instances` 的基础。`positions` 和 `values` 来自同一个网格的顶点：前者是算出位置的 `map`，后者给出交给片元的值，可以是顶点本身，也可以是 `map`。在这样的 `map` 中用 `instance(items)` 取当前实例的那一项。
 
 ### front, back
 

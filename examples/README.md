@@ -1,15 +1,15 @@
 # 示例
 
-示例分为三组。`compute/` 只做计算，大多在两个目标上都能运行。`graphics/` 以绘制为主。`simulation/` 同时使用两者：先计算，再把结果画出来。先读[教程](../docs/tutorial.md)会更容易理解它们。其中四个程序在[编译过程](../docs/process.md)中有逐步的说明。
+示例分为三组。`compute/` 只做计算，大多在两个目标上都能运行。`graphics/` 以绘制为主。`simulation/` 同时使用两者：先计算，再把结果画出来。建议先读[教程](../docs/tutorial.md)。`pressure`、`lanterns`、`room` 和 `descent` 四个示例在[编译过程](../docs/process.md)中有逐步的说明。
 
-在仓库根目录运行。没有显卡时，计算程序可以加 `--target native`：
+在仓库根目录运行。计算程序可以加 `--target native` 在 CPU 上运行：
 
 ```powershell
 .\vg run examples/compute/filter.vg --target native
 .\vg run examples/graphics/live.vg
 ```
 
-图形程序打开窗口，按 Esc 退出。要保存画面而不打开窗口：
+图形程序打开窗口，按 Esc 退出。加 `--headless` 时不打开窗口，只保存画面：
 
 ```powershell
 .\vg run examples/graphics/live.vg -- --headless --frames 60
@@ -39,7 +39,7 @@
 | 程序 | 内容 |
 |---|---|
 | [sail.vg](graphics/sail.vg) | 最小的绘制：顶点写在源码中的帆船 |
-| [courtyard.vg](graphics/courtyard.vg) | 从文件读取网格，绘制阴影和画面，没有 `main` |
+| [courtyard.vg](graphics/courtyard.vg) | 从文件读取网格，绘制阴影和画面，省略了 `main` |
 | [live.vg](graphics/live.vg) | 同一座庭院，太阳和相机移动 |
 | [split.vg](graphics/split.vg) | 保存白天的画面，再修改网格画出夜晚 |
 | [floor.vg](graphics/floor.vg) | 读取照片作贴图，用计算循环柔化远处 |
@@ -59,7 +59,7 @@
 | ![gbuffer](../assets/fog.png) gbuffer | ![room](../assets/room.png) room | ![deferred](../assets/deferred.png) deferred |
 | ![sparks](../assets/sparks.png) sparks | | |
 
-[scene.vg](graphics/scene.vg) 是几个画面程序共用的形状和公式，不能单独运行。
+[scene.vg](graphics/scene.vg) 是几个图形程序共用的形状和公式，由它们导入。
 
 ## simulation：计算与绘制
 

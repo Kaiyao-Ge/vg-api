@@ -1,6 +1,6 @@
 # 与 C 和 C++ 互相调用
 
-VG 程序可以调用 C 和 C++ 函数，C++ 工程也可以调用 VG 函数。两个方向都不需要手写绑定代码。
+VG 程序可以调用 C 和 C++ 函数，C++ 工程也可以调用 VG 函数。两个方向的绑定代码都由 VG 生成。
 
 ## 从 VG 调用 C 或 C++
 
@@ -38,7 +38,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 | `int`、`float` | `int32_t`、`float` |
 | `string` | 以 NUL 结尾的 UTF-8 `const char*` |
 | `in Array<T>` | 只读指针和长度 |
-| `out Array<T>` | 全零的可写指针和长度，不包含旧内容 |
+| `out Array<T>` | 可写指针和长度，内容已清零 |
 | `inout Array<T>` | 带有当前内容的可写指针和长度 |
 
 - C 函数返回状态码。0 表示成功。`return vg_error(ctx, "原因");` 使 VG 程序以 `E0301` 结束，数组不会被改动。

@@ -1,6 +1,6 @@
 # 图形
 
-VG 的绘制也是 `parallel for`。顶点变换和像素计算是普通的 `gpu` 函数，图像和网格是普通的值。没有单独的着色器语言，也不需要声明绑定、布局和资源状态。图形能力目前只在 Vulkan 上提供。
+VG 的绘制也是 `parallel for`。顶点变换和像素计算是普通的 `gpu` 函数，图像和网格是普通的值，绑定、布局和资源状态由 VG 处理。图形需要 `vulkan` 目标。
 
 ## 帧
 
@@ -11,7 +11,7 @@ while (nextFrame()) {
 }
 ```
 
-`nextFrame()` 结束上一帧并开始新的一帧，关闭窗口或达到 `--frames` 指定的帧数后返回假。`seconds()` 是从第一帧开始的时间，`deltaTime()` 是与上一帧的间隔，单位都是秒。离屏运行时每帧固定前进 1/60 秒。`present(image)` 每帧至多调用一次，图像可以是任意尺寸，窗口按比例缩放。
+`nextFrame()` 结束上一帧并开始新的一帧，关闭窗口或达到 `--frames` 指定的帧数后返回假。`seconds()` 是从第一帧开始的时间，`deltaTime()` 是与上一帧的间隔，单位都是秒。离屏运行时每帧固定前进 1/60 秒。`present(image)` 每帧至多调用一次，图像可以是任意尺寸，显示时按比例缩放到窗口。
 
 [input.vg](../lib/input.vg) 提供键盘、鼠标和窗口尺寸，见[库参考](library.md#input)。
 
@@ -31,7 +31,7 @@ Depth z(720, 1280);                   // 深度，初始为 1
 |---|---|---|
 | `a[y,x]` | 读写一个像素 | GPU 循环。片元只能读 |
 | `sample(a, uv)`、`tile(a, uv)` | 在像素之间插值。`uv` 从 0 到 1 覆盖整张图，`tile` 在图外重复 | 循环、顶点和片元 |
-| `sample(a, uv, level)` | 指定级别 | 同上 |
+| `sample(a, uv, level)` | 指定 mipmap 级别。0 是原图，每加 1 边长减半 | 同上 |
 | `cube(m, direction)` | 把六层当作立方体贴图采样 | 同上 |
 | `a = mipmaps(a);` | 生成较小的级别 | CPU |
 | `m[i]`、`a.level(k)` | 图像的一层、一个级别。可以像图像变量一样传递和赋值 | CPU |
@@ -165,7 +165,7 @@ cpu void main() {
 | 阴影图、级联阴影、PCSS 软阴影 | [courtyard.vg](../examples/graphics/courtyard.vg)、[gbuffer.vg](../examples/graphics/gbuffer.vg)、[soft-shadows.vg](../examples/graphics/soft-shadows.vg) |
 | 基于物理的材质、法线贴图、多重采样 | [room](../examples/graphics/room/main.vg) |
 | 延迟渲染、环境光遮蔽、泛光 | [deferred](../examples/graphics/deferred/main.vg) |
-| 屏幕空间反射，用逐级最近表面加速 | [reflections.vg](../examples/graphics/reflections.vg) |
+| 屏幕空间反射，用最近表面的多级图像加速 | [reflections.vg](../examples/graphics/reflections.vg) |
 | 体积雾 | [gbuffer.vg](../examples/graphics/gbuffer.vg) |
 | 半透明排序混合、叠加混合、文字 | [sparks](../examples/graphics/sparks/main.vg) |
 | 跨帧累积 | [flow](../examples/simulation/flow/main.vg)、[views.vg](../examples/graphics/views.vg) |

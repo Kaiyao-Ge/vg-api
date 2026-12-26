@@ -1,6 +1,6 @@
 # 安装
 
-VG 支持 Windows 和 Linux（包括 WSL），处理器须为 x86-64。目前需要从源码编译一次。编译好之后，编写和运行 VG 程序不再需要 CMake、C++ 编译器、Python 或着色器工具。
+VG 支持 Windows 和 Linux（包括 WSL），处理器须为 x86-64。目前需要从源码编译一次。编译好之后，编写和运行 VG 程序只需要 `vg` 命令，使用显卡时还需要驱动。
 
 ## 需要的工具
 
@@ -14,7 +14,7 @@ VG 支持 Windows 和 Linux（包括 WSL），处理器须为 x86-64。目前需
 | Vulkan SDK、GLM | Vulkan 1.3 | 只有 `vulkan` 目标需要 |
 | X11 头文件 | | 只有 Linux 上的 `vulkan` 目标需要 |
 
-没有 Vulkan 开发环境时，只编译 `native` 目标。
+缺少 Vulkan SDK 时，只编译 `native` 目标。
 
 在 Ubuntu 24.04 上安装依赖：
 
@@ -35,7 +35,7 @@ cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-第一条命令取得 LLVM 的动态库，VG 不使用其中的 Python 代码。结果在 `build/vg/`。根目录的 `vg.cmd` 和 `vg` 会启动它。
+第一条命令把 LLVM 的动态库下载到 `build/llvm/`。编译结果在 `build/vg/`，由根目录的 `vg.cmd` 和 `vg` 启动。
 
 ## 检查安装
 
@@ -47,14 +47,14 @@ cmake --build build/cmake --target install
 
 前两条命令打印 `84`，第一条用 CPU，第二条用显卡。第三条打开窗口，显示光影变化的庭院。按 Esc 退出。
 
-## 制作可以搬走的目录
+## 打包
 
 ```powershell
 cmake --install build/cmake --prefix dist
 cmake --install build/cmake --prefix dist --component package
 ```
 
-`dist/vg/` 包含编译器、运行时、标准库、示例和文档，可以复制到其他机器上使用。那台机器需要显卡驱动。Windows 上还需要上述 Visual C++ 运行库，Linux 上还需要 libpng。
+`dist/vg/` 包含编译器、运行时、标准库、示例和文档，可以复制到其他机器上使用。那台机器使用显卡时需要驱动。Windows 上还需要上述 Visual C++ 运行库，Linux 上还需要 libpng。
 
 ## 常见问题
 
@@ -62,5 +62,5 @@ cmake --install build/cmake --prefix dist --component package
 |---|---|
 | CMake 提示 `LLVM is missing` | 先执行第一条 `pip` 命令 |
 | 运行时提示 `launchers/vulkan` 不存在 | 编译时没有找到 Vulkan。安装 Vulkan SDK 后重新执行两条 `cmake` 命令 |
-| 没有合适的显卡 | 用 `--target native` 运行计算程序。Linux 上可以安装 Mesa 的 llvmpipe，加 `--device llvmpipe` 在 CPU 上绘制 |
+| 电脑上缺少支持 Vulkan 1.3 的显卡 | 用 `--target native` 运行计算程序。Linux 上可以安装 Mesa 的 llvmpipe，加 `--device llvmpipe` 在 CPU 上绘制 |
 | 找到多块显卡，用错了一块 | 加 `--device` 和名称的一部分，例如 `-- --device RTX` |

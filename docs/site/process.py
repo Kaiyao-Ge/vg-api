@@ -107,7 +107,7 @@ def version(program, source, shown):
             notes += [f"{launches} 次派发"] * (launches > 1)
             rows += (f'<li tabindex="0" data-line="{place[1]}"><b>{title}</b>，第 {place[1]} 行'
                      + "".join(f"<br>{escape(note)}" for note in notes) + "</li>")
-    rows += f'<li class="pass">另有 {hidden} 步在没有显示的源码中，其中一些只在开始时执行</li>' * bool(hidden)
+    rows += f'<li class="pass">源码的其余部分还有 {hidden} 步，其中一些只在开始时执行</li>' * bool(hidden)
     return (f'<div class="columns"><pre class="source">{code}</pre><ol>{rows}</ol></div>'
             f"<details><summary>编译器的原始输出</summary><p>以 <code>vg</code> 开头的名称是编译器加入的数组。</p>"
             f"<pre>{escape(text)}</pre></details>")

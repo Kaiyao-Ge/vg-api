@@ -2,7 +2,7 @@
 
 这里检查 `examples/compute` 中两组改写自开源项目的示例：[cuda-samples](../../examples/compute/cuda-samples/main.vg) 与 [NVIDIA CUDA Samples](https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878)，[micrograd](../../examples/compute/micrograd/main.vg) 与 [karpathy/micrograd](https://github.com/karpathy/micrograd/tree/7bc720e951fe422b8f8814aa5aa1b64121d26b4c)。所有命令在仓库根目录执行。
 
-日常测试只运行示例并核对输出，不需要联网：
+日常测试运行示例并核对输出，可以离线进行：
 
 ```powershell
 python -m tests test_ports
@@ -24,11 +24,11 @@ python -B tests/ports/gradients.py vulkan native --rounds 31
 ```
 
 - [samples.py](samples.py) 用固定的随机输入检查求和、矩阵乘和直方图的完整结果。整数逐项相等。较大的矩阵与双精度结果比较，最大绝对误差须小于 0.001，相对 L2 误差小于 0.00001。
-- [gradients.py](gradients.py) 运行上游的表达式测试和两个小型网络，比较损失、梯度和更新后的参数，并用中心差分独立复核。不需要 PyTorch。
+- [gradients.py](gradients.py) 运行上游的表达式测试和两个小型网络，比较损失、梯度和更新后的参数，并用中心差分独立复核。
 
 ## NVIDIA 原版
 
-在 Linux 或 WSL 中可以同时运行 NVIDIA 的原版内核。`nvcc` 只用来编译原版，VG 仍使用 Vulkan。
+在 Linux 或 WSL 中可以同时运行 NVIDIA 的原版内核。`nvcc` 用来编译原版，VG 使用 Vulkan。
 
 ```sh
 python3 -B tests/ports/upstream.py --fetch
@@ -42,8 +42,8 @@ OPENBLAS_NUM_THREADS=1 python3 -B tests/ports/samples.py vulkan nvidia --rounds 
 
 ## 与原版的差别
 
-- VG 的矩阵乘每次迭代计算一个元素，没有复刻原版的共享内存分块。
+- 原版的矩阵乘使用共享内存分块，VG 版每次迭代计算一个元素。
 - 直方图的原版每个键占一个字节，VG 占四个字节。
-- micrograd 的 VG 版把节点存放在数组中，用编号代替对象引用。支持加、乘、ReLU、倒数及其组合，没有任意实数幂。每次反向计算先清空梯度，原版会累积。
+- micrograd 的 VG 版把节点存放在数组中，用编号代替对象引用。它支持加、乘、ReLU、倒数及其组合，原版还支持任意实数幂。VG 版每次反向计算先清空梯度，原版会累积。
 
 分发这些示例时保留各文件夹中的 `LICENSE`。

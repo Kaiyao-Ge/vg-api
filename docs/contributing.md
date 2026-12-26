@@ -10,7 +10,7 @@ cmake --build build/cmake --target install
 
 ## 运行测试
 
-测试使用 Python 3.12 或更新版本的标准库，不需要安装其他包。测试着色器需要 Vulkan SDK 中的 `spirv-val`。
+测试只使用 Python 3.12 或更新版本的标准库。测试着色器需要 Vulkan SDK 中的 `spirv-val`。
 
 ```powershell
 python -m tests
@@ -31,7 +31,7 @@ python -m tests test_shapes.ShapesTest -j 4
 
 ## 参考实现和差分测试
 
-`tests/reference.py` 是标量和数组子集的独立解释器，不使用编译器的任何代码。差分测试用它生成随机程序的正确结果，再与各目标比较：
+`tests/reference.py` 是标量和数组子集的解释器，与编译器分开实现。差分测试用它生成随机程序的正确结果，再与各目标比较：
 
 ```powershell
 python -m tests.differential --targets native --seeds 0 1
@@ -42,7 +42,7 @@ python -m tests.differential --targets native vulkan --extended
 
 ## 性能对照
 
-[tests/bench](../tests/bench/README.md) 比较画面程序与手写 Vulkan、计算程序与手写 CUDA。[tests/ports](../tests/ports/README.md) 把几个 NVIDIA 示例与原版比较。测量时关闭其他占用显卡的程序。
+[tests/bench](../tests/bench/README.md) 比较图形程序与手写 Vulkan、计算程序与手写 CUDA。[tests/ports](../tests/ports/README.md) 把改写自 NVIDIA CUDA Samples 和 micrograd 的示例与原版比较。测量时关闭其他占用显卡的程序。
 
 ## 生成文档
 
@@ -53,7 +53,7 @@ cmake -S . -B build/cmake
 cmake --build build/cmake --target docs
 ```
 
-打开 `build/docs/index.html`。页面不需要联网，可以直接放到任何静态网站上。推送到 `main` 之后，GitHub Actions 生成同样的网页并发布到 [GitHub Pages](https://kaiyao-ge.github.io/vg-api/)。仓库设置中 Pages 的来源要先选为 GitHub Actions。
+打开 `build/docs/index.html`。页面可以离线使用，也可以放到静态网站上。推送到 `main` 之后，GitHub Actions 生成同样的网页并发布到 [GitHub Pages](https://kaiyao-ge.github.io/vg-api/)。仓库设置中 Pages 的来源要先选为 GitHub Actions。
 
 `docs/process.md` 中的每个 `diff` 块对应一个例子的两个版本。生成网页时，[process.py](site/process.py) 编译这两个版本，用可以切换的源码和步骤列表代替这个块。
 
@@ -63,7 +63,7 @@ cmake --build build/cmake --target docs
 
 - C++20，写法接近 C。名称用 camelCase，缩进两格，每行不超过 120 个字符。
 - 注释用英文，只说明代码本身看不出来的内容。
-- 新能力优先用 VG 写进标准库。只有库无法表达时才修改编译器，修改时应推广已有的规则，不为单个函数增加特例。
+- 新能力优先用 VG 写进标准库。只有库无法表达时才修改编译器，修改时推广已有的规则，避免为单个函数增加特例。
 - 修复错误时先加入能重现它的测试。
 
 ## 持续集成
