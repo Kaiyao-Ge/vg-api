@@ -67,6 +67,7 @@ class SceneTest(GpuTest):
 
 class PictureTest(GpuTest):
     """Pictures without a hand-written program are compared with the geometry."""
+    @patch.dict(os.environ, RESOLVES)
     def example(self, name, changes, frames=1):
         path = demo.EXAMPLES / name
         source = path.read_text(encoding="utf8")
@@ -158,7 +159,6 @@ cpu void main() {"""
         _, (off,), _ = self.example("gbuffer.vg", {"cpu void main() {": probe, "        present(picture);": look})
         self.assertLess(off, 0.025*180*320)
 
-    @patch.dict(os.environ, RESOLVES)
     def test_only_the_named_passes(self):
         for name, passes in ("soft-shadows.vg", 2), ("reflections.vg", 2), ("gbuffer.vg", 4):
             with self.subTest(name):

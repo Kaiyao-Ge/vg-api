@@ -12,6 +12,7 @@ import tempfile
 
 import demo
 import vg
+from .gpu import STORAGE
 from .reference import evaluate
 
 
@@ -396,7 +397,7 @@ def variants(target, extended):
     yield {"fuse": False}
     if target == "vulkan" and extended:
         yield {"storage": "auto", "reference": True}
-        yield {"storage": "device", "fuse": False}
+        yield {"storage": STORAGE, "fuse": False}
 
 
 def observe(source, target, options):
