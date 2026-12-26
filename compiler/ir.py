@@ -1,5 +1,6 @@
 """Typed VG computation. No target language, resource slots or device handles."""
 from dataclasses import dataclass, field, replace
+from functools import wraps
 
 
 @dataclass(frozen=True)
@@ -106,6 +107,23 @@ class Op:
             if uses:
                 text += " [" + ", ".join(f"{mode} {name}" for name, mode in uses.items()) + "]"
         return "\n".join([text, *(stmt.dump(indent + "  ", functions) for stmt in self.body)])
+
+
+def limited(compile):
+    """A function that starts a part of the compiler. An expression can be too long for the recursion of its passes."""
+    @wraps(compile)
+    def checked(*args, **options):
+        try:
+            return compile(*args, **options)
+        except RecursionError as error:
+            site, trace = None, error.__traceback__
+            while trace:  # The innermost place in the source that the passes had reached.
+                for value in trace.tb_frame.f_locals.values():
+                    value = value.site if isinstance(value, Op) else value
+                    site = value if isinstance(value, Site) else site
+                trace = trace.tb_next
+        raise ValueError(diagnostic("E0101", "This expression is too long, save a part of it in a variable", site))
+    return checked
 
 
 @dataclass(frozen=True)

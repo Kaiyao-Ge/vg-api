@@ -6,7 +6,7 @@ from .codegen import Layout
 from .collectives import split_collectives
 from .domains import bind_lengths, bind_scalars
 from .values import forward_values
-from .ir import MAT4, VECTORS, diagnostic
+from .ir import MAT4, VECTORS, diagnostic, limited
 from .streams import substitute
 
 TARGETS = ("vulkan", "native")
@@ -98,6 +98,7 @@ def place_arrays(program):
             program.functions[name] = replace(fn, body=tuple(place(s, name if fn.entry else "") for s in fn.body))
 
 
+@limited
 def specialize(ir, target="vulkan", reference=False):
     if ir.target or target not in TARGETS:
         raise ValueError(f"Expected a logical program and a supported target, got {target}")

@@ -49,7 +49,7 @@ foreach(target vg_runtime make_courtyard)
 endforeach()
 # An external C++ executable owns main(). Only the selected VG functions are public.
 function(vg_add_module target source)
-  find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
+  find_package(Python3 3.12 REQUIRED COMPONENTS Interpreter)
   set(root "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
   set(out "${CMAKE_CURRENT_BINARY_DIR}/${target}.vg")
   get_filename_component(src "${source}" ABSOLUTE)

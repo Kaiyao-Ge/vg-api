@@ -4,11 +4,12 @@ from dataclasses import replace
 from functools import lru_cache
 import json
 import math
+import os
 from pathlib import Path
 import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
-                 Op, Program, Type, attachments, branches, diagnostic, endings, ends, inspect, legacy_targets,
+                 Op, Program, Type, attachments, branches, diagnostic, endings, ends, inspect, legacy_targets, limited,
                  resource_name, temporary, updates)
 from .streams import STREAM_OPS, ZERO, element, lower_streams, overwritten, rename, single, stream, substitute
 from .domains import infer_lengths, inline_scalars
@@ -21,12 +22,13 @@ from .versions import Call, bind_values, borrow_error, check_borrows, check_recu
 from .values import inline_calls, order_values
 from .vgtypes import CPU, FORMATS, IVEC2, REPLACED, SAMPLES, WIDTH, constructor, member, filled, surface, whole
 
-NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?")
-TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r"//[^\n]*|/\*.*?\*/|\s+|[a-zA-Z_]\w*|"
+NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?", re.A)
+TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r'(//[^\n]*|/\*.*?\*/|\s+)|("[^\n]*)|(/\*)|[a-zA-Z_]\w*|'
                    + NUMBER.pattern + r"|"
-                   r"\+\+|--|&&|\|\||<<|>>|[-+*/%<>=!]=|.", re.S)
+                   r"\+\+|--|&&|\|\||<<|>>|[-+*/%<>=!]=|.", re.A | re.S)
 PREC = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, "<=": 7, ">": 7, ">=": 7,
         "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
+NESTING = 200  # Statements, operands and ?: around anything.
 INTEGER = {"%", "&", "|", "^", "<<", ">>"}
 LIB = Path(__file__).resolve().parents[1] / "lib"
 PRELUDE = LIB / "prelude.vg"
@@ -43,6 +45,7 @@ PRIVATE = {"vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne"}
 TRUE, FALSE = (Op("literal", BOOL, name=name) for name in ("true", "false"))
 
 
+@limited
 def analyze(source, *, source_path=None, exports=(), library=None, fuse=True, reference=False):
     return Parser(source, library, source_path).program(fuse, exports, reference)
 
@@ -52,42 +55,58 @@ def parse(source, *, target="vulkan", reference=False, **options):
 
 
 @lru_cache(32)
-def tokenize(source):
-    return tuple(words(source))
+def tokenize(source, file):
+    return tuple(words(source, file))
 
 
-def words(source):
-    source = source.removeprefix("\ufeff")  # Some editors start a UTF-8 file with a byte order mark.
+def words(source, file):
+    # Some editors start a UTF-8 file with a byte order mark.
+    source = source.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     line = 1
     lines = source.split("\n")
     for match in TOKEN.finditer(source):
         token = match.group()
-        if not token.isspace() and not token.startswith(("//", "/*")):
-            column = match.start() - source.rfind("\n", 0, match.start())
-            yield token, (line, column, lines[line-1])
+        if not match[1]:
+            loc = line, match.start() - source.rfind("\n", 0, match.start()), lines[line-1]
+            problem = ("Expected a UTF-8 string without NUL" if match[2] else "This comment has no end" if match[3] else
+                       f"Only comments and strings can contain {token} (U+{ord(token):04X})" if token[0] > "~" else "")
+            if problem:
+                raise ValueError(diagnostic("E0101", problem, Site(file, *loc)))
+            yield token, loc
         line += token.count("\n")
     yield "", (line, len(lines[-1])+1, lines[-1])
 
 
-def module_tokens(path, source, files, active=()):
+def read(path):
+    try:
+        return path.read_text(encoding="utf8")
+    except UnicodeError:
+        raise ValueError(diagnostic("E0101", f"{path.name} is not UTF-8", None)) from None
+
+
+def module_tokens(path, source, folder, files, active=()):
     """Resolve a module's leading imports once, relative to the declaring file."""
+    def fail(message, loc):
+        raise ValueError(diagnostic("E0101", message, Site(shown(path, folder), *loc)))
+
     files.add(path)
-    tokens = iter(tokenize(source))
+    tokens = iter(tokenize(source, shown(path, folder)))
     token, loc = next(tokens)
     while token == "import":
-        origin = f"{path} Line {loc[0]}"
         file = next(tokens)[0]
         if not file.startswith('"') or len(file) < 3 or next(tokens)[0] != ";":
-            raise ValueError(f'{origin}: expected import "path.vg";')
-        child = (path.parent / file[1:-1]).resolve()
+            fail('Expected import "path.vg";', loc)
+        try:
+            child = (path.parent / file[1:-1]).resolve()
+            code = "" if child in files else child.read_text(encoding="utf8")
+        except UnicodeError:
+            fail(f"{file[1:-1]} is not UTF-8", loc)
+        except (OSError, RuntimeError, ValueError):  # A loop of links, or a path that no file can have.
+            fail(f"Cannot read {file[1:-1]}", loc)
         if child == path or child in active:
-            raise ValueError(f"{origin}: Cyclic import of {child}")
+            fail(f"Cyclic import of {shown(child, folder)}", loc)
         if child not in files:
-            try:
-                code = child.read_text(encoding="utf8")
-            except (OSError, UnicodeError) as e:
-                raise ValueError(f"{origin}: cannot import {child}: {e}") from e
-            yield from module_tokens(child, code, files, (*active, path))
+            yield from module_tokens(child, code, folder, files, (*active, path))
         token, loc = next(tokens)
     while token:
         yield token, (path, *loc)
@@ -103,7 +122,13 @@ def shipped(path):
 
 @lru_cache
 def shown(path, folder):
-    return (path.relative_to(folder) if path.is_relative_to(folder) else path).as_posix()
+    """The name of a file in messages and programs. It tells nothing about the folders of the user."""
+    if shipped(path):
+        return "vg/lib/" + path.name
+    try:
+        return Path(os.path.relpath(path, folder)).as_posix()
+    except ValueError:  # It is on another drive.
+        return path.as_posix()
 
 
 def structs(tokens):
@@ -126,6 +151,17 @@ def located(parse):
     return parse_at
 
 
+def nested(parse):
+    def parse_inside(self, *args, **kwargs):
+        if self.depth > NESTING:
+            self.fail(f"Nested deeper than {NESTING} levels")
+        self.depth += 1
+        result = parse(self, *args, **kwargs)
+        self.depth -= 1
+        return result
+    return parse_inside
+
+
 def scalar_step(dst, value):
     """Write one number between the loops of a GPU function."""
     return single(Op("store", args=(dst, ZERO, value)) if dst.type.array else Op("assign", args=(dst, value)), name="scalar")
@@ -141,12 +177,13 @@ class Undecided(Exception):
 
 class Parser:
     def __init__(self, source, library, source_path):
+        self.root = Path(source_path or "<source>").resolve()
+        self.folder = self.root.parent
         self.files = set()
         if library is None:
             library = PRELUDE.read_text(encoding="utf8")
-        library = list(module_tokens(PRELUDE, library, self.files))[:-1]
-        self.root = Path(source_path or "<source>").resolve()
-        program = list(module_tokens(self.root, source, self.files))
+        library = list(module_tokens(PRELUDE, library, self.folder, self.files))[:-1]
+        program = list(module_tokens(self.root, source, self.folder, self.files))
         self.tokens = library + program
         self.expanding = set()
         self.context = ()
@@ -172,6 +209,7 @@ class Parser:
         while any(token.startswith(self.hosted_prefix) for token in self.reserved):
             self.hosted_prefix += "_"
         self.pos = 0
+        self.depth = 0  # What encloses this place in its function, see NESTING.
         self.arrays = {}
         self.shapes, self.formats = {}, {}
         self.array_sites = {}
@@ -207,7 +245,7 @@ class Parser:
 
     def site(self, pos=None):
         path, line, column, text = self.tokens[self.pos if pos is None else pos][1]
-        site = Site(shown(path, self.root.parent), line, column, text, self.title(self.function), self.context)
+        site = Site(shown(path, self.folder), line, column, text, self.title(self.function), self.context)
         # A library is not at fault for what it was given.
         return replace(self.entry, inside=site.label()) if self.entry else site
 
@@ -285,7 +323,7 @@ class Parser:
                 or not function and name in self.overloads[self.library()]):
             self.fail(f"Duplicate declaration {name}")
         path, line, *_ = self.tokens[self.pos - 1][1]
-        self.places[name] = f"{path.name}:{line}"
+        self.places[name] = f"{shown(path, self.folder)}:{line}"
         if name in self.signatures and self.library(self.signatures[name][3]) and not self.library():
             # The program keeps its names. A function of the library steps aside.
             new = self.separate(name)
@@ -329,7 +367,7 @@ class Parser:
     def described(self, function):
         _, params, _, start = self.signatures[function]
         path, line, *_ = self.tokens[start - 1][1]
-        return f"{self.title(function)}({', '.join(str(p.type) for p in params)}) at {path.name}:{line}"
+        return f"{self.title(function)}({', '.join(str(p.type) for p in params)}) at {shown(path, self.folder)}:{line}"
 
     def record(self):
         name = self.declaration()
@@ -646,7 +684,7 @@ class Parser:
         self.stage, params, self.result, self.pos = self.signatures[name]
         self.function, functions = self.origins.get(name, (name, {}))
         self.uses = self.body_uses.setdefault(name, [])
-        self.constant, self.entry = False, self.entries.get(name)
+        self.constant, self.entry, self.depth = False, self.entries.get(name), 0
         self.vars = self.scope().copy()
         # A helper expanded in this body still means the global that a parameter hides.
         own = {p.name: self.temporary(p.name, None, p.type).name if p.name in self.globals or p.name in self.meshes
@@ -833,6 +871,7 @@ class Parser:
         return {entry: kernel, name: wrapper}
 
     def gpu_body(self, name, output=None, scalar=False):
+        self.depth = 1  # Each step is a statement.
         while self.token and (not name or not self.accept("}")):
             if self.token == "parallel":
                 before = []
@@ -1335,7 +1374,8 @@ class Parser:
     def expr(self, minimum=1):
         return self.operators(self.primary(), minimum)
 
-    def primary(self):
+    @nested
+    def primary(self, layers=False):
         token = self.take()
         if token == "&":
             borrow_error("A writable borrow is only valid as a call argument", self.site(self.pos - 1))
@@ -1383,7 +1423,7 @@ class Parser:
                 self.fail(f"{token} has no return value")
         else:
             value = self.variable(token)
-            if value.op == "layer" and self.stage == "gpu":
+            if value.op == "layer" and self.stage == "gpu" and not layers:
                 self.fail(f"Sample {value.args[0].name}[i] or read its pixels")
         return self.fields(value)
 
@@ -1391,17 +1431,20 @@ class Parser:
         while PREC.get(self.token, 0) >= minimum:
             op = self.take()
             value = self.binary(op, value, self.expr(PREC[op] + 1))
-        if minimum == 1 and self.accept("?"):
-            yes = self.expr()
-            self.take(":")
-            no = self.expr()
-            if F32 in (yes.type, no.type):
-                yes, no = (self.convert(x, F32) if whole(x) else x for x in (yes, no))
-            if value.type != BOOL or yes.type != no.type:
-                self.fail("Invalid conditional expression")
-            return Op("select", yes.type, (value, yes, no))
-        return value
+        return self.choice(value) if minimum == 1 and self.accept("?") else value
 
+    @nested
+    def choice(self, test):
+        yes = self.expr()
+        self.take(":")
+        no = self.expr()
+        if F32 in (yes.type, no.type):
+            yes, no = (self.convert(x, F32) if whole(x) else x for x in (yes, no))
+        if test.type != BOOL or yes.type != no.type:
+            self.fail("Invalid conditional expression")
+        return Op("select", yes.type, (test, yes, no))
+
+    @nested
     def image_argument(self, kind):
         name = self.identifier()
         if name in self.vars or not kind:
@@ -1441,8 +1484,8 @@ class Parser:
         if self.stage == "gpu" and images and (new or len(images) == len(kinds)):
             return self.image_argument(images[0])
         if SAMPLED in kinds and self.token in self.vars and self.vars[self.token].type.image:
-            value = self.variable(self.take())  # A layer only counts here, a pixel can start any expression.
-            return value if value.type.image else self.operators(self.fields(value))
+            value = self.primary(layers=True)  # A pixel can start any expression.
+            return value if value.type.image else self.operators(value)
         if self.token == "{" and kinds:
             lists = [k for k in kinds if k.array and k.rank == 1 or k.name in self.records] or kinds
             if len(lists) > 1:
@@ -1711,7 +1754,7 @@ class Parser:
             self.fail(f"Recursive GPU helper {name}")
         # Specialize with typed arguments, never substitute source text.
         self.expanding.add(name)
-        saved = self.pos, self.vars, self.fragment, self.readonly, self.uses, self.entry
+        saved = self.pos, self.depth, self.vars, self.fragment, self.readonly, self.uses, self.entry
         caller, context = self.function, self.context
         if self.library(start):
             self.entry = self.entry or site or self.site(self.pos - 1)
@@ -1720,7 +1763,7 @@ class Parser:
             self.entry = None
         self.function = name
         self.uses = uses
-        self.pos = start
+        self.pos, self.depth = start, 0
         self.vars = self.scope().copy()
         # The formula can use an argument many times.
         self.vars.update((p.name, self.computed(a) if formula else a) for p, a in zip(params, actual))
@@ -1740,7 +1783,7 @@ class Parser:
             value = self.expr() if result == AUTO else self.initializer(result)
             self.take(";")
             self.take("}")
-        self.pos, self.vars, self.fragment, self.readonly, self.uses, self.entry = saved
+        self.pos, self.depth, self.vars, self.fragment, self.readonly, self.uses, self.entry = saved
         self.function, self.context = caller, context
         self.expanding.remove(name)
         return value
@@ -2001,6 +2044,7 @@ class Parser:
         return Op("assign", args=(target, value))
 
     @located
+    @nested
     def statement(self):
         if self.accept("return"):
             if self.result == VOID and self.token == ";":

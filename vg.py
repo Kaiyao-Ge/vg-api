@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 import demo
-from compiler.frontend import parse
+from compiler.frontend import parse, read
 from compiler.ir import I32, Op
 from compiler.native import header
 from compiler.streams import substitute
@@ -63,7 +63,7 @@ def package(ir, source, out, sources):
 
 def build(source, target, out, native, dump_plan=False):
     source = source.resolve()
-    ir = parse(source.read_text(encoding="utf8"), source_path=source, target=target)
+    ir = parse(read(source), source_path=source, target=target)
     if dump_plan:
         for i, batch in enumerate(ir.plan):
             op = batch.loops[0]

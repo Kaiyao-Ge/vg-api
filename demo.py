@@ -17,7 +17,7 @@ import time
 import zlib
 
 from compiler import codegen
-from compiler.frontend import LIB, analyze, parse
+from compiler.frontend import LIB, analyze, parse, read
 from compiler.native import header, module_header
 from compiler.targets import TARGETS
 
@@ -305,7 +305,7 @@ def main():
         sample = EXAMPLES / opts.source.name
         if sample.is_file():
             opts.source = sample
-    source = opts.source.read_text(encoding="utf-8")
+    source = read(opts.source)
     if opts.dump_logical:
         print(analyze(source, source_path=opts.source, exports=opts.exports, fuse=not opts.no_fuse).dump())
         return

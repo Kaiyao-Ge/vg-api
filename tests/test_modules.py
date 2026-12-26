@@ -2,13 +2,16 @@
 from functools import cache
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import demo
+from compiler import frontend
 from .cases import each
 from .gpu import GpuTest
 from .test_app import APPLICATIONS, DEVICE
@@ -26,7 +29,7 @@ class ModuleTest(unittest.TestCase):
     def put(self, file, code):
         path = self.root / file
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(code, encoding="utf8")
+        path.write_bytes(code if isinstance(code, bytes) else code.encode())
 
     def test_diamond_imports_and_multiple_roots(self):
         self.put("math/add.vg", "cpu int add(int x) { x += 1; return x; }")
@@ -41,14 +44,63 @@ class ModuleTest(unittest.TestCase):
         self.put("a.vg", '\nimport "b.vg";')
         self.put("b.vg", 'import "a.vg";')
         for code, error in (
-            (None, r"b\.vg.*1.*[Cc]ycl"),
-            ('\nimport "missing.vg";', r"b\.vg.*2.*missing.vg"),
-            ('cpu int bad() {\n return missing;\n}', r"b\.vg.*2.*missing"),
-            ("cpu int a(){return 2;}", r"app\.vg.*2.*Duplicate declaration a")):
+            (None, '^VG E0101  b.vg:1:1  Cyclic import of a.vg\n    import "a.vg";\n    \\^$'),
+            ('\n import "../missing.vg";',
+             '^VG E0101  b.vg:2:2  Cannot read ../missing.vg\n     import "../missing.vg";\n     \\^$'),
+            ('import "a\0b.vg";', "^VG E0101  b.vg:1:1  Cannot read a\0b.vg\n"),
+            (f'import "{"a"*40000}.vg";', "^VG E0101  b.vg:1:1  Cannot read aaa"),
+            ('import missing;', '^VG E0101  b.vg:1:1  Expected import "path.vg";\n'),
+            (b'// \xff', '^VG E0101  a.vg:2:1  b.vg is not UTF-8\n    import "b.vg";\n'),
+            ('int 变;', "^VG E0101  b.vg:1:5  Only comments and strings can contain 变"),
+            ('cpu int bad() {\n return missing;\n}', "^VG E0101  b.vg:2:9 in bad.*missing"),
+            ("cpu int a(){return 2;}", "^VG E0101  app.vg:2:12  Duplicate declaration a")):
             if code is not None:
                 self.put("b.vg", code)
             with self.assertRaisesRegex(ValueError, error):
                 self.load('import "a.vg";\ncpu int a(){return 1;} cpu void main(){}')
+
+    def test_names_of_files_do_not_depend_on_the_folder(self):
+        """They are part of messages and of the finished program."""
+        source = 'import "../part.vg"; cpu void main() { put(4); print(normalize(vec2(3,4)).x); }'
+        objects = []
+        for folder in ("one", "two/deeper"):
+            self.put(folder + "/part.vg", b"\xef\xbb\xbfArray<int> a(4);\r\ncpu void put(int k) { a[k] = 1; }\r\n")
+            lib = Path(shutil.copytree(frontend.LIB, self.root.resolve() / folder / "vg-copy/lib"))
+            with patch.multiple(frontend, LIB=lib, PRELUDE=lib / "prelude.vg"):
+                path = self.root / folder / "app/app.vg"
+                objects.append(demo.compile_object(demo.parse(source, source_path=path)))
+                with self.assertRaisesRegex(ValueError, r"(?s)^VG E0101  app.vg:1:.*\n  inside vg/lib/math.vg:\d+:"):
+                    demo.parse("cpu void main() { print(normalize(true)); }", source_path=path)
+        self.assertIn(b"../part.vg:2:23 in put()", objects[0])
+        self.assertEqual(*objects)
+
+    def test_messages_name_other_files_by_their_place(self):
+        self.put("part.vg", "int r = 1;\ncpu void put(int k) {}")
+        for code, message in (("put(vec2(1));", r"put\(i32\) at ../part.vg:2"), ("int r = 1;", "see ../part.vg:1")):
+            with self.subTest(code), self.assertRaisesRegex(ValueError, message):
+                demo.parse('import "../part.vg"; cpu void put(vec4 v) {} cpu void main() { ' + code + " }",
+                           source_path=self.root / "app/app.vg")
+
+    def test_a_loop_of_links(self):
+        """It is a RuntimeError on some systems."""
+        self.put("part.vg", "")
+        resolve = Path.resolve
+
+        def looping(path):
+            if path.name == "part.vg":
+                raise RuntimeError
+            return resolve(path)
+
+        with patch.object(Path, "resolve", looping), self.assertRaisesRegex(
+                ValueError, "^VG E0101  app.vg:1:1  Cannot read part.vg"):
+            self.load('import "part.vg"; cpu void main() {}')
+
+    def test_a_source_that_is_not_utf8(self):
+        self.put("app.vg", "cpu void main() { print(1); } // é".encode("latin1"))
+        for command in (["demo.py"], ["vg.py", "run"]):
+            p = subprocess.run([sys.executable, "-B", *command, self.root / "app.vg"], cwd=demo.HERE,
+                               text=True, capture_output=True)
+            self.assertEqual((p.returncode, p.stderr), (1, "VG E0101  app.vg is not UTF-8\n"))
 
     def test_reject_bad_exports(self):
         for func, entry in (("cpu int f(){return 0;}", "other"),

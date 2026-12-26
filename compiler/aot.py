@@ -13,7 +13,7 @@ from .access import dispatch_arrays
 from .codegen import complete, control_arrays, drawn_targets, hidden_axes, launch_size, used_meshes
 from .collectives import GROUP_SIZE
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, F32, I32, I64, MAT4, PARTS, STRING, VEC4, VOID, Op, Type, branches, diagnostic, helpers,
+from .ir import (BOOL, F32, I32, I64, MAT4, PARTS, STRING, VEC4, VOID, Op, Type, branches, diagnostic, helpers, limited,
                  step_first)
 from .shapes import unfold
 from .instructions import instruction
@@ -1118,6 +1118,7 @@ def host_module(program):
     return module
 
 
+@limited
 def compile_object(program):
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()

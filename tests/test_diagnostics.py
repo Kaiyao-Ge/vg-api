@@ -5,6 +5,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import unittest
 
 import demo
@@ -34,9 +35,136 @@ cpu void main() {
     }
 }
 """
+# A statement in four parts, of which the second and the last but one repeat. # is the number of the repetition.
+# Then the column where the 201st level begins.
+NESTED = {
+    "conversions": ("k = ", "int(", "k", ")", ";", 805),
+    "calls": ("k = ", "min(", "k", ",2)", ";", 805),
+    "last arguments": ("k = ", "max(2,", "k", ")", ";", 1203),
+    "parentheses": ("k = ", "(", "k", ")", ";", 205),
+    "signs": ("k = ", "- ", "k", "", ";", 405),
+    "negations": ("if (", "!", "true", "", ") k = 2;", 205),
+    "conditions": ("k = ", "k > 1 ? 1 : ", "2", "", ";", 2401),
+    "conditions on the left": ("k = ", "k > 1 ? ", "2", " : 1", ";", 1605),
+    "branches": ("", "if (k > 0) ", "k = 2;", "", "", 2205),
+    "blocks": ("", "if (k > 0) { ", "k = 2;", " }", "", 2605),
+    "chain of else if": ("", "if (k > 1) k = 3; else ", "k = 2;", "", "", 4593),
+    "loops": ("", "for (int i#=100; i#<101; ++i#) ", "k = 2;", "", "", 7378),
+}
+PLACES = ("cpu void main() { int k = 1;\n%s\nprint(k); }",
+          "Array<int> a(4); gpu void f() { parallel for (int i : range(4)) { int k = i;\n%s\na[i] = k; } }\n"
+          "cpu void main() { f(); }")
+
+
+def nested(form, count):
+    before, opening, core, closing, after, _ = NESTED[form]
+    return before + "".join(opening.replace("#", str(100 + i)) for i in range(count)) + core + closing*count + after
 
 
 class DiagnosticTest(unittest.TestCase):
+    def test_nesting(self):
+        """The statement itself is one level, and so is the parallel loop around it."""
+        failed = []
+
+        def compile_all():
+            for form in NESTED:
+                for place, levels in zip(PLACES, (199, 198)):
+                    try:
+                        ir = demo.parse(place % nested(form, levels))
+                        demo.codegen.assets(ir)
+                        demo.compile_object(ir)
+                    except Exception as error:
+                        failed.append((form, place, repr(error)))
+
+        compile_all()
+        worker = Thread(target=compile_all)  # Its stack is smaller.
+        worker.start()
+        worker.join()
+        self.assertEqual(failed, [])
+        for form, (*_, column) in NESTED.items():
+            with self.subTest(form), self.assertRaisesRegex(
+                    ValueError, f"E0101  <source>:2:{column} in main.*Nested deeper than 200 levels"):
+                analyze(PLACES[0] % nested(form, 200))
+
+    def test_every_statement_and_operand_counts(self):
+        setup = ("Images<float> im(1,4,4); Array<float> a(4);\n"
+                 "gpu void g(auto& a, int k) { parallel for (int i : range(4)) a[i] = k; }\n"
+                 "gpu int h(int i) { return i; }\ncpu void main() { f(); }\n")
+        for source, levels in (
+                (setup + "gpu void f() { g(&a, %s); }", 199),
+                (setup + "gpu void f() { Array<int> t(%s); t = map(t,h); }", 199),
+                (setup + "gpu void f() { parallel for (int i : range(4)) a[i] = sample(im[%s],vec2(0)); }", 196),
+                (setup + "gpu void f() { parallel for (int i : range(4)) a[i] = at(im); }\n"
+                 "gpu float at(Images<float> m) { return sample(m[%s],vec2(0)); }", 197),
+                ("cpu void main() {}\nint k = %s;", 200)):
+            with self.subTest(source):
+                analyze(source % ("("*levels + "1" + ")"*levels))
+                with self.assertRaisesRegex(ValueError, "E0101  .*Nested deeper than 200 levels"):
+                    analyze(source % ("("*(levels + 1) + "1" + ")"*(levels + 1)))
+
+    def test_an_expansion_keeps_the_level_of_its_call(self):
+        source = "gpu int one(int x) { return x; }\nint k = one(1) + " + "("*201 + "1" + ")"*201 + ";\ncpu void main() {}"
+        with self.assertRaisesRegex(ValueError, "E0101  <source>:2:219  Nested deeper than 200 levels"):
+            analyze(source)
+
+    def test_all_forms_count_together(self):
+        source = PLACES[0] % ("if (k > 0) "*67 + "k = " + "int(-("*44 + "%s" + "))"*44 + ";")
+        analyze(source % "k")
+        with self.assertRaisesRegex(ValueError, "E0101  <source>:2:1007 .*Nested deeper than 200 levels"):
+            analyze(source % "(k)")
+
+    def test_long_expressions(self):
+        chain = "gpu auto f0(auto x) { return x; }\n" + "".join(
+            f"gpu auto f{i}(auto x) {{ return f{i-1}(x)+1; }}\n" for i in range(1, 1000))
+        for source, place in ((PLACES[0] % ("k = " + "k + "*20000 + "1;"), "2:1 in main"),
+                              (PLACES[1] % ("k = " + "k + "*20000 + "1;"), "2:1 in f"),
+                              (chain + PLACES[0] % "k = f999(k);", r"\d+:\d+ in f\d+"),
+                              (chain + PLACES[1] % "k = f999(k);", r"\d+:\d+ in f\d+")):
+            with self.subTest(place), self.assertRaisesRegex(
+                    ValueError, rf"E0101  <source>:{place}\(\)  This expression is too long"):
+                demo.parse(source)
+
+    def test_expressions_around_the_limit(self):
+        """Where it lies depends on the system."""
+        for count in (700, 800, 1000, 1500, 2500):
+            with self.subTest(count):
+                try:
+                    ir = demo.parse(PLACES[1] % ("k = " + "k + "*count + "1;"))
+                    demo.codegen.assets(ir)
+                    demo.compile_object(ir)
+                except ValueError as error:
+                    self.assertRegex(str(error), r"^VG E0101  <source>:2:1 in f\(\)  This expression is too long")
+
+    def test_unfinished_strings_and_comments(self):
+        for source, place, message in (
+                ('gpu auto f(auto x) { return ";\n}\nint a变 = 1;', "1:29", "Expected a UTF-8 string"),
+                ('import "a.vg\n;', "1:8", "Expected a UTF-8 string"),
+                ('cpu void f() { print("a\\"); }', "1:22", "Expected a UTF-8 string"),
+                ("int k = 1;\n  /* 一 */ /* 二 *", "2:11", "This comment has no end")):
+            with self.subTest(source), self.assertRaisesRegex(ValueError, f"E0101  <source>:{place}  {message}"):
+                analyze(source + "\ncpu void main() {}")
+
+    def test_only_comments_and_strings_leave_ascii(self):
+        for body, column, message in (
+                ("int a变 = 1;", 6, r"Only comments and strings can contain 变 \(U\+53D8\)"),
+                ("int k = １;", 9, r"Only comments and strings can contain １ \(U\+FF11\)"),
+                ("int\u3000k = 1;", 4, r"Only comments and strings can contain \u3000 \(U\+3000\)"),
+                # Columns count characters.
+                ('string s = "中文　１"; /* 变 */ print(k);', 34, "Unknown variable k"),
+                ('print("中文);', 7, "Expected a UTF-8 string")):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, f"E0101  <source>:2:{column} .*{message}"):
+                analyze("cpu void main() {\n" + body + "\n}")
+        with self.assertRaisesRegex(ValueError, "E0101  <source>:1:29  Only comments"):
+            analyze("gpu auto f(auto x) { return 变; } cpu void main() {}")
+
+    def test_line_endings(self):
+        source = "// 一\ncpu void main() {\n    print(q);\n}\n"
+        for text in (source.replace("\n", "\r\n"), source.replace("\n", "\r"), "\ufeff" + source):
+            with self.subTest(text), self.assertRaises(ValueError) as caught:
+                analyze(text)
+            self.assertEqual(str(caught.exception), "VG E0101  <source>:3:11 in main()  Unknown variable q\n"
+                             "        print(q);\n              ^")
+
     def test_location_survives_rewriting_without_affecting_identity(self):
         source = STEP + MAIN.split("\n", 1)[1]
         ir = analyze(source)

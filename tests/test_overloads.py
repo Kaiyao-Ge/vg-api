@@ -46,9 +46,9 @@ ERRORS = {
     "one(k,k)": r"one\(f32, f32\) at \S+:8 and one\(i32, f32\) at \S+:9", 
     "one()": r"No one takes \(\)", "one(k,k,k)": r"No one takes \(i32, i32, i32\)",
     "half(vec2(1),1)": r"No half takes \(vec2, i32\). There is half\(f32\)",
-    "linear(B{1})": r"No linear takes \(B\). There is linear\(A\) at \S+:17, linear\(f32\) at graphics.vg:\d+",
+    "linear(B{1})": r"No linear takes \(B\). There is linear\(A\) at \S+:17, linear\(f32\) at vg/lib/graphics.vg:\d+",
     "dot(vec2(1,2),3.0).x": r"No dot takes \(vec2, f32\)", "dot(3,vec3(1)).x": r"No dot takes \(i32, vec3\)",
-    "mix(vec2(1),vec3(3),0.5).x": r"No mix takes \(vec2, vec3, f32\). There is mix\(f32, f32, f32\) at math.vg",
+    "mix(vec2(1),vec3(3),0.5).x": r"No mix takes \(vec2, vec3, f32\). There is mix\(f32, f32, f32\) at vg/lib/math.vg",
     "one({1})": "The type of this list is not clear"}
 
 OPERATORS = """struct Dual { float v; float d; };
@@ -207,7 +207,7 @@ cpu void main() { go(); print(t); print(half(a)); }"""
 
     @each({
         "gpu A operator+(A a, A b) { return a; }\ncpu void main() { A a = {1}; A b = a*a; }":
-            (2, r"No operator\* takes \(A, A\). There is .*operator\*\(mat3, vec3\) at math.vg"),
+            (2, r"No operator\* takes \(A, A\). There is .*operator\*\(mat3, vec3\) at vg/lib/math.vg"),
         "\ncpu void main() { A a = {1}; A b = a+a; }": (2, r"Invalid operands of \+"),
         "\ncpu void main() { A a = {1}; A b = -a; }": (2, "Expected number|No operator-"),
         "\ncpu void main() { mat4 a = mat4(vec4(1),vec4(1),vec4(1),vec4(1)); vec3 b = a*vec3(1); }": (2, r"No operator\* takes \(mat4, vec3\)"),
