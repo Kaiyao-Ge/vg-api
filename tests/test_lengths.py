@@ -7,6 +7,7 @@ from .differential import mismatch, observe
 from .reference import evaluate
 from .test_app import APPLICATIONS
 from .test_domains import SPLIT, ZIP
+from .test_filter import SOURCE as OBJECTS
 
 
 VALUES = """
@@ -424,6 +425,9 @@ class LengthTest(unittest.TestCase):
         "fused": (LAUNCHES + """gpu void run(Array<int> x) { Array<int> t(4); t = map(x,inc); b = scan(t); }
 cpu void main() { sel(3); run(a); show(b); int m = 3; Array<int> r(m); run(r); }""",
                   ([4,2,5,9,14], "E0202")),
+        "selected": (OBJECTS.replace("Object> visible;", "Object> visible(64);"), ([], "E0202")),
+        "mapped": (OBJECTS.replace("int> transformed;", "int> transformed(129);"), ([], "E0202")),
+        "scanned": (ZIP.replace("int> right;", "int> right(65);"), ([], "E0202")),
     })
     def test_longer_target(self, name, source, expected):
         for target in APPLICATIONS:
