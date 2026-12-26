@@ -1,4 +1,5 @@
 #pragma once
+// The set and the table of the compiler. Their order is that of the program, so equal input gives equal output.
 #include <deque>
 #include <string_view>
 #include <unordered_set>

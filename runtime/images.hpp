@@ -1,4 +1,6 @@
 #pragma once
+// Image storage of the Vulkan target: reuse, layouts, copies, smaller levels and initial values. Launch draws into
+// the images, Presenter shows them.
 #include "device.hpp"
 #include <bit>
 #include <map>
@@ -259,6 +261,7 @@ struct ImagePool {
   }
   // Images follow the order of the queue like arrays, but for each layer of each level. A barrier of their own only
   // changes the layout, for all users of the new one, so it counts as a read here.
+  // Call this outside a render pass, where barriers like these are allowed.
   void use(vk::CommandBuffer cmd, Image& img, const Range& range, Layout layout, AccessMode mode) {
     uint64_t dependency = 0;
     img.each(range, [&](size_t i) {

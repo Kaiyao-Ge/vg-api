@@ -1,4 +1,5 @@
 #pragma once
+// Array storage of the native target, plain host memory. compute.cpp allocates it, aot.cpp passes its address on.
 #include "frames.hpp"
 
 namespace vg {

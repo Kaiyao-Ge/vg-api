@@ -1,6 +1,9 @@
 // Snapshot at nextFrame(). A key pressed and released since the last one is down once.
 // Positions in pixels of the last presented image, -1 outside it.
+// code is a Windows virtual key code, also on Linux. Letters are uppercase ASCII, left, up, right, down are 37..40.
+// Without a window or without focus nothing is down and positions are -1.
 extern cpu int keyDown(int code);
+// 1 is the left button, 2 the right one. Any other number returns 0.
 extern cpu int mouseDown(int button);
 extern cpu int mouseX();
 extern cpu int mouseY();

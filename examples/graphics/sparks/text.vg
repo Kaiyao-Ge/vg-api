@@ -1,3 +1,4 @@
+// Text from a bitmap font. Each letter is one instance of a square.
 struct Letter { vec2 at; float size; int glyph; };  // at: top left corner in pixels
 struct Text { Array<Letter> letters; int count; };
 

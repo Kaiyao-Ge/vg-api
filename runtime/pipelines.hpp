@@ -1,4 +1,5 @@
 #pragma once
+// Create shaders, pipelines and descriptor layouts from the files of the module. Launch fills the descriptor sets.
 #include "plan.hpp"
 
 inline vk::UniqueShaderModule shader(vk::Device dev, const std::filesystem::path& path) {

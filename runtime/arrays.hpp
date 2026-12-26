@@ -1,8 +1,12 @@
 #pragma once
+// Array storage of the Vulkan target: reuse, transfers, and the bytes that the CPU knows. Frames decides when an
+// array needs new storage. images.hpp stores the images.
 #include "queue.hpp"
 #include "schedule.hpp"
 #include <iostream>
 
+// The buffer has to go before its memory. Destruction does that, but move assignment frees the memory first.
+// Replace a buffer that is in place with std::swap.
 struct Buffer {
   vk::UniqueDeviceMemory memory;
   vk::UniqueBuffer buffer;
@@ -93,6 +97,7 @@ class ArrayStore {
         continue;
       auto prior = a.view.storage->access.lastUse;
       if (a.buffer.capacity < bytes) {
+        // Growing frees the buffer, so even jobs that only bind it have to be complete.
         if (jobs.ready(a.view.storage->access.bound) && (!grow || grow->buffer.capacity < a.buffer.capacity))
           grow = &a;
         continue;
@@ -339,6 +344,7 @@ public:
     frames.writeBytes = [this](const auto& v, size_t offset, auto src) { write(v, offset, src); };
     frames.copyValue = [this](auto src, auto dst, size_t offset) { snapshot(src, dst, offset); };
   }
+  // This can submit jobs of its own. Call it before Schedule::submit, which reads the histories that they change.
   void prepare(Arrays args, const int* count) {
     for (const auto& arg : args) {
       const auto& v = arg.view;

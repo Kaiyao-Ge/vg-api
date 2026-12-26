@@ -1,4 +1,5 @@
 #pragma once
+// The interface between a program and its target. render.cpp implements it for vulkan, compute.cpp for native.
 #include "frames.hpp"
 #include <filesystem>
 

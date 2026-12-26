@@ -1,4 +1,6 @@
 #pragma once
+// Choose a GPU, create the Vulkan device and allocate its memory. GpuQueue submits the work, and ArrayStore and
+// ImagePool decide what to keep.
 #ifdef _WIN32
 #define VK_USE_PLATFORM_WIN32_KHR
 #define WIN32_LEAN_AND_MEAN
@@ -28,6 +30,7 @@ using Samples = vk::SampleCountFlagBits;
 
 // The adapter with its one queue and its memory, and in window mode the window that this queue presents to.
 struct Device {
+  // Destruction runs from the last member to the first: swapchain, device, surface, window, instance. Keep this order.
   using Mem = vk::MemoryPropertyFlagBits;
   const bool live, computeOnly;
   vk::UniqueInstance instance;

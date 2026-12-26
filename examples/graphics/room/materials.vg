@@ -1,3 +1,4 @@
+// Eight materials, computed on the GPU: a color with gloss and a normal map for each.
 struct Material { vec3 low; vec3 high; float gloss; };
 
 Array<Material> materials = {

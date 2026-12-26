@@ -1,3 +1,4 @@
+// The options and the main loop, shared by the programs with and without a window.
 import "state.vg";
 import "../../../lib/input.vg";
 

@@ -37,6 +37,7 @@ gpu vec3 seenByLamp(vec4 v) {
 }
 
 // Point i of n on a round disk of radius 1.
+// The golden angle spreads the points evenly.
 gpu vec2 disk(int i, int n, float turn) {
     float a = 2.3999632*i + turn;
     return sqrt((i + 0.5)/n)*vec2(cos(a), sin(a));

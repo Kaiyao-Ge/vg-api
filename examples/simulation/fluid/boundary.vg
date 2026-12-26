@@ -1,3 +1,4 @@
+// Walls from an image, viscosity, and one step of the fluid around them.
 import "solver.vg";
 import "../../../lib/system.vg";
 import "../../../lib/image.vg";

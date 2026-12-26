@@ -1,4 +1,5 @@
 #pragma once
+// Record jobs into command buffers, submit them and wait for them. Callers say which job a new one depends on.
 #include <vulkan/vulkan.hpp>
 #include <algorithm>
 #include <array>
@@ -35,6 +36,7 @@ public:
     if (value > submitted)
       flush();
     // A group signals only its final job, never an intermediate serial.
+    // The entry still belongs to this serial, because submit() retires a job before it reuses its slot.
     value = signal[(value - 1) % capacity];
     vk::SemaphoreWaitInfo info{.semaphoreCount = 1, .pSemaphores = &*timeline, .pValues = &value};
     if (dev.waitSemaphores(info, UINT64_MAX) != vk::Result::eSuccess)
@@ -43,6 +45,7 @@ public:
     ++waits;
   }
 
+  // While record runs, its job has the serial issued + 1. It must not submit, flush or wait.
   uint64_t submit(uint64_t dependency, auto&& record) {
     if (issued >= capacity) {
       const auto reuse = issued + 1 - capacity;
@@ -76,6 +79,7 @@ public:
   // Let the next commands see everything up to this job. All submissions share this queue. A barrier covers
   // its entire preceding prefix, including transfers and indirect commands. The timeline only tracks
   // completion for the CPU and command-buffer reuse.
+  // A job can also depend on its own earlier commands with issued + 1, which is never visible yet.
   void order(vk::CommandBuffer cmd, uint64_t dependency) {
     if (dependency <= visible) return;
     vk::MemoryBarrier memory{

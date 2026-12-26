@@ -1,3 +1,4 @@
+// The meshes of the hall, and where its objects stand.
 struct Vertex { vec3 position; vec3 normal; vec3 tangent; vec2 uv; int material; };
 struct Thing { vec3 center; float speed; int material; };
 struct Box { vec3 center; vec3 size; int material; };

@@ -1,4 +1,6 @@
 #pragma once
+// The base of the C++ class that VG generates for a module. It passes spans and persistent arrays to VG functions
+// and copies the results back. aot.hpp runs the code.
 #include "aot.hpp"
 #include <cmath>  // This and iostream are for the C++ program.
 #include <deque>

@@ -1,4 +1,5 @@
 #pragma once
+// Read plan.txt and globals.bin. Schedule reads the batch rows, and render.cpp loads the triangles of meshes.bin.
 #include "device.hpp"
 #include <bit>
 #include <fstream>

@@ -1,4 +1,5 @@
 #pragma once
+// The window on Windows and X11, its input, and the swapchain. Presenter decides when to show an image.
 #ifndef _WIN32
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
@@ -305,6 +306,7 @@ struct Swapchain {
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = images[index],
         .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1}};
+    // The submission waits for the acquired image in the transfer stage, so the layout may only change after it.
     cmd.pipelineBarrier(Stage::eTransfer, Stage::eTransfer, {}, {}, {}, barrier);
     vk::ImageBlit blit{};
     blit.srcSubresource = part;

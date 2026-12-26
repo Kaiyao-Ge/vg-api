@@ -1,4 +1,6 @@
 #pragma once
+// Calls to the user's extern cpu functions: the context, borrowed arrays and returned text. The C declarations for
+// users are in the generated vg_native.h.
 #include "backend.hpp"
 
 // One per application/module instance. The public C header leaves this opaque.

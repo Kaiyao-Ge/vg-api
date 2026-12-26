@@ -14,6 +14,7 @@ Node single(Nodes statements, string_view name = "");
 Node element(Node origin);
 Node stream(Node origin);
 // Is every element new after the first of these steps that uses the array? An unused one needs no value.
+// False says only that this is not proven. The array then starts with zeros.
 bool defines(Nodes steps, Node array);
 Node substitute(Node expr, const Table<Node, Node>& bindings);
 Node rename(Node node, const Table<string_view>& names);

@@ -1,4 +1,5 @@
 #pragma once
+// Convert text between UTF-8 and code points.
 #include <string>
 #include <string_view>
 

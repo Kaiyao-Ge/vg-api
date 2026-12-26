@@ -165,7 +165,7 @@ cpu void main() {
 
 ### exclusive
 
-`void exclusive(a, &b)`。不含当前项的前缀和，`b[0]` 为 0。只用于整数。`b` 比 `a` 长时，多出的元素不变。
+`void exclusive(a, &b)`。不含当前项的前缀和，`b[0]` 为 0。只用于整数。`b` 比 `a` 长时，多出的元素不变，较短时报告 `E0202`。
 
 ### sum, max, dot
 
@@ -315,7 +315,7 @@ cpu void main() {
 
 ### parseInt, intString
 
-`int parseInt(string text)`、`string intString(int value)`。整数与字符串的转换。
+`int parseInt(string text)`、`string intString(int value)`。整数与字符串的转换。`parseInt` 只接受十进制数字和前面的负号，其他文字报错。
 
 ### startsWith
 
@@ -339,11 +339,11 @@ cpu void main() {
 
 ### loadFloats, floatCount, readFloats, writeFloats, appendFloats
 
-`Array<float> loadFloats(string path, int limit)`。读取整个文件，超过 `limit` 个数时程序报错结束。
+`Array<float> loadFloats(string path, int limit)`。读取整个文件。文件为空或超过 `limit` 个数时程序报错结束。
 
 `int floatCount(string path)`、`void readFloats(string path, a)`、`void writeFloats(string path, a)`、`void appendFloats(string path, a)`。数的个数、读满数组 `a`、写出、追加。
 
-文件是小端 32 位浮点数，没有文件头。
+文件是小端 32 位浮点数，没有文件头。读写时遇到 NaN 或无穷大都报错。
 
 <a id="image"></a>
 ## image.vg
@@ -360,7 +360,7 @@ cpu void main() {
 
 ### pngSize, readPng, storePng
 
-`void pngSize(string path, shape)`、`void readPng(string path, int w, int h, rgba)`、`void storePng(string path, int w, int h, rgba)`。以 0 至 255 的整数数组读写 PNG。`shape` 有两项，依次为宽和高。`rgba` 每个像素四项。
+`void pngSize(string path, shape)`、`void readPng(string path, int w, int h, rgba)`、`void storePng(string path, int w, int h, rgba)`。以 0 至 255 的整数数组读写 PNG。`shape` 有两项，依次为宽和高。`rgba` 每个像素四项。`storePng` 只取每个数的低 8 位，需要先限制到 0 至 255。
 
 ### writePgm
 
@@ -369,7 +369,7 @@ cpu void main() {
 <a id="input"></a>
 ## input.vg
 
-输入在 `nextFrame()` 时采集一次，一帧之内不变。没有窗口时，按键和按钮都为 0。
+输入在 `nextFrame()` 时采集一次，一帧之内不变。没有窗口或窗口没有焦点时，按键和按钮都为 0，指针坐标为 −1。
 
 ### keyDown
 

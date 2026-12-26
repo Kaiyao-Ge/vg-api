@@ -864,6 +864,8 @@ struct Module {
   }
 };
 
+// Each lane combines every n-th element, where n is the number of all lanes. Then the workgroup folds its lanes in
+// halves until lane 0 holds the result of the group.
 std::vector<Node> reduction(Node loop, Node shared) {
   Node index = loop->args[0], count = loop->args[1], last = loop->body.back();
   Node to = last->args[0], group = last->args[1], value = last->args[2];
@@ -887,6 +889,7 @@ std::vector<Node> reduction(Node loop, Node shared) {
           when(binary(Equal, lane, number(0)), {store(to, group, element(shared, number(0)))})};
 }
 
+// After each step a lane holds the sum of twice as many elements that end at its own. This scans one block only.
 std::vector<Node> scan(Node loop, Node shared) {
   Node index = loop->args[0], count = loop->args[1], to = loop->body.back()->args[0],
        value = loop->body.back()->args[2];

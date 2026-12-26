@@ -1,3 +1,4 @@
+// Checkpoints of the fluid and recordings of its input.
 import "boundary.vg";
 
 // A checkpoint contains the two grid sizes, next step, viscosity, the mask

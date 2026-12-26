@@ -1,4 +1,6 @@
 #pragma once
+// Record one batch of the plan: bindings, dispatches and draws. Schedule finds what it has to wait for, and GpuQueue
+// submits it.
 #include "images.hpp"
 #include "pipelines.hpp"
 #include "presenter.hpp"
@@ -288,6 +290,7 @@ struct Launch {
     cmd.pipelineBarrier(Stage::eTransfer, Stage::eDrawIndirect, {}, ready, {}, {});
   }
 
+  // Call this once per pass and image. It uses up the initial value, so the next pass loads the pixels.
   vk::RenderingAttachmentInfo attachment(Pixels& pixels, Image& img, const Range& range) const {
     auto& initial = pixels.initial;
     vk::RenderingAttachmentInfo result{.imageView = images.view(img, range),
@@ -379,6 +382,7 @@ struct Launch {
       if (t.kind == Surface::Depth32 && loop.tested && !loop.smooth) {
         images.read(cmd, *all[i]);
         zOut = attachment(t.at(*all[i]), t.resolved, range);
+        // The shaders of this pass may read the same image. Any other store operation counts as a write.
         zOut.storeOp = vk::AttachmentStoreOp::eNone;
         continue;
       }

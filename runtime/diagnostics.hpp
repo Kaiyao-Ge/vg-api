@@ -1,4 +1,6 @@
 #pragma once
+// Turn a failed check of the CPU or the GPU into a message with its place in the source. Frames holds the record that
+// shaders write, and decides when to read it.
 #include <algorithm>
 #include <array>
 #include <span>

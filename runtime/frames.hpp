@@ -1,4 +1,6 @@
 #pragma once
+// What generated code can ask of any target: arrays, images, versions, size checks and launches. The rules are here.
+// The backend supplies storage and execution through the functions in Frames.
 #include "diagnostics.hpp"
 #include <array>
 #include <algorithm>
@@ -132,6 +134,7 @@ struct Frames {
   Array<int> fault{};
   mutable Diagnostics diag{};
 
+  // Report an earlier fault of the GPU. This runs before the CPU reads, prints or shows anything.
   void check() const {
     if (diag.pending.empty()) return;
     std::array<int, 16> packet{};
@@ -177,7 +180,9 @@ struct Frames {
   std::function<ArrayView(const ArrayView&)> smaller{};
   std::function<void(const ArrayView&, Color)> reset{};
   std::function<void(const ArrayView&, const char*)> present{};
+  // The first argument is the index of a batch.
   std::function<void(size_t, DispatchSize, Arrays, Bindings, std::string_view)> launch{};
+  // In seconds.
   float elapsed = 0, delta = 0;
 
   void copyArray(const ArrayView& src, const ArrayView& dst) const {

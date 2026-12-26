@@ -242,6 +242,9 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
   }
   Table<Node, Node> outputs, owners;
   std::vector<Node> prefix;
+  // Two questions for each array. Are the stores apart? If not proven, an owner array lets the first writer in and
+  // reports the second. Can a lane read what another one stores? Then the stores go to a new version, which replaces
+  // the array after the launch. The batch records both for later passes.
   for (auto& [a, stores] : stored) {
     const bool direct = std::ranges::all_of(stores, [&](Node n) {
       return affine(n->args[1], lane) == std::pair<int64_t, int64_t>(1, 0);

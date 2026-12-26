@@ -148,6 +148,8 @@ struct Limits {
 };
 
 // Can all these sums be zero in integers, but not all differences?
+// Gaussian elimination in which every product is an unknown of its own. This can only add solutions, so false is a
+// proof. A row whose coefficients share a divisor that its constant lacks has no solution.
 bool solvable(const std::vector<Products>& rows, const std::vector<Products>& differences) {
   std::vector<std::pair<Factors, Products>> solved;
   auto remainder = [&](Maybe row) {
@@ -202,6 +204,8 @@ bool disjoint(Node loop, Node array, const Set<Node>& steady, bool loads) {
   };
 
   // Compare the indices.
+  // Each iteration has unknowns of its own, except for common values. If all equations force the lanes to be equal,
+  // it was one iteration.
   auto meet = [&](const auto& a, const auto& b) {
     Table<int, Factor> numbers;
     Limits limits;

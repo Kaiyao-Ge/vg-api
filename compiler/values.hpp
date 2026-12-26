@@ -1,4 +1,6 @@
 #pragma once
+// Two rewrites of calls after parsing: short formulas replace their calls, then the operands around the calls that
+// remain get a fixed order.
 #include "layout.hpp"
 
 namespace vg {

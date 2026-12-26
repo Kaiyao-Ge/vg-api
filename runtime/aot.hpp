@@ -1,4 +1,6 @@
 #pragma once
+// The C++ side of a compiled program: load app.o and call its functions. loader.hpp maps the object file, and
+// aot.cpp defines the functions that generated code calls.
 #include "native.hpp"
 
 namespace vg {

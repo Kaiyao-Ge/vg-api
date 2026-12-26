@@ -1,8 +1,12 @@
 // Shape is [width, height]. Channels are consecutive R, G, B, A values in 0..255.
 extern cpu void pngSize(string path, out Array<int> shape);
+// w and h must be those of the file. Rows run from top to bottom.
 extern cpu void readPng(string path, int w, int h, out Array<int> rgba);
+// Only the low 8 bits of each value are written. Clamp to 0..255 first.
 extern cpu void storePng(string path, int w, int h, in Array<int> rgba);
+// 16-bit gray. Only the low 16 bits of each value are written.
 extern cpu void writePgm(string path, int w, int h, in Array<int> pixels);
+// The file for the last presented image of a run without a window. The default is preview.png.
 extern cpu void previewPath(string path);
 
 gpu float vgEncode(float x) {

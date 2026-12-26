@@ -20,6 +20,7 @@ gpu vec2 change(vec2 p) {
 gpu void wave(Image<float>& height, Array<float,2>& rising, int tick) {
     parallel for (int y, int x : range(2048,2048)) {
         float around = height[y,max(x-1,0)] + height[y,min(x+1,2047)] + height[max(y-1,0),x] + height[min(y+1,2047),x];
+        // 0.2 is the square of the wave speed in cells per step. Above 0.5 the waves would grow without limit.
         float speed = rising[y,x] + 0.2*(around - 4.0*height[y,x]);
         for (int k = 0; k < 5; ++k) {
             float a = 1.2566371*k + (k % 2 == 0 ? 0.00055 : -0.0004)*tick;
@@ -65,6 +66,7 @@ gpu void drawWater(Mesh<Point> water, Image<vec4>& scene, Depth& z) {
         vec2 c = change(f.xz);
         vec3 n = normalize(vec3(-c.x, 32.0/2048.0, -c.y));
         vec3 v = normalize(eye - f);
+        // Schlick's approximation. Water reflects 2% of the light that comes straight from above.
         float mirror = 0.02 + 0.98*pow(1.0 - max(dot(n,v),0.0), 5.0);
         vec3 below = vec3(0.004,0.035,0.05) + vec3(0.08,0.64,0.6)*max(f.y + 0.08, 0);
         f.emit(mix(below, sky(reflect(-v,n)), mirror));

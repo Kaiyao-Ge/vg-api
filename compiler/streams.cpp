@@ -262,6 +262,8 @@ Node fusedCall(Table<Function>& functions, Nodes calls, const Steps& steps) {
 }
 
 // A producer and every consumer of its value must share one interval. Return where the intervals end.
+// ends[i] is the last step that must share a launch with step i. Only a proven pair of neighbours reaches
+// back over the barrier, the first step that later ones can join.
 std::vector<size_t> groups(Nodes operations, const Arrays& arrays, const Set<>& dynamic) {
   std::vector<size_t> ends;
   for (size_t i = 0; i < operations.size(); ++i) ends.push_back(i);

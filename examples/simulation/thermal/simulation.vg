@@ -1,3 +1,4 @@
+// The options and the simulation loop, shared by the programs with and without a window.
 import "plate.vg";
 import "../../../lib/system.vg";
 import "../../../lib/image.vg";
@@ -11,6 +12,7 @@ struct ThermalFrame {
 gpu void initialize(Array<int>& field, Array<int> rgba) {
     parallel for (int i : range(field.length())) {
         int j = 4*i;
+        // The Rec. 709 weights of red, green and blue in 1/256.
         int grey = (54*rgba[j] + 183*rgba[j+1] + 19*rgba[j+2] + 128)/256;
         field[i] = grey*257*rgba[j+3]/255;
     }

@@ -1,11 +1,14 @@
 // "extern gpu" declares one instruction, see compiler/instructions.cpp. The other functions are ordinary VG.
 // A function of float also takes vectors and then works on each component.
+// Angles are in radians.
 extern gpu float sin(float x);
 extern gpu float cos(float x);
 extern gpu float tan(float x);
 extern gpu float atan(float x);
+// The angle of the point (x, y), from -pi to pi. Not both may be 0.
 extern gpu float atan(float y, float x);
 extern gpu float exp(float x);
+// Logarithms need x > 0. pow needs x > 0, or x = 0 and y > 0, even for whole exponents.
 extern gpu float log(float x);
 extern gpu float log2(float x);
 extern gpu float pow(float x, float y);
@@ -15,11 +18,13 @@ extern gpu float abs(float x);
 extern gpu float min(float a, float b);
 extern gpu float max(float a, float b);
 extern gpu float smoothstep(float low, float high, float x);
+// Differences to the neighboring fragment, right and down. Only in a fragment loop, as is fwidth.
 extern gpu float dFdx(float x);
 extern gpu float dFdy(float x);
 extern gpu float dot(vec2 a, vec2 b);
 extern gpu float dot(vec3 a, vec3 b);
 extern gpu float dot(vec4 a, vec4 b);
+// v points toward the surface. n must be a unit vector.
 extern gpu vec2 reflect(vec2 v, vec2 n);
 extern gpu vec3 reflect(vec3 v, vec3 n);
 extern gpu vec4 reflect(vec4 v, vec4 n);
@@ -40,12 +45,15 @@ gpu float step(float edge, float x) { return x < edge ? 0 : 1.0; }
 gpu bool vgWithin(float r, float y) { return abs(r) < abs(y) && (r < 0) == (y < 0); }
 gpu float vgNearer(float r, float y) { return vgWithin(r, y) ? r : abs(r) < abs(y) ? r + y : r - y; }
 gpu float vgRemainder(float r, float y) { return vgWithin(r, y) ? r : 0.0; }
+// The result has the sign of y, that of int % has the sign of x. Inexact once x/y exceeds about a million.
 gpu float mod(float x, float y) { return vgRemainder(vgNearer(x - y*floor(x/y), y), y); }
 gpu float fract(float x) { return min(x - floor(x), 0.99999994); }  // The difference may round to 1.
 gpu float ceil(float x) { return -floor(-x); }
+// Halves round up, also below 0: round(-0.5) is 0.
 gpu float round(float x) { return floor(x) + step(0.5, x - floor(x)); }
 gpu float sign(float x) { return x > 0 ? 1 : x < 0 ? -1 : 0.0; }
 gpu float radians(float degrees) { return degrees*0.017453292519943295; }
+// asin and acos need x in -1..1.
 gpu float asin(float x) { return atan(x, sqrt(max((1 - x)*(1 + x), 0))); }
 gpu float acos(float x) { return atan(sqrt(max((1 - x)*(1 + x), 0)), x); }
 gpu float fwidth(float x) { return abs(dFdx(x)) + abs(dFdy(x)); }
@@ -53,8 +61,10 @@ gpu float fwidth(float x) { return abs(dFdx(x)) + abs(dFdy(x)); }
 gpu vec3 cross(vec3 a, vec3 b) { return a.yzx*b.zxy - a.zxy*b.yzx; }
 gpu auto length(auto v) { return sqrt(dot(v, v)); }
 gpu auto distance(auto a, auto b) { return length(a - b); }
+// v must not be zero. Lengths outside about 1e-18..1e18 overflow or vanish when squared.
 gpu auto normalize(auto v) { return v*(1/sqrt(dot(v, v))); }
 // Bends v at a surface with unit normal n. eta is the ratio of the refractive indices. Zero if all light is reflected.
+// eta is the index on the side v comes from, divided by the other. v must be a unit vector too.
 gpu auto refract(auto v, auto n, float eta) {
     float c = dot(n, v);
     float k = 1 - eta*eta*(1 - c*c);

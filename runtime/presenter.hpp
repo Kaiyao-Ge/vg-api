@@ -1,4 +1,5 @@
 #pragma once
+// Start and finish frames, and show an image or copy it for the CPU. window.hpp has the window and the swapchain.
 #include "images.hpp"
 #include <chrono>
 
@@ -41,6 +42,7 @@ struct Presenter {
       auto& color = images.readable(presentCmd, source);
       images.copyFrom(presentCmd, color, range);
       device.swapchain->present(device.queue, presentCmd, *color.image, level(range), shown);
+      // All frames share one command buffer and one acquire semaphore.
       device.queue.waitIdle();
       return;
     }

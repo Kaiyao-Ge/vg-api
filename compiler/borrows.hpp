@@ -20,6 +20,7 @@ std::vector<string_view> location(Node value);
 // Shaders have no stack.
 void checkRecursion(const Parser& parser);
 // A call borrows its writable arguments while its body runs.
+// Parts of one image with computed numbers pass here. The program compares the numbers before the call.
 void checkBorrows(const Parser& parser);
 // CPU state records never become device layouts. Give each field its own slot.
 void bindValues(Parser& parser);

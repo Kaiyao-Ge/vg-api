@@ -1,4 +1,6 @@
 #pragma once
+// The batches of the plan, and the dependencies between submissions from what each one reads and writes. GpuQueue
+// turns a dependency into a barrier.
 #include "frames.hpp"
 #include <algorithm>
 #include <sstream>

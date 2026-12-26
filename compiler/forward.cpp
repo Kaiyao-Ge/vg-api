@@ -73,6 +73,8 @@ void forwardValues(Program& program) {
     return one({{}, {}, node->op == Length && dynamic(node->args[0]) ? "packet" : "host"});
   };
 
+  // Follow scalars backwards from the launches that need them, and their origins forwards. A scalar with both a launch
+  // and an origin on the device is deferred: every variable on its way becomes an array of one element.
   Table<Set<Source>, Source> links;
   Set<Source> references;
   for (auto& [key, fn] : functions) {

@@ -1,4 +1,3 @@
-// A CPU call may forward a device scalar without observing its contents.
 #include "values.hpp"
 
 #include "borrows.hpp"
@@ -109,6 +108,7 @@ struct Order {
       return node;
     std::vector<Node> args(node->args.begin(), node->args.end()), before;
     // Keep the sequence inside its expression, including in a conditional arm or loop condition.
+    // The last operand with a call or a CPU record. Those before it get names, so nothing can change them.
     size_t last = 0;
     for (size_t i = 0; i < args.size(); ++i)
       if ((state.has(args[i]->type->name) && args[i]->op != Var) || calls(args[i])) last = i;

@@ -4,6 +4,7 @@ gpu auto rasterize(auto mesh, auto project, auto destination) {
 }
 
 // Position and payload use the same vertex and the same instance.
+// project returns a clip-space vec4, payload the struct that the fragments receive. Both take (vertex, item).
 gpu auto instances(auto mesh, auto items, auto project, auto payload, auto destination) {
     return coverage(map(mesh.vertices, project, instance(items)),
                     map(mesh.vertices, payload, instance(items)), destination);
@@ -15,6 +16,7 @@ gpu auto instances(auto mesh, auto items, auto project, auto payload, auto view,
                     map(mesh.vertices, payload, instance(items)), destination);
 }
 
+// In degrees. A positive angle turns +Z toward +X.
 gpu vec3 rotateY(vec3 p, float degreesY) {
     float a = radians(mod(degreesY, 360.0));
     float c = cos(a);
@@ -23,6 +25,7 @@ gpu vec3 rotateY(vec3 p, float degreesY) {
 }
 
 // Right-handed view, depth in [0, 1] and a downward framebuffer Y axis.
+// halfSize is half the width and half the height. Up is +Y, or +Z if the view is along Y.
 gpu mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float nearPlane, float farPlane) {
     vec3 forward = normalize(target - eye);
     vec3 axis = abs(forward.y) < 0.9999 ? vec3(0, 1, 0) : vec3(0, 0, 1);
@@ -36,6 +39,7 @@ gpu mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float nearPlane, float farP
 }
 
 // The view of ortho with depth 0 at nearPlane and 1 at farPlane. fovY is the full vertical angle in radians.
+// aspect is width / height. nearPlane must be above 0.
 gpu mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float nearPlane, float farPlane) {
     float h = tan(0.5 * fovY);
     mat4 rows = transpose(ortho(eye, target, vec2(h * aspect, h), 0.0, 1.0));
@@ -46,6 +50,7 @@ gpu mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float near
 
 // The view from eye through one face of a cube image, so that cube(m,p-eye) finds what was drawn into m[face].
 // Depth is that of perspective. Such a face is mirrored: "back" keeps the triangles that "front" keeps elsewhere.
+// Faces 0 to 5 are +X, -X, +Y, -Y, +Z, -Z.
 gpu mat4 cubeFace(vec3 eye, int face, float nearPlane, float farPlane) {
     float s = face % 2 == 0 ? 1 : -1.0;
     vec3 forward = face < 2 ? vec3(s, 0, 0) : face < 4 ? vec3(0, s, 0) : vec3(0, 0, s);
@@ -78,6 +83,8 @@ gpu auto vgLit(auto map, int layer, vec2 size, mat4 projection, vec3 p, vec3 nor
     return sum / 25.0;
 }
 
+// 1 is fully lit, 0 is fully in shadow. projection is the matrix that drew the map, normal a unit vector.
+// The test moves p by 0.021 world units along normal, so that a surface does not shadow itself.
 gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
     return vgLit(shadow, 0, vec2(shadow.length(1), shadow.length(0)), projection, p, normal);
 }
@@ -86,6 +93,7 @@ gpu float shadowTest(Images<float> shadows, int layer, mat4 projection, vec3 p, 
 }
 
 // Keeps a depth image as ordinary pixels of the same size. Use f32, the default format is too coarse for depths.
+// Images of different sizes report E0201.
 gpu void copy(Depth from, Image<float>& to) {
     parallel for (int y, int x : range(max(from.length(0), to.length(0)), max(from.length(1), to.length(1))))
         to[y, x] = from[y, x];
@@ -93,6 +101,7 @@ gpu void copy(Depth from, Image<float>& to) {
 
 // The layers of an image as slices of a volume, sampled with a third coordinate like the other two:
 // the center of layer k is at (k + 0.5)/n.
+// Reads mip level 0 only. Outside 0..1 the nearest value answers.
 gpu auto volume(auto layers, vec3 p) {
     int n = layers.length(0);
     float z = clamp(p.z * n - 0.5, 0, n - 1);

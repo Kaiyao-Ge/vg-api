@@ -311,6 +311,7 @@ Linear linearForms(Node root, std::function<std::optional<int64_t>(Node)> consta
     if (n->op == For)
       if (auto range = countedRange(n)) counters.push_back(range->index);
   }
+  // Only its own step writes such an index, so it is steady inside the body.
   for (Node i : counters) --result.writes[i];
   for (Node n : nodes)
     if (n->op == Let) {
@@ -382,6 +383,7 @@ bool equalTerms(const Form& a, const Form& b, bool constants) {
 }
 
 // What is left to show for goal >= 0 after subtracting facts that are already >= 0.
+// It uses at most two facts. A longer proof is not found, and a test remains on the host or in the shader.
 void residuals(std::vector<Form>& found, const Form& goal, const std::vector<const Form*>& facts, int depth = 2) {
   found.push_back(goal);
   if (!depth) return;
