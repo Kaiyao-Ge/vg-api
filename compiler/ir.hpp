@@ -331,8 +331,7 @@ struct Program {
   Table<Function> source;
   Node fault;
   Table<std::vector<Node>> entering;  // What a function does before its launches.
-  Table<string_view> exports;
-  Set<> files;
+  Set<> exports, files;
   std::vector<Node> startup;
   Table<Node> levels;  // scan level -> scanned array
   Set<> countOnly;

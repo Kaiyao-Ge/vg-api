@@ -72,16 +72,26 @@ class ObjectCode {
     std::memcpy(at, &old, 4);
   }
 
+  ObjectCode() = default;  // After it the destructor also runs if the other constructor throws.
+
 public:
-  ObjectCode(std::vector<char>& file, const auto& find) {
+  // The check sees the symbols before any function outside is needed.
+  ObjectCode(std::vector<char>& file, const auto& check, const auto& find) : ObjectCode() {
+    auto within = [&](size_t end) {
+      if (end > file.size()) throw std::runtime_error("The application code is damaged. Build it again.");
+    };
     auto at = [&]<class T>(size_t offset, T*) { return reinterpret_cast<T*>(file.data() + offset); };
 #ifdef _WIN32
     auto head = at(0, (IMAGE_FILE_HEADER*)nullptr);
     if (file.size() < sizeof(*head) || head->Machine != IMAGE_FILE_MACHINE_AMD64)
       throw std::runtime_error("The application code does not match this launcher");
+    // The names of the symbols are the end of the file.
+    const auto names = head->PointerToSymbolTable + head->NumberOfSymbols * sizeof(IMAGE_SYMBOL);
+    within(names + 4);
+    within(names + *at(names, (DWORD*)nullptr));
     auto sections = at(sizeof(*head), (IMAGE_SECTION_HEADER*)nullptr);
     auto table = at(head->PointerToSymbolTable, (IMAGE_SYMBOL*)nullptr);
-    auto strings = at(head->PointerToSymbolTable + head->NumberOfSymbols * sizeof(IMAGE_SYMBOL), (char*)nullptr);
+    auto strings = at(names, (char*)nullptr);
     const int count = head->NumberOfSections;
     auto loaded = [&](int i) {
       constexpr auto skip = IMAGE_SCN_LNK_REMOVE | IMAGE_SCN_LNK_INFO | IMAGE_SCN_MEM_DISCARDABLE;
@@ -100,6 +110,7 @@ public:
     auto head = at(0, (Elf64_Ehdr*)nullptr);
     if (file.size() < sizeof(*head) || std::memcmp(head->e_ident, ELFMAG, 4) || head->e_machine != EM_X86_64)
       throw std::runtime_error("The application code does not match this launcher");
+    within(head->e_shoff + head->e_shnum * sizeof(Elf64_Shdr));  // The end of the file.
     auto sections = at(head->e_shoff, (Elf64_Shdr*)nullptr);
     const int count = head->e_shnum;
     auto loaded = [&](int i) { return (sections[i].sh_flags & SHF_ALLOC) != 0; };
@@ -140,6 +151,7 @@ public:
     for (DWORD i = 0; i < head->NumberOfSymbols; i += 1 + table[i].NumberOfAuxSymbols)
       if (table[i].SectionNumber > 0 && table[i].StorageClass == IMAGE_SYM_CLASS_EXTERNAL)
         symbols[name(table[i])] = base + where[table[i].SectionNumber - 1] + table[i].Value;
+    check(*this);
     for (int i = 0; i < count; ++i) {
       if (!loaded(i)) continue;
       if (sections[i].Characteristics & IMAGE_SCN_LNK_NRELOC_OVFL) throw std::runtime_error("Too many relocations");
@@ -180,6 +192,7 @@ public:
     for (size_t i = 0; i < symbolCount; ++i)
       if (table[i].st_shndx && table[i].st_shndx < SHN_LORESERVE && ELF64_ST_BIND(table[i].st_info) == STB_GLOBAL)
         symbols[strings + table[i].st_name] = base + where[table[i].st_shndx] + table[i].st_value;
+    check(*this);
     for (int i = 0; i < count; ++i) {
       if (sections[i].sh_type != SHT_RELA || !loaded(sections[i].sh_info)) continue;
       auto r = at(sections[i].sh_offset, (Elf64_Rela*)nullptr);

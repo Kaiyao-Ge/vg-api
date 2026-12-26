@@ -29,8 +29,7 @@ static void* find(const std::string& name) {
   static const std::map<std::string, void*> known{
 #include "symbols.def"
   };
-  constexpr std::string_view user = "vg_user_";
-  if (!name.starts_with(user)) {
+  if (!name.starts_with("vg_ext_")) {
     auto it = known.find(name);
     return it == known.end() ? nullptr : it->second;
   }
@@ -42,7 +41,7 @@ static void* find(const std::string& name) {
   auto symbol = [](const char* s) { return library ? dlsym(library, s) : nullptr; };
 #endif
   if (auto report = static_cast<decltype(&vg_error)*>(symbol("vg_report"))) *report = vg_error;
-  return symbol(("vg_ext_" + name.substr(user.size())).c_str());
+  return symbol(name.c_str());
 }
 
 // For the tests, which compare pixels.
@@ -54,6 +53,13 @@ static void saveRaw(uint32_t width, uint32_t height, std::span<const unsigned ch
   out.close();
   if (!out) throw std::runtime_error("Cannot write frame.rgba");
 }
+
+#ifdef __MINGW32__
+// Otherwise its C library replaces an argument like *.txt with the names of files.
+extern "C" {
+int _dowildcard = 0;
+}
+#endif
 
 // Locate the compiled resources beside the executable, independent of the caller's cwd.
 #ifdef _WIN32
@@ -92,8 +98,8 @@ int main(int argc, char** argv) try {
       const auto size = value();
       if (std::sscanf(size.c_str(), "%5dx%5d%n", &w, &h, &end) != 2 || size_t(end) != size.size() || w < 1 || h < 1)
         throw std::invalid_argument("Expected --size WIDTHxHEIGHT");
-      options.width = context.input.width = w;
-      options.height = context.input.height = h;
+      options.width = context.own.width = w;
+      options.height = context.own.height = h;
     } else if (arg == "--headless") {
       if (options.mode == vg::Mode::Window) options.mode = vg::Mode::Offscreen;
     } else if (!usesArguments && arg == "--frames") {
@@ -106,14 +112,12 @@ int main(int argc, char** argv) try {
     } else if (usesArguments) context.args.push_back(std::move(arg));
     else throw std::invalid_argument("This program takes no argument " + arg);
   }
-  context.window = options.mode == vg::Mode::Window;
-  options.input = &context.input;
-  if (!usesArguments && !context.window && !options.frames) options.frames = 1;
+  if (!usesArguments && options.mode != vg::Mode::Window && !options.frames) options.frames = 1;
   options.onImage = [&](auto w, auto h, auto pixels) {
     savePreview(vg::fromUtf8(context.preview.empty() ? "preview.png" : context.preview), w, h, pixels);
   };
   if (raw) options.onImage = saveRaw;
-  vg::execute(resources, options, [&](Frames& frames) { vg::Program(*code, frames, context); });
+  vg::execute(resources, context.connect(options), [&](Frames& frames) { vg::Program(*code, frames, context); });
   return 0;
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';

@@ -217,7 +217,7 @@ struct Frames {
     dst.length = src.length;
     dst.shape = src.shape;
     dst.indices = src.indices;
-    if (preserve) copyArray(src, dst);
+    if (preserve && src.count) copyArray(src, dst);
     return dst;
   }
   // A part stays where it is and takes the pixels.

@@ -41,7 +41,7 @@ jobs:
           done
           echo 'cpu void main() { print(cross(vec3(1,2,3), vec3(0,1,0)).z); }' > build/vectors.vg
           ./vg run build/vectors.vg | grep -x 1
-          python3 -m tests test_aot test_targets test_app test_reference test_diagnostics test_differential test_shapes
+          python3 -m tests test_aot test_targets test_app test_reference test_diagnostics test_differential test_shapes test_text
           VG_TEST_TARGETS=native python3 -m tests test_lengths
 
       - name: Install Vulkan and build its launcher
@@ -68,7 +68,11 @@ jobs:
             test_domains.DomainGpuTest.test_device_and_fixed_sum_in_one_entry \
             test_scan.ScanGpuTest.test_boundaries \
             test_movement.MovementTest.test_mapped_temporaries_wait_for_reuse \
-            test_demo.DemoTest.test_sail_gpu
+            test_demo.DemoTest.test_sail_gpu \
+            test_math.MathTest.test_{values,constants,constant_records,derivatives} \
+            test_math.MathTest.test_only_the_library_declares_instructions \
+            test_math.MathTest.test_a_program_can_have_functions_with_the_same_names \
+            test_math.MathTest.test_the_library_keeps_its_own_functions
           ./vg run examples/lanterns.vg -- --device llvmpipe --headless --frames 1
           test -s preview.png
           ./vg run examples/feedback.vg -- --storage auto --device llvmpipe --headless --frames 3
@@ -97,7 +101,10 @@ jobs:
           VG_TEST_STORAGE: mapped
         run: |
           VG_OLD_LAYER=1 python3 -m tests test_basics test_draws test_images test_meshes \
-            test_scenes test_window
+            test_scenes test_window \
+            test_views.ViewGpuTest.test_{images_are_independent,reorder_and_observe,exposure_history} \
+            test_views.ViewGpuTest.test_fragment_indices_obey_the_same_bounds \
+            test_views.ViewGpuTest.test_weights_and_selection_survive_a_full_to_empty_transition
 
       - name: Check every shader operation and fault report
         env:

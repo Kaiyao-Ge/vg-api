@@ -15,7 +15,7 @@ void checkProgram(Program& program, bool reference) {
   for (auto& [name, _] : program.arrays)
     if (!program.names.has(name)) used.add(name);
   std::vector<string_view> stack;
-  for (auto& [name, _] : program.exports) stack.push_back(name);
+  for (auto name : program.exports) stack.push_back(name);
   if (stack.empty())
     for (auto& [name, fn] : functions)
       if (name == "main" || (fn.entry() && fn.params.empty())) stack.push_back(name);

@@ -3,6 +3,12 @@
 #include <cmath>  // This and iostream are for the C++ program.
 #include <deque>
 #include <iostream>
+// The path of a generated header. Visual C++ writes the narrow one in UTF-8 or in the code page, as its options say.
+#ifdef _MSC_VER
+#define VG_FILE __FILEW__
+#else
+#define VG_FILE __FILE__
+#endif
 
 namespace vg {
 // Spans belong to the caller for one invocation. A persistent array belongs to
@@ -30,9 +36,7 @@ class Session {
 
 protected:
   Frames& frames;
-  vg_context context;
   Program program;
-  Session(Frames& f, const ObjectCode& code) : frames(f), program(code, f, context) {}
 
   // VG gets the handles themselves, because saving or replacing an array changes its handle.
   struct Call {
@@ -120,6 +124,7 @@ protected:
   }
 
 public:
+  Session(Frames& f, const ObjectCode& code, vg_context& context) : frames(f), program(code, f, context) {}
   Session(const Session&) = delete;
   bool nextFrame() { return frames.advance(); }
 

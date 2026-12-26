@@ -18,7 +18,7 @@ APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or ("native"
 
 def build(root, source, target, *flags):
     out = root / ("package-" + target)
-    subprocess.run([tools.VG, "build", source, "--target", target, "--out", out, *flags], check=True)
+    subprocess.run([tools.VG, "build", source, "--target", target, "--out", out, *flags], check=True, timeout=60)
     moved = root / ("detached " + target)
     shutil.copytree(out, moved)
     return moved / (source.stem + tools.EXE)
@@ -132,6 +132,8 @@ cpu void main() {
             exe = out / ("text"+tools.EXE)
             file.write_bytes(("ab\x1acd" + os.linesep + "ef").encode())
             self.assertIn("ab\x1acd\nef\n", run(exe, "native", file).stdout)
+            # The C library of MinGW would put the names of files here.
+            self.assertIn("Cannot open *.txt", run(exe, "native", "*.txt").stderr)
             for bad in (b"bad\x00text", b"\xed\xa0\x80", b"\xf0\x90", b"\xc0\x80"):
                 file.write_bytes(bad)
                 result = run(exe, "native", file)
@@ -190,7 +192,7 @@ extern "C" int32_t vg_ext_scale(vg_context* ctx, int32_t* x, int32_t n, float k,
     *result = float(x[n-1]);
     return 0;
 }
-int main() {
+int main() try {
     vg::run({}, [](auto& m) {
         auto a = m.array(std::vector<int>{3,4});
         std::cout << m.change(a, 2.5f) << '\n';
@@ -198,6 +200,9 @@ int main() {
         catch (const std::exception& e) { std::cout << e.what() << '\n'; }
         std::cout << "retained=" << m.values(a)[0] << '\n';
     });
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
 }
 """)
             out = root/target
@@ -207,6 +212,43 @@ int main() {
             self.assertIn("VG E0301  extern scale: bad scale", log)
             self.assertIn("ops.vg:3:", log)
             self.assertIn("retained=7", log)
+            self.check_other_modules(root, out, target)
+
+    def check_other_modules(self, root, out, target):
+        """The same host runs a newer module if its functions have the same signatures."""
+        def run(code, target=target):
+            (root/"newer.vg").write_text(code)
+            subprocess.run([tools.VG, "module", root/"newer.vg", "--target", target, "--export", "change",
+                            "--out", out/"bridge.vg"], check=True)
+            return subprocess.run([out/("bridge"+tools.EXE)], capture_output=True, text=True)
+
+        extern = "extern cpu float scale(inout Array<int> x, float k);"
+        change = "cpu float change(Array<int>& data, float k) { return scale(data,k); }"
+        moved = "\n\ncpu float change(Array<int>& a, float by) { if (by < 0) return a[9]; return twice(scale(a,by)); }\n\n"
+        moved += "cpu float twice(float x) { return 2*x; }\n" + extern.replace("x, float k", "list, float factor")
+        result = run(moved)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("20\n", result.stdout)
+        self.assertIn("change: VG E0201", result.stdout)
+        self.assertIn("newer.vg:3:", result.stdout)
+        self.assertNotIn("ops.vg", result.stdout)
+        for name, code in {
+            "result": extern + "cpu int change(Array<int>& data, float k) { scale(data,k); return 1; }",
+            "parameter": extern + "cpu float change(Array<int>& data, int k) { return scale(data,k); }",
+            "read-only": extern + "cpu float change(Array<int> a, float k) { Array<int> x = a; return scale(x,k); }",
+            "extern result": extern.replace("float scale", "int scale") + change,
+            "extern parameter": extern.replace("float k", "int k") + change.replace("(data,k)", "(data,1)"),
+            "another extern": extern + "extern cpu int more(); " + change.replace("data,k)", "data,k)*more()"),
+            "extern access": extern.replace("inout", "out") + change,
+        }.items():
+            with self.subTest(name):
+                result = run(code)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn("The module in bridge.vg has other functions than this program was compiled for. "
+                              "Compile the program again.", result.stderr)
+        with self.subTest("target"):
+            other = "native" if target == "vulkan" else "vulkan"
+            self.assertIn("has other functions", run(extern + change, other).stderr)
 
     @each(APPLICATIONS)
     def test_c_abi_and_prior_faults(self, target):

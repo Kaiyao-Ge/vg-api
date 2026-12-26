@@ -1,5 +1,6 @@
 """Placement, native code generation and the standalone C ABI."""
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -70,6 +71,20 @@ class NativeTest(unittest.TestCase):
                 self.assertEqual(len(values), len(expected))
                 for a, b in zip(values, expected):
                     self.assertAlmostEqual(a, b, delta=1e-6)
+
+    def test_damaged_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tools.emit("cpu void main() { print(7); }", folder, target="native")
+            path = Path(folder)/"app.o"
+            code = path.read_bytes()
+            command = [tools.launcher("native"), "--raw", folder]
+            self.assertIn("7\n", subprocess.check_output(command, text=True))
+            for size in (*range(100, len(code), len(code)//16), len(code) - 1):
+                with self.subTest(size=size):
+                    path.write_bytes(code[:size])
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual((result.returncode, result.stdout), (1, ""))
+                    self.assertIn("The application code is damaged", result.stderr)
 
     def test_dynamic_sum_and_fault(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -102,7 +102,9 @@ ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, cons
                     int role, int use) {
   auto& f = s->f;
   const auto shape = subscript(rank, n0, n1, n2);
-  Array<int> a{f.allocate(f.capacity(shape,site), stride, ArrayRole(role), ArrayUse(use))};
+  // Without a place the size is that of another array, which may be empty.
+  const int n = site ? f.capacity(shape,site) : f.product(shape,site);
+  Array<int> a{f.allocate(n, stride, ArrayRole(role), ArrayUse(use))};
   a.view.shape = shape;
   return &s->save(a.view);
 }
@@ -291,7 +293,6 @@ vg_context* vg_begin(State* s, const char* name) {
   return &s->ctx;
 }
 void* vg_borrow(State* s, ArrayView* v, int fp, int read, int write) {
-  if (write) s->f.detach(*v, !read && !v->length);
   if (fp)
     s->spans.emplace_back(std::in_place_index<1>, *s->call, *v, read, write);
   else
@@ -321,7 +322,7 @@ extern "C" void ___chkstk_ms();
 #endif
 
 std::shared_ptr<const vg::ObjectCode> vg::load(const std::filesystem::path& folder,
-                                               void* (*externs)(const std::string&)) {
+                                               void* (*externs)(const std::string&), std::string_view signatures) {
 #define VG(name) {#name, reinterpret_cast<void*>(&name)},
 #define LIBC(name) VG(name)
   static const std::map<std::string, void*> known{
@@ -332,13 +333,22 @@ std::shared_ptr<const vg::ObjectCode> vg::load(const std::filesystem::path& fold
   std::vector<char> file{std::istreambuf_iterator<char>(in), {}};
   if (file.empty())
     throw std::runtime_error("Cannot read the application code in " + folder.filename().string() + "/app.o");
-  auto code = std::make_shared<const ObjectCode>(file, [&](const std::string& name) {
+#ifdef VG_COMPUTE
+  std::string target = "native: ";
+#else
+  std::string target = "vulkan: ";
+#endif
+  auto check = [&](const ObjectCode& code) {
+    if (*code.get<const int*>("vg_abi") != VG_ABI)
+      throw std::runtime_error("This program and its launcher come from different VG versions. Build it again.");
+    if (!signatures.empty() && code.get<const char*>("vg_signatures") != target.append(signatures))
+      throw std::runtime_error("The module in " + folder.filename().string() + " has other functions than this program "
+                               "was compiled for. Compile the program again.");
+  };
+  return std::make_shared<const ObjectCode>(file, check, [&](const std::string& name) {
     const auto it = known.find(name);
     return it == known.end() ? externs(name) : it->second;
   });
-  if (*code->get<const int*>("vg_abi") != VG_ABI)
-    throw std::runtime_error("This program and its launcher come from different VG versions. Build it again.");
-  return code;
 }
 
 vg::Program::Program(const ObjectCode& object, Frames& frames, vg_context& context)

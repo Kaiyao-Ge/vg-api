@@ -115,7 +115,8 @@ static std::vector<Token> tokenize(string_view source, const SourceFile* file) {
 struct Modules {
   fs::path folder, library;
   Set<> files = {};
-  std::vector<Token> tokens = {};
+  Token end = {};
+  std::vector<Token> tokens[2] = {};  // Of the program, then of the library.
 
   // The name of a file in messages.
   const SourceFile* file(const fs::path& path) {
@@ -157,8 +158,9 @@ struct Modules {
       add(child, code, active);
       active.pop_back();
     }
-    tokens.insert(tokens.end(), words.begin() + i, words.end() - 1);
-    if (active.empty()) tokens.push_back(words.back());
+    auto& to = tokens[own->library];
+    to.insert(to.end(), words.begin() + i, words.end() - 1);
+    if (active.empty()) end = words.back();
   }
 };
 }
@@ -168,10 +170,12 @@ Source sourceTokens(string_view program, const Options& options) {
   Modules modules{root.parent_path(), resolved(options.library)};
   auto prelude = modules.library / "prelude.vg";
   modules.add(prelude, contents(prelude));
-  modules.tokens.pop_back();
-  auto library = modules.tokens.size();
   if (!valid(program)) fail("E0101", join(utf8(root.filename()), " is not UTF-8"), nullptr);
   modules.add(root, program);
-  return {keep(utf8(root)), modules.files, modules.tokens, library};
+  auto& [own, tokens] = modules.tokens;
+  const auto library = tokens.size();
+  tokens.insert(tokens.end(), own.begin(), own.end());
+  tokens.push_back(modules.end);
+  return {keep(utf8(root)), modules.files, tokens, library};
 }
 }

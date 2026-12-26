@@ -6,7 +6,18 @@ struct vg_context {
   std::vector<std::string> args;
   std::string error, text, preview;
   bool window = false;
-  vg::Input input{};
+  vg::Input own{};
+  vg::Input* input = &own;
+
+  vg_context() = default;
+  vg_context(const vg_context&) = delete;
+  // The options for execute. The program sees the input of its host, or its own one, which a window fills.
+  vg::Options connect(vg::Options options) {
+    window = options.mode == vg::Mode::Window;
+    if (options.input) input = options.input;
+    options.input = input;
+    return options;
+  }
 
   // Native library functions never propagate C++ exceptions across the C ABI.
   template<class F> int32_t invoke(F body) noexcept {
@@ -54,25 +65,26 @@ struct NativeCall {
 // Never expose a backend mapping. Copy only the live prefix, publish only on success.
 template<class T> struct Borrow {
   Frames& frames;
-  ArrayView view;
+  ArrayView& slot;  // A copy of the handle would count as another user of the storage.
   bool writable;
   std::vector<T> data;
 
-  Borrow(NativeCall& call, const ArrayView& slot, bool read, bool write)
-      : frames(call.frames), view(slot), writable(write) {
+  Borrow(NativeCall& call, ArrayView& array, bool read, bool write)
+      : frames(call.frames), slot(array), writable(write) {
     static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
     // Two distinct slots may share storage. A write may also detach a single slot.
     for (auto [other, written] : call.borrowed)
       if (other == &slot && (write || written))
         call.fail("overlapping arguments require read-only borrows", "E0302");
     call.borrowed.emplace_back(&slot, write);
-    data.resize(frames.length(view));
+    data.resize(frames.length(slot));
     if (read && !data.empty())
-      frames.readBytes(view, 0, std::as_writable_bytes(std::span(data)));
+      frames.readBytes(slot, 0, std::as_writable_bytes(std::span(data)));
   }
   void commit() const {
-    if (writable && !data.empty())
-      frames.writeBytes(view, 0, std::as_bytes(std::span(data)));
+    if (!writable || data.empty()) return;
+    frames.detach(slot, !slot.length);  // Without a live length, the data replaces every element.
+    frames.writeBytes(slot, 0, std::as_bytes(std::span(data)));
   }
 };
 }  // namespace vg

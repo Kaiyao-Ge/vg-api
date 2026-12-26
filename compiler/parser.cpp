@@ -48,6 +48,17 @@ static bool isReserved(string_view name) {
          numeric(name);
 }
 
+// An export becomes a method, which hides what its class inherits. The last lines are the words of C++.
+constexpr string_view NO_METHOD =
+    " main array values Module Session Call invoke "
+    "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t class "
+    "compl concept const consteval constexpr constinit const_cast continue co_await co_return co_yield decltype "
+    "default delete do double dynamic_cast else enum explicit export extern false for friend goto if inline long "
+    "mutable namespace new noexcept not not_eq nullptr operator or or_eq private protected public register "
+    "reinterpret_cast requires return short signed sizeof static static_assert static_cast struct switch template "
+    "this thread_local throw true try typedef typeid typename union unsigned using virtual void volatile wchar_t "
+    "while xor xor_eq ";
+
 // The names of the records that these tokens declare.
 static Set<> structs(std::span<const Token> tokens) {
   Set<> result;
@@ -378,8 +389,7 @@ void Parser::checkExports(const std::vector<std::string>& wanted) {
   for (auto& name : wanted) {
     auto found = overloads[false].find(name);
     if (found && found->size() > 1) fail(join("An export needs a name of its own, there is ", described(*found)));
-    if (!found || !isName(name) || externals.has(name) ||
-        among(name, "main", "print", "array", "values", "nextFrame", "Module", "invoke", "Call"))
+    if (!found || !isName(name) || externals.has(name) || NO_METHOD.find(join(" ", name, " ")) != NO_METHOD.npos)
       fail(join("Invalid export ", name));
     auto& [stage, params, result, start] = signatures.at(name);
     auto simple = [](Node p) {
@@ -388,7 +398,7 @@ void Parser::checkExports(const std::vector<std::string>& wanted) {
     };
     if (!among(result, VOID, I32, F32) || (stage == "gpu" && result != VOID) || !std::ranges::all_of(params, simple))
       fail(join("Unsupported export signature for ", name), start - 1);
-    exports[text(name)] = line(start - 1);
+    exports.add(text(name));
   }
   if (!token().empty()) fail("A module cannot contain top-level loops");
 }
@@ -799,33 +809,34 @@ Called Parser::streamAssignment(Node to, bool scalar) {
     value = expr();
   }
   take(";");
+  const auto place = site(start);  // The next token belongs to the next statement.
   if ((scalar || (to->op == Global && among(kind, I32, F32))) && value->op != Aggregate)
-    return {located(scalarStep(to, convert(value, kind)), start)};
+    return {located(scalarStep(to, convert(value, kind, place)), start)};
   if (value->type->array() && value->type == to->type) value = stream(value);
   if (array && !scalar &&
       std::ranges::any_of(value->args.drop(1), [&](Node a) { return a->type->rank != to->type->rank; }))
-    fail(join("Expected ", to->type->rank, "-dimensional inputs"));
+    fail(join("Expected ", to->type->rank, "-dimensional inputs"), place);
   if (value->op == Aggregate) {
     auto all = Nodes{to} + value->args;
     if (value->name == "scan" && array && !scalar) {
-      all.back() = convert(all.back(), to->type->element);
+      all.back() = convert(all.back(), to->type->element, place);
       return step(Scan, all, "sum");
     }
     if (value->name != "scan" && (scalar || to->op == Global)) {
-      all.back() = convert(all.back(), kind);
+      all.back() = convert(all.back(), kind, place);
       return step(Reduce, all, value->name);
     }
-    fail("Expected an Array for scan or a scalar for reduction");
+    fail("Expected an Array for scan or a scalar for reduction", place);
   }
-  if (!array) fail("Expected an Array map, scan or scalar reduction");
+  if (!array) fail("Expected an Array map, scan or scalar reduction", place);
   if (value->op == Filter) {
     if (to->type != value->args[0]->type)
-      fail(join("filter preserves the input element type, expected ", value->args[0]->type));
+      fail(join("filter preserves the input element type, expected ", value->args[0]->type), place);
     return step(Filter, Nodes{to} + value->args);
   }
-  if (value->op != Stream || value->args[0]->type->name == "Mesh") fail("Expected map over an Array");
+  if (value->op != Stream || value->args[0]->type->name == "Mesh") fail("Expected map over an Array", place);
   auto all = Nodes{to} + value->args;
-  all.back() = convert(all.back(), to->type->element);
+  all.back() = convert(all.back(), to->type->element, place);
   return step(Map, all);
 }
 
@@ -982,10 +993,10 @@ std::vector<Node> Parser::loopBody() {
   return body;
 }
 
-Node Parser::convert(Node value, Type target) const {
+Node Parser::convert(Node value, Type target, const Site* site) const {
   if (value->type == target) return value;
   if (value->type == I32 && target == F32) return make(Cast, target, {value});
-  fail(join("Expected ", target, ", got ", value->type));
+  fail(join("Expected ", target, ", got ", value->type), site);
 }
 
 // The function that a struct or a matrix has for this operator, no node for the types that the language knows.

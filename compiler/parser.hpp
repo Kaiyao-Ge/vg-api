@@ -77,7 +77,7 @@ struct Parser {
   Table<std::vector<string_view>> externals;
   std::vector<Reading> reads;
   Table<bool> launches;           // See launched.
-  Table<string_view> exports;
+  Set<> exports;
   std::vector<Node> startup;
 
   explicit Parser(Source& source);
@@ -139,7 +139,7 @@ struct Parser {
   std::vector<Node> loopBody();
 
   // Expressions.
-  Node convert(Node value, Type target) const;
+  Node convert(Node value, Type target, const Site* site = nullptr) const;
   bool composite(Type kind) const { return records.has(kind->name) || kind == MAT4; }
   Node operatorCall(string_view name, Nodes args);
   Node binary(string_view op, Node left, Node right);

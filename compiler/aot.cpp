@@ -91,6 +91,7 @@ struct Generator {
   void prepareTypes() {
     types.rows = {{I32, WHOLE}, {F32, REAL}, {BOOL, I1}, {VOID, NONE}, {STRING, POINTER}, {I64, WIDE}};
     for (Type kind : {VEC2, VEC3, VEC4}) types[kind] = array(REAL, width(kind));
+    types[IVEC2] = types.at(VEC2);  // It only becomes a float vector again, so floats can hold it.
     types[MAT4] = array(types.at(VEC4), 4);
     for (auto& [name, fields] : p.records) {
       // Explicit padding after every field gives memory the shared layout.
@@ -277,7 +278,7 @@ struct Generator {
         const int rank = node->type->rank;
         const Vals shape = exprs(a.first(rank));
         auto use = int(a.size()) > rank ? a[rank]->name.substr(a[rank]->name.find("::") + 2) : "Host";
-        return allocate(node->type, shape, origin(node), "Data", use);
+        return allocate(node->type, shape, a[0]->op == Capacity ? nothing : origin(node), "Data", use);
       }
       case Counted: {
         const Val slot = rt("slot", POINTER);
@@ -509,7 +510,8 @@ struct Generator {
     if (node->type == MAT4 && node->op == Construct) return joined(kind, args);
     if (node->op == Construct) {
       Vals values;
-      for (auto& x : args) values = values + (isVector(x.kind) ? parts(x) : Vals{cast(x, REAL)});
+      for (auto& x : args) values = values + (isVector(x.kind) ? parts(x) : Vals{x});
+      for (auto& x : values) x = cast(node->type == IVEC2 ? cast(x, WHOLE) : x, REAL);
       return joined(kind, values.size() > 1 ? values : Vals(count(kind), values[0]));
     }
     auto entry = node->op == Builtin ? instruction(node) : nullptr;
@@ -561,7 +563,7 @@ struct Generator {
   }
 
   Val external(string_view name, const Function& fn, const Vals& args) {
-    Vals native{rt("begin", POINTER, {string(name)})};
+    Vals native{rt("begin", POINTER, {string(fn.provided.empty() ? name : fn.provided)})};
     for (size_t i = 0; i < fn.params.size(); ++i) {
       const Type kind = fn.params[i]->type;
       auto mode = (*fn.external)[i];
@@ -1073,22 +1075,23 @@ struct Generator {
       const Val length = known[key] = rt("length", WHOLE, {get(batch.origin(key))});
       rt("range", NONE, {n, length, zero, site});
     }
-    const bool temporaries = !batch.versions.empty() || !batch.owners.empty();
-    const Val mark = temporaries ? rt("mark", WHOLE) : Val();
-    prepare(batch, n, known);
     for (Node size : loop->args.skip(2)) match(count, size, n, expr(size), site);
-    if (out) rt("range", NONE, {n, capacity(out->name), zero, site});
-
+    if (out) rt("range", NONE, {n, capacity(batch.origin(out->name)), zero, site});
     conflicts(access, n, site);
     Vals outputs;
     for (auto& [key, _, mode] : batch.arrays)
-      if (writes(mode) && !p.countOnly.has(key)) outputs.push_back(get(key));
+      if (writes(mode) && !p.countOnly.has(key) && !batch.versions.has(key) && !batch.owners.has(key))
+        outputs.push_back(get(key));
     for (size_t j = 0; j < outputs.size(); ++j)
       for (size_t i = 0; i < j; ++i)
         b.when(b.compare('u', Equal, outputs[j], outputs[i]), [&] {
           rt("conflict", NONE, {string("VG E0203  Array arguments have overlapping outputs"), site});
         });
 
+    // A launch that fails its checks changes nothing.
+    const bool temporaries = !batch.versions.empty() || !batch.owners.empty();
+    const Val mark = temporaries ? rt("mark", WHOLE) : Val();
+    prepare(batch, n, known);
     const auto scalars = captures(p, fn, loop);
     Vals actuals{ctx, n};
     for (auto& [key, _, mode] : batch.arrays) {
@@ -1168,6 +1171,7 @@ std::string listing(const Program& program, const Launches& layout) {
   module.variable("vg_abi", "constant", whole(VG_ABI));
   module.variable("usesArguments", "constant", whole(arguments));
   module.variable("defaultMode", "constant", whole(!graphics(program) ? 0 : interactive(program) ? 1 : 2));
+  module.variable("vg_signatures", "constant", bytes(join(program.target, ": ", signatures(program))));
   return join("; opt=2 reloc=pic codemodel=small\n", module.show(TRIPLE, join("e-m:", MANGLING, DATA)));
 }
 }

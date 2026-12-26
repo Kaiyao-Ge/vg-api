@@ -339,6 +339,18 @@ class ValueGpuTest(GpuTest):
         code = WORK.replace("mark(VALUE);", "int k = count; mark(data[k]);")
         self.assertEqual(self.compute(code, reads=2, indirect=1), ["0", "0"])
 
+    def test_integer_vectors_before_a_launch(self):
+        """The CPU computes lengths and ranges of GPU functions, and calls their helpers."""
+        source = """Array<int> a(4); int n;
+gpu float half(float x) { return vec2(ivec2(vec2(x,-x))).y + vec4(ivec2(3),ivec2(int(x),1)).z; }
+gpu void f(int k, float s) {
+    Array<int> x(int(vec2(ivec2(k,2)).x));
+    parallel for (int i : range(int(vec2(ivec2(vec2(s,1))).x))) x[i] = int(half(s)) + 5;
+    n = sum(x);
+}
+cpu void main() { f(3,2.75); print(n); print(half(-2.5)); print(vec3(ivec2(-1.75,7),0.5).x); }"""
+        self.assertEqual(self.compute(source), ["10", "0", "-1"])
+
     def test_ranges_in_composed_gpu_entry(self):
         code = WORK[:WORK.index("gpu void mark")] + """
 gpu int countOnes(Array<int> xs) { return sum(xs); }

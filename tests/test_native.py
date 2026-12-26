@@ -31,8 +31,8 @@ class NativeTest(unittest.TestCase):
 
     def test_ordered_even_without_buffers(self):
         host = products("extern cpu int next(); cpu void main(){ next(); print(1); int unused = next(); }").host
-        found = [name for name in host_calls(host, "main") if name.startswith(("print", "user_next"))]
-        self.assertEqual(found, ["user_next", "print_i32", "user_next"])
+        found = [name for name in host_calls(host, "main") if name.startswith(("print", "ext_next"))]
+        self.assertEqual(found, ["ext_next", "print_i32", "ext_next"])
 
     def test_borrow_cannot_change_a_streams_length(self):
         from .test_domains import BASE

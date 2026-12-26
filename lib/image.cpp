@@ -41,7 +41,7 @@ void decode(const char* path, auto body) {
 void savePreview(const std::filesystem::path& path, uint32_t w, uint32_t h, std::span<const unsigned char> pixels);
 
 extern "C" {
-int32_t vg_ext_pngSize(vg_context* c, const char* path, int32_t* shape, int32_t n) {
+int32_t vg_lib_pngSize(vg_context* c, const char* path, int32_t* shape, int32_t n) {
   return c->invoke([&] {
     if (n != 2) throw std::invalid_argument("Expected [width, height]");
     decode(path, [&](auto& png) {
@@ -51,7 +51,7 @@ int32_t vg_ext_pngSize(vg_context* c, const char* path, int32_t* shape, int32_t 
   });
 }
 
-int32_t vg_ext_readPng(vg_context* c, const char* path, int32_t w, int32_t h, int32_t* out, int32_t n) {
+int32_t vg_lib_readPng(vg_context* c, const char* path, int32_t w, int32_t h, int32_t* out, int32_t n) {
   return c->invoke([&] {
     decode(path, [&](auto& png) {
       if (int32_t(png.width) != w || int32_t(png.height) != h || int64_t(w)*h != n/4 || n%4)
@@ -66,7 +66,7 @@ int32_t vg_ext_readPng(vg_context* c, const char* path, int32_t w, int32_t h, in
   });
 }
 
-int32_t vg_ext_storePng(vg_context* c, const char* path, int32_t w, int32_t h, const int32_t* rgba, int32_t n) {
+int32_t vg_lib_storePng(vg_context* c, const char* path, int32_t w, int32_t h, const int32_t* rgba, int32_t n) {
   return c->invoke([&] {
     if (w <= 0 || h <= 0 || int64_t(w)*h != n/4 || n%4)
       throw std::invalid_argument("Unexpected PNG dimensions or RGBA length");
@@ -74,7 +74,7 @@ int32_t vg_ext_storePng(vg_context* c, const char* path, int32_t w, int32_t h, c
   });
 }
 
-int32_t vg_ext_writePgm(vg_context* c, const char* path, int32_t w, int32_t h, const int32_t* pixels, int32_t n) {
+int32_t vg_lib_writePgm(vg_context* c, const char* path, int32_t w, int32_t h, const int32_t* pixels, int32_t n) {
   return c->invoke([&] {
     if (w <= 0 || h <= 0 || int64_t(w)*h != n)
       throw std::invalid_argument("Unexpected PGM dimensions or pixel count");
@@ -89,7 +89,7 @@ int32_t vg_ext_writePgm(vg_context* c, const char* path, int32_t w, int32_t h, c
   });
 }
 
-int32_t vg_ext_previewPath(vg_context* c, const char* path) {
+int32_t vg_lib_previewPath(vg_context* c, const char* path) {
   return c->invoke([&] { c->preview = path; });
 }
 }

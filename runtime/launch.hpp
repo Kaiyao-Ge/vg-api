@@ -209,7 +209,8 @@ struct Launch {
       if (arg.view.image())
         bindImage(arg.view, arg.access == AccessMode::Read);
       else
-        pipelines.bindStorage(set, index++, arrays.buffer(arg.view.storage->slot), arg.view.count * arg.view.stride);
+        pipelines.bindStorage(set, index++, arrays.buffer(arg.view.storage->slot),
+                              std::max<size_t>(arg.view.count * arg.view.stride, 1));  // One byte holds no element.
     }
     for (const auto& name : loop.reads)
       bindImage(resolved(name), true);

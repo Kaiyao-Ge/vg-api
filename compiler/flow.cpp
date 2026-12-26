@@ -23,7 +23,7 @@ std::vector<Variable> Flow::variables(std::optional<string_view> function, strin
   return reach(borrowed, std::vector{variable(function, name)});
 }
 
-Flow follow(const Table<Function>& functions, const Table<string_view>& exports) {
+Flow follow(const Table<Function>& functions, const Set<>& exports) {
   Flow flow;
   for (auto& [name, fn] : functions)
     for (Node p : fn.params) flow.own.add({name, p->name});
@@ -81,7 +81,7 @@ Flow follow(const Table<Function>& functions, const Table<string_view>& exports)
       }
     }
   }
-  for (auto& [name, _] : exports)
+  for (auto name : exports)
     for (Node p : functions.at(name).params) flow.sizes[{name, p->name}].add(std::nullopt);
   // What a function assigns to a writable parameter reaches the variable of the caller.
   auto spread = [&](auto& table) {

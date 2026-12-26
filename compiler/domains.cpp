@@ -9,7 +9,6 @@
 namespace vg {
 namespace {
 using Sizes = Set<Size>;  // A size that only the run knows is empty.
-using RoomOf = std::function<Size(string_view function, Node array)>;
 
 // The one size of this set, if it is known.
 Size only(const Sizes& sizes) { return sizes.size() == 1 ? *sizes.begin() : Size{}; }
@@ -29,34 +28,36 @@ Size largest(const Sizes& sizes) {
 }
 
 // This length as an expression of the CPU at the call. No node if the GPU computes a part of it.
-Node knownBefore(Node size, Nodes steps, const Program& program, string_view name, const RoomOf& capacity) {
-  Table<Node, Node> values;  // The numbers that the CPU can compute.
+Node knownBefore(Node size, Nodes steps, const Program& program, string_view name) {
+  Table<Node, Node> values;  // Of numbers and lengths of temporaries so far. No node if only the GPU knows it.
   Set<> written;             // What the steps so far write.
   auto known = [&](Node x) {
     return std::ranges::none_of(walk(x), [&](Node n) {
-      return is(n, Call, Sequence) || (n->op == Load && !values.has(n)) || (n->op == Global && written.has(n->name));
+      if (auto value = values.find(n)) return !*value;
+      return is(n, Call, Sequence, Load) || (n->op == Global && written.has(n->name));
     });
   };
+  auto valued = [&](Node x) { return known(x) ? substitute(x, values) : Node{}; };
   for (Node s : steps) {
     if (s->name == "scalar" && s->body.back()->op == Store) {
       auto args = s->body.back()->args;
-      if (known(args[2])) {
-        Node value = substitute(args[2], values);
-        values[make(Load, args[2]->type, args.first(2))] = value;
-      }
+      values[make(Load, args[2]->type, args.first(2))] = valued(args[2]);
+    } else if (is(s, Declared, Map, Filter, Scan) && program.names.has(s->args[0]->name)) {
+      Node size = s->op == Declared ? s->args[1] : make(Length, I32, {s->args[1]});
+      values[make(Length, I32, {s->args[0]})] = s->op == Filter ? Node{} : valued(size);
     }
     for (auto& [k, mode] : program.effects(s))
       if (writes(mode)) written.add(k);
   }
-  if (!known(size)) return {};
-  size = substitute(size, values);
-  Table<Node, Node> lengths;
+  size = valued(size);
+  if (!size) return {};
+  Table<Node, Node> lengths;  // Of parameters, global arrays and temporaries with a constant length.
   auto live = program.live(name);
   bool device = false;
   for (Node n : walk(size))
     if (n->op == Length) {
-      if (auto room = capacity(name, n->args[0])) lengths[n] = expression(room);
-      device |= live.has(n->args[0]->name);
+      if (auto room = program.room(name, n->args[0])) lengths[n] = expression(room);
+      device |= live.has(n->args[0]->name) && !program.names.has(n->args[0]->name);
     }
   return device ? Node{} : substitute(size, lengths);
 }
@@ -75,22 +76,23 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
   std::vector<std::pair<string_view, Function>> entries;
   Table<Node, Node> sized;    // A temporary -> the array whose length it was declared with.
   Table<Computed> computed;  // A temporary -> the declaration that computes its length and the steps before.
+  Set<Node> replaced;  // Declarations that only decide lengths, because the next use replaces every zero.
   for (auto& [name, fn] : program.functions) {
     if (!fn.entry()) continue;
     std::vector<Node> body;
     for (size_t i = fn.body.size(); i--;) {
       Node s = fn.body[i];
-      // A declaration that the next use replaces, or that nobody uses, costs nothing.
       if (s->op == Declared) computed[s->args[0]->name] = {s, {fn.body.begin(), fn.body.begin() + i}};
-      else if (s->name != "declared" || !defines(body, s->args[0])) body.insert(body.begin(), s);
+      else if (s->name == "declared" && defines(body, s->args[0])) replaced.add(s);
+      else body.insert(body.begin(), s);
     }
     for (Node s : fn.body) {
       if (s->name != "declared") continue;
-      if (s->op == Map) sized[s->args[0]] = sized.get(s->args[1], s->args[1]);
+      if (s->op == Map) sized[s->args[0]] = s->args[1];
       if (!occurs(s->args[0], body)) used.erase(s->args[0]->name);
     }
     entries.push_back({name, fn});
-    entries.back().second.body = body;
+    std::erase_if(entries.back().second.body, [](Node s) { return s->op == Declared; });
   }
   Table<Function> sources;
   for (auto& [name, fn] : program.source)
@@ -160,7 +162,7 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
     return result;
   };
   // Give a temporary its capacity as soon as the length of another one or a launch needs it.
-  RoomOf capacity = [&](string_view function, Node a) {
+  std::function<Size(string_view, Node)> capacity = [&](string_view function, Node a) {
     auto declared = computed.find(a->name);
     if ((made.has(a) || declared) && !arrays.at(a->name).second) {
       Size size;
@@ -169,7 +171,7 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
         for (auto& [x, n] : rooms(function, a)) sizes.add(computed.has(x->name) ? capacity(function, x) : n);
         size = largest(sizes);
       } else {
-        size.node = knownBefore(declared->step->args[1], declared->before, program, function, capacity);
+        size.node = knownBefore(declared->step->args[1], declared->before, program, function);
         if (!size.node)
           fail("E0202", join("The length of ", names.at(a->name), " must be known before the GPU starts. It can use "
                              "parameters, global values and lengths, but nothing that the GPU computes. Pass it as a "
@@ -177,8 +179,7 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
       }
       arrays[a->name] = {a->type, size};
     }
-    auto source = sized.find(a);
-    return source && !arrays.at(a->name).second ? capacity(function, *source) : program.room(function, a);
+    return program.room(function, a);
   };
   // The most elements an argument can have, if every caller tells. An assigned global checks at run time.
   auto bound = [&](string_view function, Node a) {
@@ -271,7 +272,9 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
 
   for (auto& [name, fn] : entries) {
     // A temporary starts with zeros in every call. Its declaration is a launch only if its length varies.
-    std::erase_if(fn.body, [&](Node s) { return s->name == "declared" && !live.has({{}, s->args[0]->name}); });
+    std::erase_if(fn.body, [&](Node s) {
+      return s->name == "declared" && (replaced.has(s) || !live.has({{}, s->args[0]->name}));
+    });
     program.functions[name] = program.source[name] = fn;
     auto& entering = program.entering[name];
     Set<Node> started;

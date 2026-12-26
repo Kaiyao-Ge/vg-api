@@ -8,7 +8,7 @@ ENDS = {"n": "\n", "r": "\r"}
 WORDS = {"none": None, "true": True, "false": False}
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|\w*[(\[{]|[)\]}]|[^\s()\[\]{}"]+')
 SINGLE = "merge", "fault", "target"
-LISTS = "plan", "startup", "sites", "files", "lengths", "count_only"
+LISTS = "plan", "startup", "sites", "exports", "files", "lengths", "count_only"
 
 
 @dataclass(frozen=True)

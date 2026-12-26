@@ -53,9 +53,8 @@ void execute(const std::filesystem::path&, const Options& options,
   };
   BufferPool pool;
   f.allocate = [&](int n, size_t stride, ArrayRole role, ArrayUse use) {
-    if (n <= 0) throw std::invalid_argument("Expected a positive array length");
     auto owner = std::make_shared<Buffer>();
-    size_t bytes = size_t(n)*stride;
+    size_t bytes = std::max(n, 1)*stride;  // Also for no elements.
     owner->data = pool.acquire(owner, bytes).ptr.get();
     if (use != ArrayUse::Overwrite) std::memset(owner->data, 0, bytes);
     return ArrayView{std::move(owner), n, stride, role};

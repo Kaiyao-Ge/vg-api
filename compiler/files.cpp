@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <functional>
+#include <ranges>
 #include <set>
 #include <thread>
 
@@ -66,109 +68,162 @@ void save(const fs::path& path, std::string_view data) {
 
 namespace {
 // Writers of one shared folder take turns, also between processes. The system frees the lock if its process ends.
-// The lock file is not in the folder, which may belong to the user.
 struct Lock {
 #ifdef _WIN32
-  HANDLE file;
+  HANDLE mutex;
   explicit Lock(const fs::path& folder) {
-    auto name = folder.wstring();
+    auto name = resolved(folder).wstring();
     CharLowerBuffW(name.data(), DWORD(name.size()));
-    file = CreateFileW(place(utf8(name)).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                       OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    OVERLAPPED start{};
-    if (file == INVALID_HANDLE_VALUE || !LockFileEx(file, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &start))
-      throw Error("Cannot lock " + utf8(folder));
+    uint64_t hash = 0xCBF29CE484222325;
+    for (wchar_t c : name) hash = (hash ^ c) * 0x100000001B3;
+    mutex = CreateMutexW(nullptr, false, (L"Global\\vg-" + std::to_wstring(hash)).c_str());
+    if (!mutex || WaitForSingleObject(mutex, INFINITE) == WAIT_FAILED) throw Error("Cannot lock " + utf8(folder));
   }
-  ~Lock() { CloseHandle(file); }
+  ~Lock() { ReleaseMutex(mutex), CloseHandle(mutex); }
 #else
   int file;
-  explicit Lock(const fs::path& folder) : file(open(place(folder).c_str(), O_CREAT | O_RDONLY | O_CLOEXEC, 0666)) {
+  explicit Lock(const fs::path& folder) : file(open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC)) {
     if (file < 0 || flock(file, LOCK_EX)) throw Error("Cannot lock " + utf8(folder));
   }
   ~Lock() { close(file); }
 #endif
   Lock(const Lock&) = delete;
-
-  static fs::path place(const std::string& folder) {
-    uint64_t hash = 0xCBF29CE484222325;
-    for (unsigned char c : folder) hash = (hash ^ c) * 0x100000001B3;
-    return fs::temp_directory_path() / ("vg-" + std::to_string(hash) + ".lock");
-  }
 };
 
 // Windows keeps a program for a moment after it ended, for example to scan it.
-void move(const fs::path& path, const fs::path& to) {
-  std::error_code failure;
-  for (int pause : {100, 400, 1000}) {
-    fs::rename(path, to, failure);
+void insist(const fs::path& path, const std::function<void(std::error_code&)>& action) {
+  for (int pause : {100, 400, 1000, 0}) {
+    std::error_code failure;
+    action(failure);
     if (!failure) return;
     std::this_thread::sleep_for(std::chrono::milliseconds(pause));
   }
-  fs::rename(path, to);
+  throw Error("Cannot replace " + utf8(path) + ". Is it in use or read-only? Another folder can be chosen with --out");
+}
+
+void move(const fs::path& path, const fs::path& to) {
+  insist(to, [&](auto& failure) { fs::rename(path, to, failure); });
+}
+
+void discard(const fs::path& path) {
+  insist(path, [&](auto& failure) { fs::remove(path, failure); });
+}
+
+// A link counts, even one to nothing.
+bool taken(const fs::path& path) { return fs::exists(fs::symlink_status(path)); }
+
+// Folders and empty files are nobody's. A build that was stopped may leave them.
+bool vacant(const fs::path& path) {
+  const auto kind = fs::symlink_status(path);
+  if (!fs::is_directory(kind)) return fs::is_regular_file(kind) && fs::is_empty(path);
+  return std::ranges::all_of(fs::directory_iterator(path), [](auto& entry) { return vacant(entry.path()); });
+}
+
+// Is a file where this folder has to be?
+bool blocked(const fs::path& folder) {
+  return taken(folder) ? !fs::is_directory(folder) : folder.has_relative_path() && blocked(folder.parent_path());
 }
 }
 
+// The new files and copies of the old ones wait in a stage, which its first and last file marks as ours.
+// The program itself leaves first and comes back last, so nobody can start a mix, even after a killed build.
 void publish(const Files& files, const fs::path& out, const std::string& owner) {
-  const auto manifest = out / "vg-files.txt", stage = out / "vg-files.new";
-  const Lock lock(resolved(manifest));
+  const auto refuse = [&] {
+    throw Error(utf8(out) + " holds files that no earlier build of " + owner +
+                " wrote. Choose another folder with --out, or empty this one");
+  };
+  if (blocked(out)) refuse();
+  fs::create_directories(out);
+  const Lock lock(out);
+  const std::string list = "vg-files.txt", stageName = "vg-files.new", &program = files.front().first;
+  const auto stage = out / stageName, mark = stage / list, before = stage / "old", after = stage / "new";
   auto at = [](const fs::path& folder, const std::string& name) { return folder / fromUtf8(name); };
   std::set<std::string> old, names;
   std::string first;
-  if (std::ifstream list(manifest); std::getline(list, first))
-    for (std::string line; std::getline(list, line);) old.insert(line);
+  if (std::ifstream lines(out / list); std::getline(lines, first))
+    for (std::string line; std::getline(lines, line);) old.insert(line);
   for (auto& [name, data] : files) names.insert(name);
-
   auto all = old;
   all.insert(names.begin(), names.end());
-  bool foreign = first != owner && fs::is_directory(out) &&
-                 std::ranges::any_of(fs::directory_iterator(out), [&](auto& entry) { return entry.path() != stage; });
-  for (auto& name : all) {
-    foreign |= old.contains(name) ? fs::is_directory(at(out, name)) : fs::exists(at(out, name));
-    for (auto folder = at(out, name).parent_path(); folder != folder.parent_path(); folder = folder.parent_path())
-      foreign |= fs::exists(folder) && !fs::is_directory(folder);
-  }
-  if (foreign)
-    throw Error(utf8(out) + " holds files that no earlier build of " + owner +
-                " wrote. Choose another folder with --out");
 
-  // One list replaces the other at once, so a killed build leaves a whole one, and its stage to the next build.
+  const auto marked = owner + "\n" + stageName;
+  bool foreign = taken(stage) && !(fs::is_directory(fs::symlink_status(stage)) &&
+                                   (vacant(stage) || (fs::is_regular_file(mark) && contents(mark) == marked)));
+  foreign |= first != owner && std::ranges::any_of(fs::directory_iterator(out), [&](auto& entry) {
+    return entry.path() != stage && !vacant(entry.path());
+  });
+  for (auto& name : all)
+    foreign |= (old.contains(name) ? fs::is_directory(at(out, name)) : taken(at(out, name))) ||
+               blocked(at(out, name).parent_path());
+  if (foreign) refuse();
+
+  auto clear = [&](std::error_code& failure) {
+    failure.clear();
+    for (auto& path : {before, after, mark, stage})
+      if (!failure) fs::remove_all(path, failure);
+  };
+  std::vector<std::string> changed;
+  auto put = [&](const std::string& name) {
+    fs::create_directories(at(out, name).parent_path());
+    move(at(after, name), at(out, name));
+    changed.push_back(name);
+  };
+  auto drop = [&](const std::string& name) {
+    discard(at(out, name));
+    changed.push_back(name);
+  };
+  // One list replaces the other at once, so a killed build leaves a whole one.
   auto record = [&](const std::set<std::string>& names) {
     auto text = owner;
     for (auto& name : names) text += "\n" + name;
-    save(stage / "vg-files.txt", text);
-    move(stage / "vg-files.txt", manifest);
+    save(after / list, text);
+    put(list);
   };
-  fs::remove_all(stage);
-  fs::create_directories(stage);
-  auto done = old;  // After a failure the list still names the old files.
-  auto finish = [&] {
-    std::error_code ignored;
-    record(done);
-    fs::remove_all(stage, ignored);
-  };
-  record(all);
+  insist(stage, clear);
+  // The same program again changes nothing, so it can start while it runs.
+  if (first == owner && old == names && std::ranges::all_of(files, [&](auto& file) {
+        const auto path = at(out, file.first);
+        return fs::exists(path) && contents(path) == file.second;
+      }))
+    return;
+  std::error_code ignored;
   try {
+    fs::create_directories(stage);
+    save(mark, marked);
+    // Copies, because a program that runs can be renamed but not replaced.
+    auto copied = old;
+    copied.insert(list);
+    for (auto& name : copied)
+      if (fs::exists(at(out, name))) {
+        fs::create_directories(at(before, name).parent_path());
+        fs::copy_file(at(out, name), at(before, name));
+        fs::permissions(at(before, name), fs::perms::owner_write, fs::perm_options::add);
+      }
     for (auto& [name, data] : files) {
-      fs::create_directories(at(stage, name).parent_path());
-      save(at(stage, name), data);
+      fs::create_directories(at(after, name).parent_path());
+      save(at(after, name), data);
     }
-    fs::permissions(at(stage, files.front().first),
-                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
-                    fs::perm_options::add);
-    // The program comes before its resources: it cannot be replaced while it runs, and then nothing has changed.
-    for (auto& [name, data] : files) {
-      fs::create_directories(at(out, name).parent_path());
-      move(at(stage, name), at(out, name));
-      done.insert(name);
-    }
+    if (program == owner)  // The main file of a module is no program.
+      fs::permissions(at(after, program), fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                      fs::perm_options::add);
+    record(all);
+    drop(program);
+    for (auto& name : names)
+      if (name != program) put(name);
     for (auto& name : old)
-      if (!names.contains(name)) fs::remove(at(out, name));
-    done = names;
+      if (!names.contains(name)) drop(name);
+    move(at(after, program), at(out, program));
+    record(names);
   } catch (...) {
-    finish();
+    // Backwards, and without the new program. If this fails too, the longer list stays.
+    if (changed.size() > 1) discard(at(out, program));
+    for (auto& name : changed | std::views::reverse)
+      if (fs::exists(at(before, name))) move(at(before, name), at(out, name));
+      else discard(at(out, name));
+    clear(ignored);
     throw;
   }
-  finish();
+  clear(ignored);  // The next build removes what is left.
 }
 
 #ifdef _WIN32

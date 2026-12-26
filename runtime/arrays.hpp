@@ -75,7 +75,7 @@ class ArrayStore {
   }
 
   ArrayView allocate(int n, size_t stride, ArrayRole role, ArrayUse use) {
-    if (n <= 0 || size_t(n) > limit / stride)
+    if (n < 0 || size_t(n) > limit / stride)
       throw std::runtime_error("VG E0202  Array exceeds device storage buffer limit");
     // Mixed policies alternate by logical allocation, never by use or pool slot.
     // Large arrays that both use stay local, because CPU loops see them in long runs. Forced policies override this.
@@ -85,7 +85,7 @@ class ArrayStore {
         (overwrite || use == ArrayUse::Gpu || (use == ArrayUse::Shared && size_t(n) * stride >= 65536)) : nextDevice;
     if (policy.starts_with("mixed"))
       nextDevice = !nextDevice;
-    const size_t bytes = size_t(n) * stride;
+    const size_t bytes = std::max(n, 1) * stride;  // Also for no elements.
     Allocation *best = nullptr, *grow = nullptr;
     size_t pending = 0;
     for (auto& a : pool) {

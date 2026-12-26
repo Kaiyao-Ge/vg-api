@@ -42,5 +42,5 @@ template<class K> std::vector<K> reach(const Table<Set<K>, K>& edges, std::vecto
   return found;
 }
 // Connect the arrays of all functions. The entries that these call define arrays, but move none.
-Flow follow(const Table<Function>& functions, const Table<string_view>& exports);
+Flow follow(const Table<Function>& functions, const Set<>& exports);
 }

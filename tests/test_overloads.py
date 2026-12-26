@@ -1,6 +1,10 @@
 """Functions with one name: which one a call means, and what happens if none or two fit."""
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
+from . import tools
 from .cases import each
 from .differential import launched
 from .gpu import GpuTest
@@ -224,6 +228,23 @@ cpu void main() { go(); print(t); print(half(a)); }"""
             with self.subTest(own):
                 self.assertEqual(self.compute(launched(f"{own}\ncpu void main() {{ {body} }}")), ["2"])
                 self.assertEqual(self.compute(launched(f"cpu void main() {{ {body} }}\n{own}")), ["2"])
+
+    def test_the_order_of_the_imports_does_not_matter(self):
+        library = f'import "{(tools.HERE/"lib/system.vg").as_posix()}";'
+        for own, body, expected in (
+            ("cpu int parseInt(int x) { return 1; } cpu int parseInt(float x) { return 2; }",
+             'print(parseInt(5)); print(parseInt("7"));', ["1", "7"]),
+            ('cpu string platform() { return "mine"; }', "print(platform());", ["mine"]),
+            ("Array<int> platform = {3};", "print(platform[0]);", ["3"]),
+        ):
+            for imports in ['import "own.vg";', library], [library, 'import "own.vg";']:
+                with self.subTest(own, imports=imports), tempfile.TemporaryDirectory() as folder:
+                    (Path(folder) / "own.vg").write_text(own)
+                    source = Path(folder) / "app.vg"
+                    source.write_text("\n".join(imports) + "\ncpu void main() { " + body + " }")
+                    result = subprocess.run([tools.VG, "run", source, "--target", "native", "--out", Path(folder) / "out"],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.stdout.splitlines()[:len(expected)], expected, result.stderr)
 
     def test_the_language_has_the_name_too(self):
         source = """struct A { float x; }; gpu int max(A a) { return 1; } Array<int> a = {3,5,4};

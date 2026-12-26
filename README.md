@@ -58,7 +58,7 @@ cpu void main() {
 
 ### 编译 VG 和发布包
 
-编译器 `vg` 是一个 C++ 程序。它把 CPU 代码交给 LLVM，写成目标文件 `app.o`，由预编译的启动器加载。启动器包含运行时和 `lib/` 的原生实现，每个目标一个。用户运行和构建 VG 程序时不启动 CMake 和 C++ 编译器，也不需要 Python。
+编译器 `vg` 是一个 C++ 程序。它把 CPU 代码交给 LLVM，写成目标文件 `app.o`，由预编译的启动器加载。启动器包含运行时和 `lib/` 的原生实现，每个目标一个。用户运行和构建 VG 程序时不启动 CMake 和 C++ 编译器，也不需要 Python。Windows 上编译 VG 程序需要 Microsoft Visual C++ 运行库（`VCRUNTIME140.dll` 和 `VCRUNTIME140_1.dll`），LLVM 的动态库依赖它，发布包不包含它。
 
 从源码编译需要 CMake 3.25+、Ninja、GCC 13 或更新的 MinGW、libpng 和 LLVM 22.1。LLVM 取自 llvmlite 的安装包，只用其中的动态库。`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境，Linux 上另需 X11 头文件。没有 Vulkan 开发环境时只编译 `native`。
 
@@ -120,7 +120,7 @@ cmake --install build/cmake --prefix dist --component package
 `run` 的 `--` 分隔构建选项和应用参数。分隔符前的 `--out` 选择应用目录，分隔符后的 `--out` 交给热扩散程序处理。`build` 默认写入 `dist/<目标>/<源文件主名>/`。每个应用使用独立目录。再次更换图片、帧数或输出路径时，直接启动可执行文件即可。
 
 <a id="输出目录"></a>
-**每个输出目录只属于一个应用。** 目录中的 `vg-files.txt` 记录可执行文件名和构建写入的每个文件。再次构建同名程序时只替换这些文件，其他文件保持不变。目录属于另一个程序、非空但没有清单，或新文件会覆盖清单以外的文件时，构建报错，不改动任何内容。这时用 `--out` 另选目录，或自行清空原目录。旧版本生成的目录没有清单，也需要这样处理。
+**每个输出目录只属于一个应用或模块。** 目录中的 `vg-files.txt` 记录可执行文件名（模块则为 `vg module`）和构建写入的每个文件。再次构建同名程序时只替换这些文件，其他文件保持不变。构建中途失败时恢复原来的文件。构建被强行终止时，目录里可能暂时没有可执行文件（模块则没有 `app.o`），并留下 `vg-files.new/`，重新构建即可。目录属于另一个程序、没有清单却有内容（空文件夹和空文件不算），或新文件会覆盖清单以外的文件时，构建报错，不改动任何内容。这时用 `--out` 另选目录，或自行清空原目录。旧版本生成的目录没有清单，也需要这样处理。
 
 **分发时复制整个应用目录。** 可执行文件是启动器的副本，从旁边的 `resources/` 加载 CPU 代码。`vulkan` 还从那里加载执行计划、网格和 SPIR-V。Windows 构建会收集所用的 PNG 和 zlib DLL。目标机仍需兼容的操作系统、运行库和所选 GPU 的驱动，Linux 还需相应的共享库。运行阶段无需 Python、CMake、C++ 编译器或着色器工具。输入路径相对启动时的工作目录。
 
@@ -153,7 +153,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 .\vg run scale.vg --native scale.c --target native
 ```
 
-结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件，两个目标都可使用。构建器用本机编译器把它们编译成 `resources/` 里的一个动态库，编译器需接受 GCC 选项，可用环境变量 `CC` 和 `CXX` 指定。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。自己声明的函数总是使用自己的实现，可以与 `lib/` 中的函数同名，前提是没有导入那个库。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
+结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件，两个目标都可使用。构建器用本机编译器把它们编译成 `resources/` 里的一个动态库，编译器需接受 GCC 选项，可用环境变量 `CC` 和 `CXX` 指定。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。自己声明的函数总是使用自己的实现，也可以与 `lib/` 中的函数同名。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
 
 可选的 [system.vg](lib/system.vg)、[image.vg](lib/image.vg) 和 [input.vg](lib/input.vg) 通过相对路径导入。启动器已包含对应实现。使用 `vg_add_module` 时由 CMake 宿主把需要的原生源文件和依赖加入目标。
 
@@ -217,7 +217,7 @@ int main() {
 }
 ```
 
-- 构建时生成 C++ 接口 `vg_module.hpp` 和目标文件 `app.o`，Vulkan 另有着色器和执行计划。`vg_add_module` 使用 `build/vg/` 里的编译器，请先[编译 VG](#编译-vg-和发布包)。程序按头文件的路径载入这些文件，请保留构建目录中的 `<目标名>.vg/`。宿主可以用 GCC 或 MSVC 编译。`extern cpu` 函数由宿主直接定义，签名见生成的 `vg_native.h`。每个目标使用一个模块，可导入多个文件。可单独运行 `.\vg module examples/thermal/plate.vg --export measure advance display --out build/plate` 检查编译结果。
+- 构建时生成 C++ 接口 `vg_module.hpp` 和目标文件 `app.o`，Vulkan 另有着色器和执行计划。`vg_add_module` 使用 `build/vg/` 里的编译器，请先[编译 VG](#编译-vg-和发布包)。程序按头文件的路径载入这些文件，请保留构建目录中的 `<目标名>.vg/`。早先的版本没有在其中留下 `vg-files.txt`，这样的目录要先删除再构建。宿主可以用 GCC 或 MSVC 编译。`extern cpu` 函数由宿主直接定义，签名见生成的 `vg_native.h`。每个目标使用一个模块，可导入多个文件。用到 `vg::Module` 的头文件要包含 `vg_module.hpp`，不能只写前置声明。可单独运行 `.\vg module examples/thermal/plate.vg --export measure advance display --out build/plate` 检查编译结果。
 - 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。同一范围可同时用作输入和一个输出，输入保留调用前的值。部分重叠或重复输出会报错。
 - 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。调用出错时抛出 `std::runtime_error`，之后仍可在同一次 `vg::run` 内继续调用。详见[模块测试](tests/test_modules.py)。
 
@@ -442,7 +442,7 @@ Image<vec4> left = render(a, west, prevA, history[0]);
 
 ## 查看编译器做了什么
 
-`vg emit` 写出全部编译产物。加 `--after` 时，编译停在指定的位置，把程序写成[文本](compiler/text.hpp)。
+`vg emit` 写出全部编译产物，直接覆盖输出目录中的同名文件。加 `--after` 时，编译停在指定的位置，把程序写成[文本](compiler/text.hpp)。
 
 ```sh
 ./vg emit examples/filter.vg --after logical --out build/filter

@@ -16,8 +16,30 @@
 #include <windows.h>
 #endif
 
+#ifdef __MINGW32__
+extern "C" {
+int _dowildcard = 0;  // "*.txt" stays an argument, as on Linux.
+}
+#endif
+
 namespace fs = std::filesystem;
 using namespace vg;
+
+// The console shows UTF-8 while this lives. Only then, because the user's compiler needs the page of the user.
+struct Utf8 {
+#ifdef _WIN32
+  UINT before = GetConsoleOutputCP();
+  Utf8() { SetConsoleOutputCP(CP_UTF8); }
+  ~Utf8() { SetConsoleOutputCP(before); }
+#else
+  Utf8() {}
+#endif
+};
+
+static void say(std::ostream& stream, const std::string& text) {
+  const Utf8 page;
+  stream << text << std::endl;
+}
 
 #ifdef _WIN32
 constexpr string_view EXE = ".exe", LIBRARY = "native.dll";
@@ -31,16 +53,16 @@ constexpr string_view USAGE = R"(Build and run VG programs.
   vg module SOURCE --export FUNCTION... --out FOLDER
                                                Make functions that a C++ program can call
   vg emit SOURCE --out FOLDER [OPTION]...      Write what the compiler makes, for VG developers.
+                                               Replaces files with the same names.
                                                The source - is the standard input
 
   --target vulkan|native   Where gpu functions run. A program without any runs on the CPU
-  --out FOLDER             Folder that this application owns
+  --out FOLDER             Folder that this application or module owns
   --native FILE            Add a C or C++ source file (run, build)
   --dump-plan              Show dispatches, origins and array access (run, build)
   --after PLACE            Stop there and write the program as text (emit)
   --no-fuse                Disable loop inference, fusion and draw grouping (emit)
-  --reference              Use sequential VG definitions for integer sums and scans (emit)
-)";
+  --reference              Use sequential VG definitions for integer sums and scans (emit))";
 
 struct Arguments {
   std::string command;
@@ -163,6 +185,7 @@ static std::string linkLibrary(const Program& program, const std::vector<fs::pat
 }
 
 static void dumpPlan(const Program& program) {
+  const Utf8 page;
   Table<Node, Node> sizes;
   for (auto& [name, length] : program.axes) sizes[make(Global, I32, {}, name)] = length;
   for (size_t i = 0; i < program.plan.size(); ++i) {
@@ -214,7 +237,6 @@ static fs::path build(const Arguments& arguments) {
   return out / fromUtf8(exe);
 }
 
-// Everything is ready before the first file changes.
 static void emit(const Arguments& arguments) {
   const auto input = arguments.source == "-" ? std::string{std::istreambuf_iterator<char>(std::cin), {}}
                                              : contents(arguments.source);
@@ -235,47 +257,66 @@ static void emit(const Arguments& arguments) {
         list += " " + escaped(fromUtf8(file));
       list += "\n";
     }
-    if (arguments.command == "module") files.erase("app.ll");
+  }
+  if (arguments.command == "module") {
+    Files all{{"app.o", std::move(files.at("app.o"))}};
+    files.erase("app.o"), files.erase("app.ll");
+    std::ranges::move(files, std::back_inserter(all));
+    return publish(all, arguments.out, "vg module");  // A host can also load another one.
   }
   fs::create_directories(arguments.out);
   for (auto& [name, data] : files) save(arguments.out / name, data);
 }
 
+#ifdef _WIN32
+// Ctrl+C ends the program. This one goes on, to give the console its page back.
+static ::BOOL WINAPI survive(DWORD event) { return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT; }
+#endif
+
+static int64_t play(const std::vector<fs::path>& command) {
+#ifdef _WIN32
+  SetConsoleCtrlHandler(survive, true);
+#endif
+  const Utf8 page;
+  return start(command);
+}
+
 static int run(const std::vector<std::string>& words) try {
   Compilation compilation;
-  if (words.empty()) return std::cout << USAGE, 0;
+  if (words.empty()) return say(std::cout, std::string(USAGE)), 0;
   auto arguments = parse(words);
   if (arguments.source != "-") arguments.options.source = arguments.source;
   arguments.options.library = home() / "lib";
   arguments.options.samples = beside("samples");
   if (arguments.command == "module" || arguments.command == "emit") return emit(arguments), 0;
   const auto exe = build(arguments);
-  if (arguments.command == "build") return std::cout << utf8(exe) << std::endl, 0;
+  if (arguments.command == "build") return say(std::cout, utf8(exe)), 0;
   auto command = arguments.program;
   command.insert(command.begin(), exe);
-  const auto code = start(command);
-  // A VG program ends with 0, or with 1 after an error message. Any other end left no message.
-  if (code != 0 && code != 1) {
-    std::cerr << "The program ended abnormally with code ";
-    if (code > 255) std::cerr << "0x" << std::uppercase << std::hex;
-    std::cerr << code << std::endl;
+  const auto code = play(command);
+  // A VG program ends with 0, or with 1 after an error message. The user ended it with Ctrl+C on Windows if the code is
+  // 0xC000013A. Any other end left no message.
+  if (code != 0 && code != 1 && code != 0xC000013A) {
+    std::ostringstream text;
+    text << "The program ended abnormally with code ";
+    if (code > 255) text << "0x" << std::uppercase << std::hex;
+    text << code;
+    say(std::cerr, text.str());
   }
   return int(code);
 } catch (const Error& error) {
-  std::cerr << error.what() << std::endl;
+  say(std::cerr, error.what());
   return 1;
 } catch (const fs::filesystem_error& error) {  // Its text has the code page of Windows.
-  std::cerr << "Cannot access " << utf8(error.path2().empty() ? error.path1() : error.path2()) << std::endl;
+  say(std::cerr, "Cannot access " + utf8(error.path2().empty() ? error.path1() : error.path2()));
   return 1;
 } catch (const std::exception& error) {
-  std::cerr << "VG compiler error: " << error.what() << std::endl;
+  say(std::cerr, join("VG compiler error: ", error.what()));
   return 3;
 }
 
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
-  const auto page = GetConsoleOutputCP();
-  SetConsoleOutputCP(CP_UTF8);
 #else
 int main(int argc, char** argv) {
 #endif
@@ -297,10 +338,7 @@ int main(int argc, char** argv) {
     work.code = run(work.words);
     return nullptr;
   }, &work);
-  if (failed) std::cerr << "VG compiler error: no memory for its stack" << std::endl;
+  if (failed) say(std::cerr, "VG compiler error: no memory for its stack");
   else pthread_join(thread, nullptr);
-#ifdef _WIN32
-  SetConsoleOutputCP(page);
-#endif
   return work.code;
 }

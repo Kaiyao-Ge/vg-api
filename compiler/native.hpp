@@ -4,8 +4,10 @@
 
 namespace vg {
 std::string header(const Program& program);
-// How app.o calls an extern function. The launcher looks for those of the user in their own library.
-string_view symbol(string_view name, const Function& fn);
+// The C name of an extern function: vg_lib_NAME for those that VG has in lib/, vg_ext_NAME for those of the user.
+std::string symbol(string_view name, const Function& fn);
+// The functions between a host and its module. Both keep this text, and the runtime compares them.
+std::string signatures(const Program& program);
 // The C++ class of a module. Its functions are in app.o.
 std::string moduleHeader(const Program& program);
 }

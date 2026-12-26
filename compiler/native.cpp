@@ -20,6 +20,11 @@ static std::string ascii(string_view text) {
   return result + "\"";
 }
 
+// The names that VG and its users give to their functions are independent.
+std::string symbol(string_view name, const Function& fn) {
+  return fn.provided.empty() ? join("vg_ext_", name) : join("vg_lib_", fn.provided);
+}
+
 std::string header(const Program& program) {
   std::vector<std::string> declarations;
   for (auto& [name, fn] : program.functions) {
@@ -37,8 +42,7 @@ std::string header(const Program& program) {
         args.push_back(join("int32_t n", p->type->rank > 1 ? show(k) : "", "_", p->name));
     }
     if (fn.result != VOID) args.push_back(join(cType(fn.result), "* result"));
-    auto label = fn.provided.empty() ? name : fn.provided;
-    declarations.push_back(join("int32_t vg_ext_", label, "(", listed(args, ", "), ");"));
+    declarations.push_back(join("int32_t ", symbol(name, fn), "(", listed(args, ", "), ");"));
   }
   return join(R"(#pragma once
 #include <stdint.h>
@@ -54,13 +58,27 @@ int32_t vg_error(vg_context*, const char*);
 )");
 }
 
-string_view symbol(string_view name, const Function& fn) {
-  return fn.provided.empty() ? text("vg_user_", name) : text("vg_ext_", fn.provided);
+std::string signatures(const Program& program) {
+  std::vector<std::string> all;
+  auto add = [&](string_view name, const Function& fn) {
+    std::vector<std::string> params;
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+      Node p = fn.params[i];
+      auto mode = fn.external ? (*fn.external)[i] : fn.writable.has(p->name) ? "write" : "";
+      params.push_back(join(p->type, mode.empty() ? "" : " ", mode));
+    }
+    all.push_back(join(fn.external ? "extern " : "", fn.result, " ", name, "(", listed(params, ", "), ")"));
+  };
+  for (auto name : program.exports) add(name, program.functions.at(name));
+  for (auto& [name, fn] : program.functions)
+    if (fn.external) add(symbol(name, fn), fn);
+  std::ranges::sort(all);  // Their order in the source does not matter.
+  return listed(all, "; ");
 }
 
 std::string moduleHeader(const Program& program) {
-  std::string methods, externs;
-  for (auto& [name, location] : program.exports) {
+  std::string macros, methods, externs;
+  for (auto name : program.exports) {
     auto& fn = program.functions.at(name);
     std::vector<std::string> params, args{ascii(join("fn.", name))}, outputs, inputs;
     for (size_t i = 0; i < fn.params.size(); ++i) {
@@ -77,36 +95,41 @@ std::string moduleHeader(const Program& program) {
       }
       args.push_back(arg);
     }
+    macros += join("#ifdef ", name, "\n#error \"vg: ", name,
+                   " is a macro in this program, give the export another name\"\n#endif\n");
     outputs.insert(outputs.end(), inputs.begin(), inputs.end());
     auto result = cppType(fn.result);
     methods += join("\n  ", result, " ", name, "(", listed(params, ", "), ") {\n    return invoke(",
-                    ascii(join(location, " ", name)), ", [&](Call& call) {\n      ", listed(outputs, " "),
+                    ascii(name), ", [&](Call& call) {\n      ", listed(outputs, " "),
                     "\n      return call.run<", result, ">(", listed(args, ", "), ");\n    });\n  }");
   }
   for (auto& [name, fn] : program.functions)
     if (fn.external)
-      externs += join("\n    if (name == \"", symbol(name, fn), "\") return reinterpret_cast<void*>(&vg_ext_",
-                      fn.provided.empty() ? name : fn.provided, ");");
-  return join(R"(#pragma once
-#include "session.hpp"
-#include "vg_native.h"
-namespace vg {
-class Module : public Session {
+      externs += join("\n    if (name == \"", symbol(name, fn), "\") return reinterpret_cast<void*>(&",
+                      symbol(name, fn), ");");
+  const auto code = join(R"(class Module : public Session {
 public:
-  Module(Frames& f, const ObjectCode& code) : Session(f, code) {}
+  using Session::Session;
 )", methods, R"(
 };
 inline void run(const Options& options, auto body) {
-  const auto folder = std::filesystem::path(__FILE__).parent_path();
+  const auto folder = std::filesystem::path(VG_FILE).parent_path();
   const auto code = load(folder, []([[maybe_unused]] const std::string& name) -> void* {)", externs, R"(
     return nullptr;
-  });
-  execute(folder, options, [&](Frames& f) {
-    Module module(f, *code);
+  }, )", ascii(signatures(program)), R"();
+  vg_context context;
+  execute(folder, context.connect(options), [&](Frames& f) {
+    Module module(f, *code, context);
     body(module);
   });
 }
-} // namespace vg
 )");
+  // One program may link several modules, whose classes must not be taken for each other.
+  uint64_t hash = 0xCBF29CE484222325;
+  for (unsigned char c : join(listed(program.files, "\n"), code)) hash = (hash ^ c) * 0x100000001B3;
+  return join(R"(#pragma once
+#include "session.hpp"
+#include "vg_native.h"
+)", macros, "namespace vg {\ninline namespace module", hash, " {\n", code, "}\n} // namespace vg\n");
 }
 }

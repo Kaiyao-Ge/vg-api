@@ -13,9 +13,10 @@ std::filesystem::path resolved(const std::filesystem::path& path);
 std::string contents(const std::filesystem::path& path);
 void save(const std::filesystem::path& path, std::string_view data);
 
-// Names with their data. The program itself comes first.
+// Names with their data. The main file, without which nothing starts, comes first.
 using Files = std::vector<std::pair<std::string, std::string>>;
-// Write files into a folder. Only the files that an earlier build of the same owner listed are replaced.
+// Write all files into a folder or change nothing. Only the files that an earlier build of the same owner listed are
+// replaced. The owner is the name of the program, and the same for all modules.
 void publish(const Files& files, const std::filesystem::path& out, const std::string& owner);
 
 // Start a program and wait for its exit code. After a signal the code is negative.

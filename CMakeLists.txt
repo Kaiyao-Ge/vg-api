@@ -94,7 +94,7 @@ if(MINGW)
 endif()
 find_package(PNG REQUIRED)
 # The launchers check their C++ functions against the declarations in lib/.
-set(services "${CMAKE_CURRENT_BINARY_DIR}/services")
+set(services "${CMAKE_CURRENT_BINARY_DIR}/services.vg")
 add_custom_command(OUTPUT "${services}/vg_native.h"
   COMMAND vg module "${PROJECT_SOURCE_DIR}/runtime/app/services.vg" --target native --export services --out "${services}"
   DEPENDS vg runtime/app/services.vg lib/system.vg lib/input.vg lib/image.vg VERBATIM)

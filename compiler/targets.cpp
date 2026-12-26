@@ -18,7 +18,7 @@ Table<string_view> reachable(const Program& program) {
     for (Node n : walk(program.steps(name)))
       if (n->op == Call && program.functions.has(n->name)) visit(visit, n->name, entry);
   };
-  for (auto& [entry, _] : program.exports) visit(visit, entry, entry);
+  for (auto entry : program.exports) visit(visit, entry, entry);
   if (program.exports.empty()) {
     const auto entry = program.functions.has("main") ? "main" : "";
     visit(visit, entry, entry);

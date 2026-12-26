@@ -180,6 +180,41 @@ gpu void later(int k) { y = map(filter(a,keep,k),next); }
 gpu void unused(Array<int> p, Array<int>& r) { Array<int> w(p.length()); w = map(p,next); r = filter(w,keep,3); }
 cpu void main() { print(y.length()); }"""), [4]
 
+# The length of an array at a declaration, whatever is assigned to the array later.
+VERSIONS = """Array<int> a = {1,2,3,4}; Array<int> two = {4,2}; int n; int last;
+gpu bool big(int x) { return x > 2; }
+gpu void f(Array<int> p) { BODY n = x.length(); last = sum(x); }
+cpu void main() { f(a); print(n); print(last); f(two); print(n); print(last); }"""
+COUNT = " parallel for (int i : range(y.length())) { y[i] = i; } x = y; "
+PROGRAMS |= {"a length before " + name: (VERSIONS.replace("BODY", body), expected) for name, (body, expected) in {
+    "an equal assignment": ("Array<int> x = a; Array<int> y(x.length() + 0); x = y;", [4,0,4,0]),
+    "a longer assignment": ("Array<int> x = a; Array<int> y(x.length() + 2);" + COUNT, [6,15,6,15]),
+    "each of a chain": ("Array<int> x = a; Array<int> y(x.length() + 1); x = y; Array<int> z(x.length() + 1); "
+                        "parallel for (int i : range(z.length())) { z[i] = i; } x = z;", [6,15,6,15]),
+    "an assignment as long as a parameter": ("Array<int> x = p; Array<int> y(x.length() + 1);" + COUNT, [5,10,3,3]),
+    "a shorter, then an equal one": ("Array<int> x = a; x = two; Array<int> y(x.length() + 0);" + COUNT, [2,1,2,1]),
+    "a longer, then an equal one": ("Array<int> x = two; x = a; Array<int> y(x.length() + 0);" + COUNT, [4,6,4,6]),
+    "an assignment by a number": ("Array<int> x = p; int m = x.length() * 2; x = two; Array<int> y(m + x.length());"
+                                       + COUNT, [10,45,6,15]),
+    "an assignment after a scan": ("Array<int> x = a; x = scan(p); Array<int> y(x.length() + 1);" + COUNT, [5,10,3,3]),
+    "a selection": ("Array<int> x(4); Array<int> y(x.length() + 1); parallel for (int i : range(5)) y[i] = i; "
+                    "x = filter(p,big); parallel for (int i : range(1)) x[i] = y[4];", [2,8,1,4]),
+    "a selection of a parameter": ("Array<int> x(p.length()); Array<int> y(x.length() + 1); "
+                                   "parallel for (int i : range(3)) y[i] = i; x = filter(p,big); "
+                                   "parallel for (int i : range(1)) x[i] = y[2];", [2,6,1,2]),
+}.items()}
+PROGRAMS |= {"declared as long as a selection, then " + name: (VERSIONS.replace("BODY", body), *expected)
+             for name, (body, *expected) in {
+    "assigned": ("Array<int> s = filter(p,big); Array<int> x(s.length()); x = two;", [2,6,2,6]),
+    "read and assigned": ("Array<int> s = filter(p,big); Array<int> x(s.length()); int k = x.length(); x = two;", [2,6,2,6]),
+    "assigned through a chain": ("Array<int> s = filter(p,big); Array<int> y(s.length()); Array<int> x(y.length()); "
+                                 "x = two;", [2,6,2,6]),
+    "assigned, where an assignment made it": ("Array<int> s(p.length()); s = filter(p,big); Array<int> x(s.length()); "
+                                              "x = two;", [2,6,2,6]),
+    "too short for the second call": ("Array<int> s(p.length()); s = filter(p,big); Array<int> x(s.length()); "
+                                     "x = a;", [4,10], "E0202"),
+}.items()}
+
 LAUNCHES = """Array<int> a = {1,2,3,4}; Array<int> b(4); Array<int> c(4); Array<int> out(4); Array<int> two = {4,2};
 Array<int> more = {1,2,3,4,5}; Array<int> eight = {1,2,3,4,5,6,7,8}; Array<int> g(8); Array<int> big(1000);
 gpu bool keep(int x, int k) { return x < k; }
@@ -454,6 +489,18 @@ cpu void main() { sel(3); run(a); show(b); int m = 3; Array<int> r(m); run(r); }
         code = f"int total = 0; gpu void f(Array<int> a) {{ {code} parallel for (int i : range(1)) t[i] = 1; }}"
         with self.assertRaisesRegex(ValueError, "E0202(?s:.*)The length of t must be known before the GPU starts"):
             parse(rooms(code, "f(a);"))
+
+    def test_length_of_a_selection_that_changes_later(self):
+        source = """Array<int> a(4);
+gpu bool odd(int x) { return x % 2 == 1; }
+gpu void f() {
+    Array<int> x = filter(a,odd);
+    Array<int> y(x.length() + 0);
+    x = y;
+}
+cpu void main() { f(); }"""
+        with self.assertRaisesRegex(ValueError, "E0202  <source>:5:16 .*The length of y must be known before the GPU"):
+            parse(source)
 
     def test_compare_once(self):
         """Compared arrays share the checked count, in any order."""

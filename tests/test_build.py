@@ -1,4 +1,5 @@
 """Prebuilt launchers, the objects they load and the folders of finished programs."""
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -8,12 +9,16 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 from . import tools
 from .cases import each
 from .differential import launched
 from .test_app import APPLICATIONS, build, run
+
+run = partial(run, timeout=60)
+execute = partial(subprocess.run, timeout=60)
 
 
 class RunnerTest(unittest.TestCase):
@@ -40,8 +45,8 @@ runner.main()"""
             with self.subTest(text), tempfile.TemporaryDirectory() as folder:
                 times = Path(folder) / "test-times.json"
                 times.write_text(text)
-                result = subprocess.run([sys.executable, "-B", "-c", code, times, "-j", "1", name], cwd=tools.HERE,
-                                        capture_output=True, text=True)
+                result = execute([sys.executable, "-B", "-c", code, times, "-j", "1", name], cwd=tools.HERE,
+                                 capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(list(json.loads(times.read_text())), ["tests." + name])
                 self.assertEqual(list(Path(folder).iterdir()), [times])
@@ -106,8 +111,32 @@ int32_t vg_ext_argument(vg_context* c, int32_t* r) { *r = 2; return 0; }
 
 
 def vg(command, source, target, out, *flags):
-    return subprocess.run([tools.VG, command, source, "--target", target, "--out", out, *flags],
-                          capture_output=True, encoding="utf8", errors="replace")
+    return execute([tools.VG, command, source, "--target", target, "--out", out, *flags],
+                   capture_output=True, encoding="utf8", errors="replace")
+
+
+def files(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+# A console without a window, with the code page of China. The program presses Ctrl+C there while vg waits for it.
+CONSOLE = """import ctypes, signal, subprocess, sys
+kernel = ctypes.windll.kernel32
+kernel.SetConsoleCtrlHandler(None, False)
+signal.signal(signal.SIGINT, lambda *_: None)
+assert kernel.SetConsoleOutputCP(936)
+code = subprocess.run(sys.argv[1:]).returncode
+print(hex(code & 0xFFFFFFFF), "then", kernel.GetConsoleOutputCP())"""
+PAGE_C = r"""#include <stdio.h>
+#include <windows.h>
+int vg_ext_page(void* c) {
+    printf("program %u\n", GetConsoleOutputCP()), fflush(stdout);
+    GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
+    Sleep(20000);
+    return 0;
+}
+int main(void) { printf("compiler %u\n", GetConsoleOutputCP()); return 1; }
+"""
 
 
 class OutputTest(unittest.TestCase):
@@ -131,7 +160,7 @@ class OutputTest(unittest.TestCase):
             mine = [out / "mine.txt", out / "resources/mine.txt"]
             for path in mine:
                 path.write_text("mine")
-            before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+            before = files(out)
             result = vg("build", root / "two.vg", target, out)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(out.as_posix(), result.stderr)
@@ -139,7 +168,7 @@ class OutputTest(unittest.TestCase):
             (root / "broken").mkdir()
             (root / "broken/one.vg").write_text("cpu void main() { print(x); }")
             self.assertNotEqual(vg("build", root / "broken/one.vg", target, out).returncode, 0)
-            self.assertEqual({p: p.read_bytes() for p in out.rglob("*") if p.is_file()}, before)
+            self.assertEqual(files(out), before)
             self.assertIn("11", printed())
             result = vg("build", root / "again/one.vg", target, out)
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -150,21 +179,23 @@ class OutputTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source, out = Path(folder) / "app.vg", Path(folder) / "out"
             manifest, stage, code = out / "vg-files.txt", out / "vg-files.new", out / "resources/app.o"
+            program, busy = out / ("app" + tools.EXE), ". Is it in use or read-only? Another folder can be chosen with --out"
             source.write_text(WALK)
 
-            def files():
-                return {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
-
             def publish(target="native", error=""):
-                before = files()
+                before = files(out)
                 result = vg("build", source, target, out)
                 self.assertEqual(result.returncode, bool(error), result.stderr)
                 if error:
                     self.assertIn(error, result.stderr)
-                    self.assertEqual(files(), before)
+                    self.assertTrue(files(out) == before)  # assertEqual would compare megabytes for minutes.
+                else:
+                    self.assertFalse(stage.exists())
+                    self.assertNotIn(stage.name, manifest.read_text())
+                    self.assertTrue(os.access(program, os.X_OK))
 
             publish()
-            native = files()
+            native = files(out)
             # Vulkan needs this name too, but it belongs to the user.
             mine = out / "resources/plan.txt"
             mine.write_text("mine")
@@ -173,24 +204,40 @@ class OutputTest(unittest.TestCase):
             mine.mkdir()
             publish("vulkan", "Choose another")
             mine.rmdir()
+            if os.name != "nt":
+                mine.symlink_to("nowhere")
+                publish("vulkan", "Choose another")
+                self.assertTrue(mine.is_symlink())
+                mine.unlink()
             publish("vulkan")
             self.assertTrue(mine.is_file())
             publish()
-            self.assertEqual(files(), native)
-            source.write_text(WALK.replace("print(total)", "print(total+1)"))
+            self.assertEqual(files(out), native)
+            changed = WALK.replace("print(total)", "print(total+1)")
+            source.write_text(changed)
             if os.name == "nt":  # Elsewhere a file can be replaced while a program uses it.
-                for path in (out / "app.exe", code):
+                for path in program, code, manifest:
                     with self.subTest(path.name), path.open("rb"):
-                        publish(error=path.name)
-                busy = code.open("rb")
-                threading.Timer(1, busy.close).start()
+                        publish("vulkan", path.name + busy)
+                program.chmod(0o444)
+                publish(error=program.name + busy)
+                program.chmod(0o666)
+                publish()
+                used = code.open("rb")
+                threading.Timer(1, used.close).start()
                 publish()  # It waits for a file that is in use for a moment.
-            # A build that was killed while it wrote its new files leaves this.
-            stage.mkdir()
-            (stage / "app.o").write_text("half")
+                source.write_text(WALK)
+                publish("vulkan")
+                source.write_text(changed)
+                for target in "vulkan", "native":  # One replaces the file, the other removes it.
+                    with self.subTest(target), mine.open("rb"):
+                        publish(target, mine.name + busy)
+            elif os.geteuid():  # Nothing stops the user root.
+                code.parent.chmod(0o555)
+                publish(error=busy)
+                code.parent.chmod(0o755)
             publish()
-            self.assertFalse(stage.exists())
-            self.assertEqual(files().keys(), native.keys())
+            self.assertEqual(files(out).keys(), native.keys())
             self.assertNotEqual(code.read_bytes(), native["resources/app.o"])
             manifest.unlink()
             publish(error="Choose another")
@@ -198,19 +245,172 @@ class OutputTest(unittest.TestCase):
             out.mkdir()
             (out / "resources").write_text("mine")  # A file where a folder is needed.
             publish(error="Choose another")
+            shutil.rmtree(out)
+            out.write_text("mine")
+            result = vg("build", source, "native", out)
+            self.assertEqual((result.returncode, out.read_text()), (1, "mine"))
+            self.assertIn("Choose another", result.stderr)
+            out.unlink()
+            for built in False, True:
+                for name in "", manifest.name, "app.o":  # A file or a folder of the user.
+                    with self.subTest(name, built=built):
+                        shutil.rmtree(out, ignore_errors=True)
+                        out.mkdir()
+                        if built:
+                            publish()
+                        own = stage / name
+                        own.parent.mkdir(exist_ok=True)
+                        own.write_text("mine")
+                        publish(error="Choose another")
+            own.unlink()
+            publish()  # An empty folder is nobody's.
+            with program.open("rb"):
+                publish()  # The same program can start again while it runs.
+            shutil.rmtree(out)
+            stage.mkdir(parents=True)
+            code.parent.mkdir()
+            (stage / manifest.name).touch()
+            publish()  # A build that was stopped may leave this.
+
+    def waiting(self, source, out):
+        """Start a build that waits for app.o, which this test has open. Its main file is gone then."""
+        job = subprocess.Popen([tools.VG, "build", source, "--target", "native", "--out", out],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        while (out / "app.exe").exists() and job.poll() is None:
+            time.sleep(.01)
+        self.assertIsNone(job.poll())
+        self.assertTrue((out / "vg-files.new/old/resources/app.o").exists())
+        return job
+
+    @unittest.skipUnless(os.name == "nt", "Only Windows waits for a file that is in use")
+    def test_a_killed_build(self):
+        """Without its main file nobody can start a mix of two programs."""
+        with tempfile.TemporaryDirectory() as folder:
+            source, out, other = Path(folder) / "app.vg", Path(folder) / "out", Path(folder) / "other"
+            source.write_text("cpu void main() {}")
+            self.assertEqual(vg("build", source, "native", out).returncode, 0)
+            source.write_text(WALK)
+            mine = out / "resources/mine.txt"
+            mine.write_text("mine")
+            with (out / "resources/app.o").open("rb"), self.waiting(source, out) as job:
+                job.kill()
+            self.assertFalse((out / "app.exe").exists())
+            self.assertIn("resources/app.o", (out / "vg-files.txt").read_text().splitlines())
+            shutil.copytree(out / "vg-files.new", other / "vg-files.new")  # Killed before its first list.
+            for place in out, other:
+                result = vg("build", source, "native", place)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("119992", run(place / "app.exe", "native").stdout.splitlines())
+                self.assertFalse((place / "vg-files.new").exists())
+            self.assertEqual(mine.read_text(), "mine")
+
+    @unittest.skipUnless(os.name == "nt", "Only Windows waits for a file that is in use")
+    def test_the_list_is_in_use_at_the_end(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, out = Path(folder) / "app.vg", Path(folder) / "out"
+            source.write_text(WALK)
+            self.assertEqual(vg("build", source, "native", out).returncode, 0)
+            before = files(out)
+            source.write_text(WALK.replace("print(total)", "print(total+1)"))
+            with (out / "resources/app.o").open("rb") as code, self.waiting(source, out) as job:
+                with (out / "vg-files.txt").open("rb"):
+                    code.close()
+                    error = job.communicate(timeout=60)[1]
+            self.assertEqual(job.returncode, 1)
+            self.assertIn("vg-files.txt. Is it in use or read-only?", error)
+            after = {name: data for name, data in files(out).items() if not name.startswith("vg-files.new/")}
+            self.assertLessEqual(before.keys() - {"vg-files.txt"}, set(after.pop("vg-files.txt").decode().split("\n")))
+            del before["vg-files.txt"]
+            self.assertTrue(before == after)
+            self.assertIn("119992", run(out / "app.exe", "native").stdout.splitlines())
+            self.assertEqual(vg("build", source, "native", out).returncode, 0)
+            self.assertIn("119993", run(out / "app.exe", "native").stdout.splitlines())
+            self.assertFalse((out / "vg-files.new").exists())
+
+    def test_a_first_build_that_fails(self):
+        """It leaves the folder to every other program."""
+        with tempfile.TemporaryDirectory() as folder:
+            source, out, options = Path(folder) / "app.vg", Path(folder) / "out", {}
+            source.write_text("cpu void main() {}")
+            if os.name == "nt":  # The list has a place here, but the longer names in the stage have none.
+                out = out / ("a" * (229 - len(str(out))))
+            else:
+                import resource
+                options = {"restore_signals": False,  # Without the signal the write only fails.
+                           "preexec_fn": lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (9999, 9999))}
+            result = execute([tools.VG, "build", source, "--out", out], capture_output=True, **options)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(list(out.iterdir()), [])
+
+    def test_modules_own_their_folders(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source, other, out = Path(folder) / "app.vg", Path(folder) / "other.vg", Path(folder) / "out"
+            code = "Array<int> a(4); gpu void fill() { parallel for (int i : range(4)) a[i] = i; }"
+            source.write_text(code)
+            other.write_text(code)
+
+            def module(target="vulkan", error="", source=source):
+                before = files(out)
+                result = vg("module", source, target, out, "--export", "fill")
+                self.assertEqual(result.returncode, bool(error), result.stderr)
+                self.assertIn(error, result.stderr)
+                if error:
+                    self.assertTrue(files(out) == before)
+
+            out.mkdir()
+            (out / "plan.txt").write_text("mine")
+            module(error="Choose another")
+            (out / "plan.txt").unlink()
+            module()
+            self.assertEqual((out / "vg-files.txt").read_text().splitlines()[0], "vg module")
+            module(source=other)
+            (out / "mine.txt").write_text("mine")
+            module("native")
+            self.assertEqual(files(out).keys(), {"app.o", "module.d", "vg_module.hpp", "vg_native.h", "vg-files.txt",
+                                                 "mine.txt"})
+            source.write_text(code.replace("= i;", "= i + 1;"))
+            if os.name == "nt":
+                with (out / "vg_module.hpp").open("rb"):
+                    module("native", "vg_module.hpp. Is it in use or read-only?")
+            else:
+                self.assertFalse(os.access(out / "app.o", os.X_OK))
+
+    def test_a_pattern_is_no_file(self):
+        """The C library of MinGW would replace it by the names of files."""
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "app.vg").write_text("cpu void main() {}")
+            result = execute([tools.VG, "build", "*.vg", "--out", "out"], cwd=folder, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("*.vg", result.stderr)
+
+    @unittest.skipUnless(os.name == "nt", "Only the consoles of Windows have a code page")
+    def test_the_console_keeps_its_page(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "page.c").write_text(PAGE_C)
+            (root / "app.vg").write_text("extern cpu void page(); cpu void main() { page(); }")
+            execute(["gcc", root / "page.c", "-o", root / "cc.exe"], check=True)
+            for compiler, expected in (("gcc", ["program 65001", "0xc000013a then 936"]),
+                                       (root / "cc.exe", ["compiler 936", "cc.exe failed", "0x1 then 936"])):
+                with self.subTest(compiler):
+                    result = execute([sys.executable, "-c", CONSOLE, tools.VG, "run", root / "app.vg", "--out",
+                                      root / "out", "--native", root / "page.c"], stdout=subprocess.PIPE,
+                                     stderr=subprocess.STDOUT, text=True, env=os.environ | {"CC": str(compiler)},
+                                     creationflags=subprocess.CREATE_NO_WINDOW)
+                    self.assertEqual(result.stdout.splitlines(), expected)
 
     def test_package(self):
         with tempfile.TemporaryDirectory(prefix="vg 包 ") as folder:
             for part in (), ("--component", "package"):
-                subprocess.run(["cmake", "--install", tools.HERE / "build/cmake", "--prefix", folder, *part],
-                               stdout=subprocess.DEVNULL, check=True)
+                execute(["cmake", "--install", tools.HERE / "build/cmake", "--prefix", folder, *part],
+                        stdout=subprocess.DEVNULL, check=True)
             root = Path(folder) / "vg"
             command = [root / ("vg" + tools.EXE), "run", root / "examples/chain.vg", "--target", "native"]
-            result = subprocess.run(command, cwd=root, env=os.environ | {"PATH": ""}, capture_output=True, text=True)
+            result = execute(command, cwd=root, env=os.environ | {"PATH": ""}, capture_output=True, text=True)
             self.assertEqual(result.stdout.splitlines()[:2], ["129", "66"], result.stderr)
 
     def test_builds_take_turns(self):
-        """Several builds write one folder at the same time. It gets all files of the same one."""
+        """Several builds, each with its own temporary folder, write one folder. It gets all files of the same one."""
         with tempfile.TemporaryDirectory() as folder:
             root, found = Path(folder), []
             sources = [root / name / "app.vg" for name in "abc"]
@@ -219,11 +419,14 @@ class OutputTest(unittest.TestCase):
                 source.write_text(MATH.replace("launches[i] = 1", f"launches[i] = {value}")
                                   .replace("2.75", f"{value}.75"))
                 vg("build", source, "vulkan", source.parent / "out")
-            jobs = [subprocess.Popen([tools.VG, "build", source, "--out", f"{root}/{out}"], stdout=subprocess.DEVNULL)
-                    for source, out in zip(sources, ("out", "out/", "none/../out"))]
-            self.assertEqual([job.wait() for job in jobs], [0]*3)
+            temps = [Path(tempfile.mkdtemp(dir=root)) for _ in sources]
+            jobs = [subprocess.Popen([tools.VG, "build", source, "--out", f"{root}/{out}"], stdout=subprocess.DEVNULL,
+                                     env=os.environ | dict.fromkeys(("TEMP", "TMP", "TMPDIR"), str(temp)))
+                    for source, temp, out in zip(sources, temps, ("out", "out/", "none/../out"))]
+            self.assertEqual([job.wait(60) for job in jobs], [0]*3)
+            self.assertEqual([list(temp.iterdir()) for temp in temps], [[]]*3)
             for out in (root / "out", *(source.parent / "out" for source in sources)):
-                found.append({p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()})
+                found.append(files(out))
             self.assertIn(found[0], found[1:])
 
     def test_missing_launcher(self):
@@ -332,14 +535,14 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "app.vg"
             source.write_text("extern cpu int answer(); cpu void main() { print(answer()); }")
-            result = subprocess.run([tools.VG, "build", source, "--target", "native", "--out", folder],
-                                    capture_output=True, encoding="utf8")
+            result = execute([tools.VG, "build", source, "--target", "native", "--out", folder],
+                             capture_output=True, encoding="utf8")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("extern cpu answer has no definition", result.stderr)
             other = Path(folder) / "other.c"
             other.write_text("int unrelated;")
-            result = subprocess.run([tools.VG, "build", source, "--target", "native", "--out", folder,
-                                     "--native", other], capture_output=True, encoding="utf8", errors="replace")
+            result = execute([tools.VG, "build", source, "--target", "native", "--out", folder,
+                              "--native", other], capture_output=True, encoding="utf8", errors="replace")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("vg_ext_answer", result.stderr)
 
@@ -351,10 +554,10 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "app.vg"
             path.write_text(source)
-            subprocess.run([tools.VG, "build", path, "--out", folder + "/out"], check=True, env=env)
-            result = subprocess.run([Path(folder) / "out" / ("app" + tools.EXE), "--device", "none",
-                                     "--storage", "device", "--headless", "--frames", "3"],
-                                    capture_output=True, text=True, env=env)
+            execute([tools.VG, "build", path, "--out", folder + "/out"], check=True, env=env)
+            result = execute([Path(folder) / "out" / ("app" + tools.EXE), "--device", "none",
+                              "--storage", "device", "--headless", "--frames", "3"],
+                             capture_output=True, text=True, env=env)
             self.assertEqual((result.returncode, result.stderr), (0, ""))
             self.assertEqual(result.stdout.splitlines()[:-1], expected)
             self.assertRegex(result.stdout, r"VG native frames=\d\n$")
@@ -363,6 +566,6 @@ class LauncherTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             env = dict(os.environ, PATH="")
             command = [tools.VG, "run", tools.EXAMPLES / "chain.vg", "--target", "native", "--out", folder]
-            result = subprocess.run(command, capture_output=True, encoding="utf8", env=env)
+            result = execute(command, capture_output=True, encoding="utf8", env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("129", result.stdout.splitlines())

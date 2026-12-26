@@ -19,34 +19,34 @@ static void checkFloats(const float* a, int32_t n, const char* path) {
 }
 
 extern "C" {
-int32_t vg_ext_argumentCount(vg_context* c, int32_t* result) {
+int32_t vg_lib_argumentCount(vg_context* c, int32_t* result) {
   *result = int32_t(c->args.size());
   return 0;
 }
-int32_t vg_ext_argument(vg_context* c, int32_t index, const char** result) {
+int32_t vg_lib_argument(vg_context* c, int32_t index, const char** result) {
   return c->invoke([&] {
     if (size_t(index) >= c->args.size()) throw std::out_of_range("missing argument " + std::to_string(index));
     *result = c->args[index].c_str();
   });
 }
-int32_t vg_ext_intString(vg_context* c, int32_t value, const char** result) {
+int32_t vg_lib_intString(vg_context* c, int32_t value, const char** result) {
   return c->invoke([&] { c->give(result, std::to_string(value)); });
 }
-int32_t vg_ext_parseInt(vg_context* c, const char* text, int32_t* result) {
+int32_t vg_lib_parseInt(vg_context* c, const char* text, int32_t* result) {
   return c->invoke([&] {
     auto end = text + std::strlen(text);
     auto [p, ec] = std::from_chars(text, end, *result);
     if (ec != std::errc{} || p != end) throw std::invalid_argument(std::string("invalid integer ") + text);
   });
 }
-int32_t vg_ext_startsWith(vg_context*, const char* text, const char* prefix, int32_t* result) {
+int32_t vg_lib_startsWith(vg_context*, const char* text, const char* prefix, int32_t* result) {
   *result = std::string_view(text).starts_with(prefix);
   return 0;
 }
-int32_t vg_ext_fail(vg_context* c, const char* message) {
+int32_t vg_lib_fail(vg_context* c, const char* message) {
   return c->invoke([&] { throw std::runtime_error(message); });
 }
-int32_t vg_ext_platform(vg_context*, const char** result) {
+int32_t vg_lib_platform(vg_context*, const char** result) {
 #ifdef _WIN32
   *result = "windows";
 #else
@@ -54,20 +54,20 @@ int32_t vg_ext_platform(vg_context*, const char** result) {
 #endif
   return 0;
 }
-int32_t vg_ext_hasWindow(vg_context* c, int32_t* result) {
+int32_t vg_lib_hasWindow(vg_context* c, int32_t* result) {
   *result = c->window;
   return 0;
 }
-int32_t vg_ext_fileStem(vg_context* c, const char* path, const char** result) {
+int32_t vg_lib_fileStem(vg_context* c, const char* path, const char** result) {
   return c->invoke([&] { c->give(result, utf8(vg::fromUtf8(path).stem())); });
 }
-int32_t vg_ext_joinPath(vg_context* c, const char* dir, const char* file, const char** result) {
+int32_t vg_lib_joinPath(vg_context* c, const char* dir, const char* file, const char** result) {
   return c->invoke([&] { c->give(result, utf8(vg::fromUtf8(dir) / vg::fromUtf8(file))); });
 }
-int32_t vg_ext_makeDirectory(vg_context* c, const char* path) {
+int32_t vg_lib_makeDirectory(vg_context* c, const char* path) {
   return c->invoke([&] { fs::create_directories(vg::fromUtf8(path)); });
 }
-int32_t vg_ext_readText(vg_context* c, const char* path, const char** result) {
+int32_t vg_lib_readText(vg_context* c, const char* path, const char** result) {
   return c->invoke([&] {
     // In text mode, Windows would end the file at the first byte 0x1A.
     std::ifstream in(vg::fromUtf8(path), std::ios::binary);
@@ -92,15 +92,15 @@ static int32_t writeFile(vg_context* c, const char* path, const char* text, std:
     if (!out) throw std::runtime_error(std::string("Cannot write ") + path);
   });
 }
-int32_t vg_ext_writeText(vg_context* c, const char* path, const char* text) {
+int32_t vg_lib_writeText(vg_context* c, const char* path, const char* text) {
   return writeFile(c, path, text, std::ios::trunc);
 }
-int32_t vg_ext_appendText(vg_context* c, const char* path, const char* text) {
+int32_t vg_lib_appendText(vg_context* c, const char* path, const char* text) {
   return writeFile(c, path, text, std::ios::app);
 }
 
 static_assert(sizeof(float) == 4 && std::endian::native == std::endian::little);
-int32_t vg_ext_floatCount(vg_context* c, const char* path, int32_t* result) {
+int32_t vg_lib_floatCount(vg_context* c, const char* path, int32_t* result) {
   return c->invoke([&] {
     auto bytes = fs::file_size(vg::fromUtf8(path));
     if (bytes % 4 || bytes / 4 > INT32_MAX)
@@ -108,7 +108,7 @@ int32_t vg_ext_floatCount(vg_context* c, const char* path, int32_t* result) {
     *result = int32_t(bytes / 4);
   });
 }
-int32_t vg_ext_readFloats(vg_context* c, const char* path, float* a, int32_t n) {
+int32_t vg_lib_readFloats(vg_context* c, const char* path, float* a, int32_t n) {
   return c->invoke([&] {
     std::ifstream in(vg::fromUtf8(path), std::ios::binary);
     if (!in.read(reinterpret_cast<char*>(a), std::streamsize(n)*4) || in.peek() != EOF || in.bad())
@@ -125,10 +125,10 @@ static int32_t saveFloats(vg_context* c, const char* path, const float* a, int32
     if (!out) throw std::runtime_error(std::string("Cannot write ") + path);
   });
 }
-int32_t vg_ext_writeFloats(vg_context* c, const char* path, const float* a, int32_t n) {
+int32_t vg_lib_writeFloats(vg_context* c, const char* path, const float* a, int32_t n) {
   return saveFloats(c,path,a,n,std::ios::trunc);
 }
-int32_t vg_ext_appendFloats(vg_context* c, const char* path, const float* a, int32_t n) {
+int32_t vg_lib_appendFloats(vg_context* c, const char* path, const float* a, int32_t n) {
   return saveFloats(c,path,a,n,std::ios::app);
 }
 }

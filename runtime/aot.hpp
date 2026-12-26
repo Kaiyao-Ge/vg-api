@@ -6,7 +6,9 @@ class ObjectCode;
 struct State;
 
 // Read app.o. Its host provides the extern functions, the runtime and the C library all others.
-std::shared_ptr<const ObjectCode> load(const std::filesystem::path& folder, void* (*externs)(const std::string&));
+// A host that was compiled for certain functions gives their signatures, which app.o has to repeat.
+std::shared_ptr<const ObjectCode> load(const std::filesystem::path& folder, void* (*externs)(const std::string&),
+                                       std::string_view signatures = {});
 
 // A program with its global data. Its code has to outlive the frames, which may still report an error from it.
 class Program {

@@ -82,11 +82,6 @@ class ModuleTest(unittest.TestCase):
                 self.put("app/app.vg", 'import "../part.vg"; cpu void put(vec4 v) {} cpu void main() { ' + code + " }")
                 parse(self.root / "app/app.vg")
 
-    def test_exports_name_other_files_by_their_place(self):
-        self.put("part.vg", "\ncpu int two() { return 2; }")
-        self.put("app/app.vg", 'import "../part.vg";')
-        self.assertEqual(parse(self.root / "app/app.vg", exports=("two",)).exports, {"two": "../part.vg:2"})
-
     def test_a_loop_of_links(self):
         try:
             (self.root / "part.vg").symlink_to("part.vg")
@@ -110,6 +105,41 @@ class ModuleTest(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, r"name of its own, there is f\(i32\) at app.vg:1, f\(f32\)"):
             self.load("cpu void f(int x){} cpu void f(float x){}", "f")
+
+    def test_names_of_exports(self):
+        """An export becomes a method of a C++ class."""
+        for name in "class template co_await xor Session Module values".split():
+            with self.subTest(name), self.assertRaisesRegex(ValueError, "^VG E0101  .*Invalid export " + name):
+                self.load(f"cpu int {name}() {{ return 1; }}", name)
+        names = """f a frames context program identity resolve make Resident bind pass finish run load execute call std vg body
+                   options name folder code arg0 v_a import module final override Frames ObjectCode Program""".split()
+        self.put("app.vg", "".join(f"cpu int {name}(Array<int> a, Array<int>& b) {{ return 1; }}" for name in names))
+        subprocess.run([tools.VG, "module", self.root / "app.vg", "--target", "native", "--export", *names,
+                        "--out", self.root / "out"], check=True)
+        calls = "".join(f"m.{name}(a, b);" for name in names)
+        self.put("main.cpp", f"""
+#include "vg_module.hpp"
+int main() {{
+    vg::run({{}}, [](vg::Module& m) {{
+        std::vector<int> a{{1}};
+        auto b = m.array(a);
+        {calls}
+        return m.nextFrame() && m.values(b)[0];
+    }});
+}}
+""")
+        subprocess.run(["g++", "-std=c++20", "-fsyntax-only", "-I", tools.HERE / "runtime", "-I", self.root / "out",
+                        self.root / "main.cpp"], check=True)
+
+    def test_an_export_that_is_a_macro(self):
+        self.put("app.vg", "cpu int EOF() { return 1; } cpu int stdin() { return 1; } cpu int plain() { return 1; }")
+        subprocess.run([tools.VG, "module", self.root / "app.vg", "--target", "native",
+                        "--export", "EOF", "plain", "stdin", "--out", self.root / "out"], check=True)
+        result = subprocess.run(["g++", "-std=c++20", "-fsyntax-only", "-I", tools.HERE / "runtime",
+                                 self.root / "out/vg_module.hpp"], capture_output=True, encoding="utf8",
+                                errors="replace")
+        self.assertEqual(re.findall("error: #error (.*)", result.stderr), [
+            f'"vg: {name} is a macro in this program, give the export another name"' for name in ("EOF", "stdin")])
 
     def test_module_diagnostics_preserve_import_location(self):
         self.put("sub.vg", "\ncpu void api(Array<vec3> a){}")
@@ -298,7 +328,7 @@ int main(int, char** argv) try {
 
 
 FAILURES = """
-import "LIB/system.vg";
+import "LIB/system.vg"; import "LIB/input.vg";
 extern cpu int twice(int x, inout Array<int> a);
 struct Big { FIELDS };
 int calls = 0;
@@ -328,6 +358,24 @@ cpu int big(int x) {
     many[1] = b;
     return many[1].f2*100 + many[1].f999;
 }
+extern cpu void lose(out Array<int> a, int bad);
+Array<int> shared = {1,2,3};
+cpu void share(Array<int> a) { shared = a; }
+cpu int first() { return shared[0]; }
+cpu void tryIt(Array<int>& a, int bad) { lose(a, bad); }
+gpu int plus(int x, int y) { return x + y; }
+gpu void zip(Array<int> a, Array<int> b, Array<int>& r) { r = map(a, b, plus); }
+gpu bool high(int x) { return x > 2; } gpu void keepHigh(Array<int> a, Array<int>& r) { r = filter(a, high); }
+cpu void shrink(Array<int>& a) { Array<int> old = a; keepHigh(old, &a); }
+gpu void addAll(Array<int>& a) { parallel for (int i : range(a.length())) a[i] += 1; }
+cpu void addEach(Array<int>& a) { for (int i=0; i<a.length(); ++i) a[i] += 1; }
+gpu void twofold(Array<int>& a) { Array<int> w(a.length()); Array<int> s = scan(a); w = map(a, s, plus); a = map(w, a, plus); }
+Array<int> few(4); gpu void flip(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = a[a.length()-1-i]; }
+cpu void vary(Array<int> a) { keepHigh(a, &few); flip(&few); }
+Array<int> keys = {1,0}; gpu void scatter(Array<int>& a) { parallel for (int i : range(a.length())) a[keys[i]] = i; }
+cpu int input(int code) { return 1000*keyDown(code) + windowWidth() + hasWindow(); }
+extern cpu void fail(int code);
+cpu void stop(int code) { fail(code); }
 """.replace("FIELDS", " ".join(f"int f{i};" for i in range(1200)))
 FAILURES_HOST = r"""
 #include "vg_module.hpp"
@@ -336,15 +384,25 @@ extern "C" int32_t vg_ext_twice(vg_context* ctx, int32_t x, int32_t* a, int32_t 
     *result = n;
     return x < 0 ? vg_error(ctx, "too small") : 0;
 }
+extern "C" int32_t vg_ext_lose(vg_context* ctx, int32_t* a, int32_t n, int32_t bad) {
+    for (int i = 0; i < n; ++i) a[i] = i + 1;
+    return bad ? vg_error(ctx, "lost") : 0;
+}
+extern "C" int32_t vg_ext_fail(vg_context*, int32_t code) { return code; }
+int left(const char* device), right(const char* device);
 void attempt(const char* name, auto body) {
     std::cout << name << ": ";
     try { std::cout << body() << "\n"; }
     catch (const std::exception& e) { std::cout << e.what() << "\n"; }
 }
 int main(int, char** argv) try {
+    std::cout << "left " << left(argv[1]) << " right " << right(argv[1]) << "\n";
+    vg::Input keys;
+    keys.down[65] = true;
+    keys.width = 640;
     for (int session : {1, 2}) {
-        vg::run({.device=argv[1]}, [&](vg::Module& m) {
-            std::cout << "session " << session << "\n";
+        vg::run({.device=argv[1], .input=session == 1 ? &keys : nullptr}, [&](vg::Module& m) {
+            std::cout << "session " << session << " " << m.input(65) << "\n";
             auto a = m.array(std::vector<int>{1,2,3,4});
             std::vector<int> b{1,2,3,4};
             auto gather = [&](int k) { m.gather(b, k); return b[0]; };
@@ -362,6 +420,27 @@ int main(int, char** argv) try {
             for (int n : {-3, 41}) attempt("words", [&] { return m.words(n); });
             attempt("big", [&] { return m.big(4); });
             attempt("count", [&] { return m.count(2); });
+            auto c = m.array(std::vector<int>{17,18,19});
+            m.share(c);
+            for (int bad : {1, 0}) {
+                attempt("lose", [&] { m.tryIt(c, bad); return "done"; });
+                std::cout << "shared: " << m.values(c)[0] << " " << m.values(c)[2] << " " << m.first() << "\n";
+            }
+            attempt("zip", [&] { m.zip(std::vector<int>{4,4,4}, std::vector<int>{4,4}, c); return "done"; });
+            m.share(c);
+            attempt("zip", [&] { m.zip(std::vector<int>{4,4,4}, std::vector<int>{4,4}, c); return "done"; });
+            std::cout << "kept: " << m.values(c)[0] << " " << m.values(c)[2] << "\n";
+            auto none = m.array(std::vector<int>{1,2});
+            attempt("shrink", [&] { m.shrink(none); return "done"; });
+            for (int k = 0; k < 7; ++k) {
+                m.share(none);
+                attempt("empty", [&] {
+                    k == 0 ? m.addAll(none) : k == 1 ? m.addEach(none) : k == 2 ? m.scatter(none) :
+                    k == 3 ? m.tryIt(none, 0) : k == 4 ? m.shrink(none) : k == 5 ? m.twofold(none) : m.flip(none);
+                    return m.values(none).size();
+                });
+            }
+            attempt("stop", [&] { m.stop(3); return "done"; });
         });
     }
 } catch (const std::exception& e) {
@@ -370,56 +449,99 @@ int main(int, char** argv) try {
 }
 """
 SESSION = """count: 107
-pick: app.vg:10 pick: VG E0201  Array index out of bounds (index 4, length 4)
+pick: pick: VG E0201  Array index out of bounds (index 4, length 4)
   app.vg:9:45 in inner()
   called from app.vg:12:12 in pick()
-pick: app.vg:10 pick: VG E0201  Array index out of bounds (index 4, length 4)
+pick: pick: VG E0201  Array index out of bounds (index 4, length 4)
   app.vg:9:45 in inner()
   called from app.vg:12:12 in pick()
 pick: 4
-total: app.vg:14 total: VG E0201  Array index out of bounds (index 4, length 4)
+total: total: VG E0201  Array index out of bounds (index 4, length 4)
   app.vg:16:34 in total()
-total: app.vg:14 total: VG E0201  Array index out of bounds (index 4, length 4)
+total: total: VG E0201  Array index out of bounds (index 4, length 4)
   app.vg:16:34 in total()
 total: 10
-gather: app.vg:19 gather: VG E0201  Array index out of bounds (index 9, length 4)
+gather: gather: VG E0201  Array index out of bounds (index 9, length 4)
   app.vg:19:80 in gather()
   iteration 0
-gather: app.vg:19 gather: VG E0201  Array index out of bounds (index 9, length 4)
+gather: gather: VG E0201  Array index out of bounds (index 9, length 4)
   app.vg:19:80 in gather()
   iteration 0
 kept: 1 4
 gather: 2
-native: app.vg:20 native: VG E0301  extern twice: too small
+native: native: VG E0301  extern twice: too small
   called from app.vg:20:47 in native()
-native: app.vg:20 native: VG E0301  extern twice: too small
+native: native: VG E0301  extern twice: too small
   called from app.vg:20:47 in native()
 kept: 2 4
 native: 4
 kept: 14 4
-words: app.vg:21 words: VG E0301  extern fail: negative
+words: words: VG E0301  extern fail: negative
   called from app.vg:22:54 in words()
 words: 42
 big: 504
 count: 309
+lose: tryIt: VG E0301  extern lose: lost
+  called from app.vg:36:42 in tryIt()
+shared: 17 19 17
+lose: done
+shared: 1 3 17
+zip: zip: VG E0202  Expected equal array lengths (3 vs 2)
+  app.vg:38:59 in zip()
+zip: zip: VG E0202  Expected equal array lengths (3 vs 2)
+  app.vg:38:59 in zip()
+kept: 1 3
+shrink: shrink: VG E0202  host output length changed
+empty: 0
+empty: 0
+empty: 0
+empty: 0
+empty: 0
+empty: 0
+empty: 0
+stop: stop: VG E0301  extern fail: status 3
+  called from app.vg:49:27 in stop()
+"""
+# Both modules have the same functions, and both callbacks have the same type.
+SIDE = """
+#include "vg_module.hpp"
+#include <functional>
+int NAME(const char* device) {
+    int result = 0;
+    std::function<void(vg::Module&)> body = [&](vg::Module& m) { result = m.step(1); };
+    vg::run({.device=device}, body);
+    return result;
+}
 """
 
 
 class SessionTest(unittest.TestCase):
     @each({f"{backend} {compiler}": (backend, compiler) for backend in APPLICATIONS for compiler in ("default", "msvc")})
     def test_calls_after_failures(self, name, backend, compiler):
+        """One program with three modules."""
         env = None
         if compiler == "msvc" and not (env := msvc()):
             self.skipTest("requires Visual C++")
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder) / ("项目 é" if env else "project")  # MinGW only reads names in the code page.
+            root.mkdir()
             (root / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
-add_executable(app main.cpp "{tools.LIB.as_posix()}/system.cpp")
-vg_add_module(app app.vg count pick total gather native words big)
+add_compile_options($<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+add_library(left STATIC left.cpp)
+vg_add_module(left left.vg step)
+add_library(right STATIC right.cpp)
+vg_add_module(right right.vg step)
+add_executable(app main.cpp "{tools.LIB.as_posix()}/system.cpp" "{tools.LIB.as_posix()}/input.cpp")
+target_link_libraries(app PRIVATE left right)
+vg_add_module(app app.vg count pick total gather native words big share first tryIt
+    zip shrink addAll addEach scatter twofold flip vary input stop)
 """)
+            for side, k in (("left", 100), ("right", 200)):
+                (root / f"{side}.vg").write_text(f"cpu int step(int k) {{ return {k} + k; }}")
+                (root / f"{side}.cpp").write_text(SIDE.replace("NAME", side))
             (root / "app.vg").write_text(FAILURES.replace("LIB", tools.LIB.as_posix()))
             (root / "main.cpp").write_text(FAILURES_HOST)
             app = build_app(root, root / "build", backend=backend, env=env)
@@ -429,7 +551,8 @@ vg_add_module(app app.vg count pick total gather native words big)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
             lines = [line for line in p.stdout.replace("GPU array", "Array").splitlines() if not line.startswith("    ")]
-            self.assertEqual("\n".join(lines) + "\n", "session 1\n" + SESSION + "session 2\n" + SESSION)
+            self.assertEqual("\n".join(lines) + "\n", "left 101 right 201\n"
+                             "session 1 1640\n" + SESSION + "session 2 1440\n" + SESSION)
 
 
 class ExternalTest(GpuTest):
@@ -601,7 +724,7 @@ int main(int argc, char** argv) try {
             self.assertNotIn("escaped", p.stdout)
             self.assertIn("retained=5", p.stdout)
             self.assertIn("VG E0201", p.stderr)
-            self.assertRegex(p.stderr, r"app\.vg.*scatter.*out of bounds")
+            self.assertRegex(p.stderr, r"scatter: .*out of bounds.*\n  app\.vg:\d+:\d+ in scatter\(\)")
             # No change to the root or the C++ client. The import must trigger regeneration.
             ops = root / "ops.vg"
             ops.write_text(ops.read_text().replace("factor*src[i]", "factor*src[i]+1"))

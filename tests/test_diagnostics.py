@@ -222,7 +222,11 @@ class DiagnosticTest(unittest.TestCase):
                 ("struct V { vec2 p; }; Mesh<V> m = {{vec2(1)},{vec2(1)},{vec2(1)}};\n"
                  "gpu vec4 bad(V v) { return vec4(v.p, dFdx(v.p.x), 1); }\ngpu void f(Image<vec4>& image) {\n"
                  "parallel for (auto f : rasterize(m, bad, target(image))) f.emit(vec3(1)); }", "4:1",
-                 "bad requires a fragment of a draw")):
+                 "bad requires a fragment of a draw"),
+                ("int m = 0;\ngpu void f() { float w = 2;\nm = w;\nm = 7; }", "3:1", "Expected i32, got f32"),
+                ("gpu void f(int k) { int x = k;\nx = k + 1;\nx = 7; }", "2:1", "Expected an Array map, scan"),
+                ("Array<int> a(8); Array<float> b(8); gpu bool low(int x) { return x < 3; }\ngpu void f() {\n"
+                 "b = filter(a, low);\nparallel for (int i : range(8)) a[i] = i; }", "3:1", "filter preserves the input")):
             call = "Image<vec4> image(4,4); f(&image);" if "rasterize" in source else ""
             with self.subTest(source), self.assertRaisesRegex(ValueError, f"E0101  <source>:{place} .*{message}"):
                 analyze(source + f"\ncpu void main() {{ {call} }}")
