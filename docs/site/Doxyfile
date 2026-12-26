@@ -4,6 +4,8 @@ PROJECT_BRIEF          = "Compute and graphics in the same program"
 OUTPUT_LANGUAGE        = English
 OUTPUT_DIRECTORY       = build/docs
 HTML_OUTPUT            = .
+# The same page names on every system. build.py and links from elsewhere use them.
+CASE_SENSE_NAMES       = NO
 GENERATE_LATEX         = NO
 QUIET                  = YES
 WARN_AS_ERROR          = FAIL_ON_WARNINGS
