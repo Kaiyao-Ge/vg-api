@@ -3,11 +3,13 @@
 #ifdef VG_COMPUTE
 #include "compute.hpp"
 #endif
-#include "native.hpp"
+#include "aot.hpp"
+#include "loader.hpp"
+#include <cmath>
+#include <fstream>
 #include <iostream>
 
 namespace {
-
 // Compiled code holds a text by its characters, which end with a zero for native functions.
 // The length stands in front of them. aot.py lays out literals in the same way.
 struct Text {
@@ -36,8 +38,9 @@ struct Window {
   size_t at = 0;
   std::vector<std::byte> data{};
 };
+}  // namespace
 
-struct State {
+struct vg::State {
   Frames& f;
   vg_context& ctx;
   std::vector<std::unique_ptr<Object>> objects{};
@@ -55,12 +58,13 @@ struct State {
     return std::get<T>(*objects.back());
   }
 };
-Index subscript(int rank, int a, int b, int c) {
+using vg::State;
+
+static Index subscript(int rank, int a, int b, int c) {
   Index i(a, b, c);
   i.rank = rank;
   return i;
 }
-}  // namespace
 
 // Every function here also belongs in symbols.def.
 extern "C" {
@@ -303,8 +307,54 @@ const char* vg_end(State* s, int status, const char* text, int stringResult) {
 }
 }
 
-void runNative(Frames& frames, vg_context& context, void (*entry)(void*)) {
-  State state{frames, context};
-  entry(&state);
+#ifdef _MSC_VER
+static void sincosf(float x, float* sine, float* cosine) {
+  *sine = sinf(x);
+  *cosine = cosf(x);
+}
+// LLVM knows it by the name of MinGW. Both only touch the next rax bytes of the stack and keep all registers.
+extern "C" void __chkstk();
+#define ___chkstk_ms __chkstk
+#elif defined _WIN32
+extern "C" void ___chkstk_ms();
+#endif
+
+std::shared_ptr<const vg::ObjectCode> vg::load(const std::filesystem::path& folder,
+                                               void* (*externs)(const std::string&)) {
+#define VG(name) {#name, reinterpret_cast<void*>(&name)},
+#define LIBC(name) VG(name)
+  static const std::map<std::string, void*> known{
+#include "symbols.def"
+  };
+  std::ifstream in(folder / "app.o", std::ios::binary);
+  std::vector<char> file{std::istreambuf_iterator<char>(in), {}};
+  if (file.empty())
+    throw std::runtime_error("Cannot read the application code in " + folder.filename().string() + "/app.o");
+  auto code = std::make_shared<const ObjectCode>(file, [&](const std::string& name) {
+    const auto it = known.find(name);
+    return it == known.end() ? externs(name) : it->second;
+  });
+  if (*code->get<const int*>("vg_abi") != VG_ABI)
+    throw std::runtime_error("This program and its launcher come from different VG versions. Build it again.");
+  return code;
+}
+
+vg::Program::Program(const ObjectCode& object, Frames& frames, vg_context& context)
+    : code(object), state(new State{frames, context}) {
+  call<void>("vg_entry");
   frames.check();
+  kept = state->objects.size();
+}
+
+void* vg::Program::find(const char* name) const { return code.get<void*>(name); }
+
+void vg::Program::recover() {
+  auto& f = state->f;
+  state->objects.resize(kept);
+  state.reset(new State{f, state->ctx, std::move(state->objects)});
+  f.diag.current.callers = {};
+  f.diag.current.depth = 0;
+  if (f.diag.pending.empty()) return;
+  f.diag.pending.clear();
+  f.write(f.fault, 0, 0);  // A shader reports into an empty record only.
 }

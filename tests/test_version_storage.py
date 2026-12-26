@@ -10,6 +10,7 @@ from compiler.frontend import LIB, parse
 from .cases import each
 from .differential import mismatch
 from .reference import evaluate
+from .shaders import host_calls, indirect
 from .test_app import APPLICATIONS, DEVICE, build, run
 
 
@@ -95,11 +96,11 @@ gpu void update(Array<int>& a) {
 }
 cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]); }
 """
-        host = lower(source, target="vulkan")[-1].split("void fn_update")[-1].split("void main")[0]
-        self.assertIn("DeviceRange{", host)
-        self.assertIn("vg.fit(v_a.view, ", host)  # The host knows this length if it is not live.
-        self.assertIn("vg.successor(v_a.view, false)", host)
-        self.assertNotIn("vg.length(", host)
+        host = lower(source, target="vulkan")[-1]
+        self.assertEqual(indirect(host, "update"), 1)
+        self.assertIn("fit", host_calls(host, "update"))  # The host knows this length if it is not live.
+        self.assertRegex(host, r"zext i1 0 to i32\n.*vg_successor")  # It keeps nothing.
+        self.assertNotIn("length", host_calls(host, "update"))
 
     def test_plan(self):
         from .test_versions import SCATTER

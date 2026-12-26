@@ -17,8 +17,9 @@ import time
 import zlib
 
 from compiler import codegen
+from compiler.compute import host_code
 from compiler.frontend import LIB, analyze, parse
-from compiler.native import header
+from compiler.native import header, module_header
 from compiler.targets import TARGETS
 
 HERE = Path(__file__).resolve().parent
@@ -29,6 +30,8 @@ EXAMPLE = EXAMPLES / "courtyard.vg"
 EXE = Path("vg.exe" if os.name == "nt" else "vg")
 MANIFEST = "vg-files.txt"
 STAGE = "vg-files.new"
+if (HERE / "build/llvm/llvmlite").is_dir():
+    sys.path.insert(0, str(HERE / "build/llvm"))
 
 
 def lower(source, overrides=None, *, fuse=True, reference=False, target="vulkan"):
@@ -174,9 +177,7 @@ def launcher(target):
 
 
 def compile_object(ir):
-    # llvmlite is optional for cpu-ref.
-    if (HERE / "build/llvm/llvmlite").is_dir():
-        sys.path.insert(0, str(HERE / "build/llvm"))
+    # Whole programs for cpu-ref do without llvmlite.
     try:
         from compiler import aot
     except ModuleNotFoundError as error:
@@ -266,9 +267,10 @@ def write_assets(ir, out, source_path, overrides=None):
 def emit_module(ir, out, source_path):
     if ir.target == "vulkan":
         write_assets(ir, out, source_path)
+    (out / "app.o").write_bytes(compile_object(ir))
     (out / "vg_native.h").write_text(header(ir), encoding="utf8")
     module = out / "vg_module.hpp"
-    module.write_text(codegen.host_code(ir), encoding="utf8")
+    module.write_text(module_header(ir), encoding="utf8")
     def escape(p):
         return p.as_posix().replace("$", "$$").replace(" ", "\\ ").replace("#", "\\#")
     deps = " ".join(escape(p) for p in sorted(ir.files))
@@ -299,7 +301,7 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage]
         command += (["--frames", str(frames)] if frames else []) + ["--headless"] * (not window)
     else:
-        command = [host_executable(codegen.host_code(ir, overrides), target), device, str(frames or 1), storage]
+        command = [host_executable(host_code(ir, overrides), target), device, str(frames or 1), storage]
     run = subprocess.run(command, cwd=out, encoding="utf-8", errors="surrogateescape",
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode and "VG E0" in run.stdout:

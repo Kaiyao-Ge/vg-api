@@ -828,9 +828,9 @@ gpu void run() { USES } cpu void main() { run(); }"""
             text = source.replace("USES", " ".join(use for k, use in uses.items() if k != name))
             for kind in kinds if name != "filter" else kinds[:4]:
                 with self.subTest(name, kind=kind):
-                    *plan, host = lower(demo.parse(text.replace("OWN", kind.replace("NAME", name)), target="vulkan"))
-                    other = lower(demo.parse(text.replace("OWN", kind.replace("NAME", "other")), target="vulkan"))
-                    self.assertEqual((*plan, host.replace("T_" + name, "T_other")), other)
+                    own, other = (lower(demo.parse(text.replace("OWN", kind.replace("NAME", new)), target="vulkan"))
+                                  for new in (name, "other"))
+                    self.assertEqual(own, other)
 
     @each(PROGRAMS)
     def test_values(self, name, source, expected):

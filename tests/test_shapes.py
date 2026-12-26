@@ -776,7 +776,7 @@ class ShapesTest(unittest.TestCase):
                           for module in demo.lower(source, reference=reference)[1].values()]
                 self.assertEqual(checks, expected)
         host = demo.lower(step("dst[y,x] = src[y,min(x+1,2)];", span="2,3"))[-1]
-        self.assertEqual(re.findall(r">= (\d)LL", host.split("launch(")[1]), ["2", "3", "2", "3"])
+        self.assertEqual(re.findall(r"sge i64 .*, (\d)", host), ["2", "3", "2", "3"])
         source, expected = PROGRAMS["counted forward"]
         self.assertEqual(observe(source, "cpu-ref", {"reference": True}), (expected, None))
 

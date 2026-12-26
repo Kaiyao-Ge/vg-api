@@ -82,8 +82,8 @@ class AccessTest(unittest.TestCase):
 cpu int size(Array<int> x) { return x.length(); }
 """
         host = demo.codegen.lower(demo.parse(program))[-1]
-        self.assertNotIn("vg.snapshot(", host)
-        self.assertNotIn("vg.word(", host)
+        self.assertNotIn("vg_snapshot", host)
+        self.assertNotIn("vg_word", host)
 
     def test_reject_conflicts_and_static_overflow(self):
         for body, message in (("b[0] = i;", "conflict"),
@@ -210,7 +210,7 @@ gpu void replaceItems(int old) {
 """
         ir = demo.parse(code)
         self.assertIn("selected", ir.eliminated)
-        self.assertIn("vg.snapshot(", demo.codegen.lower(ir)[-1])
+        self.assertIn("vg_snapshot", demo.codegen.lower(ir)[-1])
         self.assertEqual(self.compute(code, reads=2), ["1", "0"])
 
     def test_forwarded_length_can_launch_a_range(self):

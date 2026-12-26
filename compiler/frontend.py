@@ -544,8 +544,7 @@ class Parser:
                 if len(same := self.overloads[False].get(name, ())) > 1:
                     self.fail(f"An export needs a name of its own, there is {', '.join(map(self.described, same))}")
                 if (not same or name in self.externals
-                        or name in ("main", "print", "array", "values", "nextFrame", "Module", "impl", "invoke",
-                                    "Call")):
+                        or name in ("main", "print", "array", "values", "nextFrame", "Module", "invoke", "Call")):
                     self.fail(f"Invalid export {name}")
                 stage, params, result, start = self.signatures[name]
                 if (result not in (VOID, I32, F32)

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 from .access import dispatch_arrays
 from .native import wrapper
-from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, module_header, range_size,
+from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, range_size,
                       prepare_versions, commit_versions, extents, hidden_axes, same_size,
                       origin, records, signature, site_table, typename)
 from .collectives import integer_sum, serial
@@ -129,7 +129,8 @@ def kernel(program, batch, number):
     return source, "{\n" + "\n".join(call) + "\n}"
 
 
-def host_code(program, overrides):
+def host_code(program, overrides=None):
+    """C++ for whole programs. All others use aot.py."""
     if overrides:
         raise ValueError("Graphics overrides require Vulkan")
     host, init, kernels = [records(program, program.layout.types)], [], []
@@ -162,7 +163,4 @@ def host_code(program, overrides):
             continue
         host.append(f"{signature(name, fn)} {{\n{body}\n}}")
     host.extend(kernels)
-    text = "\n".join(host) + "\n"
-    if program.exports:
-        text = module_header(program, text)
-    return text
+    return "\n".join(host) + "\n"

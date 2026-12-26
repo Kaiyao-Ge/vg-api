@@ -1,26 +1,12 @@
 #pragma once
-#include "frames.hpp"
-
+#include "compute.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
 
 using std::cos;
 using std::sin;
-#ifdef VG_COMPUTE
-#include "compute.hpp"
-#else
-#include <glm/glm.hpp>
-using glm::mat4;
-using glm::vec2;
-using glm::vec3;
-using glm::vec4;
-template <int... i, class V>
-auto swizzled(const V& v) {
-  return glm::vec<sizeof...(i), float>(v[i]...);
-}
-#endif
-// Where a part of a value lies. offsetof does not know the columns of a matrix.
+// Where a part of a value lies.
 template <class T> size_t offsetOf(auto part) {
   static T value{};
   return size_t(reinterpret_cast<const char*>(&part(value)) - reinterpret_cast<const char*>(&value));

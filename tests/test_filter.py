@@ -5,7 +5,7 @@ import unittest
 import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
-from .shaders import operand
+from .shaders import host_calls, indirect, operand
 
 
 SOURCE = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf-8")
@@ -33,8 +33,8 @@ class FilterTest(unittest.TestCase):
                 self.assertEqual(program.effects(scatter)["objects"], "read")
                 self.assertEqual(program.effects(scatter)["transformed"], "write")
                 host = demo.codegen.lower(program)[-1]
-                self.assertNotIn("vg.read(", host)
-                self.assertNotIn("DeviceRange", host)
+                self.assertNotIn("access", host_calls(host, "run"))
+                self.assertEqual(indirect(host, "run"), 0)
 
     def test_unfused_device_length(self):
         program = demo.parse(SOURCE, fuse=False)
@@ -48,8 +48,8 @@ class FilterTest(unittest.TestCase):
         self.assertEqual(program.effects(consume), {
             "visible": "read", "transformed": "write", src.name: "read", dst.name: "write"})
         _, shaders, _, _, host = demo.codegen.lower(program)
-        self.assertNotIn("vg.read(", host)
-        self.assertIn("DeviceRange", host)
+        self.assertNotIn("access", host_calls(host, "run"))
+        self.assertEqual(indirect(host, "run"), 1)
         shader = shaders["4.comp"]
         self.assertIn(("v_" + src.name, 3), list(zip(operand(shader, "AccessChain", 2),
                                                      operand(shader, "AccessChain", -1))))

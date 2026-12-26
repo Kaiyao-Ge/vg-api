@@ -1,4 +1,5 @@
-"""Read what a SPIR-V module does, without a disassembler."""
+"""Read what a SPIR-V module does, without a disassembler, and what the CPU functions do."""
+import re
 import struct
 
 from compiler.spirv import CODES
@@ -53,3 +54,18 @@ def marked(module, decoration):
     known = labels(module)
     return [known[args[0]] for op, args in instructions(module)
             if op == "Decorate" and args[1] == decoration and args[0] in known]
+
+
+def host_body(host, function):
+    return re.search(rf'(?ms)^define [^\n]*@"fn\.{function}"\(.*?^}}', host)[0]
+
+
+def host_calls(host, function):
+    """What this CPU function calls. Functions of the runtime lose their vg_."""
+    return re.findall(r'call [^@\n]*@"(?:vg_)?([\w.]+)"', host_body(host, function))
+
+
+def indirect(host, function):
+    """How many launches take their size from the GPU."""
+    launches = re.findall(r'call void @"vg_launch".*', host_body(host, function))
+    return sum("i8* null, i8* null" not in line for line in launches)

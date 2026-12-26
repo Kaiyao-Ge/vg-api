@@ -11,6 +11,7 @@ import tempfile
 import demo
 from demo import update
 from compiler.codegen import HOST, emit
+from compiler.compute import host_code
 from compiler.frontend import LIB, parse
 from compiler.ir import I32, Op
 from compiler.native import header
@@ -106,7 +107,7 @@ def build(source, target, out, native, dump_plan=False):
     with tempfile.TemporaryDirectory(dir=cache) as tmp:
         product = Path(tmp)  # The next build may change the cache as soon as this one is done with it.
         with demo.alone(demo.BUILD.parent):
-            host = demo.codegen.host_code(ir)
+            host = host_code(ir)
             update(cache / "app.hpp", f"""constexpr auto defaultMode = vg::Mode::Compute;
 constexpr bool usesArguments = {str(uses_args).lower()};
 struct Program : Host {{

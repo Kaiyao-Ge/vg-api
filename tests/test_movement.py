@@ -39,8 +39,8 @@ class HostLoopTest(unittest.TestCase):
         for body in ("if(i<2) s+=a[i];", "s+=a[1023-i];", "s+=a[i]+a[0];",
                      "s+=a[i]; i+=1;", "s+=a[i]; paint();", "s=int(nextFrame())+a[i];"):
             source = PAINT.replace("BODY", SUM.replace("s+=a[i];", "{" + body + "}"))
-            self.assertNotIn("vg.each(", demo.lower(source)[-1])
-        self.assertIn("vg.each(", demo.lower(PAINT.replace("BODY", SUM))[-1])
+            self.assertNotIn("vg_each", demo.lower(source)[-1])
+        self.assertIn("vg_each", demo.lower(PAINT.replace("BODY", SUM))[-1])
 
 
     def test_fill_in_runs(self):

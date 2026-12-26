@@ -1,4 +1,6 @@
 """Public module boundaries: imports and a C++ program that owns its main loop."""
+from functools import cache
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -7,6 +9,7 @@ import tempfile
 import unittest
 
 import demo
+from .cases import each
 from .gpu import GpuTest
 from .test_app import BACKENDS, DEVICE
 
@@ -63,11 +66,28 @@ class ModuleTest(unittest.TestCase):
             self.load('import "sub.vg";', "api")
 
 
-def build_app(project, out, target="app", backend="vulkan"):
+@cache
+def msvc():
+    """The environment of the Visual C++ compiler, if this computer has one."""
+    where = Path(os.environ.get("ProgramFiles(x86)", "")) / "Microsoft Visual Studio/Installer/vswhere.exe"
+    if not where.is_file():
+        return None
+    folder = subprocess.check_output([where, "-latest", "-products", "*", "-requires",
+                                      "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
+                                      "-property", "installationPath"], encoding="utf8").strip()
+    if not folder:
+        return None
+    text = subprocess.check_output(f'"{folder}/VC/Auxiliary/Build/vcvars64.bat" > nul && set', shell=True,
+                                   encoding="oem")
+    return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+
+
+def build_app(project, out, target="app", backend="vulkan", env=None):
+    compiler = ["-DCMAKE_CXX_COMPILER=cl"] if env else []
     subprocess.run(["cmake", "-S", project, "-B", out, "-G", "Ninja",
                     "-DCMAKE_BUILD_TYPE=Release", f"-DVG_TARGET={backend}",
-                    f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
-    subprocess.run(["cmake", "--build", out, "--target", target], check=True)
+                    f"-DPython3_EXECUTABLE={sys.executable}", *compiler], check=True, env=env)
+    subprocess.run(["cmake", "--build", out, "--target", target], check=True, env=env)
     return out / (target + demo.EXE.suffix)
 
 
@@ -229,6 +249,141 @@ int main(int, char** argv) try {
 """)
 
 
+FAILURES = """
+import "LIB/system.vg";
+extern cpu int twice(int x, inout Array<int> a);
+struct Big { FIELDS };
+int calls = 0;
+Array<int> saved = {5,6};
+Array<Big> many(2);
+cpu int count(int x) { calls += x; saved[1] += x; return calls*100 + saved[1]; }
+cpu int inner(Array<int> a, int i) { return a[i]; }
+cpu int pick(Array<int> a, int i) {
+    Array<int> copy = a;
+    return inner(copy, i);
+}
+cpu int total(Array<int> a, int n) {
+    int s = 0;
+    for (int i=0; i<n; ++i) s += a[i];
+    return s;
+}
+gpu void gather(Array<int>& a, int k) { parallel for (int i : range(2)) a[i] = a[i+k]; }
+cpu int native(Array<int>& a, int x) { return twice(x, a); }
+cpu int words(int n) {
+    if (startsWith("vg" + intString(n), "vg-") == 1) fail("negative");
+    return parseInt(intString(n)) + 1;
+}
+cpu int big(int x) {
+    many[0].f999 = x;
+    Big b = many[0];
+    b.f2 = b.f999 + 1;
+    many[1] = b;
+    return many[1].f2*100 + many[1].f999;
+}
+""".replace("FIELDS", " ".join(f"int f{i};" for i in range(1200)))
+FAILURES_HOST = r"""
+#include "vg_module.hpp"
+extern "C" int32_t vg_ext_twice(vg_context* ctx, int32_t x, int32_t* a, int32_t n, int32_t* result) {
+    a[0] = 2*x;
+    *result = n;
+    return x < 0 ? vg_error(ctx, "too small") : 0;
+}
+void attempt(const char* name, auto body) {
+    std::cout << name << ": ";
+    try { std::cout << body() << "\n"; }
+    catch (const std::exception& e) { std::cout << e.what() << "\n"; }
+}
+int main(int, char** argv) try {
+    for (int session : {1, 2}) {
+        vg::run({.device=argv[1]}, [&](vg::Module& m) {
+            std::cout << "session " << session << "\n";
+            auto a = m.array(std::vector<int>{1,2,3,4});
+            std::vector<int> b{1,2,3,4};
+            auto gather = [&](int k) { m.gather(b, k); return b[0]; };
+            auto kept = [&] { std::cout << "kept: " << b[0] << " " << m.values(a)[3] << "\n"; };
+            attempt("count", [&] { return m.count(1); });
+            for (int i : {4, 4, 3}) attempt("pick", [&] { return m.pick(a, i); });
+            for (int n : {5, 5, 4}) attempt("total", [&] { return m.total(a, n); });
+            for (int k : {9, 9}) attempt("gather", [&] { return gather(k); });
+            kept();
+            attempt("gather", [&] { return gather(1); });
+            for (int x : {-1, -1}) attempt("native", [&] { return m.native(b, x); });
+            kept();
+            attempt("native", [&] { return m.native(b, 7); });
+            kept();
+            for (int n : {-3, 41}) attempt("words", [&] { return m.words(n); });
+            attempt("big", [&] { return m.big(4); });
+            attempt("count", [&] { return m.count(2); });
+        });
+    }
+} catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+}
+"""
+SESSION = """count: 107
+pick: app.vg:10 pick: VG E0201  Array index out of bounds (index 4, length 4)
+  app.vg:9:45 in inner()
+  called from app.vg:12:12 in pick()
+pick: app.vg:10 pick: VG E0201  Array index out of bounds (index 4, length 4)
+  app.vg:9:45 in inner()
+  called from app.vg:12:12 in pick()
+pick: 4
+total: app.vg:14 total: VG E0201  Array index out of bounds (index 4, length 4)
+  app.vg:16:34 in total()
+total: app.vg:14 total: VG E0201  Array index out of bounds (index 4, length 4)
+  app.vg:16:34 in total()
+total: 10
+gather: app.vg:19 gather: VG E0201  Array index out of bounds (index 9, length 4)
+  app.vg:19:80 in gather()
+  iteration 0
+gather: app.vg:19 gather: VG E0201  Array index out of bounds (index 9, length 4)
+  app.vg:19:80 in gather()
+  iteration 0
+kept: 1 4
+gather: 2
+native: app.vg:20 native: VG E0301  extern twice: too small
+  called from app.vg:20:47 in native()
+native: app.vg:20 native: VG E0301  extern twice: too small
+  called from app.vg:20:47 in native()
+kept: 2 4
+native: 4
+kept: 14 4
+words: app.vg:21 words: VG E0301  extern fail: negative
+  called from app.vg:22:54 in words()
+words: 42
+big: 504
+count: 309
+"""
+
+
+class SessionTest(unittest.TestCase):
+    @each({f"{backend} {compiler}": (backend, compiler) for backend in BACKENDS for compiler in ("default", "msvc")})
+    def test_calls_after_failures(self, name, backend, compiler):
+        env = None
+        if compiler == "msvc" and not (env := msvc()):
+            self.skipTest("requires Visual C++")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.25)
+project(client LANGUAGES CXX)
+add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_executable(app main.cpp "{demo.LIB.as_posix()}/system.cpp")
+vg_add_module(app app.vg count pick total gather native words big)
+""")
+            (root / "app.vg").write_text(FAILURES.replace("LIB", demo.LIB.as_posix()))
+            (root / "main.cpp").write_text(FAILURES_HOST)
+            app = build_app(root, root / "build", backend=backend, env=env)
+            if os.name == "nt":  # The frame of big needs more than one page of the stack.
+                self.assertIn(b"___chkstk_ms", (root / "build/app.vg/app.o").read_bytes())
+            p = subprocess.run([app, DEVICE or ""], text=True, capture_output=True)
+            self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+            self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
+            lines = [line for line in p.stdout.replace("GPU array", "Array").splitlines() if not line.startswith("    ")]
+            self.assertEqual("\n".join(lines) + "\n", "session 1\n" + SESSION + "session 2\n" + SESSION)
+
+
 class ExternalTest(GpuTest):
     def test_cpp_owns_data_and_reuses_one_runtime(self):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as folder:
@@ -238,7 +393,7 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app app.vg scale bump nextValue order scatter total corner pieces basics)
+vg_add_module(app app.vg scale bump nextValue order scatter total corner pieces basics sky)
 """)
             (root / "app.vg").write_text("""
 import "ops.vg";
@@ -263,6 +418,7 @@ gpu void ramp(Image<float>& p) {
 gpu void look(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[1,2]; }
 gpu void lookUp(Images<float> m) { parallel for (int i : range(1)) seen[i] = cube(m,vec3(0,1,0)); }
 gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][9,18]; }
+cpu float sky(int layers) { Images<float> m(layers,2,2); clear(m,3); lookUp(m); return seen[0]; }
 Array<int> table = {4,-5,6};
 mat4 camera;
 struct Look { float near; mat4 view; };
@@ -371,6 +527,9 @@ int main(int argc, char** argv) try {
         std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\npieces=" << app.pieces();
         std::cout << "\nbasics=" << app.basics(2) << "\n";
         std::cout << "order=" << app.order() << "\n";
+        // This launch fails after its first array is bound.
+        try { app.sky(5); } catch(const std::exception& e) { std::cout << e.what() << "\n"; }
+        std::cout << "sky=" << app.sky(6) << "\n";
     });
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
@@ -386,7 +545,9 @@ int main(int argc, char** argv) try {
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
                 self.assertIn("sum=32\ncorner=3109\npieces=27203\nbasics=782.75\norder=779\n", log)
-                self.assertIn("dispatches=20 ", log)
+                self.assertIn("VG E0202  cube expects six square images, got [5, 2, 2]", log)
+                self.assertIn("\nsky=3\n", log)
+                self.assertIn("dispatches=21 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("escaped", p.stdout)

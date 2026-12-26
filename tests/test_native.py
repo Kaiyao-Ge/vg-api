@@ -2,7 +2,7 @@ import unittest
 
 from compiler.frontend import parse
 from compiler.ir import inspect
-from compiler import codegen
+from compiler.native import module_header
 
 
 class NativeTest(unittest.TestCase):
@@ -15,6 +15,7 @@ class NativeTest(unittest.TestCase):
             parse("cpu void main(){ if (1 && 2) print(1); }")
 
     def test_external_effects_follow_actuals_and_are_visible_at_host_boundary(self):
+        headers = set()
         source = """
         extern cpu int mixData(in Array<float> src, out Array<int> dst, inout Array<int> state);
         cpu int run(Array<int>& a, Array<float> b, Array<int>& c) { return mixData(b,a,c); }
@@ -26,10 +27,12 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(set(access.lengths), {"a", "b", "c"})
             self.assertTrue(access.ordered)
             self.assertIn("extern cpu @mixData", ir.dump())
-            header = codegen.lower(ir)[-1]
+            header = module_header(ir)
+            headers.add(header)
             self.assertIn("call.bind<const float>(v_b)", header)
             for name in ("a", "c"):
                 self.assertIn(f"call.bind<int>(v_{name})", header)
+        self.assertEqual(len(headers), 1)
 
     def test_ordered_even_without_buffers(self):
         ir = parse('extern cpu void logText(string s); cpu void main(){ logText("hello"); }')

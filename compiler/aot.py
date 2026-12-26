@@ -16,6 +16,7 @@ from .host import array_uses, continuous, local_uses
 from .ir import (BOOL, F32, I32, I64, MAT4, PARTS, STRING, VEC4, VOID, Op, Type, branches, diagnostic, step_first)
 from .shapes import unfold
 from .instructions import instruction
+from .native import symbol
 from .vgtypes import WIDTH
 
 i1, i8, i32, i64 = map(ir.IntType, (1, 8, 32, 64))
@@ -509,7 +510,7 @@ class Code:
             dest = self.entry.alloca(self.type(fn.result))
             self.b.store(dest.type.pointee(None), dest)
             native.append(dest)
-        status = self.call("vg_ext_"+fn.provided if fn.provided else "vg_user_"+name, i32, *native)
+        status = self.call(symbol(name, fn), i32, *native)
         text = fn.result == STRING
         result = self.rt("end", ptr, status, self.b.load(dest) if text else null, i32(int(text)))
         if fn.result != VOID:
@@ -722,11 +723,13 @@ class Code:
             params = [self.type(q.type).as_pointer() if q.name in fn.writable and not q.type.resource
                       else self.type(q.type) for q in fn.params]
             ty = ir.FunctionType(self.type(fn.result), [ptr, *params])
-            ir.Function(self.module, ty, "fn."+name).linkage = "internal"
+            func = ir.Function(self.module, ty, "fn."+name)
+            func.linkage = "external" if name in p.exports else "internal"
         for name, fn in functions.items():
             func = self.module.globals["fn."+name]
+            marked = not fn.entry or vulkan or name in p.exports
             self.start(func)
-            if not fn.entry or vulkan:
+            if marked:
                 self.mark = self.rt("mark", i32)
             for q, arg in zip(fn.params, func.args[1:]):
                 if q.name in fn.writable and not q.type.resource:
@@ -745,7 +748,7 @@ class Code:
                 if name == "main" and p.graphics and not p.interactive:
                     self.rt("next", i32)
                 self.statements(local_uses(s, name, use) if vulkan else s for s in fn.body)
-            if not self.b.block.is_terminated and (not fn.entry or vulkan):
+            if not self.b.block.is_terminated and marked:
                 self.rt("release", void, self.mark, null)
             self.finish()
 
@@ -780,9 +783,10 @@ class Code:
             self.rt("fault", void, self.var(p.fault.name))
         for stmt in p.startup:
             self.stmt(stmt)
-        if "main" not in functions:
-            self.rt("next", i32)
-        self.b.call(self.module.globals["fn.main" if "main" in functions else "fn."], [self.ctx])
+        if not p.exports:
+            if "main" not in functions:
+                self.rt("next", i32)
+            self.b.call(self.module.globals["fn.main" if "main" in functions else "fn."], [self.ctx])
         self.finish()
 
     def global_var(self, name, kind):
@@ -1082,10 +1086,17 @@ def undefined(data):
 
 
 def check_symbols(data):
-    known = re.findall(r"(?m)^(?:VG|LIBC)\((\w+)\)", SYMBOLS.read_text())
+    known = re.findall(r"(?m)^(?:VG|LIB|LIBC)\((\w+)\)", SYMBOLS.read_text())
     for name in sorted(undefined(data).difference(known)):
         if not name.startswith("vg_user_"):
             raise ValueError("The VG runtime does not provide " + name)
+
+
+def host_module(program):
+    """The CPU functions before LLVM optimizes them."""
+    module = ir.Module()
+    Code(program, module).host()
+    return module
 
 
 def compile_object(program):
@@ -1093,10 +1104,9 @@ def compile_object(program):
     llvm.initialize_native_asmprinter()
     triple = "x86_64-w64-windows-gnu" if os.name == "nt" else llvm.get_default_triple()
     cpu = llvm.Target.from_triple(triple).create_target_machine(codemodel="small", reloc="pic")
-    module = ir.Module()
+    module = host_module(program)
     module.triple = cpu.triple
     module.data_layout = str(cpu.target_data)
-    Code(program, module).host()
     uses_args = any(fn.provided in ("argumentCount", "argument") for fn in program.functions.values())
     mode = (1 if program.interactive else 2) if program.graphics else 0
     version = int(re.search(r"VG_ABI (\d+)", SYMBOLS.read_text())[1])

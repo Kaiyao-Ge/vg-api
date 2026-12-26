@@ -1,6 +1,15 @@
-// Everything generated code may call. The launcher and the compiler both read this list.
+// Everything generated code may call. The runtime, the launcher and the compiler read this list.
 // Raise the version whenever a signature or its meaning changes.
 #define VG_ABI 15
+#ifndef VG
+#define VG(name)
+#endif
+#ifndef LIB
+#define LIB(name)
+#endif
+#ifndef LIBC
+#define LIBC(name)
+#endif
 VG(vg_mark)
 VG(vg_release)
 VG(vg_enter)
@@ -77,35 +86,36 @@ VG(vg_end)
 #ifdef VG_COMPUTE
 VG(vg_address)
 #endif
-VG(vg_ext_argumentCount)
-VG(vg_ext_argument)
-VG(vg_ext_intString)
-VG(vg_ext_parseInt)
-VG(vg_ext_startsWith)
-VG(vg_ext_fail)
-VG(vg_ext_platform)
-VG(vg_ext_hasWindow)
-VG(vg_ext_fileStem)
-VG(vg_ext_joinPath)
-VG(vg_ext_makeDirectory)
-VG(vg_ext_readText)
-VG(vg_ext_writeText)
-VG(vg_ext_appendText)
-VG(vg_ext_floatCount)
-VG(vg_ext_readFloats)
-VG(vg_ext_writeFloats)
-VG(vg_ext_appendFloats)
-VG(vg_ext_keyDown)
-VG(vg_ext_mouseDown)
-VG(vg_ext_mouseX)
-VG(vg_ext_mouseY)
-VG(vg_ext_windowWidth)
-VG(vg_ext_windowHeight)
-VG(vg_ext_pngSize)
-VG(vg_ext_readPng)
-VG(vg_ext_storePng)
-VG(vg_ext_writePgm)
-VG(vg_ext_previewPath)
+// From lib/*.cpp. The launcher contains all of it, a C++ program what it adds itself.
+LIB(vg_ext_argumentCount)
+LIB(vg_ext_argument)
+LIB(vg_ext_intString)
+LIB(vg_ext_parseInt)
+LIB(vg_ext_startsWith)
+LIB(vg_ext_fail)
+LIB(vg_ext_platform)
+LIB(vg_ext_hasWindow)
+LIB(vg_ext_fileStem)
+LIB(vg_ext_joinPath)
+LIB(vg_ext_makeDirectory)
+LIB(vg_ext_readText)
+LIB(vg_ext_writeText)
+LIB(vg_ext_appendText)
+LIB(vg_ext_floatCount)
+LIB(vg_ext_readFloats)
+LIB(vg_ext_writeFloats)
+LIB(vg_ext_appendFloats)
+LIB(vg_ext_keyDown)
+LIB(vg_ext_mouseDown)
+LIB(vg_ext_mouseX)
+LIB(vg_ext_mouseY)
+LIB(vg_ext_windowWidth)
+LIB(vg_ext_windowHeight)
+LIB(vg_ext_pngSize)
+LIB(vg_ext_readPng)
+LIB(vg_ext_storePng)
+LIB(vg_ext_writePgm)
+LIB(vg_ext_previewPath)
 // LLVM adds calls of its own, such as sincosf for a sine beside a cosine.
 LIBC(sinf)
 LIBC(cosf)
@@ -127,6 +137,9 @@ LIBC(memcpy)
 LIBC(memmove)
 LIBC(memset)
 LIBC(strcmp)
-#ifdef __MINGW32__
+#ifdef _WIN32
 VG(___chkstk_ms)
 #endif
+#undef VG
+#undef LIB
+#undef LIBC

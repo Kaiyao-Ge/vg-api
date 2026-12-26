@@ -30,7 +30,7 @@ class ReductionTest(unittest.TestCase):
         self.assertIn("reduce sum", program.dump())
         plan, shaders, _, _, host = demo.codegen.lower(program)
         self.assertEqual(len(shaders), 6)
-        self.assertNotIn("v_terms", host)
+        self.assertNotIn("g.terms", host)
         self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
         self.assertEqual(plan.count("kernel stats"), 6)
 

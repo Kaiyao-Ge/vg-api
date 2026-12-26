@@ -1,10 +1,12 @@
 """Value semantics and storage policy must remain independent."""
+import re
 import subprocess
 import unittest
 
 import demo
 from .cases import alone, each
 from .gpu import GpuTest
+from .shaders import host_calls
 
 
 INDEX = """
@@ -69,13 +71,13 @@ class StorageTest(unittest.TestCase):
     def test_index_call_occurs_once(self):
         for update in ("a[nextIndex()] += 1;", "++a[nextIndex()];", "a[nextIndex()]--;"):
             host = demo.lower(INDEX.replace("UPDATE", update))[-1]
-            self.assertEqual(host.split("void main()")[-1].count("fn_nextIndex()"), 1)
+            self.assertEqual(host_calls(host, "main").count("fn.nextIndex"), 1)
 
     def test_field_updates_do_not_escape(self):
-        self.assertNotIn("vg.edit(", demo.lower(FIELD)[-1])
+        self.assertNotIn("edit", host_calls(demo.lower(FIELD)[-1], "main"))
 
     def test_deferred_index_is_observed_once(self):
-        self.assertEqual(demo.lower(DEFERRED)[-1].count("vg.word(v_i)"), 1)
+        self.assertEqual(host_calls(demo.lower(DEFERRED)[-1], "main").count("word"), 1)
 
     def test_member_store_uses_vg_width(self):
         # The math call and the field write must both preserve VG's float width.
@@ -84,7 +86,9 @@ struct Pair { float x; int n; };
 Array<Pair> a(1);
 cpu void main() { a[0].n=17; a[0].x=sqrt(4.0); print(a[0].n); }
 """
-        self.assertIn("vg.write<float>(v_a, 0, sqrtf(4.0f), offsetOf<T_Pair>([](auto& v) -> auto& { return v.m_x; })", demo.lower(source)[-1])
+        # One axis with its index and two unused ones, the offset, the size, the value, and 1 for a write.
+        stores = re.findall(r"i32 1, i32 0, i32 0, i32 0, i32 (\d+), i32 (\d+), i8\* [^,]*, i32 1,", demo.lower(source)[-1])
+        self.assertEqual(stores, [("4", "4"), ("0", "4")])
 
 
 class BindingGpuTest(GpuTest):

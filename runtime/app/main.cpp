@@ -1,17 +1,16 @@
-#include "native.hpp"
-#include "host.hpp"
+#include "aot.hpp"
 #include <charconv>
 #include <cstdio>
+#include <iostream>
 #ifdef VG_AOT
 #include "loader.hpp"
-#include <cstring>
 #include <fstream>
 #ifndef _WIN32
 #include <dlfcn.h>
 #endif
-void runNative(Frames&, vg_context&, void (*)(void*));
 extern "C" int32_t vg_error(vg_context*, const char*);
 #else
+#include "host.hpp"
 #include "vg_native.h"
 #include "app.hpp"
 #endif
@@ -30,29 +29,16 @@ void savePreview(const fs::path&, uint32_t, uint32_t, std::span<const unsigned c
 #endif
 
 #ifdef VG_AOT
-#define LIBC(name)
-#define VG(name) extern "C" void name();
+#define LIB(name) extern "C" void name();
 #include "symbols.def"
-#undef LIBC
-#undef VG
 static fs::path resources;
 
-#ifdef _MSC_VER
-static void sincosf(float x, float* sine, float* cosine) {
-  *sine = sinf(x);
-  *cosine = cosf(x);
-}
-#endif
-
-// The user's functions come from the library beside the program, all others from the runtime.
+// The user's functions come from the library beside the program, those of lib/ from the launcher.
 static void* find(const std::string& name) {
-#define VG(name) {#name, reinterpret_cast<void*>(&name)},
-#define LIBC(name) VG(name)
+#define LIB(name) {#name, reinterpret_cast<void*>(&name)},
   static const std::map<std::string, void*> known{
 #include "symbols.def"
   };
-#undef LIBC
-#undef VG
   constexpr std::string_view user = "vg_user_";
   if (!name.starts_with(user)) {
     auto it = known.find(name);
@@ -100,14 +86,9 @@ int main(int argc, char** argv) try {
   // demo.py runs the launcher itself on the files in one folder. A finished program has its own.
   const bool raw = argc > 2 && argument(1) == "--raw" && !fs::exists(exe.parent_path() / "resources");
   resources = raw ? vg::fromUtf8(argument(2)) : exe.parent_path() / "resources";
-  std::ifstream in(resources / "app.o", std::ios::binary);
-  std::vector<char> file{std::istreambuf_iterator<char>(in), {}};
-  if (file.empty()) throw std::runtime_error("Cannot read the application code in resources/app.o");
-  const vg::ObjectCode code(file, find);
-  if (*code.get<const int*>("vg_abi") != VG_ABI)
-    throw std::runtime_error("This program and its launcher come from different VG versions. Build it again.");
-  const bool usesArguments = *code.get<const int*>("usesArguments");
-  const auto defaultMode = vg::Mode(*code.get<const int*>("defaultMode"));
+  const auto code = vg::load(resources, find);
+  const bool usesArguments = *code->get<const int*>("usesArguments");
+  const auto defaultMode = vg::Mode(*code->get<const int*>("defaultMode"));
   const int first = raw ? 3 : 1;
 #else
   const auto resources = exe.parent_path() / "resources";
@@ -155,7 +136,7 @@ int main(int argc, char** argv) try {
 #endif
   vg::execute(resources, options, [&](Frames& frames) {
 #ifdef VG_AOT
-    runNative(frames, context, code.get<void (*)(void*)>("vg_entry"));
+    vg::Program(*code, frames, context);
 #else
     Program app{{frames}, context};
     app.vgInit();

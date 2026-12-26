@@ -1,6 +1,7 @@
 """Run with the same Python as demo.py. The integration test requires Vulkan."""
 from contextlib import redirect_stdout
 import io
+import re
 import subprocess
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ from compiler.collectives import GROUP_SIZE
 from compiler.ir import COLOR
 from compiler.spirv import BINDING, LOCATION, READONLY, WRITEONLY
 from .gpu import GpuTest
-from .shaders import calls, instructions, marked, names, operand, steps
+from .shaders import calls, host_calls, instructions, marked, names, operand, steps
 
 
 SCENE = """struct Vertex { vec3 position; vec3 normal; vec3 albedo; };
@@ -136,7 +137,7 @@ cpu void main() { paint(); }
         batch, = program.batches()
         self.assertEqual(program.effects(batch.loops[0]), {"data": "read", "colors": "write"})
         _, shaders, _, _, host = demo.codegen.lower(program)
-        self.assertEqual(host.count("vg.array<"), 2)
+        self.assertEqual(host.count('call i8* @"vg_alloc"'), 2)
         self.assertEqual(steps(shaders["0.comp"]), ["ConvertSToF", "FMul", "CompositeConstruct"])
         for change, error in [("Array<vec3> colors(7)", "length"), ("Array<float> colors(8)", "vec3")]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
@@ -189,7 +190,8 @@ class LoopInferenceTest(unittest.TestCase):
         self.assertNotIn("scratch", program.arrays)
         plan, shaders, _, _, host = demo.codegen.lower(program)
         self.assertEqual(plan, ["arrays 2", "kernel run"])
-        self.assertNotIn("scratch", " ".join(names(shaders["0.comp"])) + host)
+        self.assertNotIn("scratch", " ".join(names(shaders["0.comp"])))
+        self.assertNotIn("g.scratch", host)
         self.assertEqual(len(demo.parse(self.source, fuse=False).batches()), 2)
 
     def test_ordinary_loop_matches_explicit_map(self):
@@ -197,8 +199,9 @@ class LoopInferenceTest(unittest.TestCase):
         loop = explicit.replace("b = map(a, twice);",
                                 "parallel for (int i : range(1024)) { b[i] = twice(a[i]); }")
         self.assertEqual(demo.parse(explicit).dump(), demo.parse(loop).dump())
-        first, second = demo.lower(explicit), demo.lower(loop)
+        first, second = map(list, (demo.lower(explicit), demo.lower(loop)))
         for lowered in (first, second):  # Only the source positions differ.
+            lowered[-1] = re.sub(r'\[\d+ x i8\]( c"<source>.*")?', "", lowered[-1])
             code = instructions(lowered[1]["0.comp"])
             lowered[1]["0.comp"] = [(op, args) for op, args in code if op != "Line"]
         self.assertEqual(first, second)
@@ -576,7 +579,7 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
     def test_cpu_main(self):
         plan, shaders, _, _, host = demo.lower(self.live)
         self.assertEqual(plan, ["depth scene shadow", "color scene color depth shadow"])
-        self.assertIn("while (nextFrame())", host)
+        self.assertIn("next", host_calls(host, "main"))
         self.assertTrue(all("nextFrame" not in names(stage) for stage in shaders.values()))
         for change, error in [
             (self.live.replace("cpu void main()", "cpu void other()"), "main"),

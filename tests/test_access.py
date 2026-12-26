@@ -153,7 +153,7 @@ Array<int> a(2);
 gpu void set(int n) {parallel for (int i:range(n)) {a[0]=i;}}
 cpu void main(){set(1); print(a[0]);}
 """
-        self.assertIn("conflict", demo.lower(code)[-1])
+        self.assertIn("vg_conflict", demo.lower(code)[-1])
         self.assertEqual(self.run_program(code)[0], [0])
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.run_program(code.replace("set(1)", "set(2)"))

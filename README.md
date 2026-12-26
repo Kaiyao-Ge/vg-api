@@ -84,7 +84,7 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 
 直接使用源码目录时，首次运行会编译缺少的启动器，保存在 `build/launchers/`。这一步需要 CMake 3.25+、Ninja、C++20 编译器和 libpng，`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境，Linux 上另需 X11 头文件。修改运行时后，用 `python package.py` 或测试重新编译启动器。
 
-`cpu-ref` 仍生成 C++ 代码并在本机编译，供对照使用。它需要运行时源码，只能在源码目录中使用，发布包不支持。设置环境变量 `VG_VALIDATE=1` 会用 `spirv-val` 检查每个着色器，测试默认打开。
+`cpu-ref` 的独立程序仍生成 C++ 代码并在本机编译，供对照使用。它需要运行时源码，只能在源码目录中使用，发布包不支持。设置环境变量 `VG_VALIDATE=1` 会用 `spirv-val` 检查每个着色器，测试默认打开。
 
 ## 对照开源项目
 
@@ -229,9 +229,9 @@ int main() {
 }
 ```
 
-- 构建时生成 C++ 接口与所选目标的代码。Vulkan 运行时通过头文件路径查找着色器，请保留构建目录中的 `<目标名>.vg/`。CPU 参考目标直接将循环编译进宿主。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
+- 构建时生成 C++ 接口 `vg_module.hpp` 和目标文件 `app.o`，Vulkan 另有着色器和执行计划。因此 CMake 使用的 Python 需要 llvmlite，装在 `build/llvm` 中也可以，见[启动器和发布包](#启动器和发布包)。程序按头文件的路径载入这些文件，请保留构建目录中的 `<目标名>.vg/`。宿主可以用 GCC 或 MSVC 编译。`extern cpu` 函数由宿主直接定义，签名见生成的 `vg_native.h`。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
 - 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。同一范围可同时用作输入和一个输出，输入保留调用前的值。部分重叠或重复输出会报错。
-- 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。详见[模块测试](tests/test_modules.py)。
+- 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。调用出错时抛出 `std::runtime_error`，之后仍可在同一次 `vg::run` 内继续调用。详见[模块测试](tests/test_modules.py)。
 
 ## 用同一份程序比较数组存储方式
 
@@ -480,7 +480,7 @@ Vulkan 的计算着色器每组运行 128 个线程，沿最后一维连续取�
 
 [编译器](compiler/spirv.py)直接写出全部计算、顶点和片元着色器的 SPIR-V，并附上 VG 文件名和行号，不需要 `glslc`。
 
-- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 参考目标](compiler/compute.py) 生成 C++ 循环，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。[LLVM 后端](compiler/aot.py) 为 `vulkan` 和 `native` 生成 CPU 机器码。
+- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[CPU 参考目标](compiler/compute.py) 生成 C++ 循环，[Vulkan](compiler/codegen.py) 生成着色器和执行计划。[LLVM 后端](compiler/aot.py) 为 `vulkan`、`native` 和全部 C++ 模块生成 CPU 机器码。
 - [lib/](lib/) 用 VG 实现数学函数（[math.vg](lib/math.vg)）、数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、按键累加 `scatterAdd(keys, values, &bins)`、相机投影、光栅化接口和实例绘制。
 - [运行时](runtime/) 管理宿主会话和实参绑定。各目标负责存储、执行和同步。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。

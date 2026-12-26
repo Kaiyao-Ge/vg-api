@@ -1,6 +1,8 @@
 #pragma once
-#include "backend.hpp"
+#include "aot.hpp"
+#include <cmath>  // This and iostream are for the C++ program.
 #include <deque>
+#include <iostream>
 
 namespace vg {
 // Spans belong to the caller for one invocation. A persistent array belongs to
@@ -28,7 +30,9 @@ class Session {
 
 protected:
   Frames& frames;
-  explicit Session(Frames& f) : frames(f) {}
+  vg_context context;
+  Program program;
+  Session(Frames& f, const ObjectCode& code) : frames(f), program(code, f, context) {}
 
   // VG gets the handles themselves, because saving or replacing an array changes its handle.
   struct Call {
@@ -86,6 +90,8 @@ protected:
       return pass<T>(a, host);
     }
 
+    template <class R> R run(const char* name, auto... args) { return session.program.call<R>(name, args...); }
+
     // The memory of the caller changes only after every result has passed.
     void finish() {
       session.frames.check();
@@ -109,6 +115,7 @@ protected:
       return value;
     }
   } catch (const std::exception& e) {
+    program.recover();
     throw std::runtime_error(std::string(origin) + ": " + e.what());
   }
 

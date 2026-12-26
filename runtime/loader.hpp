@@ -18,20 +18,21 @@
 #include <elf.h>
 #include <sys/mman.h>
 extern "C" void __register_frame(void*);
+extern "C" void __deregister_frame(void*);
 #endif
 
 namespace vg {
-using Lookup = void* (*)(const std::string&);
-
 class ObjectCode {
   std::map<std::string, char*> symbols;
   std::map<std::string, char*> stubs;
+  std::vector<void*> tables;  // How to unwind the stack through this code.
   char *base = nullptr, *next = nullptr;
+  size_t bytes = 0;
 
   static constexpr size_t page = 4096;
   static size_t up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
 
-  char* reserve(size_t bytes) {
+  char* reserve() {
 #ifdef _WIN32
     auto p = VirtualAlloc(nullptr, bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!p) throw std::bad_alloc();
@@ -50,7 +51,7 @@ class ObjectCode {
 #endif
   }
   // The runtime may be further away than a 32-bit displacement. The address inside the stub is also its GOT slot.
-  char* stub(const std::string& name, Lookup find) {
+  char* stub(const std::string& name, const auto& find) {
     auto& at = stubs[name];
     if (at) return at;
     void* target = find(name);
@@ -72,7 +73,7 @@ class ObjectCode {
   }
 
 public:
-  ObjectCode(std::vector<char>& file, Lookup find) {
+  ObjectCode(std::vector<char>& file, const auto& find) {
     auto at = [&]<class T>(size_t offset, T*) { return reinterpret_cast<T*>(file.data() + offset); };
 #ifdef _WIN32
     auto head = at(0, (IMAGE_FILE_HEADER*)nullptr);
@@ -125,7 +126,8 @@ public:
         end = sealed = up(stubsAt + 16 * undefined, page);
       }
     }
-    base = reserve(up(end + 1, page));
+    bytes = up(end + 1, page);
+    base = reserve();
     next = base + stubsAt;
 #ifdef _WIN32
     for (int i = 0; i < count; ++i)
@@ -166,9 +168,11 @@ public:
     }
     seal(sealed);
     for (int i = 0; i < count; ++i)
-      if (!std::memcmp(sections[i].Name, ".pdata", 6) && size(i))
-        RtlAddFunctionTable(reinterpret_cast<PRUNTIME_FUNCTION>(base + where[i]),
+      if (!std::memcmp(sections[i].Name, ".pdata", 6) && size(i)) {
+        tables.push_back(base + where[i]);
+        RtlAddFunctionTable(static_cast<PRUNTIME_FUNCTION>(tables.back()),
                             DWORD(size(i) / sizeof(RUNTIME_FUNCTION)), reinterpret_cast<DWORD64>(base));
+      }
 #else
     for (int i = 0; i < count; ++i)
       if (loaded(i) && sections[i].sh_type != SHT_NOBITS)
@@ -198,7 +202,20 @@ public:
     seal(sealed);
     auto names = at(sections[head->e_shstrndx].sh_offset, (char*)nullptr);
     for (int i = 0; i < count; ++i)
-      if (!std::strcmp(names + sections[i].sh_name, ".eh_frame")) __register_frame(base + where[i]);
+      if (!std::strcmp(names + sections[i].sh_name, ".eh_frame")) {
+        tables.push_back(base + where[i]);
+        __register_frame(tables.back());
+      }
+#endif
+  }
+  ObjectCode(const ObjectCode&) = delete;
+  ~ObjectCode() {
+#ifdef _WIN32
+    for (auto* table : tables) RtlDeleteFunctionTable(static_cast<PRUNTIME_FUNCTION>(table));
+    VirtualFree(base, 0, MEM_RELEASE);
+#else
+    for (auto* table : tables) __deregister_frame(table);
+    munmap(base, bytes);
 #endif
   }
   template<class T> T get(const char* name) const {

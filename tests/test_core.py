@@ -4,6 +4,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .shaders import host_calls
 
 FIXED = """
 Array<int> a(4);
@@ -49,7 +50,7 @@ class CoreTest(unittest.TestCase):
                         source = source.replace("fill(&a);", "wrapper(); fill(&a);")
                     ir = demo.parse(source, fuse=fuse)
                     self.assertEqual(ir.functions["fill"], demo.parse(base, fuse=fuse).functions["fill"])
-                    self.assertNotIn("vg.domain(", demo.codegen.lower(ir)[-1])
+                    self.assertNotIn("vg_domain", demo.codegen.lower(ir)[-1])
 
     def test_returned_value_keeps_the_definition_read_inside_print(self):
         for fuse in (False, True):
@@ -104,7 +105,7 @@ cpu void main() { run(); }
         gpu = OTHER + "int total = 0; gpu void score() { total = sum(other); }"
         for src in (entry + gpu, gpu + entry):
             host = demo.lower(src)[-1]
-            self.assertIn("vg.length(v_selected)", host)
+            self.assertIn("length", host_calls(host, "main"))
 
     def test_capacity_does_not_prove_loop_coverage(self):
         src = OTHER + """

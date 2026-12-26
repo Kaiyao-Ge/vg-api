@@ -236,9 +236,6 @@ struct Frames {
     detach(dst);
     if (!overlap(src, dst)) copyImage(src, dst, site);  // Of one size, they can only be the same place.
   }
-  template<class T> void assign(Array<T>& dst, const Array<T>& src, const char* site) const {
-    assign(dst.view, src.view, site);
-  }
   // Prepare a write. The smaller levels no longer belong to an image after it. One level alone has none.
   // While a part is written, another argument may still use a smaller level of the same image.
   void detach(ArrayView& a, bool discard = false) const {
@@ -289,47 +286,18 @@ struct Frames {
       dst.count *= dst.shape.at[axis] = std::max(a.shape.at[axis] >> k, 1);
     return dst;
   }
-  template <typename T> Array<T> layer(const Array<T>& a, int i, const char* site) const {
-    return {layer(const_cast<ArrayView&>(a.view), i, site)};
-  }
-  template <typename T> Array<T> level(const Array<T>& a, int k, const char* site) const {
-    return {level(const_cast<ArrayView&>(a.view), k, site)};
-  }
   // An argument keeps its pixels while the call writes another part of the same image.
   void apart(ArrayView& a, const ArrayView& written) const {
     if (overlap(a, written)) a = share(a);
-  }
-  template <typename T, typename U> void apart(Array<T>& a, const Array<U>& written) const {
-    apart(a.view, written.view);
   }
   // Two writable arguments must be different parts of an image.
   void distinct(const ArrayView& a, const ArrayView& b, const char* site) const {
     if (overlap(a, b)) fail("VG E0103  overlapping writable borrows of " + a.storage->name, site);
   }
-  template <typename T, typename U> void distinct(const Array<T>& a, const Array<U>& b, const char* site) const {
-    distinct(a.view, b.view, site);
-  }
-  template <typename T> int levels(const Array<T>& a) const { return a.view.levels; }
-  template <typename T> Array<T> mipmaps(const Array<T>& a) const { return {smaller(a.view)}; }
 
   void clear(ArrayView& a, const Color& color) const {
     detach(a, true);
     reset(a, color);
-  }
-  template <typename T> void clear(Array<T>& a, const std::type_identity_t<T>& value) const {
-    Color color{};
-    if constexpr (std::is_same_v<T, float>)
-      color[0] = value;
-    else
-      for (size_t i = 0; i < sizeof(T) / sizeof(float); ++i) color[i] = value[int(i)];
-    clear(a.view, color);
-  }
-  template <typename T> Array<T> image(const std::string& name, Surface format, Index shape, const char* site,
-                                       std::optional<T> initial = {}) const {
-    capacity(shape, site);
-    Array<T> a{surface(name, format, shape, int(sizeof(T) / sizeof(float)))};
-    if (initial) clear(a, *initial);
-    return a;
   }
 
   // The backend controls how much metadata precedes the live count.
@@ -546,14 +514,6 @@ struct Frames {
   void checkSize(size_t bytes) const {
     if (values.size() != bytes)
       throw std::runtime_error("CPU program and globals.bin disagree");
-  }
-  template <size_t offset, size_t size, typename T> void load(T& value) const {
-    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
-    std::memcpy(&value, values.data() + offset, size);
-  }
-  template <size_t offset, size_t size, typename T> void store(const T& value) const {
-    static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
-    std::memcpy(values.data() + offset, &value, size);
   }
 };
 

@@ -7,6 +7,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .shaders import host_calls
 
 
 SCENE = """
@@ -59,7 +60,9 @@ class InstanceTest(unittest.TestCase):
         self.assertEqual(ir.effects(ir.functions["draw"].body[0])["items"], "read")
         self.assertNotIn("chosen", ir.arrays)
         self.assertRegex(ir.dump(), r"coverage .*tiles#1.*tiles.length#1")
-        self.assertNotIn("vg.read(", demo.codegen.lower(ir)[-1])
+        host = demo.codegen.lower(ir)[-1]
+        for name in ("prepare", "draw", "post"):
+            self.assertNotIn("access", host_calls(host, name))
 
     def test_formal_can_have_the_same_name_as_a_dynamic_global(self):
         src = SCENE.replace("items", "tiles")

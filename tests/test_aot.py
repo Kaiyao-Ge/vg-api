@@ -5,7 +5,7 @@ import unittest
 
 import demo
 from compiler.frontend import analyze, specialize
-from .shaders import opcodes
+from .shaders import host_calls, opcodes
 from .test_app import HAS_LLVM, build, run
 from .test_domains import SUM
 
@@ -52,8 +52,8 @@ class PlanTest(unittest.TestCase):
         _, shaders, _, _, host = demo.codegen.lower(ir)
         for i in reductions:
             self.assertIn("ControlBarrier", opcodes(shaders[f"{i}.comp"]))
-        self.assertIn("vg.domain(v_x)", host)
-        self.assertNotIn("vg.length(v_x)", host)
+        self.assertIn("domain", host_calls(host, "measure"))
+        self.assertNotIn("length", host_calls(host, "measure"))
 
 
 @unittest.skipUnless(HAS_LLVM, "requires llvmlite")

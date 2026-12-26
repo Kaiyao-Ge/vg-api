@@ -5,7 +5,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
-from .shaders import opcodes
+from .shaders import host_calls, opcodes
 
 
 BASE = """
@@ -93,7 +93,7 @@ cpu void main() { choose(8); run(); print(total); }
         self.assertIn("projected", demo.parse(observed).arrays)
 
     def test_implementation_selection_preserves_source(self):
-        for source in (SUM, ZIP):
+        for source, name in ((SUM, "measure"), (ZIP, "run")):
             a, b = [demo.parse(source, reference=r) for r in (False, True)]
             self.assertEqual(a.source, b.source)
             self.assertEqual(a.dump().split("definitions")[1].split("\nbatch")[0],
@@ -101,7 +101,7 @@ cpu void main() { choose(8); run(); print(total); }
             for ir, expected in ((a, True), (b, False)):
                 _, shaders, _, _, host = demo.codegen.lower(ir)
                 self.assertEqual(any("ControlBarrier" in opcodes(s) for s in shaders.values()), expected)
-                self.assertNotIn("vg.length(v_x)", host)
+                self.assertNotIn("access", host_calls(host, name))
 
     def test_empty_max(self):
         with self.assertRaisesRegex(ValueError, "max|fixed-length"):
