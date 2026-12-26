@@ -14,11 +14,17 @@ def integer_sum(loop):
     return loop.op in ("reduce", "scan") and loop.name == "sum" and loop.body[-1].args[-1].type == I32
 
 
+def definition(loop):
+    """The name of that definition."""
+    return "vgScan" if loop.op == "scan" else "vgSum"
+
+
 def serial(program, loop):
     """Substitute the fused projection into the sequential VG sum or scan."""
     index, count, *_ = loop.args
     dst, _, expr = loop.body[-1].args
-    src, out, region = program.sequential[loop.op]
+    fn = program.library[definition(loop)]
+    (src, out), (region,) = fn.params, fn.body
     iteration = next(s for s in region.body if s.op == "for")
     cursor = iteration.args[0].args[0]
     before = tuple(substitute(s, {index: cursor}) for s in loop.body[:-1])

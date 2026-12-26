@@ -4,7 +4,8 @@ from dataclasses import replace
 from functools import cache, reduce
 from itertools import count as numbers
 
-from .ir import assigned_variable, diagnostic, branches, BOOL, I32, I64, Op
+from .instructions import instruction
+from .ir import assigned_variable, attachments, branches, colors, diagnostic, inspect, BOOL, I32, I64, Op
 from .shapes import axes, shape
 from .streams import ZERO, single
 from .vgtypes import filled
@@ -537,3 +538,40 @@ def check_access(program, reference=False):
                         else int(count.name) if count.op == "literal" else None)
             steps.append(visit(step, facts))
         program.functions[name] = replace(fn, body=tuple(steps))
+
+
+def check_draws(program):
+    def fail(message, site):
+        raise ValueError(diagnostic("E0101", message, site))
+
+    for fn in program.functions.values():
+        for loop in fn.body if fn.entry else ():
+            if loop.op != "coverage":
+                for n in loop.walk():
+                    if n.op == "instance":
+                        fail("instance requires a vertex expression", n.site or loop.site)
+            targets = {arg.name for arg, use in zip(attachments(loop), loop.args[3:]) if use.op != "in"}
+            for resource, site in inspect(loop, program.functions).pixels.items():
+                if resource in targets:
+                    fail(f"The draw reads its own target {resource}. Pass the image a second time, "
+                         "to a parameter without &", site or loop.site)
+    if "" in program.functions and not any(map(colors, program.functions[""].body)):
+        fail("Expected a target(color, depth) for output", program.declarations[""])
+
+
+def check_derivatives(program):
+    """Only a fragment has neighbours. Find the calls elsewhere that reach such an instruction."""
+    found = set()
+
+    def reaches(node):
+        return node.name in found if node.op == "call" else node.op == "builtin" and (
+            entry := instruction(node)) and not entry.cpu
+
+    while new := {name for name, fn in program.functions.items() if name not in found and not fn.entry
+                  and any(reaches(n) for s in fn.body for n in s.walk())}:
+        found |= new
+    for fn in program.functions.values():
+        for s in fn.body if fn.entry or fn.stage == "cpu" else ():
+            for n in filter(reaches, (s.args[2] if s.op == "coverage" else s).walk()):
+                message = f"{program.names.get(n.name, n.name)} requires a fragment of a draw"
+                raise ValueError(diagnostic("E0101", message, n.site or s.site))

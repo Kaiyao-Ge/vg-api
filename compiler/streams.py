@@ -57,6 +57,19 @@ def rename(node, names):
                    body=tuple(rename(s, names) for s in node.body))
 
 
+def expanded(program, name, site):
+    """A function of the library as if this place had expanded it, with temporaries of its own."""
+    fn = program.library[name]
+    own = [n.args[0].name for s in fn.body for n in s.walk() if n.op in ("let", "scan")]
+    names = {name: program.temporary(name, None).name for name in own}
+
+    def place(node):
+        return replace(node, args=tuple(map(place, node.args)), body=tuple(map(place, node.body)),
+                       site=replace(site, inside=node.site.inside) if site and node.site else node.site)
+
+    return replace(fn, body=tuple(place(rename(s, names)) for s in fn.body))
+
+
 def overwritten(steps, name):
     """All that these steps write before their last use of this name, and whether that can change a length."""
     found, written = {}, {}
@@ -352,9 +365,42 @@ def standalone(stmt, proof):
                    body=tuple(substitute(s, {stmt.args[0]: index}) for s in stmt.body))
 
 
-def lower_streams(program, fuse, compact):
-    functions = program.functions.copy()
-    regions, replaced = {}, set()
+def compact(program, steps, live, count_only):
+    """Substitute a filter, and the map of its result, into the library functions that write it."""
+    (selected, src, predicate), site = steps[0].args, steps[0].site
+    dst, value = selected, element(selected)
+    if len(steps) > 1:
+        dst, _, value = steps[1].args
+
+    def expand(name):
+        fn = expanded(program, name, site)
+        (*inputs, output), body = fn.params, fn.body
+        bindings = dict.fromkeys(inputs, src) | {output: dst}
+        for n in (n for s in body for n in s.walk()):
+            if n.op == "input":
+                bindings[n] = predicate
+            elif n.op == "load" and n.args[0] in inputs:
+                item = replace(n, type=src.type.element, args=(src, n.args[1]))
+                bindings[n] = substitute(value, {element(selected): item})
+        return tuple(substitute(s, bindings) for s in body)
+
+    if count_only and dst == selected:
+        return expand("vgCount")
+    # An increasing inclusive rank assigns one distinct slot per survivor.
+    body = tuple(replace(s, name="compact") if s.op == "parallel" else s for s in expand("vgCompact"))
+    if src.name in live:
+        body += expand("vgEmpty")
+    if count_only:
+        # Both names must retain the count even if one gets reassigned.
+        copies = {n: replace(n, args=(selected, *n.args))
+                  for s in body for n in s.walk() if n.op == "publish"}
+        body = tuple(substitute(s, copies) for s in body)
+    return body
+
+
+def lower_streams(program):
+    fuse, functions = program.merge, program.functions.copy()
+    regions, replaced, helpers = {}, set(), {}
     for name, fn in program.functions.items():
         if not fn.entry and name != "main":
             continue
@@ -406,12 +452,15 @@ def lower_streams(program, fuse, compact):
             return
         if first.op == "filter":
             # The library returns ordinary scan and parallel statements.
-            for statement in compact(steps, live, first.args[0] in counts & hidden):
+            for statement in compact(program, steps, live, first.args[0] in counts & hidden):
+                for n in statement.walk():
+                    if n.op == "call" and n.name in program.library and n.name not in functions | helpers:
+                        helpers[n.name] = expanded(program, n.name, first.site)
                 if statement.op != "scan":
                     yield from lower(statement, arrays)
                     continue
                 ranks, size = statement.args[0], program.room(name, first.args[1])
-                program.arrays[ranks.name] = ranks.type, size
+                program.arrays[ranks.name], program.names[ranks.name] = (ranks.type, size), "ranks"
                 if isinstance(size, Op):
                     program.entering[name] += allocation(ranks, size),
                 for scan in lower(statement, arrays):  # Only the source has a length.
@@ -434,6 +483,7 @@ def lower_streams(program, fuse, compact):
             program.entering.setdefault(name, ())
             body = tuple(op for group in regions[name] for op in lower(group, arrays))
             functions[name] = replace(fn, body=body)
+    functions |= helpers
     # Without storage, a result still has a capacity.
     sizes = {Op("capacity", I32, (a,)): expression(program.arrays[a.name][1]) for a in removed}
     program.entering = {name: steps for name, steps in program.entering.items() if name in functions}
@@ -447,4 +497,4 @@ def lower_streams(program, fuse, compact):
         program.entering[name] = tuple(s for s in steps if s.op == "fits" or s.args[0] in used)
     for array in removed:
         program.eliminated[array.name] = program.arrays.pop(array.name)
-    return counts
+    program.count_only = {n.name for n in counts}

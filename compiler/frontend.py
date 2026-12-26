@@ -8,17 +8,16 @@ import os
 from pathlib import Path
 import re
 
-from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
-                 Op, Program, Type, attachments, branches, colors, diagnostic, endings, ends, inspect, limited,
-                 resource_name, temporary, updates)
-from .streams import STREAM_OPS, ZERO, element, lower_streams, overwritten, rename, single, stream, substitute
-from .domains import infer_lengths, inline_scalars
+from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site, Op,
+                 Program, Type, branches, diagnostic, endings, ends, limited, resource_name, temporary, updates)
+from .streams import STREAM_OPS, ZERO, element, overwritten, rename, single, stream, substitute
 from .targets import specialize
-from .access import check_access
+from .logical import lower
+from .collectives import definition
 from .instructions import instruction
 from .layout import constant, varying
 from .shapes import axes, shape
-from .versions import Call, bind_values, borrow_error, check_borrows, check_recursion, location, share_values
+from .versions import Call, bind_values, borrow_error, check_borrows, check_recursion, location
 from .values import inline_calls, order_values
 from .vgtypes import CPU, FORMATS, IVEC2, REPLACED, SAMPLES, WIDTH, constructor, member, filled, surface, whole
 
@@ -43,8 +42,13 @@ TRUE, FALSE = (Op("literal", BOOL, name=name) for name in ("true", "false"))
 
 
 @limited
-def analyze(source, *, source_path=None, exports=(), library=None, fuse=True, reference=False):
-    return Parser(source, library, source_path).program(fuse, exports, reference)
+def analyze(source, *, reference=False, **options):
+    return lower(typed(source, **options), reference)
+
+
+def typed(source, *, source_path=None, exports=(), library=None, fuse=True):
+    """The program with every name bound. All later passes work on it alone."""
+    return Parser(source, library, source_path).program(fuse, exports)
 
 
 def parse(source, *, target="vulkan", reference=False, **options):
@@ -191,9 +195,7 @@ class Parser:
         self.origins = {}  # The function in the source of each copy, and the functions among its arguments.
         self.functions = {}
         self.overloads = {}, {}  # The functions of the program, then of the library, by the name in the source.
-        self.titles = {}  # That name for every function that needed another one here.
         self.function = ""
-        self.instructions = set()  # Those that the program calls.
         self.constant = True  # Outside functions every expression is one.
         self.reserved = {token for token, _ in self.tokens}
         self.library_records = structs(library)
@@ -209,10 +211,9 @@ class Parser:
         self.depth = 0  # What encloses this place in its function, see NESTING.
         self.arrays = {}
         self.shapes, self.formats = {}, {}
-        self.array_sites = {}
+        self.declarations = {}
         self.places = {}  # The line of each global name.
-        self.names = {}
-        self.declared = set()  # The temporaries of GPU entries that have a length of their own.
+        self.names = {}  # What messages call a temporary, or a function that needed another name here.
         self.values = {}
         self.globals = {}  # Until the first function these are the constants.
         self.shared = {}  # The constants of the library.
@@ -247,7 +248,7 @@ class Parser:
         return replace(self.entry, inside=site.label()) if self.entry else site
 
     def title(self, function):
-        return self.titles.get(function, function)
+        return self.names.get(function, function)
 
     def fail(self, message, pos=None, *, site=None):
         site = site or self.site(pos)
@@ -347,7 +348,7 @@ class Parser:
     def separate(self, name):
         """Another name for a function that shares its own."""
         new = self.temporary(name.rstrip("+-*/"), None).name
-        self.titles[new] = name
+        self.names[new] = name
         return new
 
     def overload(self, name, stage, params, single):
@@ -460,7 +461,7 @@ class Parser:
             sizes.append(Op("builtin_var", name=surface(kind, form)))
         return Op("allocate", kind, tuple(sizes), name, site=first)
 
-    def program(self, fuse, exports, reference):
+    def program(self, fuse, exports):
         # Collect signatures before checking bodies so CPU code can call later definitions.
         setup = []
         while self.token and self.token != "parallel":
@@ -474,7 +475,7 @@ class Parser:
             if self.token in ("Array", "Image", "Images", "Depth"):
                 kind = self.kind(formats=True)
                 name = self.declaration()
-                self.array_sites[name] = self.site(self.pos - 1)
+                self.declarations[name] = self.site(self.pos - 1)
                 if self.accept("="):
                     values = self.elements(kind)
                     if any(n.op == "call" for v in values for n in v.walk()):
@@ -597,6 +598,7 @@ class Parser:
                    for s, params, t, start in self.signatures.values()):
                 self.fail("Cannot mix top-level loops with function entries")
             self.signatures[""] = ("gpu", (), VOID, self.pos)
+            self.declarations[""] = self.site(len(self.tokens) - 1)
         elif "main" not in self.signatures or self.signatures["main"][:3] != ("cpu", (), VOID):
             self.fail("Expected cpu void main()")
 
@@ -630,51 +632,30 @@ class Parser:
         # Sequence arguments while a CPU record is still one operand.
         order_values(functions, self.temporary, self.state)
         bind_values(self, functions)
-        for state in self.state:
-            del self.records[state]
-        # Keep main and self-contained kernels (their assignments can size
-        # global arrays). Expanded regions need only the caller's scratch.
-        reached, used = set(), set(self.globals)
-        stack = list(public) or [n for n, f in functions.items() if n == "main" or (f.entry and not f.params)]
-        while stack:
-            name = stack.pop()
-            if name in reached:
-                continue
-            reached.add(name)
-            for stmt in functions[name].body:
-                for op in stmt.walk():
-                    if op.op == "call" and op.name in functions:
-                        stack.append(op.name)
-                    if op.op == "var" and op.type.array:
-                        used.add(op.name)
-        program = Program(self.arrays, self.values, functions, self.records, self.meshes, merge=fuse,
-                          source=functions.copy(), exports=public, files=self.files, shapes=self.shapes,
-                          formats=self.formats, names=self.names, reserved=self.reserved,
-                          startup=tuple(s for s in (*self.clears, *setup) if s.args[0].name in used))
-        infer_lengths(program, self.declared, self.array_sites, reached, used, self.globals)
-        program.functions, program.source = ({n: f for n, f in table.items() if n in reached}
-                                             for table in (program.functions, program.source))
-        self.arrays = program.arrays = {n: info for n, info in self.arrays.items() if n in used}
-        inline_scalars(program)
-        check_access(program, reference)
-        self.functions = {}  # Lowering a filter can ask for further copies.
-        counts = lower_streams(program, fuse, self.compact)
-        program.functions |= self.functions
-        program.count_only = {n.name for n in counts}
-        # Specialize the VG library once. No target needs a parser to instantiate it.
-        for fn in program.functions.values():
-            for loop in fn.body:
-                if (loop.op in ("scan", "reduce") and loop.name == "sum"
-                        and loop.body[-1].args[-1].type == I32 and loop.op not in program.sequential):
-                    src, dst = (Op("var", Type("Array", I32), name=n) for n in ("@items", "@out"))
-                    self.stage, self.result = "gpu", VOID
-                    region, = self.standard("vgScan" if loop.op == "scan" else "vgSum", (src, dst), loop.site)
-                    program.sequential[loop.op] = src, dst, region
-        share_values(program)
-        self.check_draws(program)
-        if any(not i.cpu for i in self.instructions):
-            self.check_derivatives(program)
-        return program
+        library = self.expansions(functions)
+        records = {name: fields for name, fields in self.records.items() if name not in self.state}
+        return Program(self.arrays, self.values, functions, records, self.meshes, merge=fuse, exports=public,
+                       files=self.files, shapes=self.shapes, formats=self.formats, names=self.names,
+                       declarations=self.declarations, reserved=self.reserved, library=library,
+                       startup=(*self.clears, *setup))
+
+    def expansions(self, functions):
+        """The library functions that later passes need, each expanded once with placeholders for its arguments."""
+        needed, found = {}, {}
+        for step in (s for fn in functions.values() if fn.entry for s in fn.body):
+            if step.op == "filter":
+                needed.update(dict.fromkeys(("vgCompact", "vgCount", "vgEmpty", "vgScan")))
+            elif step.op in ("scan", "reduce") and step.name == "sum" and step.args[-1].type == I32:
+                needed[definition(step)] = None
+        for name in needed:
+            own = self.apart()
+            own.stage, own.result = "gpu", VOID
+            own.reserved = {n for n in own.reserved if not n.startswith("vg_")}  # Each use renames its temporaries.
+            _, params, *_ = own.signatures[own.shipped(name)]
+            args = tuple(Op("var", Type("Array", BOOL if p.name == "flags" else I32), name="@" + p.name) for p in params)
+            fn = found[name] = Function("gpu", args, own.standard(name, args))
+            found.update((n.name, own.functions[n.name]) for s in fn.body for n in s.walk() if n.op == "call")
+        return found
 
     def enter(self, name):
         """Start the body of a function in a scope of its own."""
@@ -731,9 +712,8 @@ class Parser:
     def tried(self, name):
         """Does the body of this function need a launch?"""
         *_, result, start = self.signatures[name]
-        own = {k: v.copy() for k, v in vars(self).items() if type(v) in (dict, list, set) and k != "launches"}
-        trial = copy(self)
-        vars(trial).update(own, trial=True, context=(), callers=(), expanding=set(), looping=False)
+        trial = self.apart()
+        trial.trial = True
         try:
             if not result.array:
                 trial.definition(name, *trial.enter(name))
@@ -743,40 +723,16 @@ class Parser:
             return True
         return bool(result.array)
 
+    def apart(self):
+        """A parser that can read further functions without a trace in this one."""
+        own = {k: v.copy() for k, v in vars(self).items() if type(v) in (dict, list, set) and k != "launches"}
+        other = copy(self)
+        vars(other).update(own, context=(), callers=(), expanding=set(), looping=False)
+        return other
+
     def needs_launch(self):
         if self.trial:
             raise Launch
-
-    def check_draws(self, program):
-        for fn in program.functions.values():
-            for loop in fn.body if fn.entry else ():
-                if loop.op != "coverage":
-                    for n in loop.walk():
-                        if n.op == "instance":
-                            self.fail("instance requires a vertex expression", site=n.site or loop.site)
-                targets = {arg.name for arg, use in zip(attachments(loop), loop.args[3:]) if use.op != "in"}
-                for resource, site in inspect(loop, program.functions).pixels.items():
-                    if resource in targets:
-                        self.fail(f"The draw reads its own target {resource}. Pass the image a second time, "
-                                  "to a parameter without &", site=site or loop.site)
-        if "" in program.functions and not any(map(colors, program.functions[""].body)):
-            self.fail("Expected a target(color, depth) for output")
-
-    def check_derivatives(self, program):
-        """Only a fragment has neighbours. Find the calls elsewhere that reach such an instruction."""
-        found = set()
-
-        def reaches(node):
-            return node.name in found if node.op == "call" else node.op == "builtin" and (
-                entry := instruction(node)) and not entry.cpu
-
-        while new := {name for name, fn in program.functions.items() if name not in found and not fn.entry
-                      and any(reaches(n) for s in fn.body for n in s.walk())}:
-            found |= new
-        for fn in program.functions.values():
-            for s in fn.body if fn.entry or fn.stage == "cpu" else ():
-                for n in filter(reaches, (s.args[2] if s.op == "coverage" else s).walk()):
-                    self.fail(f"{self.title(n.name)} requires a fragment of a draw", site=n.site or s.site)
 
     def target(self):
         """The images of target(a, b, z): colors first, then at most one depth."""
@@ -861,7 +817,7 @@ class Parser:
                 if self.accept("="):
                     var = self.local("vg_" + local, None, kind)
                     self.arrays[var.name] = kind, None
-                    self.array_sites[var.name] = site
+                    self.declarations[var.name] = site
                     yield from self.steps(self.stream_assignment(var))
                     self.vars[local] = var
                     continue
@@ -869,8 +825,7 @@ class Parser:
                 self.take(";")
                 var = self.vars[local] = self.local("vg_" + local, None, kind)
                 self.arrays[var.name] = kind, int(size.name) if size.op == "literal" else None
-                self.array_sites[var.name] = site
-                self.declared.add(var.name)
+                self.declarations[var.name] = site
                 if size.op == "length":
                     yield Op("map", args=(var, size.args[0], filled(kind.element, self.records)), name="declared", site=site)
                 elif size.op != "literal":
@@ -899,34 +854,11 @@ class Parser:
         if step.args[1].op == "filter":
             origin = step.args[1]
             tmp = self.local("vgFiltered_" + step.args[0].name, None, origin.args[0].type, "the result of filter")
-            self.array_sites[tmp.name] = origin.site or step.site
+            self.declarations[tmp.name] = origin.site or step.site
             self.arrays[tmp.name] = tmp.type, None
             yield Op("filter", args=(tmp, *origin.args))
             step = substitute(step, {origin: tmp})
         yield step
-
-    def compact(self, steps, live, count_only):
-        (selected, src, predicate), site = steps[0].args, steps[0].site
-        dst, expr = selected, element(src)
-        if len(steps) > 1:
-            dst, _, value = steps[1].args
-            expr = substitute(value, {element(selected): element(src)})
-        flags = Op("stream", Type("Stream", BOOL), (src, predicate))
-        values = Op("stream", Type("Stream", expr.type), (src, expr))
-        self.stage, self.result = "gpu", VOID
-        if count_only and dst == selected:
-            return self.standard("vgCount", (flags, selected), site)
-        body = self.standard("vgCompact", (flags, values, dst), site)
-        # An increasing inclusive rank assigns one distinct slot per survivor.
-        body = tuple(replace(s, name="compact") if s.op == "parallel" else s for s in body)
-        if src.name in live:
-            body += self.standard("vgEmpty", (src, dst), site)
-        if count_only:
-            # Both names must retain the count even if one gets reassigned.
-            copies = {n: replace(n, args=(selected, *n.args))
-                      for s in body for n in s.walk() if n.op == "publish"}
-            body = tuple(substitute(s, copies) for s in body)
-        return body
 
     @located
     def stream_assignment(self, dst=None, scalar=False):
@@ -1648,9 +1580,12 @@ class Parser:
 
     def standard(self, name, args, site=None):
         """Call a function that the compiler needs from the library."""
+        return self.invoke(self.shipped(name), args, site=site)
+
+    def shipped(self, name):
         if name not in self.overloads[True]:
             self.fail(f"Missing VG library function {name}")
-        return self.invoke(self.overloads[True][name][0], args, site=site)
+        return self.overloads[True][name][0]
 
     def invoke(self, name, args, output=None, site=None, region=False):
         stage, params, result, start = self.signatures[name]
@@ -1679,9 +1614,7 @@ class Parser:
         else:
             actual = tuple(a if p.type == AUTO else self.convert(a, p.type) for a, p in zip(args, params))
         if stage == "gpu" and name in self.externals:
-            node = Op("builtin", result, actual, self.title(name), site=site)
-            self.instructions.add(instruction(node))
-            return node
+            return Op("builtin", result, actual, self.title(name), site=site)
         if vector:
             return self.components(name, vector, actual, site)
         copy = self.typed(name, actual, site) if result == AUTO and not formula else None
@@ -1768,7 +1701,7 @@ class Parser:
             return value
         if value.type == BOOL:  # No buffer holds one.
             return Op("!=", BOOL, (self.save(Op("cast", I32, (value,)), steps, site), ZERO))
-        slot = self.temporary("vgSaved", 1, Type("Array", value.type))
+        slot = self.local("vgSaved", 1, Type("Array", value.type))
         steps.append(replace(scalar_step(slot, value), site=site))
         return Op("load", value.type, (slot, ZERO))
 
@@ -1801,8 +1734,8 @@ class Parser:
             elif key in written:
                 if old.type.name != "Array" or old.type.rank > 1:
                     borrow_error(f"{name}: save the input of {new[8:]} in CPU scope first", site)
-                self.arrays[new] = old.type, None
-                self.array_sites[new] = site
+                self.arrays[new], self.names[new] = (old.type, None), new
+                self.declarations[new] = site
                 before.append(Op("map", args=(var, old, element(old)), site=site))
                 continue
             steps = [rename(s, {new: old.name}) for s in steps]

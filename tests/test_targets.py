@@ -3,6 +3,7 @@ from functools import cache
 import hashlib
 import os
 from pathlib import Path
+import pickle
 import struct
 import subprocess
 import sys
@@ -11,6 +12,7 @@ import unittest
 
 import demo
 from compiler import frontend
+from compiler.logical import lower
 from compiler.targets import TARGETS
 from .cases import each
 from .test_access import CROP, STEP
@@ -56,6 +58,18 @@ class TargetTest(unittest.TestCase):
                     self.assertNotRegex(backend.dump(), "vgGroup|vgPartial|indirect|device_length")
             if entries:
                 self.assertFalse(ir.graphics)
+
+    def test_typed_program_needs_no_parser(self):
+        cases = [(path, ()) for pattern in ("*.vg", "*/main.vg") for path in demo.EXAMPLES.glob(pattern)]
+        for path, entries in (*cases, (PLATE, ("measure", "advance"))):
+            source = path.read_text(encoding="utf8")
+            if not entries and "void main()" not in source:
+                continue
+            for fuse in (True, False):
+                with self.subTest(path.stem, fuse=fuse):
+                    options = {"source_path": path, "exports": entries, "fuse": fuse}
+                    stored = pickle.dumps(frontend.typed(source, **options))
+                    self.assertEqual(lower(pickle.loads(stored)).dump(), frontend.analyze(source, **options).dump())
 
     def test_only_reachable_graphics_require_a_graphics_target(self):
         with self.assertRaisesRegex(ValueError, "native.*display.*graphics"):

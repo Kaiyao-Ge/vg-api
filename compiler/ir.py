@@ -445,8 +445,9 @@ class Program:
     levels: dict[str, Op] = field(default_factory=dict)  # scan level -> scanned array
     count_only: set[str] = field(default_factory=set)
     reserved: set[str] = field(default_factory=set)
-    names: dict[str, str] = field(default_factory=dict)  # A temporary -> what a message calls it.
-    sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
+    names: dict[str, str] = field(default_factory=dict)  # A temporary or function -> what a message calls it.
+    declarations: dict[str, Site] = field(default_factory=dict)  # Of arrays. "" is the end of loops outside functions.
+    library: dict[str, Function] = field(default_factory=dict)  # Expanded with placeholders, and what these call.
     target: str = ""
     sites: tuple[str, ...] = ()
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.

@@ -41,15 +41,14 @@ def known_before(size, steps, program, name, capacity):
     return substitute(size, lengths)
 
 
-def infer_lengths(program, declared, declarations, reached, used, visible):
+def infer_lengths(program, reached, used):
     """Solve capacity bounds without equating a bound with a live element count.
 
     A temporary has the capacity of what it is made from: a number if every call gives the same one, otherwise an
     expression that each call evaluates. A global array outlives the calls, so it needs a bound for all of them.
     Entries that nobody calls still define arrays. Only what the program reaches and uses is checked.
-    `declared` names the temporaries that start with zeros, `visible` all that is not a temporary.
     """
-    arrays, live, names = program.arrays, program.lengths, program.names
+    arrays, live, names, declarations = program.arrays, program.lengths, program.names, program.declarations
     entries, sized = [], {}  # A temporary -> the array whose length it was declared with.
     computed = {}  # A temporary -> the declaration that computes its length and the steps before.
     for name, fn in program.functions.items():
@@ -73,7 +72,7 @@ def infer_lengths(program, declared, declarations, reached, used, visible):
     inferred = {(None, a) for a, (_, size) in arrays.items() if size is None and a not in computed}
     limits = {k: flow.sources.get(k, set()) | flow.limits.get(k, set()) for k in flow.sources | flow.limits}
     assigned = {k for k in limits | flow.sizes if k[0] is None and k[1] in arrays}
-    temporaries = {a for _, a in inferred if a not in visible}
+    temporaries = {a for _, a in inferred if a in names}
     made = {}  # Such a temporary -> what it is made from.
     for name, fn in entries:
         for step in fn.body:
@@ -177,18 +176,19 @@ def infer_lengths(program, declared, declarations, reached, used, visible):
             raise ValueError(diagnostic("E0202", message, declarations.get(key)))
     # The CPU allocates a result before it calls the entry with the temporary that decides the capacity.
     sizes = {Op("capacity", I32, (Op("var", kind, name=a),)): expression(size)
-             for a, (kind, size) in arrays.items() if size and a not in visible}
+             for a, (kind, size) in arrays.items() if size and a in names}
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
             fn = replace(fn, body=tuple(substitute(s, sizes) for s in fn.body))
             program.functions[name] = program.source[name] = fn
 
+    started = names.keys() & declarations.keys()
     for name, fn in entries:
         # A temporary starts with zeros in every call. Its declaration is a launch only if its length varies.
         body = tuple(s for s in fn.body if s.name != "declared" or (None, s.args[0].name) in live)
         program.functions[name] = program.source[name] = replace(fn, body=body)
         fresh = {}
-        for a in dict.fromkeys(a for s in body for a in s.walk() if a.op == "var" and a.name in declared | temporaries):
+        for a in dict.fromkeys(a for s in body for a in s.walk() if a.op == "var" and a.name in started):
             size, zeros = arrays[a.name][1], not defines(body, a)
             if zeros or isinstance(size, Op):
                 fresh[a] = allocation(a, size, zeros, declarations.get(a.name))
