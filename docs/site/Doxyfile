@@ -9,7 +9,7 @@ QUIET                  = YES
 WARN_AS_ERROR          = FAIL_ON_WARNINGS
 
 # In the order of the side bar.
-INPUT                  = docs/index.md docs/install.md docs/tutorial.md examples/README.md \
+INPUT                  = docs/index.md docs/install.md docs/tutorial.md docs/process.md examples/README.md \
                          docs/compute.md docs/graphics.md docs/performance.md docs/interop.md docs/errors.md \
                          docs/library.md docs/cli.md docs/spec.md docs/internals.md docs/contributing.md \
                          examples/simulation/fluid/README.md \

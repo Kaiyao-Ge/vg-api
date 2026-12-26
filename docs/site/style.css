@@ -16,3 +16,33 @@ th.markdownTableHeadLeft, th.markdownTableHeadRight, th.markdownTableHeadCenter,
   background: var(--fragment-background-color); color: inherit; font-size: 14px; text-align: left; }
 div.contents img { max-width: 100%; }
 #projectname { font-weight: 600; }
+/* The two versions of a program, see process.py. */
+.process { margin: 16px 0; box-sizing: border-box; width: max(100%, min(1240px, 100vw - 420px)); border: 1px solid var(--separator-color); border-radius: 6px; padding: 12px; }
+.process .switch button { font: inherit; padding: 4px 14px; margin: 0 8px 12px 0; border-radius: 6px; cursor: pointer;
+  border: 1px solid var(--separator-color); background: none; color: inherit; }
+.process .switch button[aria-pressed="true"] { background: var(--page-link-color, #3d578c); border-color: transparent;
+  color: var(--page-background-color, #fff); }
+.process .version[hidden] { display: none; }
+.process .columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(220px, 2fr); gap: 16px; }
+.process pre { margin: 0; overflow-x: auto; font: 12.5px/1.6 "Cascadia Mono", Consolas, "JetBrains Mono", monospace; }
+.process .row { display: block; width: max-content; min-width: 100%; }
+.process .row i { display: inline-block; width: 3em; margin-right: 1em; text-align: right; font-style: normal; opacity: 0.5; }
+.process .row.changed { background: rgba(220, 160, 30, 0.18); }
+.process .row.marked { background: rgba(60, 130, 220, 0.28); }
+.process .gap { display: block; opacity: 0.5; padding-left: 2.2em; }
+.process ol { list-style: none; margin: 0; padding: 0; font-size: 13.5px; line-height: 1.55; }
+.process li { padding: 6px 10px; margin: 0 0 6px; border-left: 3px solid var(--separator-color); }
+.process li[data-line]:hover, .process li[data-line]:focus { border-color: rgb(60, 130, 220); outline: none; }
+.process li.pass { padding: 2px 0; border: none; }
+.process em { font-style: normal; opacity: 0.75; }
+.process details { margin-top: 12px; font-size: 13.5px; }
+@media (max-width: 1000px) { .process { width: auto; } .process .columns { grid-template-columns: minmax(0, 1fr); } }
+/* On a narrow screen the title and the search field stay above the text, without the tree of pages. */
+@media (max-width: 700px) {
+  #side-nav { position: static; width: auto !important; height: auto !important; padding: 0 !important; }
+  #nav-tree, #nav-sync, #side-nav .ui-resizable-handle { display: none !important; }
+  #doc-content { margin-left: 0 !important; height: auto !important; overflow: visible; }
+  div.contents { margin: 0 16px 48px; }
+  div.headertitle { padding: 16px 16px 0; }
+  table.markdownTable { display: block; overflow-x: auto; }
+}

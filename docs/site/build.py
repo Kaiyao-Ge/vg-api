@@ -6,9 +6,21 @@ import subprocess
 import sys
 from urllib.parse import unquote
 
+import process
+
 HERE = Path(__file__).resolve().parents[2]
 SITE = HERE / "build/docs"
 REPOSITORY = "https://github.com/Kaiyao-Ge/vg-api/blob/main/"
+
+
+def with_versions(text):
+    """The page about compilation with both versions of each program in place of the diff."""
+    made = process.interactive()
+    kinds = iter(re.findall(r"(?m)^```(\w+)\n", process.PAGE.read_text(encoding="utf8")))
+    text = re.sub(r'(?s)<div class="fragment">.*?</div><!-- fragment -->',
+                  lambda block: next(made) if next(kinds) == "diff" else block[0], text)
+    script = (HERE / "docs/site/process.js").read_text(encoding="utf8")
+    return text.replace("</body>", f"<script>\n{script}</script>\n</body>")
 
 
 def broken_links():
@@ -58,6 +70,8 @@ def main():
 
         text = re.sub(r'<a (?:class="el" )?href="([^"]*)">(.*?)</a>', link, texts[page])
         text = re.sub(r'<img src="(\.\.?/[^"]*)"', picture, text)
+        if source == process.PAGE:
+            text = with_versions(text)
         (SITE / page).write_text(text, encoding="utf8", newline="\n")
     if broken := broken_links():
         sys.exit("Links without a target:\n" + "\n".join(broken))

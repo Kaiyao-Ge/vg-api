@@ -1,13 +1,18 @@
-"""The documentation: its links, its programs, and that it knows every function of the library."""
+"""The documentation: its links, its programs, the versions of a program in docs/process.md, and that it knows every
+function of the library."""
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from . import tools
 from .cases import each
 from .test_app import DEVICE
+
+sys.path.insert(0, str(tools.HERE / "docs/site"))
+import process  # noqa: E402
 
 PAGES = [tools.HERE / "README.md", *(path for folder in ("docs", "examples", "tests")
                                      for path in sorted((tools.HERE / folder).rglob("*.md")))]
@@ -45,6 +50,14 @@ class DocsTest(unittest.TestCase):
         source = "".join(path.read_text(encoding="utf8") for path in tools.LIB.glob("*.vg"))
         declared = set(re.findall(r"^(?:extern )?[cg]pu [\w<>]+ (\w+)\(|^struct (\w+)", source, re.M))
         self.assertFalse({a or b for a, b in declared if not a.startswith("vg")} - documented)
+
+    def test_versions_show_their_steps(self):
+        if not DEVICE:
+            self.skipTest("Set VG_TEST_VULKAN to a device")
+        for name, program, _, versions in process.examples():
+            for label, (source, shown) in versions:
+                with self.subTest(example=name, version=label):
+                    self.assertIn('<li tabindex="0"', process.version(program, source, shown))
 
     @each(PROGRAMS)
     def test_program(self, entry, source, prints):

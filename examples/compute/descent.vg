@@ -1,0 +1,29 @@
+// Fits a line to 100,000 points by gradient descent. The CPU does not read the weights between the steps.
+struct Sample { float x; float y; };
+float w = 0;
+float b = 0;
+float loss = 0;
+
+gpu float error(Sample s) { return w*s.x + b - s.y; }
+gpu float slope(Sample s) { return error(s)*s.x; }
+gpu float square(Sample s) { return error(s)*error(s); }
+
+gpu void learn(Array<Sample> samples) {
+    float dw = sum(map(samples, slope));
+    float db = sum(map(samples, error));
+    loss = sum(map(samples, square));
+    w = w - dw/samples.length();
+    b = b - db/samples.length();
+}
+
+cpu void main() {
+    Array<Sample> samples(100000);
+    for (int i = 0; i < samples.length(); ++i) {
+        float x = i/100000.0;
+        samples[i] = { x, 3*x + 1 };
+    }
+    for (int i = 0; i < 100; ++i) {
+        learn(samples);
+    }
+    print(loss);
+}

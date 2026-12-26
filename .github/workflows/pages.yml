@@ -1,0 +1,47 @@
+name: Documentation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+
+jobs:
+  pages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build VG
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libpng-dev libglm-dev libvulkan-dev libx11-dev
+          python3 -m pip install --target build/llvm llvmlite==0.48.0
+          cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cmake --target install
+
+      # Ubuntu 24.04 has an older version.
+      - name: Write the pages with Doxygen 1.10
+        run: |
+          curl -sSfL https://github.com/doxygen/doxygen/releases/download/Release_1_10_0/doxygen-1.10.0.linux.bin.tar.gz |
+            tar xz -C build
+          python3 docs/site/build.py build/doxygen-1.10.0/bin/doxygen
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/docs
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

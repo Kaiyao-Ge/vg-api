@@ -46,16 +46,18 @@ python -m tests.differential --targets native vulkan --extended
 
 ## 生成文档
 
-文档是 `docs/` 中的 Markdown 文件。安装 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本后，可以生成带搜索的网页。这一步还需要 Python：
+文档是 `docs/` 中的 Markdown 文件。安装 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本后，可以生成带搜索的网页。这一步还需要 Python，并且要先编译 VG，因为[编译过程](process.md)一页的内容由编译器给出：
 
 ```powershell
 cmake -S . -B build/cmake
 cmake --build build/cmake --target docs
 ```
 
-打开 `build/docs/index.html`。页面不需要联网，可以直接放到任何静态网站上。
+打开 `build/docs/index.html`。页面不需要联网，可以直接放到任何静态网站上。推送到 `main` 之后，GitHub Actions 生成同样的网页并发布到 [GitHub Pages](https://kaiyao-ge.github.io/vg-api/)。仓库设置中 Pages 的来源要先选为 GitHub Actions。
 
-`python -m tests test_docs` 检查链接、库参考是否完整，并编译和运行文档中的完整程序。
+`docs/process.md` 中的每个 `diff` 块对应一个例子的两个版本。生成网页时，[process.py](site/process.py) 编译这两个版本，用可以切换的源码和步骤列表代替这个块。
+
+`python -m tests test_docs` 检查链接、库参考是否完整，编译和运行文档中的完整程序，并编译 `docs/process.md` 中的各个版本。绘制的程序和 `docs/process.md` 需要设置 `VG_TEST_VULKAN`，否则跳过。
 
 ## 代码约定
 

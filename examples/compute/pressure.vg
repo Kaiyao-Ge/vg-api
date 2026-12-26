@@ -1,0 +1,18 @@
+// The pressure of a fluid by Jacobi iteration. Every cell reads the values that its neighbors had before the round.
+gpu void relax(Array<float,2> source, Array<float,2>& p) {
+    parallel for (int y, int x : range(p.length(0), p.length(1))) {
+        float left  = x > 0 ? p[y,x-1] : 0;
+        float right = x+1 < p.length(1) ? p[y,x+1] : 0;
+        float up    = y > 0 ? p[y-1,x] : 0;
+        float down  = y+1 < p.length(0) ? p[y+1,x] : 0;
+        p[y,x] = 0.25*(left + right + up + down - source[y,x]);
+    }
+}
+
+cpu void main() {
+    Array<float,2> source(1024,1024);
+    Array<float,2> p(1024,1024);
+    source[512,512] = -4;
+    for (int i = 0; i < 20; ++i) relax(source, &p);
+    print(p[512,513]);
+}
