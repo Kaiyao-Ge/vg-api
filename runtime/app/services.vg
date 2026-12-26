@@ -1,0 +1,5 @@
+// The declarations that every launcher implements.
+import "../../lib/system.vg";
+import "../../lib/input.vg";
+import "../../lib/image.vg";
+cpu void services() {}

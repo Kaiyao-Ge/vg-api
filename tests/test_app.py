@@ -4,34 +4,30 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
 
-import demo
+from . import tools
 from .cases import each
 from .differential import launched
 from .test_domains import BASE, FILL
 
 DEVICE = os.environ.get("VG_TEST_VULKAN")
 APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or ("native", *["vulkan"]*bool(DEVICE))
-CLI = [sys.executable, "-B", demo.HERE / "vg.py"]
 
 
 def build(root, source, target, *flags):
-    demo.build(target)  # A launcher from before a runtime edit would hide it.
     out = root / ("package-" + target)
-    subprocess.run([*CLI, "build", source, "--target", target, "--out", out, *flags], check=True)
+    subprocess.run([tools.VG, "build", source, "--target", target, "--out", out, *flags], check=True)
     moved = root / ("detached " + target)
     shutil.copytree(out, moved)
-    return moved / (source.stem + demo.EXE.suffix)
+    return moved / (source.stem + tools.EXE)
 
 
 def run(exe, target, *args, timeout=None):
     device = ["--device", DEVICE or "RTX"] if target == "vulkan" else []
     env = dict(os.environ, PATH=os.path.join(os.environ.get("SystemRoot", ""), "System32") if os.name == "nt" else "")
-    for key in ("VG_PYTHON", "VULKAN_SDK"):
-        env.pop(key, None)
+    env.pop("VULKAN_SDK", None)
     return subprocess.run([exe, *device, *args], cwd=exe.parent.parent, env=env,
                           capture_output=True, text=True, encoding="utf8", errors="replace", timeout=timeout)
 
@@ -85,7 +81,7 @@ class ApplicationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             src = root / "binary.vg"
-            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + """
+            src.write_text(f'import "{(tools.HERE/"lib/system.vg").as_posix()}";\n' + """
 cpu void main() {
     string file = argument(0);
     if (argumentCount() == 2) {
@@ -115,7 +111,7 @@ cpu void main() {
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             src, out = root/"text.vg", root/"program"
-            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + r"""
+            src.write_text(f'import "{(tools.HERE/"lib/system.vg").as_posix()}";\n' + r"""
 cpu void main() {
     string path = argument(0);
     if (argumentCount() > 1) {
@@ -129,11 +125,11 @@ cpu void main() {
 }
 """, encoding="utf8")
             file = root / "input.txt"
-            result = subprocess.run([*CLI, "run", src, "--target", "native", "--out", out,
+            result = subprocess.run([tools.VG, "run", src, "--target", "native", "--out", out,
                                      "--", file, "文件内容"], capture_output=True, encoding="utf8", errors="replace")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('文件内容\n"VG"', result.stdout)
-            exe = out / ("text"+demo.EXE.suffix)
+            exe = out / ("text"+tools.EXE)
             file.write_bytes(("ab\x1acd" + os.linesep + "ef").encode())
             self.assertIn("ab\x1acd\nef\n", run(exe, "native", file).stdout)
             for bad in (b"bad\x00text", b"\xed\xa0\x80", b"\xf0\x90", b"\xc0\x80"):
@@ -147,7 +143,7 @@ cpu void main() {
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             src, file = root/"length.vg", root/"long.txt"
-            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + launched("""
+            src.write_text(f'import "{(tools.HERE/"lib/system.vg").as_posix()}";\n' + launched("""
 cpu string twice(string s) { s += s; return s; }
 cpu string either(int n, string s) { if (n > 0) return s; return "é\\n"; }
 cpu void show(string s) { print(s.length()); if (s.length() > 0) print(s[s.length()-1]); }
@@ -177,7 +173,7 @@ cpu void main() {
             (root/"CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.25)
 project(bridge LANGUAGES CXX)
-add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(bridge main.cpp)
 vg_add_module(bridge ops.vg change)
 """)
@@ -205,10 +201,8 @@ int main() {
 }
 """)
             out = root/target
-            demo.cmake("-S", root, "-B", out, "-G", "Ninja", "-DVG_TARGET="+target,
-                       "-DPython3_EXECUTABLE="+sys.executable, "-DCMAKE_BUILD_TYPE=Release")
-            demo.cmake("--build", out, "--target", "bridge")
-            log = subprocess.check_output([out/("bridge"+demo.EXE.suffix)], text=True)
+            tools.cmake(root, out, "bridge", "-DVG_TARGET="+target)
+            log = subprocess.check_output([out/("bridge"+tools.EXE)], text=True)
             self.assertIn("10\n", log)
             self.assertIn("VG E0301  extern scale: bad scale", log)
             self.assertIn("ops.vg:3:", log)
@@ -219,7 +213,7 @@ int main() {
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             src, c = root/"app.vg", root/"hooks.c"
-            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n'+SOURCE, encoding="utf8")
+            src.write_text(f'import "{(tools.HERE/"lib/system.vg").as_posix()}";\n'+SOURCE, encoding="utf8")
             c.write_text(NATIVE)
             exe = build(root, src, target, "--native", c)
             for op, error in [("文字", ""), ("alias", "VG E0302"),

@@ -76,9 +76,9 @@ gpu void run() {
 cpu void main() { run(); print(result[0]); }
 """
         for suffix in ("", "print(selected.length());"):
-            ir = parse(src.replace("print(result[0]);", "print(result[0]);" + suffix))
-            products(ir)
-            self.assertIn((None, "selected"), ir.lengths)
+            source = src.replace("print(result[0]);", "print(result[0]);" + suffix)
+            products(source)
+            self.assertIn((None, "selected"), parse(source).lengths)
 
     def test_projection_can_feed_a_collective_without_an_array(self):
         src = BASE + """
@@ -94,14 +94,11 @@ cpu void main() { choose(8); run(); print(total); }
 
     def test_implementation_selection_preserves_source(self):
         for source, name in ((SUM, "measure"), (ZIP, "run")):
-            a, b = [parse(source, reference=r) for r in (False, True)]
-            self.assertEqual(a.source, b.source)
-            self.assertEqual(a.dump().split("definitions")[1].split("\nbatch")[0],
-                             b.dump().split("definitions")[1].split("\nbatch")[0])
-            for ir, expected in ((a, True), (b, False)):
-                _, shaders, _, _, host = products(ir)
-                self.assertEqual(any("ControlBarrier" in opcodes(s) for s in shaders.values()), expected)
-                self.assertNotIn("access", host_calls(host, name))
+            self.assertEqual(parse(source).source, parse(source, reference=True).source)
+            for reference in (False, True):
+                made = products(source, reference=reference)
+                self.assertEqual(any("ControlBarrier" in opcodes(s) for s in made.shaders.values()), not reference)
+                self.assertNotIn("access", host_calls(made.host, name))
 
     def test_empty_max(self):
         with self.assertRaisesRegex(ValueError, "max|fixed-length"):
@@ -183,6 +180,18 @@ cpu void main() { FILL choose(65); print(selected.length()); choose(0); print(se
         self.assertIn("selected", parse(count).count_only)
         self.assertEqual(self.compute(count, reads=2), ["65", "0"])
         self.assertEqual(self.compute(count, fuse=False, reads=2), ["65", "0"])
+
+    def test_capacity_from_an_array_without_elements(self):
+        self.assertEqual(self.compute("""
+Array<int> a(8); Array<int> b(8);
+gpu void unused(Array<int> x) { Array<int> t(x.length()); parallel for (int i : range(x.length())) t[i] = x[i]; }
+gpu void run() {
+    Array<int> t(a.length()); Array<int> u(t.length()+2);
+    parallel for (int i : range(u.length())) u[i] = i;
+    parallel for (int i : range(8)) b[i] = u[i+2];
+}
+cpu void main() { run(); print(b[7]); }
+"""), ["9"])
 
     def test_length_only_still_checks_the_destination(self):
         src = BASE + """

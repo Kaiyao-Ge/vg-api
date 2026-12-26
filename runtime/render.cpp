@@ -1,4 +1,4 @@
-// Execute the source-ordered plan produced by demo.py.
+// Execute the source-ordered plan of the compiler.
 #include "launch.hpp"
 
 static void report(const vg::Options& options, const Device& device, const Plan& plan, GpuQueue& jobs,

@@ -3,15 +3,14 @@ from itertools import accumulate
 import subprocess
 import unittest
 
-import demo
-from compiler.collectives import GROUP_SIZE
+from . import tools
 from .gpu import GpuTest
 from .programs import parse, products
-from .shaders import opcodes
+from .shaders import GROUP_SIZE, opcodes
 
 
-SCAN = (demo.EXAMPLES / "scan.vg").read_text(encoding="utf-8")
-COMPACT = (demo.EXAMPLES / "compact.vg").read_text(encoding="utf-8")
+SCAN = (tools.EXAMPLES / "scan.vg").read_text(encoding="utf-8")
+COMPACT = (tools.EXAMPLES / "compact.vg").read_text(encoding="utf-8")
 
 
 class ScanTest(unittest.TestCase):
@@ -25,23 +24,21 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(program.effects(local), {"values": "read", "prefix": "write"})
         self.assertEqual(program.effects(offsets), {"prefix": "read", scratch: "write"})
         self.assertEqual(program.effects(add), {"prefix": "read_write", scratch: "read"})
-        self.assertIn("scan", program.dump())
-        plan, shaders, *_ = products(program)
-        self.assertEqual(plan, ["arrays 2", "kernel run", "kernel run", "kernel run"])
-        self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
+        made = products(SCAN)
+        self.assertEqual(made.plan[1:5], ["arrays 2", "kernel run", "kernel run", "kernel run"])
+        self.assertIn("ControlBarrier", opcodes(made.shaders["0.comp"]))
 
     def test_compaction(self):
         raw = parse(COMPACT, fuse=False)
         program = parse(COMPACT)
-        self.assertEqual(len(raw.batches()), 5)
-        self.assertEqual(len(program.batches()), 4)
+        self.assertEqual(len(raw.plan), 5)
+        self.assertEqual(len(program.plan), 4)
         self.assertNotIn("flags", program.arrays)
-        scatter = program.functions["compact"].body[-1]
-        self.assertEqual(program.effects(scatter), {"values": "read", "prefix": "read",
-                                                    "result": "write", program.fault.name: "read_write"})
+        self.assertLessEqual({"values": "read", "prefix": "read", "result": "write", program.fault.name: "read_write"
+                              }.items(), program.plan[-1].accesses[0].uses.items())
         observed = parse(COMPACT.replace("print(count);", "print(flags[0]); print(count);"))
         self.assertIn("flags", observed.arrays)
-        self.assertEqual(len(observed.batches()), 4)
+        self.assertEqual(len(observed.plan), 4)
 
     def test_errors(self):
         for before, after, error in [

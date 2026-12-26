@@ -31,13 +31,17 @@ cpu void main() {
 
 ## 运行
 
-**只看编译结果**需要 Python 3.12 或更高版本和标准库。从仓库根目录运行以下命令即可检查类型、定义与使用关系以及执行批次。
+先[编译一次 VG](#编译-vg-和发布包)，然后从仓库根目录运行程序。VG 程序以本机代码运行，请只运行可信的 VG 源码。
 
-```sh
-python demo.py arrays.vg --dump-ir
+```powershell
+.\vg run examples/arrays.vg
+.\vg run examples/chain.vg --target native
+.\vg run examples/views.vg
+.\vg run examples/views.vg -- --headless --frames 12
+.\vg run examples/feedback.vg -- --storage auto --device RTX
 ```
 
-**执行程序**还需要 llvmlite 和预编译的启动器，见[启动器和发布包](#启动器和发布包)。VG 程序以本机代码运行，请只运行可信的 VG 源码。独立应用构建器 `vg.py build` 和 `vg.py run` 可用 `--target` 选择下表中的目标。`demo.py` 和 `run.cmd` 也接受 `--target`，外部 CMake 工程用 `-DVG_TARGET=...` 选择。
+`vg build` 只构建，不运行。`--target` 选择下表中的目标，外部 CMake 工程用 `-DVG_TARGET=...` 选择。`--` 之后的参数交给程序。
 
 | 目标 | 执行方式 | 额外依赖 |
 |---|---|---|
@@ -46,46 +50,30 @@ python demo.py arrays.vg --dump-ir
 
 `--target` 只决定 `gpu` 函数在哪里执行。没有派发、图像、网格和绘制的程序总是使用 `native` 的启动器，不需要显卡和 Vulkan。没有被用到的 `gpu` 函数不算。C++ 工程里的模块仍由 `VG_TARGET` 决定。
 
-Windows 下可以直接使用 `run.cmd`。可通过环境变量 `VG_PYTHON` 指定 Python 解释器。
+所有程序都接受 `--device`、`--storage` 和 `--headless`。`--device` 用名称的一部分选择 Vulkan 设备，例如 `RTX` 或 Mesa 的 `llvmpipe`。没有命令行参数的程序还接受 `--frames` 和 `--size 宽x高`。
 
-```powershell
-.\run.cmd arrays.vg
-.\run.cmd chain.vg --target native
-.\run.cmd chain.vg --target vulkan
-.\run.cmd heat.vg --storage device
-.\run.cmd feedback.vg --storage auto
-.\run.cmd views.vg
-.\run.cmd views.vg --headless --frames 12
-.\run.cmd lanterns.vg --headless --frames 1
-.\run.cmd live.vg
-```
-
-Linux 和 WSL 下可用 Python 入口执行计算或离屏渲染。默认按设备名中的 `RTX` 选择 Vulkan 设备。其他设备用 `--device` 指定名称子串，例如 Mesa 的 `llvmpipe`。
-
-```sh
-python3 demo.py arrays.vg
-python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
-```
-
-窗口模式支持 Windows 和 Linux 的 X11（含 XWayland），可以改变大小，按 Esc 退出。离屏运行按固定时间步长推进，默认把最后一帧写到 `build/vg/output/` 下的同名 PNG 文件。用 `--out` 可另选输出目录。也可以向运行器传入自己的 `.vg` 文件路径。
+窗口模式支持 Windows 和 Linux 的 X11（含 XWayland），可以改变大小，按 Esc 退出。离屏运行按固定时间步长推进，把最后一帧写到当前目录的 `preview.png`。Linux 和 WSL 下把 `.\vg` 换成 `./vg`。
 
 两个目标在 [chain.vg](examples/chain.vg) 上均输出 `129` 和 `66`。Vulkan 是唯一的 GPU 目标，支持计算与图形。`native` 支持标量、结构体、数组、普通循环、逐元素计算、筛选、扫描和归约。向量和矩阵只能用在 CPU 函数里。遇到图形，或 GPU 函数用到向量时，会报告入口和原因。存储策略 `--storage` 只影响 Vulkan。
 
-### 启动器和发布包
+### 编译 VG 和发布包
 
-编译器用 LLVM 把 CPU 代码写成一个目标文件 `app.o`，由预编译的启动器加载。启动器包含运行时和 `lib/` 的原生实现，每个目标一个。用户运行和构建 VG 程序时不启动 CMake 和 C++ 编译器。
+编译器 `vg` 是一个 C++ 程序。它把 CPU 代码交给 LLVM，写成目标文件 `app.o`，由预编译的启动器加载。启动器包含运行时和 `lib/` 的原生实现，每个目标一个。用户运行和构建 VG 程序时不启动 CMake 和 C++ 编译器，也不需要 Python。
+
+从源码编译需要 CMake 3.25+、Ninja、GCC 13 或更新的 MinGW、libpng 和 LLVM 22.1。LLVM 取自 llvmlite 的安装包，只用其中的动态库。`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境，Linux 上另需 X11 头文件。没有 Vulkan 开发环境时只编译 `native`。
 
 ```powershell
 python -m pip install --target build/llvm llvmlite==0.48.0
-python package.py dist/vg
-dist\vg\vg.cmd run examples/chain.vg --target native
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cmake --target install
 ```
 
-`package.py` 把 Python、llvmlite、编译器、标准库和启动器放进一个目录，可以整体搬走。它不下载任何内容。Linux 的发布包使用系统的 Python。再次打包到同一目录时，只替换上次打包写入的文件，见[输出目录](#输出目录)。
+结果在 `build/vg/`。以下两条命令另外做出一个可以整体搬走的目录 `dist/vg`，里面有编译器、启动器、标准库和示例。
 
-直接使用源码目录时，首次运行会编译缺少的启动器，保存在 `build/launchers/`。这一步需要 CMake 3.25+、Ninja、C++20 编译器和 libpng，`vulkan` 还需要 GLM 和 Vulkan 1.3 开发环境，Linux 上另需 X11 头文件。修改运行时后，用 `python package.py` 或测试重新编译启动器。
-
-设置环境变量 `VG_VALIDATE=1` 会用 `spirv-val` 检查每个着色器，测试默认打开。
+```powershell
+cmake --install build/cmake --prefix dist
+cmake --install build/cmake --prefix dist --component package
+```
 
 ## 对照开源项目
 
@@ -94,8 +82,8 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 [micrograd](examples/micrograd/) 用普通 VG 函数构造标量计算图并反向求导。[工厂函数](examples/micrograd/engine.vg) `tape(capacity)` 返回含节点数组和整数计数的 `Tape`。只读查询传 `t`，插入节点和反向传播传 `&t`。[首稿](examples/micrograd/first/engine.vg) 在只读参数上写入，触发 `E0103`。示例会打印表达式的值、梯度和小网络更新前后的损失。加 `cubic` 可以改变计算图。构造和遍历图均在 CPU 执行，所以不需要显卡。
 
 ```powershell
-.\vg.cmd run examples/cuda-samples/main.vg --target vulkan --out dist/vulkan/cuda-samples
-.\vg.cmd run examples/micrograd/main.vg --target native --out dist/native/micrograd -- cubic
+.\vg run examples/cuda-samples/main.vg --target vulkan --out dist/vulkan/cuda-samples
+.\vg run examples/micrograd/main.vg --target native --out dist/native/micrograd -- cubic
 ```
 
 [复现实验](tests/ports/README.md) 包括移植限制、上游版本、两个目标的数值验证和 NVIDIA 原版对照。另有[手写 CUDA 标尺](tests/bench/README.md)可单独运行。构建 VG 应用无需安装 CUDA 工具包。
@@ -107,8 +95,8 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 ![VG 流体模拟，第 270 步的五色染料](assets/fluid.png)
 
 ```powershell
-.\vg.cmd run examples/fluid/viewer.vg --out dist/vulkan/fluid-viewer -- --device RTX
-.\vg.cmd run examples/fluid/main.vg --target native --out dist/native/fluid-main -- --frames 30 --save basin.bin
+.\vg run examples/fluid/viewer.vg --out dist/vulkan/fluid-viewer -- --device RTX
+.\vg run examples/fluid/main.vg --target native --out dist/native/fluid-main -- --frames 30 --save basin.bin
 ```
 
 按住左键拖动注入染料与速度，上下方向键调节黏性。按 Esc 退出。加 `--quiet` 关闭自动注入，`--mask assets/coffee.png` 将照片的明亮部分变成障碍物。[示例说明](examples/fluid/README.md) 包含录制、恢复、数值验证和原版对照方法。
@@ -120,12 +108,12 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 - [main.vg](examples/thermal/main.vg) 可用 `vulkan` 或 `native` 运行计算，每帧在 `feedback.csv` 中记录图号、帧号、行均温和功率。
 - [viewer.vg](examples/thermal/viewer.vg) 在 Vulkan 上调用同一主循环并显示每一帧。按住鼠标左键定位热源，按住上下方向键调高或调低目标功率，按 Esc 退出。离屏运行保存 `preview.png`。
 
-程序使用启动器中的 libpng。Windows 示例使用 PowerShell。Linux 和 WSL 下把 `.\vg.cmd` 换成 `sh ./vg` 或 `python3 vg.py`，图形程序加 `--headless`。
+程序使用启动器中的 libpng。Windows 示例使用 PowerShell。Linux 和 WSL 下把 `.\vg` 换成 `./vg`，图形程序加 `--headless`。
 
 ```powershell
-.\vg.cmd run examples/thermal/main.vg --target native -- assets/coffee.png --frames 42
-.\vg.cmd run examples/thermal/viewer.vg -- assets/coffee.png --device RTX
-.\vg.cmd build examples/thermal/main.vg --target vulkan --out dist/thermal
+.\vg run examples/thermal/main.vg --target native -- assets/coffee.png --frames 42
+.\vg run examples/thermal/viewer.vg -- assets/coffee.png --device RTX
+.\vg build examples/thermal/main.vg --target vulkan --out dist/thermal
 .\dist\thermal\main.exe assets/views.png assets/coffee.png --frames 42 --out build/result
 ```
 
@@ -162,7 +150,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 ```
 
 ```powershell
-.\vg.cmd run scale.vg --native scale.c --target native
+.\vg run scale.vg --native scale.c --target native
 ```
 
 结果为 `42`。`--native` 可以重复指定 C 或 C++ 源文件，两个目标都可使用。构建器用本机编译器把它们编译成 `resources/` 里的一个动态库，编译器需接受 GCC 选项，可用环境变量 `CC` 和 `CXX` 指定。外部库获得数组指针和当前有效长度。`in` 只读，`out` 从全零内容开始写，`inout` 保留原值供读写。指针只在调用期间有效。自己声明的函数总是使用自己的实现，可以与 `lib/` 中的函数同名，前提是没有导入那个库。返回非零状态或调用 `return vg_error(ctx, "message");` 会终止调用，修改不写回。字符串、返回值、别名和错误顺序见[互操作规范](spec.md#s9)。
@@ -214,7 +202,7 @@ foreach ($target in 'native', 'vulkan') {
 ```cmake
 add_subdirectory("${VG_ROOT}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app "${VG_ROOT}/examples/thermal/diffusion.vg" diffuse)
+vg_add_module(app "${VG_ROOT}/examples/thermal/plate.vg" measure)
 ```
 
 ```cpp
@@ -223,30 +211,29 @@ vg_add_module(app "${VG_ROOT}/examples/thermal/diffusion.vg" diffuse)
 
 int main() {
     vg::run({}, [](vg::Module& sim) {
-        std::vector<int> src{40, 0, 0, 0}, dst(4);
-        sim.diffuse(src, dst, 2);
-        std::cout << dst[0] << '\n';  // 20
+        std::vector<int> field{40, 0, 0, 0};
+        std::cout << sim.measure(field, 2, 0) << '\n';  // 20
     });
 }
 ```
 
-- 构建时生成 C++ 接口 `vg_module.hpp` 和目标文件 `app.o`，Vulkan 另有着色器和执行计划。因此 CMake 使用的 Python 需要 llvmlite，装在 `build/llvm` 中也可以，见[启动器和发布包](#启动器和发布包)。程序按头文件的路径载入这些文件，请保留构建目录中的 `<目标名>.vg/`。宿主可以用 GCC 或 MSVC 编译。`extern cpu` 函数由宿主直接定义，签名见生成的 `vg_native.h`。每个目标使用一个模块，可导入多个文件。可单独运行 `python demo.py examples/thermal/plate.vg --export measure advance display --dump-ir` 检查编译结果。
+- 构建时生成 C++ 接口 `vg_module.hpp` 和目标文件 `app.o`，Vulkan 另有着色器和执行计划。`vg_add_module` 使用 `build/vg/` 里的编译器，请先[编译 VG](#编译-vg-和发布包)。程序按头文件的路径载入这些文件，请保留构建目录中的 `<目标名>.vg/`。宿主可以用 GCC 或 MSVC 编译。`extern cpu` 函数由宿主直接定义，签名见生成的 `vg_native.h`。每个目标使用一个模块，可导入多个文件。可单独运行 `.\vg module examples/thermal/plate.vg --export measure advance display --out build/plate` 检查编译结果。
 - 导出函数可以是 `cpu` 函数或 `gpu void` 入口。参数支持 `int`、`float` 及其非空连续数组，CPU 可返回标量。`std::vector` 和 `std::span` 只在调用期间借用，写入结果在成功返回后可见。同一范围可同时用作输入和一个输出，输入保留调用前的值。部分重叠或重复输出会报错。
 - 在一次 `vg::run` 内，可用 `auto field = sim.array(src);` 创建跨调用保存的数组。调用 `sim.values(field)` 得到当前内容的副本。普通数组与跨调用数组可以传给同一个 VG 函数。调用出错时抛出 `std::runtime_error`，之后仍可在同一次 `vg::run` 内继续调用。详见[模块测试](tests/test_modules.py)。
 
 ## 用同一份程序比较数组存储方式
 
-默认的 `mapped` 允许 CPU 直接访问映射后的数组。`device` 让主数组缓冲留在 CPU 无法映射的设备本地内存中。切换策略时，VG 源码、宿主程序、着色器和执行计划都相同。
+`mapped` 允许 CPU 直接访问映射后的数组。`device` 让主数组缓冲留在 CPU 无法映射的设备本地内存中。切换策略时，VG 源码、宿主程序、着色器和执行计划都相同。
 
-用 `--storage auto` 启用自动选择。编译器分析 CPU 和 GPU 怎样使用数组，运行时在创建数组时决定一次，别名沿用同一个决定。CPU 专用的数组优先映射。GPU 专用数组优先放在设备端。其他共享数组以 64 KiB 为界，较小的映射，达到或超过阈值的优先放在设备端。CPU 读写设备端数组时，运行时按段传输：首次读取只下载所需字节，之后每次下载 64 KiB。零散传输的代价累计超过整个数组时，改为一次下载整个数组并保留在 CPU，所以任意顺序的循环都不会逐元素等待 GPU。超过 64 MiB 的数组始终按 64 KiB 分段。若没有兼容的设备本地内存类型，`auto` 会回退到映射存储。
+独立程序默认用 `auto`，由运行时自动选择。C++ 宿主默认用 `mapped`。自动选择时，编译器分析 CPU 和 GPU 怎样使用数组，运行时在创建数组时决定一次，别名沿用同一个决定。CPU 专用的数组优先映射。GPU 专用数组优先放在设备端。其他共享数组以 64 KiB 为界，较小的映射，达到或超过阈值的优先放在设备端。CPU 读写设备端数组时，运行时按段传输：首次读取只下载所需字节，之后每次下载 64 KiB。零散传输的代价累计超过整个数组时，改为一次下载整个数组并保留在 CPU，所以任意顺序的循环都不会逐元素等待 GPU。超过 64 MiB 的数组始终按 64 KiB 分段。若没有兼容的设备本地内存类型，`auto` 会回退到映射存储。
 
 ```powershell
-.\run.cmd chain.vg --storage mapped
-.\run.cmd chain.vg --storage device
-.\run.cmd chain.vg --storage mixed
-.\run.cmd chain.vg --storage mixed-reverse
-.\run.cmd chain.vg --storage auto
-.\run.cmd views.vg --storage device --headless --frames 12
+.\vg run examples/chain.vg -- --storage mapped
+.\vg run examples/chain.vg -- --storage device
+.\vg run examples/chain.vg -- --storage mixed
+.\vg run examples/chain.vg -- --storage mixed-reverse
+.\vg run examples/chain.vg -- --storage auto
+.\vg run examples/views.vg -- --storage device --headless --frames 12
 ```
 
 `mixed` 按实际分配次序交替使用两种存储，从映射开始。`mixed-reverse` 从设备存储开始。编译器生成的临时数组也参与这个次序。这两个选项供测试使用。强制使用设备存储时，找不到兼容的内存类型会报错。
@@ -270,7 +257,7 @@ int main() {
 
 CPU 和 Vulkan 的数组池都可把较大的缓冲交给较短的数组，程序只看得到新数组的长度。分配时先选可复用的缓冲。CPU 只在没有可复用的缓冲、需要新分配时回收，Vulkan 每次分配都会回收。回收后最多保留 8 个空闲缓冲，合计不超过 4 MiB。两次回收之间的空闲缓冲、活跃对象和仍在执行的任务可以使总量高于这一预算。Vulkan 复用缓冲时还需满足存储类型和队列时序约束。
 
-`vg.py build` 或 `run` 加 `--dump-plan` 可查看每次派发的读写、版本和写冲突检查。`overwrite` 表示完整覆盖，`preserve by copy` 表示复制旧值以保留未改动部分，`dynamic overwrite` 在运行时比较范围和长度。实际复制量还取决于是否有其他值共享存储。
+`vg build` 或 `run` 加 `--dump-plan` 可查看每次派发的读写、版本和写冲突检查。`overwrite` 表示完整覆盖，`preserve by copy` 表示复制旧值以保留未改动部分，`dynamic overwrite` 在运行时比较范围和长度。实际复制量还取决于是否有其他值共享存储。
 
 `native` 程序在设置 `VG_PROFILE=1` 后会向标准错误输出 `program_us` 和 `peak_pool_bytes`。Vulkan 独立应用默认将这些数据和上表的运行统计写到标准输出。设置 `VG_PROFILE=1` 后还会输出 `gpu_us` 和 `gpu_p95_us`，即每帧 GPU 工作时间的中位数和第 95 百分位，单位为微秒，不含 GPU 等待 CPU 的时间。`frame_us` 和 `frame_p95_us` 是相邻两帧在 GPU 上结束的间隔，包含等待。前四分之一的帧用于预热，不计入。窗口的最后一次缩放复制也不计入。测量时每帧单独提交命令。
 
@@ -330,7 +317,7 @@ diffuse(b,&a);
 每帧共扩散六步。CPU 在第一步后修改两个点，最后由片元着色器直接读取温度并绘制等温线。[第 42 帧](assets/heat.png)中的两个圆圈标出了热源。下面的命令可以复现这张图。
 
 ```powershell
-.\run.cmd heat.vg --storage device --headless --frames 42
+.\vg run examples/heat.vg -- --storage device --headless --frames 42
 ```
 
 设备模式下每帧上传两个整数，共 8 字节用户数据，无需回读温度场。[数值测试](tests/test_heat.py) 单独导出温度，与独立的二维计算逐点比较。
@@ -350,7 +337,7 @@ cpu int average(Array<int> row) {
 ![青色虚线为测温范围，底部曲线显示采样值，金色条显示功率](assets/feedback.png)
 
 ```powershell
-.\run.cmd feedback.vg --storage auto --headless --frames 42
+.\vg run examples/feedback.vg -- --storage auto --headless --frames 42
 ```
 
 `cc6f5b0` 在两台支持设备存储的机器上测得相同的传输行为。`auto` 把两张温度表放在设备端，测温数组映射给 CPU。改成 `device` 后，每帧显式下载一次测温数组。两种模式每帧都只上传两个温度值。
@@ -455,35 +442,28 @@ Image<vec4> left = render(a, west, prevA, history[0]);
 
 ## 查看编译器做了什么
 
-用 `--dump-logical` 查看选择后端之前的类型、依赖和循环。用 `--dump-ir` 查看具体目标的改写和批次。在 [filter.vg](examples/filter.vg) 上，公共表示记录有效长度的来源，Vulkan 版本还会分配派发参数并拆分扫描。
+`vg emit` 写出全部编译产物。加 `--after` 时，编译停在指定的位置，把程序写成[文本](compiler/text.hpp)。
 
 ```sh
-python demo.py filter.vg --dump-logical
-python demo.py filter.vg --target native --dump-ir
-python demo.py loops.vg --dump-ir
-python demo.py loops.vg --dump-ir --no-fuse
+./vg emit examples/filter.vg --after logical --out build/filter
+./vg emit examples/filter.vg --target native --after plan --out build/filter-native
+./vg emit examples/loops.vg --after plan --out build/loops
+./vg emit examples/loops.vg --after plan --no-fuse --out build/loops-separate
 ```
 
-比较两份输出中的 `definitions` 和 `batch`。前者解释每次读取依赖哪次写入，后者列出实际提交的批次。`loops.vg` 默认把两个循环合并为一次派发，省去中间数组。关闭融合后保留两个循环，结果同为 `129`。
+`logical.ir` 是选择目标之前的程序，`plan.ir` 是具体目标的改写和批次。在 [filter.vg](examples/filter.vg) 上，前者记录有效长度的来源，Vulkan 的后者还会分配派发参数并拆分扫描。文本先列出类型、源码位置和节点，然后是程序的各个部分，`plan` 开头的每一行是一个实际提交的批次。`loops.vg` 默认把两个循环合并为一次派发，省去中间数组。关闭融合后保留两个循环，结果同为 `129`。
 
-`python vg.py emit 源文件 --out 目录` 写出全部编译产物。加 `--after typed` 等位置时，编译停在那里，把程序写成[文本](compiler/text.py)。`typed.ir`、`logical.ir` 和 `plan.ir` 可以代替源文件，从那里继续编译。
-
-Vulkan 的计算着色器每组运行 128 个线程，沿最后一维连续取迭代。`range(h,w)` 循环用到图像时，每组改为 16×8 的一块像素，因为图像在显存中按块存放。`h` 的上限因此是设备第二维的组数乘 8，常见为 524280，超出报告 `E0202`。[编译器](compiler/collectives.py) 用同一个 `GROUP_SIZE` 生成着色器和 `plan.txt` 的首行。升级运行时后，旧计划缺少这一行，需重新构建应用或模块。
+Vulkan 的计算着色器每组运行 128 个线程，沿最后一维连续取迭代。`range(h,w)` 循环用到图像时，每组改为 16×8 的一块像素，因为图像在显存中按块存放。`h` 的上限因此是设备第二维的组数乘 8，常见为 524280，超出报告 `E0202`。[编译器](compiler/collectives.hpp) 用同一个 `GROUP_SIZE` 生成着色器和 `plan.txt` 的首行。升级运行时后，旧计划缺少这一行，需重新构建应用或模块。
 
 当内层循环从零逐项遍历只读记录数组、上界为该数组的长度，且每次迭代多次读取同一条不超过 32 字节的记录时，编译器可一次预取 8 条记录，按原顺序计算，末尾不足 8 条的部分沿用原循环。
 
 `sum`、`dot`、`max` 和 `scan` 接收数组参数时与使用全局数组一样快。不超过 128 项时一次派发就写出结果。较大的归约先按组计算，再用一组合并。较大的扫描在派发时按长度选择层数，各层共用同一组着色器。输入是筛选结果时，主机按容量安排派发，GPU 按有效长度停止，不必先把长度读回 CPU。性能对照见 [tests/bench](tests/bench/)。
 
-`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算整数 `sum` 和 `scan`，也会切换筛选内部的整数扫描，并始终使用带下标检查的着色器。这个选项与 `--no-fuse` 相互独立。以下命令在固定时间步下生成两张可直接比较的第 12 帧图像。
+`--reference` 让 GPU 按 [VG 流库](lib/streams.vg) 中的定义逐项计算整数 `sum` 和 `scan`，也会切换筛选内部的整数扫描，并始终使用带下标检查的着色器。这个选项与 `--no-fuse` 相互独立。它们供测试使用，只有 `vg emit` 接受。
 
-```powershell
-.\run.cmd views.vg --headless --frames 12 --out build/default
-.\run.cmd views.vg --headless --frames 12 --reference --no-fuse --out build/reference
-```
+[编译器](compiler/spirv.cpp)直接写出全部计算、顶点和片元着色器的 SPIR-V，并附上 VG 文件名和行号，不需要 `glslc`。
 
-[编译器](compiler/spirv.py)直接写出全部计算、顶点和片元着色器的 SPIR-V，并附上 VG 文件名和行号，不需要 `glslc`。
-
-- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.py)。[Vulkan](compiler/codegen.py) 生成着色器和执行计划。[LLVM 后端](compiler/aot.py) 为两个目标和 C++ 模块生成 CPU 机器码。
+- [编译器](compiler/) 解析源码、检查类型、推导有效长度和数据依赖，再[按目标改写](compiler/targets.cpp)。[Vulkan](compiler/codegen.cpp) 生成着色器和执行计划。[LLVM 后端](compiler/aot.cpp) 为两个目标和 C++ 模块生成 CPU 机器码。
 - [lib/](lib/) 用 VG 实现数学函数（[math.vg](lib/math.vg)）、数组点积、稳定压缩、排他前缀和 `exclusive(src, &dst)`、按键累加 `scatterAdd(keys, values, &bins)`、相机投影、光栅化接口和实例绘制。
 - [运行时](runtime/) 管理宿主会话和实参绑定。各目标负责存储、执行和同步。
 - [assets/](assets/) 包含庭院网格生成器和示例画面。
@@ -504,7 +484,7 @@ VG E0201  GPU array index out of bounds (index 4, length 4)
   called from app.vg:13:9 in main()
 ```
 
-一次报告一个真实故障。多个并行迭代同时越界时，不保证哪一个先被报告。图形访问可显示出错像素或顶点。查看 `--dump-ir` 输出时，可通过 `site` 编号将 `valid` 或 `checked_count` 检查对应到 VG 源码。详见[错误类别和观察边界](spec.md#s10)。
+一次报告一个真实故障。多个并行迭代同时越界时，不保证哪一个先被报告。图形访问可显示出错像素或顶点。`plan.ir` 中每个节点末尾的 `@` 编号指向源码位置，可用来找到 `valid` 或 `checked_count` 检查对应的源码。详见[错误类别和观察边界](spec.md#s10)。
 
 ## 测试与当前限制
 
@@ -526,23 +506,9 @@ $env:VG_TEST_ALL_FRAMES = '1'
 python -m tests test_native test_app test_targets test_fluid
 ```
 
-Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。llvmpipe 没有这种内存，运行绘制测试时设置 `VG_TEST_STORAGE=mapped`。
+测试只需要 Python 3.12 或更新版本的标准库，以及 Vulkan SDK 里的 `spirv-val`。Windows 上运行完整测试还需要名称包含 `RTX` 的 Vulkan 设备、Khronos 验证层，以及热扩散应用使用的 libpng 和 zlib 开发文件。设备存储测试要求数组至少有一种兼容的、主机不可见的设备本地内存类型。llvmpipe 没有这种内存，运行绘制测试时设置 `VG_TEST_STORAGE=mapped`。
 
-```powershell
-.\vg.cmd test
-# 也可以继续使用 .\run.cmd --test
-```
-
-[语料工具](tests/corpus.py) 记下全部测试交给编译器的程序，再检查从各处文本继续编译的结果是否相同，或比较两个编译器的输出。文件在 `build/corpus/`。
-
-```sh
-python -m tests.corpus record
-python -m tests.corpus check
-python -m tests.corpus answer new.json
-python -m tests.corpus compare old.json new.json
-```
-
-测试分给多个进程，`python -m tests -j 4` 指定进程数，`python -m tests test_shapes.ShapesTest` 只运行指定的模块、类或方法。各项用时记在 `build/test-times.json`，下次先运行最慢的。测试开始时会更新启动器。GPU 测试会编译、验证着色器并在设备上执行。
+测试分给多个进程，`python -m tests -j 4` 指定进程数，`python -m tests test_shapes.ShapesTest` 只运行指定的模块、类或方法。各项用时记在 `build/test-times.json`，下次先运行最慢的。测试开始时先用 CMake 更新编译器和启动器。GPU 测试会编译、验证着色器并在设备上执行。
 
 变长数组支持继续筛选、`map`、`scan`、`sum`、按有效长度遍历和实例绘制。多输入计算在执行时比较各路长度，不同则报 `E0202`。只有 GPU 知道的长度由 GPU 比较，多一次很小的派发。同一个 GPU 函数内已知同源或已经比较过的长度不再比较。
 

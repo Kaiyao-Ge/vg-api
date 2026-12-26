@@ -1,7 +1,7 @@
 """Compare the actual example to a 2D integer reference with a cold exterior."""
 import math
 
-import demo
+from . import tools
 from .gpu import GpuTest
 
 
@@ -39,9 +39,9 @@ def temperatures(frames, feedback=None):
 
 class HeatTest(GpuTest):
     def test_feedback(self):
-        path = demo.EXAMPLES / "feedback.vg"
+        path = tools.EXAMPLES / "feedback.vg"
         source = path.read_text(encoding="utf8")
-        options = dict(source_path=path, frames=6, headless=True)
+        options = dict(source_path=path, frames=6)
         trace = []
         expected = temperatures(options["frames"], trace)
         self.assertGreater(len({power for _, _, power in trace}), 1)
@@ -61,11 +61,11 @@ class HeatTest(GpuTest):
         self.assertEqual(values[2*len(trace):], expected)
 
     def test_moving_sources(self):
-        path = demo.EXAMPLES / "heat.vg"
+        path = tools.EXAMPLES / "heat.vg"
         source = path.read_text(encoding="utf-8")
         frames = 3
 
-        options = dict(source_path=path, frames=frames, headless=True)
+        options = dict(source_path=path, frames=frames)
         image, _, stats = self.execute(source, **options)
         self.assertEqual((stats["upload_bytes"], stats["download_bytes"], stats["host_reads"]),
                          (24 + 8*frames, 0, 0))

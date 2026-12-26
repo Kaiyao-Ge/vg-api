@@ -2,14 +2,13 @@
 import subprocess
 import unittest
 
-import demo
-from compiler.collectives import GROUP_SIZE
+from . import tools
 from .gpu import GpuTest
 from .programs import parse, products
-from .shaders import host_calls, indirect, operand
+from .shaders import GROUP_SIZE, host_calls, indirect, operand
 
 
-SOURCE = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf-8")
+SOURCE = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf-8")
 INLINE = SOURCE.replace("Array<Object> visible;", "").replace(
     "visible = filter(objects, isVisible);\n    transformed = map(visible, transform);",
     "transformed = map(filter(objects, isVisible), transform);")
@@ -20,7 +19,7 @@ class FilterTest(unittest.TestCase):
         for source in (SOURCE, INLINE):
             with self.subTest(inline=source == INLINE):
                 program = parse(source)
-                self.assertEqual(len(program.batches()), 4)
+                self.assertEqual(len(program.plan), 4)
                 self.assertEqual(len(program.arrays), 4)
                 self.assertNotIn("visible", program.arrays)
                 self.assertEqual(program.arrays["transformed"][1], 130)
@@ -33,7 +32,7 @@ class FilterTest(unittest.TestCase):
                 self.assertEqual(program.effects(scatter)[count.name], "write")
                 self.assertEqual(program.effects(scatter)["objects"], "read")
                 self.assertEqual(program.effects(scatter)["transformed"], "write")
-                host = products(program)[-1]
+                host = products(source).host
                 self.assertNotIn("access", host_calls(host, "run"))
                 self.assertEqual(indirect(host, "run"), 0)
 
@@ -48,10 +47,10 @@ class FilterTest(unittest.TestCase):
         self.assertEqual(program.effects(scatter)[src.name], "write")
         self.assertEqual(program.effects(consume), {
             "visible": "read", "transformed": "write", src.name: "read", dst.name: "write"})
-        _, shaders, _, _, host = products(program)
-        self.assertNotIn("access", host_calls(host, "run"))
-        self.assertEqual(indirect(host, "run"), 1)
-        shader = shaders["4.comp"]
+        made = products(SOURCE, fuse=False)
+        self.assertNotIn("access", host_calls(made.host, "run"))
+        self.assertEqual(indirect(made.host, "run"), 1)
+        shader = made.shaders["4.comp"]
         self.assertIn(("v_" + src.name, 3), list(zip(operand(shader, "AccessChain", 2),
                                                      operand(shader, "AccessChain", -1))))
         self.assertNotIn("v_visible", operand(shader, "ArrayLength", 2))
@@ -60,7 +59,7 @@ class FilterTest(unittest.TestCase):
         source = SOURCE.replace("    run();", "    run(); print(visible.length());")
         ir = parse(source)
         self.assertIn("visible", ir.count_only)
-        self.assertEqual(len(set(ir.packets("run").values())), 2)
+        self.assertEqual([s.args[1].op for s in ir.entering["run"]].count("grow"), 2)
         self.assertNotIn("visible", parse(source, fuse=False).count_only)
 
     def test_observers_and_non_pointwise_helpers_keep_separate_map(self):
@@ -187,7 +186,7 @@ cpu void main() {
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(full)
         self.assertRegex(error.exception.stdout, r"VG E0201.*length 87")
-        self.assertRegex(error.exception.stdout, r"\.vg:\d+:\d+ in run\(\)\s+transformed\[i\] \+= i;")
+        self.assertRegex(error.exception.stdout, r"<source>:\d+:\d+ in run\(\)\s+transformed\[i\] \+= i;")
         kept = full.replace("limit = 2", "limit = 3").replace("transformed[86]", "transformed[129]")
         self.assertEqual(self.compute(kept, dispatches=5, indirect=0, reads=2), ["388"])
 

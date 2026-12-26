@@ -1,5 +1,5 @@
 #pragma once
-// A program as text, to compare two compilers and to continue from there.
+// A program as text, for people and for the tests.
 //
 // The tables come first: `$0` types, `@0` places in the source, then `%0` nodes, with the values of their fields in
 // order. The numbers count first uses. Operands and bodies come before the node that has them. Equal nodes stay apart,
@@ -11,6 +11,4 @@
 
 namespace vg {
 std::string write(const Program& program);
-Program read(string_view text);
-std::string quoted(string_view text);
 }

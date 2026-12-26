@@ -199,7 +199,7 @@ DUPLICATE = SCATTER.replace("keys[1]=1", "keys[1]=2")
 class VersionTest(unittest.TestCase):
     def test_execution(self):
         from .test_app import APPLICATIONS, build, run
-        from compiler.frontend import LIB
+        from .tools import LIB
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"values.vg"
             src = f'import "{(LIB/"system.vg").as_posix()}";\n'

@@ -2,25 +2,24 @@
 import subprocess
 import unittest
 
-import demo
-from compiler.collectives import GROUP_SIZE
+from . import tools
 from .gpu import GpuTest
 from .programs import parse, products
 from .reference import evaluate
-from .shaders import opcodes
+from .shaders import GROUP_SIZE, opcodes
 
 
 BOUNDARIES = (1, GROUP_SIZE - 1, GROUP_SIZE, GROUP_SIZE + 1)
 
 
 class ReductionTest(unittest.TestCase):
-    source = (demo.EXAMPLES / "reduce.vg").read_text(encoding="utf-8")
+    source = (tools.EXAMPLES / "reduce.vg").read_text(encoding="utf-8")
 
     def test_map_reduce(self):
         program = parse(self.source)
         self.assertNotIn("terms", program.arrays)
-        self.assertEqual(len(program.batches()), 6)
-        self.assertEqual(len(parse(self.source, fuse=False).batches()), 7)
+        self.assertEqual(len(program.plan), 6)
+        self.assertEqual(len(parse(self.source, fuse=False).plan), 7)
         first, second, _, _, dot, _ = program.functions["stats"].body
         self.assertEqual((first.op, first.name, dot.name), ("reduce", "sum", "sum"))
         product = dot.body[-1].args[-1]
@@ -28,17 +27,16 @@ class ReductionTest(unittest.TestCase):
         partial = first.body[-1].args[0].name
         self.assertEqual(program.effects(first), {"a": "read", "b": "read", partial: "write"})
         self.assertEqual(program.effects(second), {partial: "read", "total": "write"})
-        self.assertIn("reduce sum", program.dump())
-        plan, shaders, _, _, host = products(program)
-        self.assertEqual(len(shaders), 6)
-        self.assertNotIn("g.terms", host)
-        self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
-        self.assertEqual(plan.count("kernel stats"), 6)
+        made = products(self.source)
+        self.assertEqual(len(made.shaders), 6)
+        self.assertNotIn("g.terms", made.host)
+        self.assertIn("ControlBarrier", opcodes(made.shaders["0.comp"]))
+        self.assertEqual(made.plan.count("kernel stats"), 6)
 
     def test_single_group_and_observed_map(self):
         small = self.source.replace("4099", "17").replace("4098", "16")
         program = parse(small)
-        self.assertEqual(len(program.batches()), 3)
+        self.assertEqual(len(program.plan), 3)
         self.assertEqual(program.effects(program.functions["stats"].body[0]),
                          {"a": "read", "b": "read", "total": "write"})
         observed = parse(small.replace("print(total);", "print(terms[16]); print(total);"))

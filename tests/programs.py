@@ -1,56 +1,32 @@
-"""The compiler as the tests use it. They see a program that was read from its text, or what the compiler makes of it."""
-from itertools import pairwise
+"""The compiler as the tests use it: a source becomes a program to look at, or the files that a launcher runs."""
 from pathlib import Path
-import tempfile
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
-import demo
-from compiler import aot, codegen, frontend
-from compiler.native import header, module_header
-from compiler.text import read, show, write
-from demo import compile_object
+from .ir import Program
+from .tools import emit
+
+
+def text(source, place, **options):
+    with TemporaryDirectory() as folder:
+        emit(source, folder, "--after", place, **options)
+        return (Path(folder) / f"{place}.ir").read_bytes().decode()
 
 
 def analyze(source, **options):
-    return read(write(frontend.analyze(source, **options)))
+    """The program as every target gets it."""
+    return Program(text(source, "logical", **options))
 
 
 def parse(source, **options):
-    return read(write(frontend.parse(source, **options)))
+    """The program with its batches, as the products show it."""
+    return Program(text(source, "plan", **options))
 
 
-def specialize(program, *options):
-    return read(write(frontend.specialize(program, *options)))
-
-
-def products(program, overrides=None):
-    """The plan, shaders, meshes and first values, which only the GPU needs, then the LLVM text of the CPU functions."""
-    files = codegen.assets(program, overrides) if program.target == "vulkan" else ([], {}, {}, b"")
-    return *files, aot.assembly(program)
-
-
-def lower(source, overrides=None, **options):
-    return products(parse(source, **options), overrides)
-
-
-def follow(program, start, end, options):
-    """What the compiler writes from this place on: the text of each place, then the products or an error."""
-    found, places = {}, frontend.PLACES
-    try:
-        if start != "source":
-            found[start + ".ir"] = show(start, program).encode()
-        for start, stop in pairwise(places[places.index(start):places.index(end)+1]):
-            program = frontend.compile(program, start, stop, **options)
-            found[stop + ".ir"] = show(stop, program).encode()
-        if end == "plan":
-            with tempfile.TemporaryDirectory() as tmp:
-                if program.target == "vulkan":
-                    demo.write_assets(program, Path(tmp), options.get("source_path") or demo.EXAMPLE)
-                found |= {path.name: path.read_bytes() for path in Path(tmp).iterdir()}
-            if program.exports:
-                found["vg_native.h"], found["vg_module.hpp"] = header(program).encode(), module_header(program).encode()
-            # Compiling this text would take longer than everything else.
-            found["app.ll"] = aot.listing(program).encode()
-    except Exception as error:
-        kind = "error" if isinstance(error, (OSError, ValueError)) else "crash"
-        found[kind] = f"{type(error).__name__}: {error}".encode()
-    return found
+def products(source, **options):
+    """What a launcher runs: the plan by lines, the shaders by name, the LLVM text of the CPU functions."""
+    with TemporaryDirectory() as folder:
+        emit(source, folder, **options)
+        files = {path.name: path.read_bytes() for path in sorted(Path(folder).iterdir())}
+    return SimpleNamespace(plan=files.get("plan.txt", b"").decode().splitlines(), files=files, host=files["app.ll"].decode(),
+                           shaders={name.removesuffix(".spv"): files[name] for name in files if name.endswith(".spv")})

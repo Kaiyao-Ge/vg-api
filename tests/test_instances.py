@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import demo
+from . import tools
 from .gpu import GpuTest
 from .programs import parse, products
 from .shaders import host_calls
@@ -58,10 +58,11 @@ cpu void main() {
 class InstanceTest(unittest.TestCase):
     def test_usage_includes_instances_and_their_length(self):
         ir = parse(SCENE)
-        self.assertEqual(ir.effects(ir.functions["draw"].body[0])["items"], "read")
+        access = ir.plan[-2].accesses[0]
+        self.assertEqual(access.uses["items"], "read")
+        self.assertIn("items", access.lengths)
         self.assertNotIn("chosen", ir.arrays)
-        self.assertRegex(ir.dump(), r"coverage .*tiles#1.*tiles.length#1")
-        host = products(ir)[-1]
+        host = products(SCENE).host
         for name in ("prepare", "draw", "post"):
             self.assertNotIn("access", host_calls(host, name))
 
@@ -84,21 +85,21 @@ class InstanceTest(unittest.TestCase):
 
 class InstanceGpuTest(GpuTest):
     def frame(self, source, limit, fuse=True, frames=1, indirect=True):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(source, Path(tmp), self.device, {"limit": limit},
-                                 headless=True, frames=frames, fuse=fuse)
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+            pixels = tools.render(source.replace("limit = 2", f"limit = {limit}"), Path(tmp), self.device,
+                                  frames=frames, fuse=fuse)
             self.assertIn("host_reads=0", log.getvalue())
             self.assertIn(f"indirect_draws={frames if indirect else 0}", log.getvalue())
             return pixels
 
     def test_lanterns_real_frame_matches_without_fusion(self):
-        path = demo.EXAMPLES / "lanterns.vg"
+        path = tools.EXAMPLES / "lanterns.vg"
         src = path.read_text(encoding="utf-8")
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             def render(fuse, frames=1):
                 with redirect_stdout(io.StringIO()) as log:
-                    pixels = demo.render(src, Path(tmp), self.device, source_path=path,
-                                         headless=True, frames=frames, fuse=fuse)
+                    pixels = tools.render(src, Path(tmp), self.device, source_path=path,
+                                          frames=frames, fuse=fuse)
                     self.assertIn("host_reads=0", log.getvalue())
                     self.assertIn(f"indirect_draws={frames}", log.getvalue())
                     return pixels
@@ -107,7 +108,7 @@ class InstanceGpuTest(GpuTest):
             self.assertTrue(first != render(True, 4))
 
     def test_lantern_exposure_and_empty_frame(self):
-        path = demo.EXAMPLES / "lanterns.vg"
+        path = tools.EXAMPLES / "lanterns.vg"
         scene = path.read_text(encoding="utf-8")
 
         def frame(source, cutoff, *, reference=False, fuse=True, frames=1, check=False):
@@ -120,10 +121,10 @@ class InstanceGpuTest(GpuTest):
                         print(weights[i]);
                         print(int(lamps[i].center.x * 100000.0));
                     }""")
-            with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-                pixels = demo.render(source, Path(tmp), self.device, {"visibilityCutoff": cutoff},
-                                     source_path=path, frames=frames, headless=True,
-                                     fuse=fuse, reference=reference)
+            with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+                pixels = tools.render(source.replace("visibilityCutoff = 0", f"visibilityCutoff = {cutoff}"),
+                                      Path(tmp), self.device, source_path=path, frames=frames,
+                                      fuse=fuse, reference=reference)
             self.assertIn(f"indirect_draws={frames}", log.getvalue())
             if not check:
                 self.assertIn("host_reads=0", log.getvalue())

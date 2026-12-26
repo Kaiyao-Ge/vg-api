@@ -1,20 +1,18 @@
 """Public module boundaries: imports and a C++ program that owns its main loop."""
+from contextlib import nullcontext
 from functools import cache
 import os
 from pathlib import Path
-import shutil
+import re
 import struct
 import subprocess
-import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
-import demo
-from compiler import frontend
+from . import tools
 from .cases import each
 from .gpu import GpuTest
-from .programs import compile_object, parse
+from .programs import parse, products, text
 from .test_app import APPLICATIONS, DEVICE
 
 
@@ -25,7 +23,8 @@ class ModuleTest(unittest.TestCase):
         self.root = Path(d.name)
 
     def load(self, code, *entries):
-        return parse(code, source_path=self.root / "app.vg", exports=entries)
+        self.put("app.vg", code)
+        return parse(self.root / "app.vg", exports=entries)
 
     def put(self, file, code):
         path = self.root / file
@@ -48,71 +47,65 @@ class ModuleTest(unittest.TestCase):
             (None, '^VG E0101  b.vg:1:1  Cyclic import of a.vg\n    import "a.vg";\n    \\^$'),
             ('\n import "../missing.vg";',
              '^VG E0101  b.vg:2:2  Cannot read ../missing.vg\n     import "../missing.vg";\n     \\^$'),
-            ('import "a\0b.vg";', "^VG E0101  b.vg:1:1  Cannot read a\0b.vg\n"),
+            ('import "a\0b.vg";', "^VG E0101  b.vg:1:8  Expected a UTF-8 string without NUL\n    import \"a b.vg\";\n"),
             (f'import "{"a"*40000}.vg";', "^VG E0101  b.vg:1:1  Cannot read aaa"),
             ('import missing;', '^VG E0101  b.vg:1:1  Expected import "path.vg";\n'),
+            ('import ".";', "^VG E0101  b.vg:1:1  Cannot read .\n"),
             (b'// \xff', '^VG E0101  a.vg:2:1  b.vg is not UTF-8\n    import "b.vg";\n'),
             ('int 变;', "^VG E0101  b.vg:1:5  Only comments and strings can contain 变"),
             ('cpu int bad() {\n return missing;\n}', "^VG E0101  b.vg:2:9 in bad.*missing"),
             ("cpu int a(){return 2;}", "^VG E0101  app.vg:2:12  Duplicate declaration a")):
             if code is not None:
                 self.put("b.vg", code)
-            with self.assertRaisesRegex(ValueError, error):
+            with self.subTest(error[:60]), self.assertRaisesRegex(ValueError, error):
                 self.load('import "a.vg";\ncpu int a(){return 1;} cpu void main(){}')
 
     def test_names_of_files_do_not_depend_on_the_folder(self):
         """They are part of messages and of the finished program."""
-        source = 'import "../part.vg"; cpu void main() { put(4); print(normalize(vec2(3,4)).x); }'
-        objects = []
-        for folder in ("one", "two/deeper"):
+        texts = []
+        for folder, compiler in (("one", nullcontext()), ("two/deeper", tools.library())):
+            path = self.root / folder / "app/app.vg"
             self.put(folder + "/part.vg", b"\xef\xbb\xbfArray<int> a(4);\r\ncpu void put(int k) { a[k] = 1; }\r\n")
-            lib = Path(shutil.copytree(frontend.LIB, self.root.resolve() / folder / "vg-copy/lib"))
-            with patch.multiple(frontend, LIB=lib, PRELUDE=lib / "prelude.vg"):
-                path = self.root / folder / "app/app.vg"
-                objects.append(compile_object(parse(source, source_path=path)))
-                with self.assertRaisesRegex(ValueError, r"(?s)^VG E0101  app.vg:1:.*\n  inside vg/lib/math.vg:\d+:"):
-                    parse("cpu void main() { print(normalize(true)); }", source_path=path)
-        self.assertIn(b"../part.vg:2:23 in put()", objects[0])
-        self.assertEqual(*objects)
+            self.put(path, 'import "../part.vg"; cpu void main() { put(4); print(normalize(vec2(3,4)).x); }')
+            self.put(path.with_name("wrong.vg"), "cpu void main() { print(normalize(true)); }")
+            with compiler:
+                texts.append(re.sub("(?m)^files .*\n", "", text(path, "plan")))
+                with self.assertRaisesRegex(ValueError, r"(?s)^VG E0101  wrong.vg:1:.*\n  inside vg/lib/math.vg:\d+:"):
+                    parse(path.with_name("wrong.vg"))
+        self.assertEqual(*texts)
+        self.assertIn("../part.vg:2:23 in put()", products(path).host)
 
     def test_messages_name_other_files_by_their_place(self):
         self.put("part.vg", "int r = 1;\ncpu void put(int k) {}")
         for code, message in (("put(vec2(1));", r"put\(i32\) at ../part.vg:2"), ("int r = 1;", "see ../part.vg:1")):
             with self.subTest(code), self.assertRaisesRegex(ValueError, message):
-                parse('import "../part.vg"; cpu void put(vec4 v) {} cpu void main() { ' + code + " }",
-                      source_path=self.root / "app/app.vg")
+                self.put("app/app.vg", 'import "../part.vg"; cpu void put(vec4 v) {} cpu void main() { ' + code + " }")
+                parse(self.root / "app/app.vg")
 
     def test_exports_name_other_files_by_their_place(self):
         self.put("part.vg", "\ncpu int two() { return 2; }")
-        self.assertEqual(parse('import "../part.vg";', source_path=self.root / "app/app.vg", exports=("two",)).exports,
-                         {"two": "../part.vg:2"})
+        self.put("app/app.vg", 'import "../part.vg";')
+        self.assertEqual(parse(self.root / "app/app.vg", exports=("two",)).exports, {"two": "../part.vg:2"})
 
     def test_a_loop_of_links(self):
-        """It is a RuntimeError on some systems."""
-        self.put("part.vg", "")
-        resolve = Path.resolve
-
-        def looping(path):
-            if path.name == "part.vg":
-                raise RuntimeError
-            return resolve(path)
-
-        with patch.object(Path, "resolve", looping), self.assertRaisesRegex(
-                ValueError, "^VG E0101  app.vg:1:1  Cannot read part.vg"):
+        try:
+            (self.root / "part.vg").symlink_to("part.vg")
+        except OSError:
+            self.skipTest("Windows lets only developers make links")
+        with self.assertRaisesRegex(ValueError, "^VG E0101  app.vg:1:1  Cannot read part.vg"):
             self.load('import "part.vg"; cpu void main() {}')
 
     def test_a_source_that_is_not_utf8(self):
         self.put("app.vg", "cpu void main() { print(1); } // é".encode("latin1"))
-        for command in (["demo.py"], ["vg.py", "run"]):
-            p = subprocess.run([sys.executable, "-B", *command, self.root / "app.vg"], cwd=demo.HERE,
-                               text=True, capture_output=True)
-            self.assertEqual((p.returncode, p.stderr), (1, "VG E0101  app.vg is not UTF-8\n"))
+        with self.assertRaisesRegex(ValueError, "^VG E0101  app.vg is not UTF-8$"):
+            parse(self.root / "app.vg")
 
     def test_reject_bad_exports(self):
         for func, entry in (("cpu int f(){return 0;}", "other"),
                             ("gpu int f(int x){return x;}", "f"),
-                            ("cpu void f(Array<vec3> x){}", "f")):
-            with self.assertRaisesRegex(ValueError, "export.*" + entry):
+                            ("cpu void f(Array<vec3> x){}", "f"),
+                            ("struct S{int x;}; gpu S operator+(S a, S b){return a;}", "operator+")):
+            with self.assertRaisesRegex(ValueError, "export.*" + re.escape(entry)):
                 self.load(func, entry)
 
         with self.assertRaisesRegex(ValueError, r"name of its own, there is f\(i32\) at app.vg:1, f\(f32\)"):
@@ -142,11 +135,8 @@ def msvc():
 
 def build_app(project, out, target="app", backend="vulkan", env=None):
     compiler = ["-DCMAKE_CXX_COMPILER=cl"] if env else []
-    subprocess.run(["cmake", "-S", project, "-B", out, "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", f"-DVG_TARGET={backend}",
-                    f"-DPython3_EXECUTABLE={sys.executable}", *compiler], check=True, env=env)
-    subprocess.run(["cmake", "--build", out, "--target", target], check=True, env=env)
-    return out / (target + demo.EXE.suffix)
+    tools.cmake(project, out, target, f"-DVG_TARGET={backend}", *compiler, env=env)
+    return out / (target + tools.EXE)
 
 
 class HostArrayTest(unittest.TestCase):
@@ -171,7 +161,7 @@ class HostArrayTest(unittest.TestCase):
         (root / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
-add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
 vg_add_module(app ops.vg copy keep put first keepPut mirror turn pick both exchange select total heavy)
 """)
@@ -426,11 +416,11 @@ class SessionTest(unittest.TestCase):
             (root / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
-add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
-add_executable(app main.cpp "{demo.LIB.as_posix()}/system.cpp")
+add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_executable(app main.cpp "{tools.LIB.as_posix()}/system.cpp")
 vg_add_module(app app.vg count pick total gather native words big)
 """)
-            (root / "app.vg").write_text(FAILURES.replace("LIB", demo.LIB.as_posix()))
+            (root / "app.vg").write_text(FAILURES.replace("LIB", tools.LIB.as_posix()))
             (root / "main.cpp").write_text(FAILURES_HOST)
             app = build_app(root, root / "build", backend=backend, env=env)
             if os.name == "nt":  # The frame of big needs more than one page of the stack.
@@ -444,12 +434,12 @@ vg_add_module(app app.vg count pick total gather native words big)
 
 class ExternalTest(GpuTest):
     def test_cpp_owns_data_and_reuses_one_runtime(self):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as folder:
+        with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
-add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
 vg_add_module(app app.vg scale bump nextValue order scatter total corner pieces basics sky)
 """)
@@ -615,7 +605,7 @@ int main(int argc, char** argv) try {
             # No change to the root or the C++ client. The import must trigger regeneration.
             ops = root / "ops.vg"
             ops.write_text(ops.read_text().replace("factor*src[i]", "factor*src[i]+1"))
-            subprocess.run(["cmake", "--build", root/"build", "--target", "app"], check=True)
+            build_app(root, root / "build")
             updated = subprocess.check_output([app, "auto"], text=True)
             self.assertIn("4 11 2\n13 34\n", updated)
 
@@ -645,14 +635,14 @@ def reference(w, h, pixels, frames):
 
 class ThermalTest(GpuTest):
     def test_multi_image_host(self):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as folder:
+        with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            app = build_app(demo.EXAMPLES / "thermal", root / "build", "thermal")
+            app = build_app(tools.EXAMPLES / "thermal", root / "build", "thermal")
             inputs = {}
             for w,h in ((7,3), (1,1), (97,65), (2,31)):
                 path = root / f"{w}x{h}.png"
                 grey = [(i*37+4)%256 for i in range(w*h)]
-                demo.save_png(path, w, h, b"".join(bytes((v,v,v,255)) for v in grey))
+                tools.save_png(path, w, h, b"".join(bytes((v,v,v,255)) for v in grey))
                 inputs[path] = (w, h, reference(w, h, grey, 5))
             previous = None
             for mode in ("auto", "device"):
@@ -676,7 +666,7 @@ class ThermalTest(GpuTest):
                 previous = image
 
             from .test_app import build, run
-            viewer = build(root, demo.EXAMPLES/"thermal/viewer.vg", "vulkan")
+            viewer = build(root, tools.EXAMPLES/"thermal/viewer.vg", "vulkan")
             out = root / "viewer"
             p = run(viewer, "vulkan", "--headless", "--frames", "5", "--out", out, *inputs)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -694,5 +684,5 @@ cpu void main() {
     a[0,0]=40; diffuse(a,&b);
     for (int i=0; i<4; ++i) print(b[i/2,i-i/2*2]);
 }"""
-        values, _ = self.run_program(src, source_path=demo.EXAMPLES / "thermal" / "other.vg")
+        values, _ = self.run_program(src, source_path=tools.EXAMPLES / "thermal" / "other.vg")
         self.assertEqual(values, [20,5,5,0])

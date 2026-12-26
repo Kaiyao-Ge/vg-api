@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 import zlib
 
-import demo
+from . import tools
 from .gpu import RESOLVES, GpuTest
 
 # Written by tests/bench/scenes.py from the pictures of the hand-written programs.
@@ -28,7 +28,7 @@ def blocks(rgba):
 
 
 def reference(path):
-    """The pixels of a file by demo.save_png, whose rows start with a zero."""
+    """The pixels of a file by tools.save_png, whose rows start with a zero."""
     data = path.read_bytes()
     raw = zlib.decompressobj().decompress(data[data.index(b"IDAT")+4:])
     return b"".join(raw[321*y+1:][:320] for y in range(45))
@@ -36,11 +36,10 @@ def reference(path):
 
 class SceneTest(GpuTest):
     def scene(self, name):
-        path, counts = demo.EXAMPLES / name / "main.vg", []
+        path, counts = tools.EXAMPLES / name / "main.vg", []
         limit = (SOFTWARE_LIMITS if "llvmpipe" in self.device else LIMITS)[name]
         for frames in FRAMES:
-            image, _, stats = self.execute(path.read_text(encoding="utf8"), "auto", source_path=path, frames=frames,
-                                           headless=True)
+            image, _, stats = self.execute(path.read_text(encoding="utf8"), "auto", source_path=path, frames=frames)
             expected = reference(REFERENCES / f"{name}-{frames}.png")
             off, at = max((abs(a - b), i//4) for i, (a, b) in enumerate(zip(blocks(image), expected, strict=True)))
             self.assertLessEqual(off, limit, f"{name}, frame {frames}, block {at % 80},{at//80}")
@@ -69,12 +68,12 @@ class PictureTest(GpuTest):
     """Pictures without a hand-written program are compared with the geometry."""
     @patch.dict(os.environ, RESOLVES)
     def example(self, name, changes, frames=1):
-        path = demo.EXAMPLES / name
+        path = tools.EXAMPLES / name
         source = path.read_text(encoding="utf8")
         for old, new in changes.items():
             self.assertIn(old, source)
             source = source.replace(old, new)
-        return self.execute(source, "auto", source_path=path, frames=frames, headless=True)
+        return self.execute(source, "auto", source_path=path, frames=frames)
 
     def test_shadow_edges_widen_with_the_distance(self):
         # A line on the floor crosses the shadow of the post where a height of 1 or 2 throws it. The two edges hold

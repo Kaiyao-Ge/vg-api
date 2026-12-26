@@ -6,12 +6,6 @@
 #include "spirv.hpp"
 
 namespace vg {
-#ifdef _WIN32
-constexpr string_view NEWLINE = "\r\n";
-#else
-constexpr string_view NEWLINE = "\n";
-#endif
-
 static bool contains(const Program& program, auto test) {
   return std::ranges::any_of(program.functions, [&](auto& fn) {
     return std::ranges::any_of(walk(fn.second.body), test);
@@ -287,7 +281,7 @@ void assets(Program& program, const Launches& layout, const Options& options,
     ++i;
   }
   for (auto& batch : program.plan) plan.push_back(batch.row());
-  for (auto& row : plan) files["plan.txt"] += join(row, NEWLINE);
+  for (auto& row : plan) files["plan.txt"] += row + "\n";
   auto data = globalsData(program, abi).first;
   data.resize(layout.size);
   files["globals.bin"] = data;

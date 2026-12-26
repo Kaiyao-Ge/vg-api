@@ -6,7 +6,7 @@ import unittest
 
 from .cases import each
 from .differential import check, generate_shapes, launched, observe
-from .programs import lower, parse
+from .programs import parse, products
 from .reference import evaluate
 from .shaders import calls
 from .test_app import APPLICATIONS, build, run
@@ -774,9 +774,9 @@ class ShapesTest(unittest.TestCase):
             with self.subTest(body):
                 source = step(body, span="dst.length(0),dst.length(1)")
                 checks = [calls(module).count("vgReport") for reference in (False, True)
-                          for module in lower(source, reference=reference)[1].values()]
+                          for module in products(source, reference=reference).shaders.values()]
                 self.assertEqual(checks, expected)
-        host = lower(step("dst[y,x] = src[y,min(x+1,2)];", span="2,3"))[-1]
+        host = products(step("dst[y,x] = src[y,min(x+1,2)];", span="2,3")).host
         self.assertEqual(re.findall(r"sge i64 .*, (\d)", host), ["2", "3", "2", "3"])
         source, expected = PROGRAMS["counted forward"]
         self.assertEqual(observe(source, "native", {"reference": True}), (expected, None))

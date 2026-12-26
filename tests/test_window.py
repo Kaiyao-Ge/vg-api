@@ -9,16 +9,16 @@ import time
 import unittest
 from unittest.mock import patch
 
-import demo
+from . import tools
 from .differential import launched
 from .test_app import APPLICATIONS, DEVICE, build, run
 
 SIZE = launched(f"""
-import "{(demo.LIB / "input.vg").as_posix()}";
+import "{(tools.LIB / "input.vg").as_posix()}";
 cpu void main() {{ print(windowWidth()); print(windowHeight()); print(mouseX()); }}
 """)
 WINDOW = f"""
-import "{(demo.LIB / "input.vg").as_posix()}";
+import "{(tools.LIB / "input.vg").as_posix()}";
 struct Corner {{ vec2 p; }};
 Mesh<Corner> screen = {{ {{vec2(-1,-1)}}, {{vec2(3,-1)}}, {{vec2(-1,3)}} }};
 gpu vec4 place(Corner c) {{ return vec4(c.p, 0.5, 1); }}

@@ -1,2 +1,2 @@
 #!/bin/sh
-exec "${VG_PYTHON:-python3}" -B "$(dirname "$0")/vg.py" "$@"
+exec "$(dirname "$0")/build/vg/vg" "$@"

@@ -81,7 +81,7 @@ class AccessTest(unittest.TestCase):
     print(n); print(size(local));""") + """
 cpu int size(Array<int> x) { return x.length(); }
 """
-        host = products(parse(program))[-1]
+        host = products(program).host
         self.assertNotIn("vg_snapshot", host)
         self.assertNotIn("vg_word", host)
 
@@ -210,7 +210,7 @@ gpu void replaceItems(int old) {
 """
         ir = parse(code)
         self.assertIn("selected", ir.eliminated)
-        self.assertIn("vg_snapshot", products(ir)[-1])
+        self.assertIn("vg_snapshot", products(code).host)
         self.assertEqual(self.compute(code, reads=2), ["1", "0"])
 
     def test_forwarded_length_can_launch_a_range(self):

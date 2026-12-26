@@ -368,7 +368,7 @@ struct Program {
     visit("eliminated", x.eliminated), visit("lengths", x.lengths), visit("capacities", x.capacities);
     visit("plan", x.plan), visit("source", x.source), visit("fault", x.fault), visit("entering", x.entering);
     visit("exports", x.exports), visit("files", x.files), visit("startup", x.startup), visit("levels", x.levels);
-    visit("count_only", x.countOnly), visit("reserved", x.reserved), visit("names", x.names);
+    visit("count_only", x.countOnly), visit("names", x.names);
     visit("declarations", x.declarations), visit("library", x.library), visit("target", x.target);
     visit("sites", x.sites), visit("shapes", x.shapes), visit("formats", x.formats), visit("axes", x.axes);
   }

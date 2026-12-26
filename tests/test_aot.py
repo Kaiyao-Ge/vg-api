@@ -3,8 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-import demo
-from .programs import analyze, parse, products, specialize
+from . import tools
+from .programs import analyze, parse, products
 from .shaders import host_calls, opcodes
 from .test_app import build, run
 from .test_domains import SUM
@@ -37,23 +37,23 @@ class PlanTest(unittest.TestCase):
                 self.assertTrue(parse(INNER.replace(old, new), target="vulkan").sites)
 
     def test_matrix_sizes_are_values(self):
-        path = demo.HERE / "tests/ports/measure.vg"
-        ir = analyze(path.read_text(), source_path=path)
-        self.assertFalse({"vg_pairs", "vg_work"} & ir.arrays.keys())
+        path = tools.HERE / "tests/ports/measure.vg"
+        source = path.read_text()
+        self.assertFalse({"vg_pairs", "vg_work"} & analyze(source, source_path=path).arrays.keys())
         for target in ("native", "vulkan"):
-            plan = specialize(ir, target)
-            self.assertEqual(sum(b.function == "matrixPair" for b in plan.plan), 1)
+            plan = parse(source, source_path=path, target=target).plan
+            self.assertEqual(sum(b.function == "matrixPair" for b in plan), 1)
 
     def test_device_count_and_parallel_integer_sum(self):
-        ir = parse(SUM, target="vulkan")
+        ir = parse(SUM)
         reductions = [i for i, b in enumerate(ir.plan)
                       if b.loops[0].op == "reduce" and b.loops[0].name == "sum"]
         self.assertEqual(len(reductions), 2)
-        _, shaders, _, _, host = products(ir)
+        made = products(SUM)
         for i in reductions:
-            self.assertIn("ControlBarrier", opcodes(shaders[f"{i}.comp"]))
-        self.assertIn("domain", host_calls(host, "measure"))
-        self.assertNotIn("length", host_calls(host, "measure"))
+            self.assertIn("ControlBarrier", opcodes(made.shaders[f"{i}.comp"]))
+        self.assertIn("domain", host_calls(made.host, "measure"))
+        self.assertNotIn("length", host_calls(made.host, "measure"))
 
 
 class NativeTest(unittest.TestCase):
@@ -61,7 +61,7 @@ class NativeTest(unittest.TestCase):
         for name, expected in (("arrays",[84]), ("chain",[129,66]), ("cuda-samples/main",[7,3,14,32,32]),
                                ("micrograd/main",[36,33,.9033203125,.6265289])):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
-                exe = build(Path(folder), demo.EXAMPLES/(name+".vg"), "native")
+                exe = build(Path(folder), tools.EXAMPLES/(name+".vg"), "native")
                 self.assertEqual([p.name for p in (exe.parent/"resources").iterdir()], ["app.o"])
                 result = run(exe, "native", *["cubic"]*(name == "micrograd/main"))
                 self.assertEqual(result.returncode, 0, result.stderr)

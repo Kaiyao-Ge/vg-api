@@ -2,11 +2,11 @@
 import subprocess
 import unittest
 
-import demo
+from . import tools
 from .cases import each
 from .differential import check, generate_transfers, mismatch, observe
 from .gpu import GpuTest
-from .programs import compile_object, lower, parse
+from .programs import products
 
 
 PAINT = """
@@ -40,8 +40,8 @@ class HostLoopTest(unittest.TestCase):
         for body in ("if(i<2) s+=a[i];", "s+=a[1023-i];", "s+=a[i]+a[0];",
                      "s+=a[i]; i+=1;", "s+=a[i]; paint();", "s=int(nextFrame())+a[i];"):
             source = PAINT.replace("BODY", SUM.replace("s+=a[i];", "{" + body + "}"))
-            self.assertNotIn("vg_each", lower(source)[-1])
-        self.assertIn("vg_each", lower(PAINT.replace("BODY", SUM))[-1])
+            self.assertNotIn("vg_each", products(source).host)
+        self.assertIn("vg_each", products(PAINT.replace("BODY", SUM)).host)
 
 
     def test_fill_in_runs(self):
@@ -49,8 +49,7 @@ class HostLoopTest(unittest.TestCase):
         for step, runs in (("a[i] = 2*i", True), ("a[i] = a[8-i]", False), ("a[8-i] = i", False), ("a[0] = i", False),
                            ("g[0,i] = i", False)):
             with self.subTest(step):
-                code = compile_object(parse(source.replace("STEP", step), target="native"))
-                self.assertEqual(b"vg_each" in code, runs)
+                self.assertEqual("vg_each" in products(source.replace("STEP", step), target="native").host, runs)
 
 
 # No loop here checks an index, because the record of errors would order them.
@@ -167,7 +166,7 @@ cpu void main() {
                 self.assertEqual(stats["queue_submits"], 4)
 
     def test_mapped_temporaries_wait_for_reuse(self):
-        source = (demo.HERE / "tests/bench/temps.vg").read_text(encoding="utf-8")
+        source = (tools.HERE / "tests/bench/temps.vg").read_text(encoding="utf-8")
         values, stats = self.run_program(source, "mapped")
         self.assertEqual(values, [796])
         # One accumulator and at most eight inputs awaiting completion.
@@ -233,7 +232,7 @@ cpu void main() {
         self.assertEqual(observe(source.replace("LAST", "40001"), "vulkan", {}), ([1, 3, 60000, 119994, 1, 1], "E0201"))
 
     def test_filter_length_and_values(self):
-        src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8")
+        src = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf8")
         for cached in (False, True):
             loop = SUM.replace("a[", "transformed[").replace("a.length()", "transformed.length()")
             if cached:
@@ -244,7 +243,7 @@ cpu void main() {
                              (1, 1, 348))
 
     def test_new_length_and_empty_iteration(self):
-        src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8")
+        src = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf8")
         code = src.replace("    run();", """
     for (int j=0; j<3; ++j) {
         limit=float(j);

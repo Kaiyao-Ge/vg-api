@@ -1,15 +1,15 @@
 """User-visible effects and source provenance are part of the VG contract."""
-import os
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
-from threading import Thread
 import unittest
 
-import demo
-from .programs import analyze, compile_object, parse, products, specialize
+from . import tools
+from .programs import analyze, parse, products
+from .test_app import APPLICATIONS, DEVICE
 
 STEP = """gpu void step(Array<int> src, Array<int>& dst, int delta) {
     parallel for (int i : range(src.length())) {
@@ -62,25 +62,19 @@ def nested(form, count):
 
 
 class DiagnosticTest(unittest.TestCase):
+    def file(self, name, source):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path = Path(folder.name) / name
+        path.write_text(source)
+        return path
+
     def test_nesting(self):
         """The statement itself is one level, and so is the parallel loop around it."""
-        failed = []
-
-        def compile_all():
-            for form in NESTED:
-                for place, levels in zip(PLACES, (199, 198)):
-                    try:
-                        ir = parse(place % nested(form, levels))
-                        products(ir)
-                        compile_object(ir)
-                    except Exception as error:
-                        failed.append((form, place, repr(error)))
-
-        compile_all()
-        worker = Thread(target=compile_all)  # Its stack is smaller.
-        worker.start()
-        worker.join()
-        self.assertEqual(failed, [])
+        for form in NESTED:
+            for place, levels in zip(PLACES, (199, 198)):
+                with self.subTest(form, place=place):
+                    products(place % nested(form, levels))
         for form, (*_, column) in NESTED.items():
             with self.subTest(form), self.assertRaisesRegex(
                     ValueError, f"E0101  <source>:2:{column} in main.*Nested deeper than 200 levels"):
@@ -115,25 +109,14 @@ class DiagnosticTest(unittest.TestCase):
 
     def test_long_expressions(self):
         chain = "gpu auto f0(auto x) { return x; }\n" + "".join(
-            f"gpu auto f{i}(auto x) {{ return f{i-1}(x)+1; }}\n" for i in range(1, 1000))
-        for source, place in ((PLACES[0] % ("k = " + "k + "*20000 + "1;"), "2:1 in main"),
-                              (PLACES[1] % ("k = " + "k + "*20000 + "1;"), "2:1 in f"),
-                              (chain + PLACES[0] % "k = f999(k);", r"\d+:\d+ in f\d+"),
-                              (chain + PLACES[1] % "k = f999(k);", r"\d+:\d+ in f\d+")):
-            with self.subTest(place), self.assertRaisesRegex(
-                    ValueError, rf"E0101  <source>:{place}\(\)  This expression is too long"):
-                parse(source)
-
-    def test_expressions_around_the_limit(self):
-        """Where it lies depends on the system."""
-        for count in (700, 800, 1000, 1500, 2500):
-            with self.subTest(count):
-                try:
-                    ir = parse(PLACES[1] % ("k = " + "k + "*count + "1;"))
-                    products(ir)
-                    compile_object(ir)
-                except ValueError as error:
-                    self.assertRegex(str(error), r"^VG E0101  <source>:2:1 in f\(\)  This expression is too long")
+            f"gpu auto f{i}(auto x) {{ return {'('*150}f{i-1}(x)+1{')'*150}; }}\n" for i in range(1, 1000))
+        for place, name in enumerate(("main", "f")):
+            for before, code, message in (("", "k = " + "k + "*20000 + "1;", "This expression is too long"),
+                                          (chain, "k = f999(k);", "These calls are nested too deeply")):
+                with self.subTest(name + message), self.assertRaisesRegex(
+                        ValueError, rf"E0101  <source>:\d+:\d+ in {'f' if before else name}\d*\(\)  {message}"):
+                    parse(before + PLACES[place] % code)
+            products(PLACES[place] % ("k = " + "k + "*4990 + "1;"))
 
     def test_unfinished_strings_and_comments(self):
         for source, place, message in (
@@ -172,17 +155,16 @@ class DiagnosticTest(unittest.TestCase):
 
     def test_location_survives_rewriting_without_affecting_identity(self):
         source = STEP + MAIN.split("\n", 1)[1]
-        ir = analyze(source)
         for target in ("native", "vulkan"):
-            loop = specialize(ir, target).functions["step"].body[0]
+            loop = parse(source, target=target).functions["step"].body[0]
             valid, = (n for n in loop.walk() if n.op == "valid" and n.args[-2].op == "+")
             self.assertEqual((valid.site.line, valid.site.column), (3, 27))
             self.assertEqual(valid.site.function, "step")
-        self.assertEqual(ir.functions["step"].body, analyze("\n" + source).functions["step"].body)
+        self.assertEqual(analyze(source).functions["step"].body, analyze("\n" + source).functions["step"].body)
 
     def test_compile_error(self):
         with self.assertRaisesRegex(ValueError, r"(?s)VG E01\d\d.*oops.vg:2:\d+.*missing.*\^"):
-            analyze("cpu void main() {\n    print(missing);\n}", source_path=Path("oops.vg"))
+            analyze(self.file("oops.vg", "cpu void main() {\n    print(missing);\n}"))
 
     def test_statements_and_operators(self):
         for body, column, message in (
@@ -221,8 +203,8 @@ class DiagnosticTest(unittest.TestCase):
                 ("Array<int> n(4); parallel for (int i : range(4)) n[0] = 1;", r"conflict on n\[0\]"),
                 ("Array<int> n(4); parallel for (int i : range(8)) n[i] = 1;", r"range\(8\) exceeds n length 4")):
             with self.subTest(body), self.assertRaisesRegex(ValueError, "E020. .*" + message):
-                specialize(analyze(setup + "gpu int keep2(int i) { return i; }\ngpu void run(Array<int>& t) { " + body +
-                                   " }\ncpu void main() { int k = a[0]; Array<int> t(k); run(&t); }"))
+                parse(setup + "gpu int keep2(int i) { return i; }\ngpu void run(Array<int>& t) { " + body +
+                      " }\ncpu void main() { int k = a[0]; Array<int> t(k); run(&t); }")
 
     def test_the_message_names_the_cause(self):
         for source, place, message in (
@@ -248,7 +230,7 @@ class DiagnosticTest(unittest.TestCase):
     def test_image_read_points_at_sample(self):
         from .test_demo import EYE, COPY, DRAW
         with self.assertRaisesRegex(ValueError, r"VG E0101.*image.vg:11:19.*Unknown variable image"):
-            analyze(EYE + DRAW + COPY.replace("sample(pic", "sample(image"), source_path=Path("image.vg"))
+            analyze(self.file("image.vg", EYE + DRAW + COPY.replace("sample(pic", "sample(image")))
 
     def test_missing_target_points_at_the_end(self):
         with self.assertRaisesRegex(ValueError, "E0101  <source>:3:1  Expected a target"):
@@ -263,9 +245,8 @@ gpu void parent(int x) {
     shift(&a,x);
 }
 cpu void main() { parent(5); }"""
-        ir = specialize(analyze(source, source_path=Path("expand.vg")))
-        self.assertIn("expanded from expand.vg:6:5 in parent()", ir.sites[0])
-        self.assertIn("site 0 expand.vg:3:37 in shift()", ir.dump(locations=True))
+        site, = parse(self.file("expand.vg", source)).sites
+        self.assertRegex(site, r"(?s)^expand.vg:3:37 in shift\(\).*expanded from expand.vg:6:5 in parent\(\)")
 
     def test_conflict_points_to_the_repeated_store(self):
         src = """Array<int> a(4);
@@ -276,32 +257,26 @@ gpu void bad() {
 }
 cpu void main() { bad(); }"""
         with self.assertRaisesRegex(ValueError, r"VG E0203.*bad.vg:4:9.*conflict"):
-            specialize(analyze(src, source_path=Path("bad.vg")))
+            parse(self.file("bad.vg", src))
 
     def fail_program(self, source, expected, trace=(), frames=1):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            (root / "step.vg").write_text(STEP)
-            app = root / "app.vg"
-            app.write_text(source)
-            targets = ["native"]
-            if os.getenv("VG_TEST_VULKAN"):
-                targets.append("vulkan")
-            for target in targets:
-                with self.subTest(target=target):
-                    cmd = [sys.executable, "-B", demo.__file__, app, "--target", target,
-                           "--frames", str(frames), "--out", root / target]
-                    if target == "vulkan":
-                        cmd.extend(["--device", os.environ["VG_TEST_VULKAN"]])
-                    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    log = f"exit {p.returncode}\n{p.stdout}"
-                    self.assertNotEqual(p.returncode, 0, log)
-                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error|Traceback|returned non-zero")
-                    self.assertNotRegex(log, r"(?m)^(Vulkan:|\d+ kernel )")
-                    self.assertEqual(re.findall(r"(?m)^-?\d+$", log), list(trace), log)
-                    for part in expected:
-                        self.assertIn(part, log)
-                    self.assertEqual(log.count("VG E02"), 1, log)
+        app = self.file("app.vg", source)
+        (app.parent / "step.vg").write_text(STEP)
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                log = self.failure(app, target, frames)
+                self.assertEqual(re.findall(r"(?m)^-?\d+$", log), list(trace), log)
+                for part in expected:
+                    self.assertIn(part, log)
+                self.assertEqual(log.count("VG E02"), 1, log)
+
+    def failure(self, app, target, frames):
+        """What this program prints before it ends with an error, or the message of the compiler."""
+        with redirect_stdout(io.StringIO()), self.assertRaises((ValueError, subprocess.CalledProcessError)) as error:
+            tools.render(app, app.parent / target, DEVICE if target == "vulkan" else "", frames=frames, target=target)
+        log = getattr(error.exception, "stdout", str(error.exception))
+        self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
+        return log
 
     def test_error_precedes_print(self):
         self.fail_program(MAIN, ["VG E0201", "step.vg:3:27", "src[i+delta]", "^",
@@ -323,7 +298,7 @@ cpu void main() { bad(); }"""
 
     def test_missing_capacity(self):
         with self.assertRaisesRegex(ValueError, r"VG E0202.*size.vg:1:12.*Cannot infer capacity for a"):
-            analyze("Array<int> a;\ncpu void main() { print(a.length()); }", source_path=Path("size.vg"))
+            analyze(self.file("size.vg", "Array<int> a;\ncpu void main() { print(a.length()); }"))
 
     def test_unrelated_print_is_an_observation(self):
         self.fail_program(MAIN.replace("print(b[2]);", "print(777);"),
@@ -345,12 +320,12 @@ cpu void main() { run(3); }""", ["VG E0201", "app.vg:3:33 in run()", "index 3", 
 
     def test_stream_shape(self):
         with self.assertRaisesRegex(ValueError, r"VG E0202.*shapes.vg:4:.*equal lengths"):
-            analyze("""Array<int> a(2);
+            analyze(self.file("shapes.vg", """Array<int> a(2);
 Array<int> b(3);
 gpu int ident(int i) { return i; }
 gpu void run() { b=map(a,ident); }
 cpu void main() { run(); }
-""", source_path=Path("shapes.vg"))
+"""))
 
     def test_store_on_exit(self):
         self.fail_program("""Array<int> a(8);
@@ -411,7 +386,7 @@ cpu void main() {
 cpu void main() { Array<int> a(4); move(a,&a); }
 """, ["VG E0203", "parallel access conflict", "app.vg:2:", "app.vg:4:"])
 
-    @unittest.skipUnless(os.getenv("VG_TEST_VULKAN"), "requires Vulkan")
+    @unittest.skipUnless("vulkan" in APPLICATIONS, "requires Vulkan")
     def test_graphics_fault_prevents_presentation(self):
         """The first frame is fine. In the second, one vertex or one pixel reads past the end."""
         src = """struct Point { vec2 p; float id; };
@@ -440,15 +415,9 @@ cpu void main() {
 }"""
         for vertex, pixel, line, place in (("a[int(v.id)*k]", "0.0", 5, "vertex 2"),
                                            ("0.0", "a[2*k*here(f.pixel)]", 10, r"pixel \(700, 500\)")):
-            with self.subTest(place), tempfile.TemporaryDirectory() as folder:
-                path = Path(folder) / "scene.vg"
-                path.write_text(src.replace("VERTEX", vertex).replace("PIXEL", pixel))
-                p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--frames", "3",
-                                    "--out", folder, "--device", os.environ["VG_TEST_VULKAN"]],
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                self.assertNotEqual(p.returncode, 0, p.stdout)
-                self.assertNotRegex(p.stdout, r"VUID-|SYNC-HAZARD|Validation Error")
-                self.assertEqual(re.findall(r"(?m)^\d+$", p.stdout), ["0", "91", "1"], p.stdout)
-                self.assertRegex(p.stdout, r"(?s)VG E0201.*index 2, length 2"
-                                           rf".*scene\.vg:{line}:.*frame 2\n  {place}\n")
-                self.assertFalse(path.with_suffix(".png").exists())
+            with self.subTest(place):
+                path = self.file("scene.vg", src.replace("VERTEX", vertex).replace("PIXEL", pixel))
+                log = self.failure(path, "vulkan", 3)
+                self.assertEqual(re.findall(r"(?m)^\d+$", log), ["0", "91", "1"], log)
+                self.assertRegex(log, rf"(?s)VG E0201.*index 2, length 2.*scene\.vg:{line}:.*frame 2\n  {place}\n")
+                self.assertFalse((path.parent / "vulkan/frame.rgba").exists())

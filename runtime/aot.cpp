@@ -12,7 +12,7 @@
 
 namespace {
 // Compiled code holds a text by its characters, which end with a zero for native functions.
-// The length stands in front of them. aot.py lays out literals in the same way.
+// The length stands in front of them. compiler/aot.cpp lays out literals in the same way.
 struct Text {
   std::string data{};
   explicit Text(std::string_view a, std::string_view b = {}) {
@@ -326,6 +326,7 @@ std::shared_ptr<const vg::ObjectCode> vg::load(const std::filesystem::path& fold
 #define LIBC(name) VG(name)
   static const std::map<std::string, void*> known{
 #include "symbols.def"
+      {"ldexp", reinterpret_cast<void*>(static_cast<double (*)(double, int)>(ldexp))},  // C++ has several.
   };
   std::ifstream in(folder / "app.o", std::ios::binary);
   std::vector<char> file{std::istreambuf_iterator<char>(in), {}};

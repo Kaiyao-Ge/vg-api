@@ -69,7 +69,7 @@ struct Pipelines {
   using Type = vk::DescriptorType;
   const std::filesystem::path& module;
   vk::Device dev;
-  // The compiler reads a larger block from a buffer. See PUSH_BYTES in compiler/layout.py.
+  // The compiler reads a larger block from a buffer. See PUSH_BYTES in compiler/layout.hpp.
   uint32_t globalBytes;
   bool buffered;
   uint32_t arrayBase, storageSlots;
@@ -119,7 +119,7 @@ struct Pipelines {
     descriptors = dev.createDescriptorSetLayoutUnique(
         {.bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()});
     // Set 1 holds one fixed sampler for each of sample, tile and depth images, then a large block of globals.
-    // See SAMPLERS in compiler/spirv.py.
+    // See SAMPLERS in compiler/spirv.cpp.
     auto newSampler = [&](vk::Filter filter, vk::SamplerAddressMode edge) {
       return dev.createSamplerUnique({.magFilter = filter,
                                       .minFilter = filter,

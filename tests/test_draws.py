@@ -9,13 +9,13 @@ import subprocess
 import tempfile
 from unittest.mock import patch
 
-import demo
+from . import tools
 from .cases import each
 from .differential import observe
 from .gpu import RESOLVES, GpuTest
 from .programs import parse
 
-LIBRARY = f'import "{(demo.LIB / "graphics.vg").as_posix()}";\n'
+LIBRARY = f'import "{(tools.LIB / "graphics.vg").as_posix()}";\n'
 # LEFT covers the pixels with x < 0 in clip space. A 1 x 4 target then has two covered pixels.
 SHAPES = LIBRARY + """
 struct Corner { vec2 p; };
@@ -386,10 +386,10 @@ cpu void main() {
 """
         for frames in (1, 3, 12):
             with self.subTest(frames=frames):
-                _, values, _ = self.execute(source, frames=frames, headless=True)
+                _, values, _ = self.execute(source, frames=frames)
                 self.assertEqual(values, [2*frames + 2]*2 + [0, 0, frames])
         with self.assertRaises(subprocess.CalledProcessError) as error:
-            self.run_program(SHAPES + "cpu void main() { present(a); while (nextFrame()) {} }", headless=True)
+            self.run_program(SHAPES + "cpu void main() { present(a); while (nextFrame()) {} }")
         self.assertRegex(error.exception.stdout, r"one present per active frame\n  .*:\d+:\d+ ")
 
     def test_present_and_sample(self):
@@ -402,8 +402,8 @@ gpu void draw() {
 }
 cpu void main() { while (nextFrame()) { draw(); present(shown); } }
 """
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            image = demo.render(source, Path(tmp), self.device, frames=3, headless=True)
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+            image = tools.render(source, Path(tmp), self.device, frames=3)
             width, height = struct.unpack_from("<II", (Path(tmp) / "frame.rgba").read_bytes())
         self.assertIsNone(re.search("VUID-|SYNC-HAZARD", log.getvalue()))
         self.assertEqual((height, width), (2, 3))

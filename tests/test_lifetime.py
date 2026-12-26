@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import demo
+from . import tools
 from .gpu import GpuTest
 from .programs import parse
 
@@ -59,20 +59,6 @@ cpu void main() {
 
 
 class FlowTest(unittest.TestCase):
-    def test_versions_preserve_input_value_and_partial_writes(self):
-        src = """
-Array<int> a(2);
-cpu void update(Array<int>& x, Array<int> y) {
-    x[0] = 7;
-    print(y[0]);
-}
-gpu void change(Array<int>& t) { parallel for (int i : range(t.length())) { t[i] += 1; } }
-cpu void main() { update(&a,a); change(&a); print(a[1]); }
-"""
-        dump = parse(src).dump()
-        for edge in ("value a#0 -> y#1", "a#0 -> a#1", "print y#1", "a#1 -> a#2", "print a#2"):
-            self.assertIn(edge, dump)
-
     def test_draw_reads_previous_definitions_and_clear_breaks_only_depth(self):
         src = main("""
             Image<vec4> pic(size, vec4(0)); Depth test(size, 1);
@@ -82,11 +68,8 @@ cpu void main() { update(&a,a); change(&a); print(a[1]); }
             present(pic);
         """)
         program = parse(src)
-        self.assertEqual(program.batches()[0].resources,
+        self.assertEqual(program.plan[0].resources,
                          {"m.vertices": "read", "dst": "read_write", "z": "read_write"})
-        dump = program.dump()
-        self.assertIn("pic#2, test#3 -> pic#3, test#4", dump)
-        self.assertIn("present pic#3", dump)
 
     def test_image_helper_requires_the_right_kind(self):
         src = SCREEN.split("gpu void paint")[0] + """
@@ -115,9 +98,21 @@ parallel for (auto f : rasterize(screen, project, target(pic,z))) { f.emit(readC
 
 class LifetimeGpuTest(GpuTest):
     def frame(self, source, frames=1, fuse=True):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(source, Path(tmp), self.device, frames=frames, headless=True, fuse=fuse)
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+            pixels = tools.render(source, Path(tmp), self.device, frames=frames, fuse=fuse)
             return pixels, log.getvalue()
+
+    def test_versions_preserve_input_value_and_partial_writes(self):
+        src = """
+Array<int> a(2);
+cpu void update(Array<int>& x, Array<int> y) {
+    x[0] = 7;
+    print(y[0]);
+}
+gpu void change(Array<int>& t) { parallel for (int i : range(t.length())) { t[i] += 1; } }
+cpu void main() { update(&a,a); change(&a); print(a[1]); }
+"""
+        self.assertEqual(self.compute(src), ["0", "1"])
 
     def test_local_return_alias_and_reuse(self):
         for fuse in (True, False):
@@ -237,7 +232,7 @@ cpu void main() {
         self.assertEqual(self.frame(src)[0][:4], RED)
 
     def test_sail_survives_interleaved_targets_and_unmerged_passes(self):
-        source = (demo.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
+        source = (tools.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
         reference, _ = self.frame(source)
         source = source.replace("Image<vec4> picture(vec4(0));\nDepth z(1);\n", "")
         source = source.replace("parallel for (auto v : boat.vertices)", """
@@ -266,7 +261,7 @@ cpu void main() {
             self.assertIn("passes=3" if fuse else "passes=5", log)
 
     def test_typed_split_preserves_day_and_restarts_depth(self):
-        src = (demo.EXAMPLES / "split.vg").read_text(encoding="utf-8")
+        src = (tools.EXAMPLES / "split.vg").read_text(encoding="utf-8")
         reference, _ = self.frame(src)
         fresh = src.replace("clear(z, 1);", "Depth fresh(1);").replace(
             "evening(day, &split, &z);", "evening(day, &split, &fresh);")

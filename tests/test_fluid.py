@@ -7,11 +7,11 @@ import struct
 import tempfile
 import unittest
 
-import demo
+from . import tools
 from .cases import each
 from .test_app import APPLICATIONS, build, run
 
-FLUID = demo.EXAMPLES / "fluid"
+FLUID = tools.EXAMPLES / "fluid"
 STROKES = [(.23,.36,120,45,.05,.65,1.4), (.76,.65,-110,-50,1.5,.08,.32),
            (.57,.23,-28,100,1.2,.6,.02)]
 
@@ -135,7 +135,7 @@ class FluidTest(unittest.TestCase):
             simulate("--size","12","--dye","24","--viscosity","8","--frames","2","--save",state)
             compare(viscous)
             mask = root/"mask.png"
-            demo.save_png(mask,16,12,b"".join(bytes([255 if x==8 else 0]*3+[255])
+            tools.save_png(mask,16,12,b"".join(bytes([255 if x==8 else 0]*3+[255])
                                                for y in range(12) for x in range(16)))
             start = ["--size","12","--dye","24","--mask",mask,"--viscosity","4"]
             simulate(*start,"--frames","8","--save",state,"--record",record)

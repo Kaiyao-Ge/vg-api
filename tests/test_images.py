@@ -1,15 +1,14 @@
 """Images as two-dimensional arrays: values, versions, stored formats and required errors."""
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stdout
 import io
 from pathlib import Path
 import re
 import struct
 import subprocess
-import sys
 import tempfile
 import zlib
 
-import demo
+from . import tools
 from .cases import each
 from .differential import observe
 from .gpu import GpuTest
@@ -342,6 +341,11 @@ cpu void main() {
     see(a); show(2);
 }
 """, [1020.0, 1021.0]),
+    "grid of layers": (SHOW + """
+Images<vec4> p(4,2,1); Images<vec4> q(4,1,2); Array<int> k(2);
+gpu void see() { parallel for (int y, int x : range(p[k[0]].length(0), q[k[1]].length(1))) out[2*y+x] = 2*y+x; }
+cpu void main() { k[1] = 1; see(); show(4); }
+""", [0.0, 1.0, 2.0, 3.0]),
 }
 LAYERS = """
 gpu void see(Images<float> m, int k) {{ parallel for (int i : range(2)) out[i] = {}; }}
@@ -680,9 +684,10 @@ class ImagesTest(GpuTest):
                 self.assertEqual(len(before), 1 + checks)
 
     def test_cube_sizes(self):
-        with redirect_stderr(io.StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(FAULTS["cube of rectangles"][0])
-        self.assertRegex(log.getvalue(), r"VG E0202  cube expects six square images, got \[6, 2, 3\]\n.* in see\(\)")
+        self.assertRegex(error.exception.stdout,
+                         r"VG E0202  cube expects six square images, got \[6, 2, 3\]\n.* in see\(\)")
 
     @each({"front": (True,), "back": (False,)})
     def test_draw_a_cube(self, side, inside):
@@ -825,7 +830,7 @@ gpu float pick(Images<float> m, int y) { return m[1][y,0]; }
 gpu void run(Image<float>& a, Images<float> m, int h, int w) { BODY }
 cpu void main() { Image<float> a(4,4); Images<float> m(2,4,4); run(&a,m,4,4); }""".replace("BODY", text)
             with self.subTest(text):
-                shaders = products(parse(source, target="vulkan"))[1].values()  # Also without index checks.
+                shaders = products(source).shaders.values()  # Also without index checks.
                 self.assertEqual({args[2:] for code in shaders for op, args in instructions(code)
                                   if op == "ExecutionMode"}, {expected})
 
@@ -858,11 +863,11 @@ cpu void main() {
                 ("a[y,x+int(y == 9 && x == 18)] = 1.0;", "E0201", [r"\[9, 19\], shape \[10, 19\], axis 1", r"iteration \(9, 18\)"]),
                 ("if (x+y == 27 || x+y == 26 && y == 9) a[9,y*0] = 1.0;", "E0203",
                  [r"\[9, 0\]", r"iterations? \(9, 1[78]\)", r"iteration \(9, 1[78]\)"])):
-            with self.subTest(body), redirect_stderr(io.StringIO()) as log:
-                with self.assertRaises(subprocess.CalledProcessError):
+            with self.subTest(body):
+                with self.assertRaises(subprocess.CalledProcessError) as error:
                     self.compute(step(body, size="10,19", ramp=False))
                 for text in (code, *texts):
-                    self.assertRegex(log.getvalue(), text)
+                    self.assertRegex(error.exception.stdout, text)
 
     def test_copies(self):
         source = SHOW + """
@@ -968,8 +973,8 @@ gpu void draw() {
 }
 cpu void main() { while (nextFrame()) { draw(); present(color); } }
 """
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            image = demo.render(source, Path(tmp), self.device, frames=2, headless=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            image = tools.render(source, Path(tmp), self.device, frames=2)
             width, height = struct.unpack_from("<II", (Path(tmp) / "frame.rgba").read_bytes())
         self.assertEqual((height, width, len(image)), (3, 5, 3*5*4))
         for (y, x), color in (((0, 0), [0, 0, 255, 255]), ((0, 4), [255, 0, 255, 255]),
@@ -993,8 +998,8 @@ cpu void main() {
 }
 """
         for frames, color in ((1, [0, 0]), (2, [255, 0]), (3, [0, 255]), (4, [255, 0])):
-            with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-                image = demo.render(source, Path(tmp), self.device, frames=frames, headless=True)
+            with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+                image = tools.render(source, Path(tmp), self.device, frames=frames)
                 size = struct.unpack_from("<II", (Path(tmp) / "frame.rgba").read_bytes())
             self.assertNotRegex(log.getvalue(), "SYNC-HAZARD|VUID-|Validation Error")
             self.assertEqual((size, list(image[:8])), ((4, 2), [*color, 255, 255, *color, 0, 255]), frames)
@@ -1012,11 +1017,11 @@ cpu void main() {
 }"""
         for when, red in (("i != 2", 255), ("i == 0", 0)):
             with self.subTest(when):
-                image, values, _ = self.execute(source.replace("WHEN", when), frames=5, headless=True)
+                image, values, _ = self.execute(source.replace("WHEN", when), frames=5)
                 self.assertEqual((list(image), values), ([red, 0, 255, 255], [0, 1, 2]))
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log, \
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log, \
                 self.assertRaises(subprocess.CalledProcessError):
-            demo.render(source.replace("WHEN", "i > 9"), Path(tmp), self.device, frames=2, headless=True)
+            tools.render(source.replace("WHEN", "i > 9"), Path(tmp), self.device, frames=2)
         self.assertIn("without presenting an image", log.getvalue())
 
     def test_images_made_from_colors(self):
@@ -1054,7 +1059,7 @@ cpu Image<vec4> current() { return color; }
 cpu Image<vec4> render(Image<vec4> old) { Image<vec4> next(vec4(0)); invert(old, &next); return next; }
 cpu void main() { BODY present(color); }
 """
-        path = demo.EXAMPLES / "views.vg"
+        path = tools.EXAMPLES / "views.vg"
         for body, expected, copies in (
                 ("Image<vec4> old(2,2); draw(&color,1.0); old = color; draw(&color,0.0); see(old); see(color);",
                  [1, 0], 1),
@@ -1085,7 +1090,7 @@ cpu void main() { BODY present(color); }
                 ("for (int i=0; i<4; ++i) color = render(color); see(color);", [0], 0),
                 ("for (int i=0; i<3; ++i) { Image<vec4> now = render(color); see(now); color = now; }", [1, 0, 1], 0)):
             with self.subTest(body):
-                _, values, stats = self.execute(source.replace("BODY", body), source_path=path, headless=True)
+                _, values, stats = self.execute(source.replace("BODY", body), source_path=path)
                 self.assertEqual((values, stats["copies"]), (expected, copies))
 
     def test_draws(self):
@@ -1107,20 +1112,19 @@ cpu void main() {
     fill(); draw(&color,&z,tint,pixels); present(color);
 }
 """
-        path = demo.EXAMPLES / "views.vg"
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            image = demo.render(source.replace("SIZE", "vec4(0)"), Path(tmp), self.device, source_path=path,
-                                headless=True)
+        path = tools.EXAMPLES / "views.vg"
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+            image = tools.render(source.replace("SIZE", "vec4(0)"), Path(tmp), self.device, source_path=path)
             self.assertEqual(list(image[:4]), [255, 0, 0, 255])
-            with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(log):
-                demo.render(source.replace("SIZE", "1080,1440"), Path(tmp), self.device, source_path=path, headless=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                tools.render(source.replace("SIZE", "1080,1440"), Path(tmp), self.device, source_path=path)
             unread = source.replace("SIZE", "vec4(0)").replace("present(color)", "read(z); present(color)").replace(
                 "cpu void main", "gpu void read(Depth z) { parallel for (int i : range(1)) pixels[0,0] = vec4(z[0,0]); }\ncpu void main")
             tested = source.replace("SIZE", "vec4(0)").replace("target(color,z)", "target(color,in z)").replace(
                 "a[1,0].rgb", "a[1,0].rgb*z[0,0]")
             for program in unread, tested:
-                with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(log):
-                    demo.render(program, Path(tmp), self.device, source_path=path, headless=True)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    tools.render(program, Path(tmp), self.device, source_path=path)
         self.assertIn("VG E0102  z has four samples per pixel and color has one. Create z with a height", log.getvalue())
         self.assertEqual(len(re.findall(
             r"VG E0102  Cannot read z, which has four samples per pixel.*\n.*\n.* in main\(\)", log.getvalue())), 2)
@@ -1151,7 +1155,7 @@ cpu void main() {
     draw(&color,&z,m); present(color);
 }
 """
-        image, *_ = self.execute(source, headless=True)
+        image, *_ = self.execute(source)
         for (y, x), color in (((0, 2), [0, 0, 0]), ((0, 3), [255, 255, 0]), ((1, 3), [255]*3), ((1, 4), [0]*3),
                               ((2, 9), [0, 255, 0]), ((400, 4), [0, 0, 255]), ((400, 5), [255, 255, 0]),
                               ((800, 4), [188]*3)):  # Two texels per pixel select level 1.
@@ -1184,14 +1188,14 @@ cpu void main() {
     draw(&color,&z,sky); present(color);
 }
 """
-        image, *_ = self.execute(source, headless=True)
+        image, *_ = self.execute(source)
         for (y, x), color in (((0, 2), [0, 0, 255]), ((0, 3), [255, 0, 255]), ((500, 1000), [0, 0, 255]),
                               ((1040, 1000), [188, 0, 0])):  # Two pixels cross half of the face: an average.
             self.assertPixel(image[4*(1440*y+x):][:3], color)
 
     def run_app(self, source, folder):
-        p = subprocess.run([sys.executable, "-B", demo.HERE / "vg.py", "run", source, "--out",
-                            folder / source.stem, "--", "--device", self.device, "--headless"], cwd=folder,
+        p = subprocess.run([tools.VG, "run", source, "--out", folder / source.stem,
+                            "--", "--device", self.device, "--headless"], cwd=folder,
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf8")
         self.assertEqual(p.returncode, 0, p.stdout)
         self.assertNotRegex(p.stdout, "SYNC-HAZARD|VUID-|Validation Error")
@@ -1199,11 +1203,11 @@ cpu void main() {
 
     def test_png(self):
         pixels = bytes([0, 1, 10, 0, 11, 128, 254, 7, 255, 188, 90, 255, 3, 2, 1, 128, 40, 41, 42, 43, 99, 200, 250, 254])
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
-            demo.save_png(path/"in.png", 3, 2, pixels)
+            tools.save_png(path/"in.png", 3, 2, pixels)
             (path/"copy.vg").write_text(f"""
-import "{(demo.HERE/'lib'/'image.vg').as_posix()}";
+import "{(tools.HERE/'lib'/'image.vg').as_posix()}";
 Array<float> out(4);
 gpu void see(Image<vec4> a) {{ parallel for (int i : range(1)) {{
     vec4 c = a[0,2]; out[0] = c.x; out[1] = c.y; out[2] = a.length(1); out[3] = a[1,0].w; }} }}
@@ -1218,14 +1222,14 @@ cpu void main() {{
             self.assertEqual(self.pixels(path/"out.png"), pixels)
             # A level has a size of its own.
             (path/"level.vg").write_text(f"""
-import "{(demo.HERE/'lib'/'image.vg').as_posix()}";
+import "{(tools.HERE/'lib'/'image.vg').as_posix()}";
 cpu void main() {{
     Image<vec4> a(4,6); a = mipmaps(a); a.level(1) = readImage("in.png"); writePng("level.png", a.level(1));
 }}""")
             self.run_app(path/"level.vg", path)
             self.assertEqual(self.pixels(path/"level.png"), pixels)
             # 16 bits per channel hold the same sRGB values, although the file does not say so.
-            demo.save_png(path/"in.png", 3, 2, bytes(x for value in pixels for x in (value, value)), depth=16)
+            tools.save_png(path/"in.png", 3, 2, bytes(x for value in pixels for x in (value, value)), depth=16)
             self.run_app(path/"copy.vg", path)
             self.assertEqual(self.pixels(path/"out.png"), pixels)
 
@@ -1250,11 +1254,11 @@ cpu void main() {{
 
     def test_floor(self):
         """A PNG becomes a mipmapped texture on a mesh, a loop filters the picture, and it is presented."""
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path/"assets").mkdir()
-            demo.save_png(path/"assets"/"coffee.png", 64, 64, bytes([255, 0, 0, 255]*64 + [0, 255, 0, 255]*64)*32)
-            self.run_app(demo.EXAMPLES/"floor.vg", path)
+            tools.save_png(path/"assets"/"coffee.png", 64, 64, bytes([255, 0, 0, 255]*64 + [0, 255, 0, 255]*64)*32)
+            self.run_app(tools.EXAMPLES/"floor.vg", path)
             pixels = self.pixels(path/"preview.png")
         at = lambda y, x: list(pixels[4*(1440*y+x):][:4])
         self.assertEqual(at(10, 700), [196, 206, 221, 255])

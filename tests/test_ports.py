@@ -4,24 +4,24 @@ import re
 import tempfile
 import unittest
 
-import demo
-from .programs import lower
+from . import tools
+from .programs import products
 from .test_app import APPLICATIONS, build, run
 
 
 class PortTest(unittest.TestCase):
     def test_first_tape_and_constant_collision(self):
-        first = demo.EXAMPLES/"micrograd/first/engine.vg"
+        first = tools.EXAMPLES/"micrograd/first/engine.vg"
         conflict = """Array<int> bins(256);
 gpu void hist(){parallel for (int i:range(4)) bins[0]+=1;}
 cpu void main(){hist();print(bins[0]);}"""
         for target in ("native","vulkan"):
             with self.assertRaisesRegex(ValueError, "E0103.*read-only"):
-                lower(first.read_text(encoding="utf8"),target=target)
+                products(first.read_text(encoding="utf8"),target=target)
             borrowed = first.read_text().replace("leaf(Tape t", "leaf(Tape& t").replace("leaf(t,", "leaf(&t,")
-            lower(borrowed, target=target)
+            products(borrowed, target=target)
             with self.assertRaisesRegex(ValueError,"E0203"):
-                lower(conflict,target=target)
+                products(conflict,target=target)
 
     def test_standalone_examples(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -32,7 +32,7 @@ cpu void main(){hist();print(bins[0]);}"""
                                    (("cubic",),[36,33,.9033203125,.62652892388])]),
                 ):
                     with self.subTest(target=target, sample=sample):
-                        exe = build(Path(tmp)/sample, demo.EXAMPLES/sample/"main.vg", target)
+                        exe = build(Path(tmp)/sample, tools.EXAMPLES/sample/"main.vg", target)
                         for args,expected in cases:
                             p = run(exe,target,*args)
                             self.assertEqual(p.returncode,0,p.stderr)

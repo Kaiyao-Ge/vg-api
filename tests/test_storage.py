@@ -3,10 +3,10 @@ import re
 import subprocess
 import unittest
 
-import demo
+from . import tools
 from .cases import alone, each
 from .gpu import GpuTest
-from .programs import lower
+from .programs import products
 from .shaders import host_calls
 
 
@@ -71,14 +71,14 @@ cpu void main(){
 class StorageTest(unittest.TestCase):
     def test_index_call_occurs_once(self):
         for update in ("a[nextIndex()] += 1;", "++a[nextIndex()];", "a[nextIndex()]--;"):
-            host = lower(INDEX.replace("UPDATE", update))[-1]
+            host = products(INDEX.replace("UPDATE", update)).host
             self.assertEqual(host_calls(host, "main").count("fn.nextIndex"), 1)
 
     def test_field_updates_do_not_escape(self):
-        self.assertNotIn("edit", host_calls(lower(FIELD)[-1], "main"))
+        self.assertNotIn("edit", host_calls(products(FIELD).host, "main"))
 
     def test_deferred_index_is_observed_once(self):
-        self.assertEqual(host_calls(lower(DEFERRED)[-1], "main").count("word"), 1)
+        self.assertEqual(host_calls(products(DEFERRED).host, "main").count("word"), 1)
 
     def test_member_store_uses_vg_width(self):
         # The math call and the field write must both preserve VG's float width.
@@ -88,7 +88,8 @@ Array<Pair> a(1);
 cpu void main() { a[0].n=17; a[0].x=sqrt(4.0); print(a[0].n); }
 """
         # One axis with its index and two unused ones, the offset, the size, the value, and 1 for a write.
-        stores = re.findall(r"i32 1, i32 0, i32 0, i32 0, i32 (\d+), i32 (\d+), i8\* [^,]*, i32 1,", lower(source)[-1])
+        stores = re.findall(r"i32 1, i32 0, i32 0, i32 0, i32 (\d+), i32 (\d+), i8\* [^,]*, i32 1,",
+                            products(source).host)
         self.assertEqual(stores, [("4", "4"), ("0", "4")])
 
 
@@ -140,7 +141,7 @@ cpu void main() {
 
 class PlacementGpuTest(GpuTest):
     def test_arrays_and_partial_write(self):
-        source = (demo.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
+        source = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
         for n in (1024, 65536):
             values, stats = self.run_program(source.replace("1024", str(n)))
             self.assertEqual(values, [84])
@@ -175,7 +176,7 @@ class PlacementGpuTest(GpuTest):
         self.assertIn("GPU array index out of bounds", error.exception.stdout)
 
     def test_chain_placements(self):
-        source = (demo.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
+        source = (tools.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
         # Both arrays are used by both processors. Swap only their placements.
         for policy, mapped, calls, size in (("mapped", 2, 0, 0), ("device", 0, 2, 264),
                                              ("mixed", 1, 1, 4), ("mixed-reverse", 1, 1, 260)):

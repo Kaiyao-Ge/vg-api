@@ -4,12 +4,12 @@ import math
 import re
 import unittest
 
-import demo
-from compiler.frontend import LIB
+from . import tools
+from .tools import LIB
 from .cases import each
 from .differential import launched, observe
 from .gpu import GpuTest
-from .programs import analyze, parse, products
+from .programs import analyze, products
 from .reference import evaluate
 from .shaders import instructions
 
@@ -150,7 +150,7 @@ cpu void main() {
 
     def test_a_program_can_have_functions_with_the_same_names(self):
         self.assertGreater(len(FUNCTIONS), 40)
-        for path in sorted([*demo.EXAMPLES.glob("*.vg"), *demo.EXAMPLES.glob("*/main.vg")]):
+        for path in sorted([*tools.EXAMPLES.glob("*.vg"), *tools.EXAMPLES.glob("*/main.vg")]):
             source = path.read_text(encoding="utf8")
             if "void main()" not in source:
                 continue
@@ -159,7 +159,7 @@ cpu void main() {
             extra = "\nstruct Mine { float x; };\n" + "\n".join(
                 f"gpu int {name}(Mine x) {{ return 1; }}" for name in sorted(FUNCTIONS - used))
             with self.subTest(path):
-                first, second = (products(parse(s, source_path=path))[1]
+                first, second = (products(s, source_path=path).shaders
                                  for s in (source, source + extra))
                 self.assertEqual(first.keys(), second.keys())
                 self.assertTrue(all(code(first[k]) == code(second[k]) for k in first))
@@ -210,7 +210,7 @@ gpu void draw(Image<vec4>& image, Depth& z) {
         f.emit(vec3(dFdx(f.p.x)*720, -dFdy(f.p.y)*540, fwidth(f.p).y*270));
 }
 cpu void main() { while (nextFrame()) { Image<vec4> image(vec4(0)); Depth z(1); draw(&image,&z); present(image); } }"""
-        image, *_ = self.execute(source, headless=True, frames=1)
+        image, *_ = self.execute(source, frames=1)
         self.assertPixel(image[:4], (255, 0, 188, 255))
 
 

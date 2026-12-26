@@ -12,17 +12,17 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-import demo  # noqa: E402
+from tests import tools  # noqa: E402
 from tests.test_scenes import FRAMES, REFERENCES, SCENES, blocks  # noqa: E402
 
 TIMES = "gpu", "gpu p95", "frame", "frame p95"
-OUT = demo.BUILD.parent / "scenes"
+OUT = ROOT / "build" / "scenes"
 
 
 def compile_scene(name):
-    path, folder = demo.EXAMPLES / name / "main.vg", OUT / name
+    path, folder = tools.EXAMPLES / name / "main.vg", OUT / name
     folder.mkdir(parents=True, exist_ok=True)
-    subprocess.run([sys.executable, ROOT / "vg.py", "emit", path, "--out", folder], check=True)
+    subprocess.run([tools.VG, "emit", path, "--out", folder], check=True)
 
 
 def run(command, folder):
@@ -34,7 +34,7 @@ def run(command, folder):
 
 def vg(name, frames, cli):
     """Four times in milliseconds and the last picture."""
-    text = run([demo.launcher("vulkan"), "--raw", ".", "--device", cli.device, "--storage", "auto", "--headless",
+    text = run([tools.launcher("vulkan"), "--raw", ".", "--device", cli.device, "--storage", "auto", "--headless",
                 "--frames", str(frames)], OUT / name)
     times = [int(re.search(rf"\b{key}=(\d+)", text)[1]) / 1000
              for key in ("gpu_us", "gpu_p95_us", "frame_us", "frame_p95_us")]
@@ -66,7 +66,7 @@ def main():
         (OUT / name).mkdir(parents=True, exist_ok=True)
         if cli.references:
             for frames in FRAMES:
-                demo.save_png(REFERENCES / f"{name}-{frames}.png", 80, 45, blocks(hand(name, frames, cli)[1]))
+                tools.save_png(REFERENCES / f"{name}-{frames}.png", 80, 45, blocks(hand(name, frames, cli)[1]))
             continue
         compile_scene(name)
         rows = {vg: [], hand: [], waiting: []}

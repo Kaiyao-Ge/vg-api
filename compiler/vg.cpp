@@ -192,7 +192,7 @@ static std::map<std::string, std::string> compiled(Program& program, const Optio
 }
 
 static fs::path build(const Arguments& arguments) {
-  auto program = compile(contents(arguments.source), Place::Source, Place::Plan, arguments.options);
+  auto program = compile(contents(arguments.source), Place::Plan, arguments.options);
   if (arguments.dumpPlan) dumpPlan(program);
   for (auto& [name, f] : program.functions)
     if (f.external && f.provided.empty() && arguments.native.empty())
@@ -220,9 +220,9 @@ static void emit(const Arguments& arguments) {
                                              : contents(arguments.source);
   std::map<std::string, std::string> files;
   if (const auto& after = arguments.after; !after.empty()) {
-    files[after + ".ir"] = emit(input, Place::Source, *placeNamed(after), arguments.options);
+    files[after + ".ir"] = write(compile(input, *placeNamed(after), arguments.options));
   } else {
-    auto program = compile(input, Place::Source, Place::Plan, arguments.options);
+    auto program = compile(input, Place::Plan, arguments.options);
     files = compiled(program, arguments.options);
     if (program.exports.size()) {
       auto escaped = [](const fs::path& path) {

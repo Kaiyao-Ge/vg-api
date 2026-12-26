@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 
-import demo
+from . import tools
 from .gpu import STORAGE
 from .reference import evaluate
 
@@ -405,16 +405,13 @@ cpu void main() { launch();""")
 
 
 def observe(source, target, options):
-    demo.build(target)
     device = os.environ.get("VG_TEST_VULKAN", "RTX") if target == "vulkan" else ""
     with tempfile.TemporaryDirectory() as tmp:
-        out, log = Path(tmp), io.StringIO()
-        path = out / "case.vg"
-        path.write_text(source, encoding="utf8")
+        log = io.StringIO()
         code, failed = None, False
         with redirect_stdout(log), redirect_stderr(log):
             try:
-                demo.render(source, out, device, source_path=path, target=target, **options)
+                tools.render(source, Path(tmp), device, target=target, **options)
             except (subprocess.CalledProcessError, ValueError) as ex:
                 failed = True
                 print(ex)
@@ -472,7 +469,7 @@ def check(name, source, target, options):
     if reason:
         def fails(candidate):
             return bool(mismatch(evaluate(candidate), observe(candidate, target, options)))
-        dest = demo.HERE / "build" / "differential" / name
+        dest = tools.HERE / "build" / "differential" / name
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "original.vg").write_text(source, encoding="utf8")
         (dest / "reduced.vg").write_text(shrink(source, fails), encoding="utf8")
@@ -495,7 +492,7 @@ def cases(seeds, shapes=(), values=(), transfers=()):
     from .test_reference import CAPACITY, EXPLICIT, INFERRED
     from .test_values import ORDER
     for name in ("arrays", "chain", "graph", "loops", "scan", "reduce"):
-        yield name, (demo.EXAMPLES / (name + ".vg")).read_text(encoding="utf8")
+        yield name, (tools.EXAMPLES / (name + ".vg")).read_text(encoding="utf8")
     yield "stencil", HEAT
     yield "lengths", SUM
     yield "zip", ZIP

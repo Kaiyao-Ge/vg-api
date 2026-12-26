@@ -9,13 +9,13 @@
 先看首次移植的效果。三个位置参数依次为速度网格高度、染料网格高度和步数。下列命令会在当前目录写入 `first.png`。
 
 ```powershell
-.\vg.cmd run examples/fluid/first/viewer.vg --out dist/vulkan/fluid-first-viewer -- --device RTX --headless 128 768 270
+.\vg run examples/fluid/first/viewer.vg --out dist/vulkan/fluid-first-viewer -- --device RTX --headless 128 768 270
 ```
 
 运行扩展版，打开窗口、加载障碍图并录制笔触。
 
 ```powershell
-.\vg.cmd build examples/fluid/viewer.vg --out dist/vulkan/fluid-viewer
+.\vg build examples/fluid/viewer.vg --out dist/vulkan/fluid-viewer
 .\dist\vulkan\fluid-viewer\viewer.exe --device RTX --mask assets/coffee.png --record brush.bin --save end.bin
 ```
 
@@ -26,10 +26,10 @@
 .\dist\vulkan\fluid-viewer\viewer.exe --device RTX --headless --mask assets/coffee.png --replay brush.bin --preview replay.png --save replay.bin
 
 # 从终点继续计算 60 步。初始场、障碍和参数来自存档。
-.\vg.cmd run examples/fluid/main.vg --target vulkan --out dist/vulkan/fluid-main -- --device RTX --load end.bin --frames 60 --save more.bin
+.\vg run examples/fluid/main.vg --target vulkan --out dist/vulkan/fluid-main -- --device RTX --load end.bin --frames 60 --save more.bin
 
 # 在没有 GPU 的机器上运行小规模计算。
-.\vg.cmd run examples/fluid/main.vg --target native --out dist/native/fluid-main -- --size 24 --dye 48 --frames 4 --save cpu.bin
+.\vg run examples/fluid/main.vg --target native --out dist/native/fluid-main -- --size 24 --dye 48 --frames 4 --save cpu.bin
 ```
 
 | 选项 | 含义 |
@@ -56,7 +56,7 @@
 
 [当前求解器](solver.vg) 只声明一份速度、压力和染料。每轮 Jacobi 用 `relax(grid,rhs,&p)` 更新压力。每格读取本轮开始时的四邻压力，下一轮自动读新值。速度平流结束后，染料平流立即读到新速度。障碍、黏性、显示和存档使用相同的变量，无须根据步数选缓冲。首版保留手动交换，供回归对照。
 
-运行 `.\vg.cmd build examples/fluid/main.vg --target vulkan --dump-plan` 可查看每个内核的源码位置和缓冲决策。六处邻域更新均标为 `overwrite`，直接写满下一版本，无须复制旧数据。`preserve` 表示需要保留旧内容，`check writers` 表示运行时检查重复写入。后两种情况在本例中都没有出现。
+运行 `.\vg build examples/fluid/main.vg --target vulkan --dump-plan` 可查看每个内核的源码位置和缓冲决策。六处邻域更新均标为 `overwrite`，直接写满下一版本，无须复制旧数据。`preserve` 表示需要保留旧内容，`check writers` 表示运行时检查重复写入。后两种情况在本例中都没有出现。
 
 ### 改用现在的语言
 
@@ -106,7 +106,7 @@
 ```powershell
 $env:VG_TEST_VULKAN = 'RTX'
 $env:VG_TEST_ALL_FRAMES = '1'
-python -B -m unittest -v tests.test_fluid
+python -B -m tests test_fluid
 ```
 
 [测试](../../tests/test_fluid.py) 使用独立 Python 双精度求解器核对 `native` 和指定的 Vulkan 设备。速度和压力网格为 32 × 24，染料为 64 × 48。逐步核对前四步的全部场值，最大绝对误差要求小于 0.001，相对 L2 误差小于 0.0001。还验证黏性、障碍、记录、中断恢复、损坏输入和尺寸预算。设置 `VG_TEST_ALL_FRAMES` 时额外核对首版与扩展版在同一后端生成的完整存档字节。
@@ -116,7 +116,7 @@ python -B -m unittest -v tests.test_fluid
 ```powershell
 git clone https://github.com/PavelDoGreat/WebGL-Fluid-Simulation.git build/webgl-fluid
 git -C build/webgl-fluid checkout --detach a2d292931f19d9b3b9f564e23e6c32729d2121c3
-.\vg.cmd build examples/fluid/first/main.vg --out dist/vulkan/fluid-first-main
+.\vg build examples/fluid/first/main.vg --out dist/vulkan/fluid-first-main
 python -B -m tests.compare_fluid build/webgl-fluid "C:\Program Files\Google\Chrome\Application\chrome.exe" dist/vulkan/fluid-first-main/main.exe
 ```
 

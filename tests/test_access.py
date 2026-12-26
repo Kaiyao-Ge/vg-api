@@ -4,7 +4,7 @@ import unittest
 
 from .cases import each
 from .gpu import GpuTest
-from .programs import lower, parse
+from .programs import parse, products
 from .reference import evaluate
 from .shaders import opcodes
 
@@ -65,7 +65,7 @@ class AccessTest(unittest.TestCase):
     def test_conditional_extent(self):
         for fuse in (True, False):
             for index in ("i", "i+0"):
-                lower(CROP.replace("dst[i]", f"dst[{index}]"), fuse=fuse)
+                products(CROP.replace("dst[i]", f"dst[{index}]"), fuse=fuse)
             for target in ("vulkan", "native"):  # Before any emitter runs.
                 with self.assertRaisesRegex(ValueError, "exceeds dst"):
                     parse(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse, target=target)
@@ -79,7 +79,7 @@ class AccessTest(unittest.TestCase):
             subscript = "i"
             for _ in range(levels):
                 subscript = f"b[({subscript}+1)%4]"
-            shaders = lower(NESTED.replace("BODY", body.replace("DEEP", subscript)))[1]
+            shaders = products(NESTED.replace("BODY", body.replace("DEEP", subscript))).shaders
             return opcodes(shaders["0.comp"]).count("FunctionCall")
 
         few, some, many = map(checks, (2, 4, 6))
@@ -95,7 +95,7 @@ gpu void update() {{ parallel for (int i:range(4)) {{ data[i]={expr}; }} }}
 cpu void main() {{ update(); }}
 """
             with self.subTest(expr=expr):
-                self.assertIn("version data", parse(code).dump())
+                self.assertIn("vgNext_data", parse(code).plan[0].versions)
 
     def test_single_active_lane(self):
         code = """
@@ -177,7 +177,7 @@ Array<int> a(2);
 gpu void set(int n) {parallel for (int i:range(n)) {a[0]=i;}}
 cpu void main(){set(1); print(a[0]);}
 """
-        self.assertIn("vg_conflict", lower(code)[-1])
+        self.assertIn("vg_conflict", products(code).host)
         self.assertEqual(self.run_program(code)[0], [0])
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.run_program(code.replace("set(1)", "set(2)"))

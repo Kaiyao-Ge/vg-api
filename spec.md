@@ -491,7 +491,7 @@ gpu void histogram(Array<int> keys, Array<int>& bins) {
 | `sample(image,vec2)`、`sample(image,vec2,float)`、`tile(image,vec2)`、`tile(image,vec2,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 | `cube(images,vec3)`、`cube(images,vec3,float)` | 返回像素类型，第三个实参为级别。见第 5.4 节 |
 
-`vulkan` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。CPU 函数在两个目标上都可使用向量、矩阵和它们的数学函数。在 `native` 上，GPU 函数还不能使用向量和矩阵，遇到时报 `E0102`。指令在各目标上的实现见 [instructions.py](compiler/instructions.py)。
+`vulkan` 和 `native` 共有的计算子集只依赖标量算术、转换、数组及第 7 节的标量流操作。CPU 函数在两个目标上都可使用向量、矩阵和它们的数学函数。在 `native` 上，GPU 函数还不能使用向量和矩阵，遇到时报 `E0102`。指令在各目标上的实现见 [instructions.cpp](compiler/instructions.cpp)。
 
 ### 8.3　帧
 
@@ -627,9 +627,9 @@ VG E0201  GPU array index out of bounds (index [3, -1], shape [4, 4], axis 1)
 
 ### 10.3　编译器与运行时约束
 
-独立程序由启动器和目标文件 `resources/app.o` 组成。编译器在构建时检查目标文件引用的每个符号，未知符号直接报错。目标文件记录接口版本，启动器遇到不同的版本就拒绝运行。启动器先写入代码页，再改为只读可执行，任何内存页都不会同时可写和可执行。C++ 模块用同样的 `app.o`，由宿主中的运行时加载，引用的外部函数取自宿主。
+独立程序由启动器和目标文件 `resources/app.o` 组成。目标文件记录接口版本。启动器载入时检查版本和它引用的每个符号，版本不同或符号未知就拒绝运行。启动器先写入代码页，再改为只读可执行，任何内存页都不会同时可写和可执行。C++ 模块用同样的 `app.o`，由宿主中的运行时加载，引用的外部函数取自宿主。
 
-位置属于元数据，不参与表达式相等判断。优化替换和临时变量不得把用户下标错标到生成的 SPIR-V 或 LLVM IR 行。运行时报告错误时使用与实际派发相对应的调用记录，即使同一内核在同一帧调用多次。查看 `--dump-ir` 输出时，`valid 0` 表示下标检查，`checked_count 0` 表示派发范围检查，其中编号 `0` 对应同一次编译的 `site 0` 行。编号在不同构建之间不保证相同。
+位置属于元数据，不参与表达式相等判断。优化替换和临时变量不得把用户下标错标到生成的 SPIR-V 或 LLVM IR 行。运行时报告错误时使用与实际派发相对应的调用记录，即使同一内核在同一帧调用多次。查看 `vg emit --after plan` 写出的 `plan.ir` 时，`valid` 表示下标检查，`checked_count` 表示派发范围检查，节点末尾的 `@` 编号对应同一文件中的源码位置。编号在不同构建之间不保证相同。
 
 当前 GPU 只传回一条 16 个 32 位字的错误记录，源码留在主机。保留最近 6 层 CPU 调用，最多积累 1024 次带检查的派发后主动检查。无待检查工作时观察边界无需读取诊断缓冲。上述容量是实现选择。
 
@@ -649,7 +649,7 @@ VG E0201  GPU array index out of bounds (index [3, -1], shape [4, 4], axis 1)
 | CPU 字符串、外部 C 函数与独立计算程序 | 支持 | 支持 |
 | C++ 模块导出 | 支持 | 支持 |
 
-Vulkan 是唯一的 GPU 目标。`native` 在主机上执行 `gpu` 循环。两个目标的 CPU 代码由同一个 LLVM 后端生成，见[启动器和发布包](README.md#启动器和发布包)。
+Vulkan 是唯一的 GPU 目标。`native` 在主机上执行 `gpu` 循环。两个目标的 CPU 代码由同一个 LLVM 后端生成，见[编译 VG 和发布包](README.md#编译-vg-和发布包)。
 
 资源上限取决于设备和运行环境。Vulkan 的全局值、入口的值参数和需要检查的调用标识放在同一块数据中，带错误记录的批次多用一个 32 位字。不超过 128 字节时使用推送常量，更大时编译器改用缓冲区，只受单个存储缓冲区的设备上限约束。选择在编译时完成，各设备相同。二进制网格使用当前布局，`int` 和 `float` 占 4 字节，`vec2` 占 8 字节并按 8 对齐，`vec3` 占 12 字节并按 16 对齐，`vec4` 占 16 字节并按 16 对齐。字段依次对齐，结构体步长补齐到最大字段对齐。不得按宿主结构体的默认填充推测布局。
 
@@ -662,7 +662,7 @@ Vulkan 是唯一的 GPU 目标。`native` 在主机上执行 `gpu` 循环。两�
 [差分工具](tests/differential.py) 对同一源码比较输出序列的长度、顺序、值及错误码。整数逐项精确相等。当前浮点样本比较十进制打印结果，要求绝对差不超过 `max(1e-6, 1e-5 × max(|a|, |b|))`。这同时容纳打印舍入和本组样本的运算顺序差异。非有限结果、病态求和或不同的数值算法需要单独制定判据。
 
 ```powershell
-python -m unittest tests.test_reference tests.test_diagnostics tests.test_differential
+python -m tests test_reference test_diagnostics test_differential
 python -m tests.differential --targets native vulkan --extended
 ```
 

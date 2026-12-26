@@ -17,46 +17,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Test the compiler
+      - name: Build the compiler before installing Vulkan
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev spirv-tools
           python3 -m pip install --target build/llvm llvmlite==0.48.0
+          cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cmake --target install
+
+      - name: Test the compiler and CPU execution
+        run: |
           python3 -m tests \
             test_core.CoreTest test_lifetime.FlowTest test_access.AccessTest \
             test_movement.HostLoopTest test_modules.ModuleTest test_native \
             test_instances.InstanceTest test_reductions.ReductionTest \
             test_filter.FilterTest test_scan.ScanTest \
             test_demo.TypedTest test_demo.MapTest \
-            test_demo.LoopInferenceTest test_demo.StreamGraphTest test_text
+            test_demo.LoopInferenceTest test_demo.StreamGraphTest
           # The first micrograd draft is rejected on purpose.
           for file in $(grep -rl "^cpu void main()" examples | grep -v micrograd/first); do
-            python3 demo.py "$file" --dump-ir > /dev/null
-            python3 demo.py "$file" --dump-ir --no-fuse > /dev/null
+            ./vg emit "$file" --after plan --out build/plan
+            ./vg emit "$file" --after plan --no-fuse --out build/plan
           done
-
-      - name: Test CPU execution before installing Vulkan
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
           echo 'cpu void main() { print(cross(vec3(1,2,3), vec3(0,1,0)).z); }' > build/vectors.vg
-          python3 vg.py run build/vectors.vg | grep -x 1
-          python3 -m tests test_aot test_build test_targets test_app test_reference test_diagnostics test_differential test_shapes
+          ./vg run build/vectors.vg | grep -x 1
+          python3 -m tests test_aot test_targets test_app test_reference test_diagnostics test_differential test_shapes
           VG_TEST_TARGETS=native python3 -m tests test_lengths
 
-      - name: Install Vulkan and build tools
+      - name: Install Vulkan and build its launcher
         run: |
           sudo apt-get install -y --no-install-recommends \
-            libglm-dev libvulkan-dev libx11-dev spirv-tools \
+            libglm-dev libvulkan-dev libx11-dev \
             mesa-vulkan-drivers vulkan-validationlayers
+          cmake -S . -B build/cmake
+          cmake --build build/cmake --target install
 
       - name: Run compute and offscreen graphics on llvmpipe
         env:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_LAYER_VALIDATE_SYNC: "1"
-          VG_VALIDATE: "1"
           VG_TEST_STORAGE: mapped
         run: |
-          python3 demo.py arrays.vg --device llvmpipe > arrays.log
-          grep -x '84' arrays.log
+          ./vg run examples/arrays.vg -- --device llvmpipe | grep -x 84
           VG_TEST_VULKAN=llvmpipe python3 -m tests \
             test_version_storage.VulkanStorageTest \
             test_record_prefetch \
@@ -67,19 +69,17 @@ jobs:
             test_scan.ScanGpuTest.test_boundaries \
             test_movement.MovementTest.test_mapped_temporaries_wait_for_reuse \
             test_demo.DemoTest.test_sail_gpu
-          python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
-          test -s build/vg/output/lanterns.png
-          python3 demo.py feedback.vg --storage auto --device llvmpipe --headless --frames 3
-          test -s build/vg/output/feedback.png
-          python3 demo.py feedback.vg --storage mapped --device llvmpipe --headless --frames 3 --out build/mapped
-          cmp build/vg/output/feedback.png build/mapped/feedback.png
-          python3 package.py build/package
-          env -i PATH= "$(command -v python3)" -B build/package/vg.py run examples/chain.vg --target native | grep -x 129
+          ./vg run examples/lanterns.vg -- --device llvmpipe --headless --frames 1
+          test -s preview.png
+          ./vg run examples/feedback.vg -- --storage auto --device llvmpipe --headless --frames 3
+          mv preview.png build/auto.png
+          ./vg run examples/feedback.vg -- --storage mapped --device llvmpipe --headless --frames 3
+          cmp build/auto.png preview.png
           cmake -S examples/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/thermal --target thermal
           build/thermal/thermal assets/heat.png --device llvmpipe --headless --frames 2 --out build/result
           test -s build/result/heat.pgm && test -s build/result/preview.png
-          python3 vg.py run examples/thermal/viewer.vg -- assets/heat.png --device llvmpipe --headless --frames 2 --out build/viewer
+          ./vg run examples/thermal/viewer.vg -- assets/heat.png --device llvmpipe --headless --frames 2 --out build/viewer
           cmp build/result/heat.pgm build/viewer/heat.pgm
           cmp build/result/preview.png build/viewer/preview.png
           VG_TEST_VULKAN=llvmpipe python3 -m tests test_targets.ThermalComputeTest test_fluid test_differential
@@ -87,7 +87,7 @@ jobs:
           VG_TEST_VULKAN=llvmpipe python3 -m tests \
             test_composition test_indexed_updates test_ports test_record_returns \
             test_storage.StorageTest test_storage.BindingGpuTest test_values test_versions \
-            test_overloads test_disjoint
+            test_overloads test_disjoint test_build
 
       - name: Draw on llvmpipe
         env:

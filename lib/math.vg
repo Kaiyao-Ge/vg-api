@@ -1,4 +1,4 @@
-// "extern gpu" declares one instruction, see compiler/instructions.py. The other functions are ordinary VG.
+// "extern gpu" declares one instruction, see compiler/instructions.cpp. The other functions are ordinary VG.
 // A function of float also takes vectors and then works on each component.
 extern gpu float sin(float x);
 extern gpu float cos(float x);

@@ -4,13 +4,10 @@ import io
 from itertools import product
 from pathlib import Path
 import re
-import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
 
-import demo
-from compiler import frontend
+from . import tools
 from .cases import each
 from .differential import check, launched, mismatch, observe
 from .programs import parse, products
@@ -696,6 +693,8 @@ REJECTED = {
     "region as a value": ("int r = 0; gpu int f(Array<int> x) { return sum(x); } "
                           "gpu void f(auto x, auto& y) { parallel for (int i : range(1)) y[i] = x[i]; } "
                           "gpu void go(Array<int> a, Array<int>& b) { r = f(a,&b); } cpu void main() { }", "f has no return value"),
+    "region in a map": ("gpu void f(auto x) { parallel for (int i : range(1)) { } } "
+                        "gpu void go(Array<int> a, Array<int>& b) { b = map(a,f); } cpu void main() { }", "f has no return value"),
     "list with a later call": ("Array<int> a = {-one(1),2}; gpu int one(int x) { return x; } cpu void main() { }", ""),
     "arms": (loop("float x = i > 1 ? n : 0.5;"), "Invalid conditional"),
     "break": (loop("break;"), "break requires a sequential loop"),
@@ -746,8 +745,8 @@ REJECTED = {
 }
 
 # Every name in the compiler. ZERO stands for a sum over all of them that is zero.
-SOURCES, LIBRARY = ("".join(p.read_text(encoding="utf8") for p in sorted((demo.HERE / folder).glob(files)))
-                    for folder, files in (("compiler", "*.py"), ("lib", "*.vg")))
+SOURCES, LIBRARY = ("".join(p.read_text(encoding="utf8") for p in sorted((tools.HERE / folder).glob(files)))
+                    for folder, files in (("compiler", "*.[ch]pp"), ("lib", "*.vg")))
 NAMES = sorted(set(re.findall(r"\b(?:vg|gl_)\w*", SOURCES)) - set(re.findall(r"(\w+)\(", LIBRARY))
                | {"vgHost_twice", "vgStep0", "vgPartial0", "vgOutput1", "vgOut_run", "i", "lane", "Args"})
 TYPES = ["Aggregate", "Cube", "Fragments", "Function", "Index", "Stream", "Target", "color", "i64", "ivec3", "sampled"]
@@ -832,7 +831,7 @@ gpu void run() { USES } cpu void main() { run(); }"""
             text = source.replace("USES", " ".join(use for k, use in uses.items() if k != name))
             for kind in kinds if name != "filter" else kinds[:4]:
                 with self.subTest(name, kind=kind):
-                    own, other = (products(parse(text.replace("OWN", kind.replace("NAME", new)), target="vulkan"))
+                    own, other = (products(text.replace("OWN", kind.replace("NAME", new)))
                                   for new in (name, "other"))
                     self.assertEqual(own, other)
 
@@ -863,8 +862,8 @@ gpu void run() { USES } cpu void main() { run(); }"""
 R one = {ROW}; Mesh<R> rows = {{ {ROW}, {ROW}, {ROW} }};
 gpu void lift() {{ parallel for (auto r : rows.vertices) r.w += one.w; }}
 cpu void main() {{ lift(); }}"""
-        _, _, meshes, values, _ = products(parse(source, target="vulkan"))
-        self.assertEqual(meshes["rows"].data, bytes(values)*3)
+        files = products(source).files
+        self.assertEqual(files["meshes.bin"], files["globals.bin"]*3)
 
     @each(FAULTS)
     def test_faults(self, name, source, code):
@@ -880,15 +879,15 @@ cpu void main() {{ lift(); }}"""
                 parse(CALLED.replace("BODY", body))
 
     def test_library_constants_stay_inside(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            lib = Path(shutil.copytree(frontend.LIB, Path(tmp).resolve() / "lib"))
-            with open(lib / "prelude.vg", "a", encoding="utf8") as file:
-                file.write("const int four = 4;\nconst int eight = 2*four;\ngpu int octuple(int x) { return x*eight; }\n")
-            with patch.multiple(frontend, LIB=lib, PRELUDE=lib / "prelude.vg"):
-                program = parse("const int four = 5; int k = octuple(four); cpu void main() { int eight = k; print(eight); }")
-                self.assertEqual(program.values["k"].name, "40")
-                with self.assertRaisesRegex(ValueError, "Unknown variable eight"):
-                    parse("cpu void main() { print(eight); }")
+        with tools.library((tools.LIB / "prelude.vg").read_text(encoding="utf8") + """
+const int four = 4;
+const int eight = 2*four;
+gpu int octuple(int x) { return x*eight; }
+"""):
+            program = parse("const int four = 5; int k = octuple(four); cpu void main() { int eight = k; print(k); }")
+            self.assertEqual(program.values["k"].name, "40")
+            with self.assertRaisesRegex(ValueError, "Unknown variable eight"):
+                parse("cpu void main() { print(eight); }")
 
     def test_rejected(self):
         for name, (source, message) in REJECTED.items():
@@ -915,22 +914,22 @@ cpu void main() {{ lift(); }}"""
         """Up to 128 bytes travel as push constants, on every device. Storage class 9 and 12."""
         for name, size, storage in (("full block", 128, 9), ("one word more", 132, 12), ("wide block", 264, 12)):
             with self.subTest(name):
-                _, shaders, _, values, _ = products(parse(VECTORS[name][0], target="vulkan"))
-                words = memoryview(shaders["0.comp"]).cast("I")
+                files = products(VECTORS[name][0]).files
+                words = memoryview(files["0.comp.spv"]).cast("I")
                 args = next(words[i+1] for i in range(len(words)) if bytes(words[i+2:i+4]) == b"Args\0\0\0\0")
                 variable = next(i for i, word in enumerate(words) if word == 4 << 16 | 59 and words[i+2] == args)
-                self.assertEqual((len(values), words[variable+3]), (size, storage))
+                self.assertEqual((len(files["globals.bin"]), words[variable+3]), (size, storage))
 
     @unittest.skipUnless(DEVICE, "Set VG_TEST_VULKAN to test drawing")
     def test_draw(self):
-        path = demo.EXAMPLES / "views.vg"
+        path = tools.EXAMPLES / "views.vg"
         cases = {"tint": (DRAWN, *[bytes((255, 0, 255, 255))]*2),
                  "halves": (HALVES, bytes((255, 0, 0, 255)), bytes((0, 0, 255, 255)))}
         for (name, (text, left, right)), options in product(cases.items(), ({}, {"reference": True})):
             source = 'import "../lib/graphics.vg";\n' + text
-            with (self.subTest(name, options=options), tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp,
+            with (self.subTest(name, options=options), tempfile.TemporaryDirectory() as tmp,
                     redirect_stdout(io.StringIO())):
-                image = demo.render(source, Path(tmp), DEVICE, source_path=path, headless=True, **options)
+                image = tools.render(source, Path(tmp), DEVICE, source_path=path, **options)
                 self.assertEqual((image[:4], image[-4:]), (left, right))
 
 

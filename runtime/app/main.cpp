@@ -45,7 +45,7 @@ static void* find(const std::string& name) {
   return symbol(("vg_ext_" + name.substr(user.size())).c_str());
 }
 
-// For demo.py, which compares pixels.
+// For the tests, which compare pixels.
 static void saveRaw(uint32_t width, uint32_t height, std::span<const unsigned char> rgba) {
   std::ofstream out("frame.rgba", std::ios::binary);
   out.write(reinterpret_cast<const char*>(&width), 4);
@@ -71,7 +71,7 @@ int main(int argc, char** argv) try {
   auto exe = fs::read_symlink("/proc/self/exe");
   auto argument = [&](int i) { return std::string(argv[i]); };
 #endif
-  // demo.py runs the launcher itself on the files in one folder. A finished program has its own.
+  // The tests run the launcher itself on the files in one folder. A finished program has its own.
   const bool raw = argc > 2 && argument(1) == "--raw" && !fs::exists(exe.parent_path() / "resources");
   resources = raw ? vg::fromUtf8(argument(2)) : exe.parent_path() / "resources";
   const auto code = vg::load(resources, find);

@@ -11,15 +11,15 @@ import tempfile
 import time
 import unittest
 
-import demo
+from . import tools
 
-TIMES = demo.BUILD.parent / "test-times.json"
+TIMES = tools.HERE / "build" / "test-times.json"
 
 
 def collect(names):
     """The tests by name. A name that does not load ends the run."""
     loader = unittest.TestLoader()
-    names = names or [path.stem for path in sorted((demo.HERE / "tests").glob("test_*.py"))]
+    names = names or [path.stem for path in sorted((tools.HERE / "tests").glob("test_*.py"))]
     found, tests = [loader.loadTestsFromNames("tests." + name.removeprefix("tests.") for name in names)], {}
     if loader.errors:
         sys.exit("\n".join(loader.errors))
@@ -56,6 +56,10 @@ def main():
     cli.add_argument("-j", type=int, default=max(1, (os.cpu_count() or 1) // 2), metavar="N", help="worker processes")
     args = cli.parse_args()
     sys.stdout.reconfigure(errors="replace")  # A console may not know every letter of a report.
+    if os.name == "nt":  # The CI turns the layer on itself.
+        os.environ.setdefault("VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation")
+        os.environ.setdefault("VK_LAYER_VALIDATE_SYNC", "1")
+    tools.build()
     begin, tests = time.perf_counter(), collect(args.names)
     try:
         times = json.loads(TIMES.read_text())

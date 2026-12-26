@@ -210,6 +210,7 @@ cpu void main() { go(); print(t); print(half(a)); }"""
         "gpu A operator+(A a) { return a; }": (1, "expects a GPU function of two operands"),
         "gpu A operator-(A a, A b, A c) { return a; }": (1, "expects a GPU function of two operands"),
         "cpu A operator-(A a) { return a; }": (1, "expects a GPU function"),
+        "gpu void operator+(A a, A b) { parallel for (int i : range(1)) { } }": (1, r"operator\+ needs a result"),
         "gpu A operator%(A a, A b) { return a; }": (1, r"Expected \(, got %")})
     def test_operator_error(self, source, line, message):
         with self.assertRaisesRegex(ValueError, f"E0101  <source>:{line}:.*" + message):

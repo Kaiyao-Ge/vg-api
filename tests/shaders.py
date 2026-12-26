@@ -2,9 +2,12 @@
 import re
 import struct
 
-from compiler.spirv import CODES
+from .tools import HERE
 
-NAMES = {code: name for name, code in CODES.items()}
+NAMES = {int(code): name for name, code in re.findall(r'{"([A-Z]\w+)", (\d+)}',
+                                                      (HERE / "compiler/spirv.cpp").read_text(encoding="utf8"))}
+GROUP_SIZE = 128
+READONLY, WRITEONLY, LOCATION, BINDING = 24, 25, 30, 33
 
 
 def instructions(module):

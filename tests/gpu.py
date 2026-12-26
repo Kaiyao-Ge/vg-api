@@ -1,4 +1,4 @@
-"""Build the Vulkan demo once, then check results and scheduling counters."""
+"""Run programs with Vulkan and check results and scheduling counters."""
 from contextlib import redirect_stdout
 import io
 import os
@@ -7,7 +7,7 @@ import re
 import tempfile
 import unittest
 
-import demo
+from . import tools
 
 STORAGE = os.environ.get("VG_TEST_STORAGE", "device")  # llvmpipe has no memory of its own and needs "mapped".
 # The layer of Ubuntu 24.04 reports a read after write in the depth resolve that ends a pass. Newer ones do not.
@@ -17,10 +17,6 @@ RESOLVES = {"VK_LAYER_MESSAGE_ID_FILTER": "0xe4d96472"} if "VG_OLD_LAYER" in os.
 class GpuTest(unittest.TestCase):
     device = os.environ.get("VG_TEST_VULKAN", "RTX")
 
-    @classmethod
-    def setUpClass(cls):
-        demo.build()
-
     def assertPixel(self, pixel, expected):
         """Devices may differ by one step when they convert to sRGB."""
         self.assertEqual(len(pixel), len(expected))
@@ -28,13 +24,13 @@ class GpuTest(unittest.TestCase):
 
     def render(self, source, out, **options):
         with redirect_stdout(io.StringIO()) as log:
-            image = demo.render(source, out, self.device, **options)
+            image = tools.render(source, out, self.device, **options)
         self.assertIn("Vulkan:", log.getvalue())
         self.assertNotRegex(log.getvalue(), "VUID-|SYNC-HAZARD|Validation Error")
         return image, log.getvalue()
 
     def execute(self, source, storage=STORAGE, **options):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             image, text = self.render(source, Path(tmp), storage=storage, **options)
         values = [int(s) for s in text.splitlines() if re.fullmatch(r"-?\d+", s)]
         stats = {k: int(v) for k, v in re.findall(r"(\w+)=(\d+)", text)}
@@ -49,7 +45,7 @@ class GpuTest(unittest.TestCase):
 
     def compute(self, source, *, dispatches=None, waits=None, arrays=None, fuse=True,
                 indirect=None, reads=None, reference=False):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             result, log = self.render(source, out, fuse=fuse, reference=reference)
             self.assertIsNone(result)

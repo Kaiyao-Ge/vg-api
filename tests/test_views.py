@@ -6,21 +6,21 @@ import re
 import subprocess
 import tempfile
 
-import demo
+from . import tools
 from .gpu import GpuTest
 
 
 class ViewGpuTest(GpuTest):
     def render(self, *, a=0, b=0, frames=1, fuse=True, reference=False, change=None, reads=0,
                storage="mapped", transfers=None):
-        path = demo.EXAMPLES / "views.vg"
+        path = tools.EXAMPLES / "views.vg"
         code = path.read_text(encoding="utf-8")
+        code = code.replace("leftCutoff = 0", f"leftCutoff = {a}").replace("rightCutoff = 0", f"rightCutoff = {b}")
         if change:
             code = change(code)
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(code, Path(tmp), self.device, {"leftCutoff": a, "rightCutoff": b},
-                                 path, frames=frames, headless=True, fuse=fuse, reference=reference,
-                                 storage=storage)
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+            pixels = tools.render(code, Path(tmp), self.device, source_path=path, frames=frames, fuse=fuse,
+                                  reference=reference, storage=storage)
         if reads is not None:
             self.assertRegex(log.getvalue(), rf"\bhost_reads={reads}\b")
         self.assertRegex(log.getvalue(), rf"\bindirect_draws={frames * 2}\b")

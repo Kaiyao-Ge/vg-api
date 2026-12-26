@@ -29,9 +29,9 @@ python -B tests/bench/scenes.py build/hand --device AMD --scenes room flow --fra
 
 ```powershell
 foreach ($t in 'vulkan','native') {
-    python -B vg.py build tests/bench/kernels.vg --native tests/ports/clock.cpp --target $t --out "build/bench/$t/kernels"
-    python -B vg.py build tests/bench/temps.vg --target $t --out "build/bench/$t/temps"
-    python -B vg.py build examples/fluid/main.vg --target $t --out "build/bench/$t/fluid"
+    .\vg.cmd build tests/bench/kernels.vg --native tests/ports/clock.cpp --target $t --out "build/bench/$t/kernels"
+    .\vg.cmd build tests/bench/temps.vg --target $t --out "build/bench/$t/temps"
+    .\vg.cmd build examples/fluid/main.vg --target $t --out "build/bench/$t/fluid"
 }
 python -B tests/bench/measure.py hand build/bench/vulkan build/bench/native --out build/bench/results.json
 python -B tests/bench/measure.py build/bench/vulkan --delta --cases small psum psum2
@@ -53,7 +53,7 @@ python -B tests/bench/measure.py build/bench/vulkan --cases stencil2 matmul2 his
 [参数归约和筛选后扫描](reductions.vg) 单独构建，默认不测。它只用一维数组，复制到旧树的 `tests/bench/` 后可照样构建和对照。
 
 ```powershell
-python -B vg.py build tests/bench/reductions.vg --native tests/ports/clock.cpp --target vulkan --out build/bench/vulkan/reductions
+.\vg.cmd build tests/bench/reductions.vg --native tests/ports/clock.cpp --target vulkan --out build/bench/vulkan/reductions
 python -B tests/bench/measure.py build/bench/vulkan --cases isum idot imax fsum fdot fmax pscan gscan kscan hscan
 ```
 

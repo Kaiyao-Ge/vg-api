@@ -5,14 +5,13 @@ import os
 from pathlib import Path
 import struct
 import subprocess
-import sys
 import tempfile
 import unittest
 
-import demo
-from compiler.targets import TARGETS
+from . import tools
 from .cases import each
-from .programs import analyze, lower, parse, specialize
+from .differential import observe
+from .programs import parse, products, text
 from .test_access import CROP, STEP
 from .test_app import APPLICATIONS, DEVICE, build, run
 from .test_composition import RETURNS
@@ -20,42 +19,34 @@ from .test_domains import BASE, FILL, SUM, ZIP
 from .test_modules import reference
 from .test_values import ORDER, REGION
 
-PLATE = demo.EXAMPLES / "thermal/plate.vg"
+PLATE = tools.EXAMPLES / "thermal/plate.vg"
 DIGEST = "adce39497309f841dac98ce60a4210c4fbb2583cb2a18abd00cc52fbbb3366d0"  # Of the feedback and the last pictures.
 LENGTH_ONLY = BASE + "cpu void main() {" + FILL + """
     choose(65); print(selected.length()); choose(0); print(selected.length());
 }"""
-FILTERED = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8").replace(
+FILTERED = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf8").replace(
     "    run();", "    run(); print(transformed.length()); print(transformed[86]);")
 ALIAS = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0]", "data[3]")
 
 
 class TargetTest(unittest.TestCase):
     def test_compiler_targets(self):
-        self.assertCountEqual(TARGETS, ("native", "vulkan"))
-        with self.assertRaisesRegex(ValueError, "supported target.*unknown"):
+        with self.assertRaisesRegex(ValueError, "The target is vulkan or native"):
             parse("cpu void main() {}", target="unknown")
 
     def test_count_only_has_no_element_storage(self):
-        host = lower(LENGTH_ONLY, target="native")[-1]
+        host = products(LENGTH_ONLY, target="native").host
         self.assertRegex(host, r'(%\S+) = call i8\* @"vg_prefix".*\n *store i8\* \1, i8\*\* @"g\.selected"')
 
-    def test_logical_program_is_independent_of_target_order(self):
+    def test_logical_program_is_independent_of_the_target(self):
         cases = [(PLATE, ("measure", "advance"))]
-        cases.extend((demo.EXAMPLES / (n + ".vg"), ()) for n in ("filter", "scan", "reduce"))
+        cases.extend((tools.EXAMPLES / (n + ".vg"), ()) for n in ("filter", "scan", "reduce"))
         for path, entries in cases:
-            ir = analyze(path.read_text(encoding="utf8"), source_path=path, exports=entries)
-            before = ir.dump()
-            self.assertNotRegex(before, "vgFault|vgGroup|vgPartial|indirect|device_length|vgCount_")
-            self.assertFalse(ir.plan)
-            for target in ("vulkan", "native", "vulkan"):
-                backend = specialize(ir, target)
-                self.assertEqual(ir.dump(), before)
-                self.assertTrue(backend.plan)
-                if target != "vulkan":
-                    self.assertNotRegex(backend.dump(), "vgGroup|vgPartial|indirect|device_length")
-            if entries:
-                self.assertFalse(ir.graphics)
+            logical, native = (text(path, place, exports=entries, target="native") for place in ("logical", "plan"))
+            self.assertEqual(text(path, "logical", exports=entries), logical)
+            self.assertNotRegex(logical, "vgFault|vgGroup|vgPartial|indirect|device_length|vgCount_|\nplan ")
+            self.assertNotRegex(native, "vgGroup|vgPartial|indirect|device_length")
+            self.assertRegex(native, "\nplan ")
 
     def test_only_reachable_graphics_require_a_graphics_target(self):
         with self.assertRaisesRegex(ValueError, "native.*display.*graphics"):
@@ -83,28 +74,8 @@ cpu void main() { fill(); }"""
 
 
 class ComputeTest(unittest.TestCase):
-    def run_vg(self, source, expected=None, *, error=None, flags=()):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "app.vg"
-            path.write_text(source, encoding="utf8")
-            out = Path(tmp) / "native"
-            p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--target", "native",
-                                "--out", out, *flags], stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True)
-            if error:
-                self.assertNotEqual(p.returncode, 0, p.stdout)
-                self.assertRegex(p.stdout, error)
-                return
-            self.assertEqual(p.returncode, 0, p.stdout)
-            self.assertIn("VG native", p.stdout)
-            self.assertNotIn("Vulkan:", p.stdout)
-            self.assertEqual([int(x) for x in p.stdout.splitlines() if x.lstrip("-").isdigit()],
-                             expected, p.stdout)
-            self.assertFalse(list(out.glob("*.spv")))
-            self.assertFalse((out/"plan.txt").exists())
-
     def test_portable_scalar_math(self):
-        self.run_vg("""
+        source = """
 gpu void math(Array<float>& a) {
     parallel for (int i : range(a.length())) {
         float x = a[i];
@@ -117,25 +88,27 @@ cpu void main(){
     math(&a);
     print(int(a[0])); print(int(a[1])); print(int(a[2])); print(int(abs(-2.5)));
 }
-""", [3, 4, 1, 2])
+"""
+        self.assertEqual(observe(source, "native", {}), ([3, 4, 1, 2], None))
 
     @each({"arrays": [84], "chain": [129, 66], "graph": [32], "scan": [1, 2080, 2145, 8515],
            "reduce": [12299, 3, 8202]})
     def test_fixed_arrays_and_compound_updates(self, example, *values):
-        self.run_vg((demo.EXAMPLES / (example + ".vg")).read_text(encoding="utf8"), list(values))
+        source = (tools.EXAMPLES / (example + ".vg")).read_text(encoding="utf8")
+        self.assertEqual(observe(source, "native", {}), (list(values), None))
 
     @each({"lengths": (LENGTH_ONLY, [65, 0]), "snapshots": (ORDER.replace("CALL", "show(total, change());"), [307]),
            "region": (REGION, [17, 1, 0]), "returns": (RETURNS, [108, 1, 2, 2]), "zip": (ZIP, [65, 2147, 3, 8, 0]),
            "sums": (SUM, [n*(n+1)//2 for n in [130, 0, 1, 63, 64, 65, 129, 130, 129]]),
-           "filter": (FILTERED, [87, 259]), "filter without fusion": (FILTERED, [87, 259], "--no-fuse")})
-    def test_dynamic_lengths_snapshots_empty_and_partial_groups(self, name, source, expected, *flags):
-        self.run_vg(source, expected, flags=flags)
+           "filter": (FILTERED, [87, 259]), "filter without fusion": (FILTERED, [87, 259], False)})
+    def test_dynamic_lengths_snapshots_empty_and_partial_groups(self, name, source, expected, fuse=True):
+        self.assertEqual(observe(source, "native", {"fuse": fuse}), (expected, None))
 
     @each({"crop": (CROP, [11]), "same place": (ALIAS.replace("BODY", "dst[i] = src[i]+1;"), [92]),
            "neighbour": (ALIAS.replace("BODY", "dst[i] = i>0 ? src[i-1] : 0;"), [0]),
-           "outside": (STEP.replace("BODY", "if (i>0) dst[i]=src[i+1];"), None, "out of bounds")})
+           "outside": (STEP.replace("BODY", "if (i>0) dst[i]=src[i+1];"), [], "E0201")})
     def test_same_bounds_and_parallel_contract(self, name, source, expected, error=None):
-        self.run_vg(source, expected, error=error)
+        self.assertEqual(observe(source, "native", {}), (expected, error))
 
 
 @cache
@@ -143,15 +116,14 @@ def applications(target):
     """The C++ host and the standalone program for the same simulation. Each process builds them once."""
     folder = tempfile.TemporaryDirectory()  # Goes with the process.
     root = Path(folder.name)
-    subprocess.run(["cmake", "-S", PLATE.parent, "-B", root, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                    "-DVG_TARGET="+target, f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
-    subprocess.run(["cmake", "--build", root, "--target", "thermal_compute"], check=True)
-    host = [root / ("thermal_compute" + demo.EXE.suffix)] + (["--device", DEVICE] if target == "vulkan" else [])
+    without = ["-DVulkan_LIBRARY=OFF"]*(target != "vulkan")  # As on a computer without the SDK.
+    tools.cmake(PLATE.parent, root/"build", "thermal_compute", "-DVG_TARGET="+target, *without)
+    host = [root / "build" / ("thermal_compute" + tools.EXE)] + (["--device", DEVICE] if target == "vulkan" else [])
     return folder, host, build(root, PLATE.with_name("main.vg"), target)
 
 
 class ThermalComputeTest(unittest.TestCase):
-    photos = demo.HERE / "assets/views.png", demo.HERE / "assets/coffee.png"
+    photos = tools.HERE / "assets/views.png", tools.HERE / "assets/coffee.png"
     files = "feedback.csv", "views.pgm", "coffee.pgm"
 
     def simulate(self, target, out, frames, *images):
@@ -173,7 +145,7 @@ class ThermalComputeTest(unittest.TestCase):
             for w, h in ((1, 1), (7, 3), (129, 65)):
                 pixels = [(i*37+4)%256 for i in range(w*h)]
                 path = root / f"{w}x{h}.png"
-                demo.save_png(path, w, h, b"".join(bytes((v,v,v,255)) for v in pixels))
+                tools.save_png(path, w, h, b"".join(bytes((v,v,v,255)) for v in pixels))
                 expected = reference(w, h, pixels, 5)
                 images[path] = f"P5\n{w} {h}\n65535\n".encode() + struct.pack(f">{w*h}H", *expected)
             self.simulate(target, root, 5, *images)
@@ -192,10 +164,7 @@ class ThermalComputeTest(unittest.TestCase):
             for name in self.files:
                 self.assertTrue((root/"VG 输出"/name).read_bytes() == (root/"host"/name).read_bytes(),
                                 f"{name} differs between VG and C++ on {target}")
-            _, host, standalone = applications(target)
-            if target != "vulkan":
-                cache = host[0].with_name("CMakeCache.txt").read_text(encoding="utf8")
-                self.assertNotIn("Vulkan_LIBRARY:", cache)
+            *_, standalone = applications(target)
             p = run(standalone, target, "--frames", "0", *images)
             self.assertNotEqual(p.returncode, 0)
             self.assertIn("positive frame count", p.stderr)

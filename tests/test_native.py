@@ -1,7 +1,7 @@
 import unittest
 
-from compiler.ir import inspect
-from .programs import module_header, parse
+from .programs import parse, products
+from .shaders import host_calls
 
 
 class NativeTest(unittest.TestCase):
@@ -20,13 +20,9 @@ class NativeTest(unittest.TestCase):
         cpu int run(Array<int>& a, Array<float> b, Array<int>& c) { return mixData(b,a,c); }
         """
         for target in ("vulkan", "native"):
-            ir = parse(source, exports=["run"], target=target)
-            access = inspect(ir.functions["run"].body[0], ir.functions)
-            self.assertEqual(access.uses, {"b": "read", "a": "write", "c": "read_write"})
-            self.assertEqual(set(access.lengths), {"a", "b", "c"})
-            self.assertTrue(access.ordered)
-            self.assertIn("extern cpu @mixData", ir.dump())
-            header = module_header(ir)
+            self.assertEqual(parse(source, exports=["run"], target=target).functions["mixData"].external,
+                             ("read", "write", "read_write"))
+            header = products(source, exports=["run"], target=target).files["vg_module.hpp"].decode()
             headers.add(header)
             self.assertIn("call.bind<const float>(v_b)", header)
             for name in ("a", "c"):
@@ -34,9 +30,9 @@ class NativeTest(unittest.TestCase):
         self.assertEqual(len(headers), 1)
 
     def test_ordered_even_without_buffers(self):
-        ir = parse('extern cpu void logText(string s); cpu void main(){ logText("hello"); }')
-        self.assertTrue(inspect(ir.functions["main"].body[0], ir.functions).ordered)
-        self.assertIn("ordered", ir.dump())
+        host = products("extern cpu int next(); cpu void main(){ next(); print(1); int unused = next(); }").host
+        found = [name for name in host_calls(host, "main") if name.startswith(("print", "user_next"))]
+        self.assertEqual(found, ["user_next", "print_i32", "user_next"])
 
     def test_borrow_cannot_change_a_streams_length(self):
         from .test_domains import BASE

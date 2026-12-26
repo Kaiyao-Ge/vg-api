@@ -21,14 +21,14 @@ NVIDIA 源码固定在 `0ec046d5`，micrograd 固定在 `7bc720e9`。分发相�
 
 ```powershell
 $env:VG_TEST_VULKAN = 'RTX'
-python -B -m unittest -v tests.test_ports
+python -m tests test_ports
 ```
 
 只测试 CPU 目标时可不设置 `VG_TEST_VULKAN`。[离线回归](../test_ports.py)使用独立分发目录。CUDA Samples 示例输出 `7, 3, 14, 32`。micrograd 在 `x=3` 时默认计算两次平方之和，加 `cubic` 后计算立方加平方，分别输出 `18, 12` 和 `36, 33`，随后打印训练前后损失。
 
 ## 两个 VG 目标和原版 micrograd
 
-以下命令需要安装 [llvmlite](../../README.md#启动器和发布包)。省去构建和测试命令中的 `native` 即可只测 Vulkan。已有上游源码缓存时可省去 `--fetch`。
+省去构建和测试命令中的 `native` 即可只测 Vulkan。已有上游源码缓存时可省去 `--fetch`。
 
 ```powershell
 python -B tests/ports/upstream.py --fetch
@@ -53,7 +53,7 @@ python -B tests/ports/gradients.py vulkan native --rounds 31
 python3 -B tests/ports/upstream.py --fetch
 d=build/stage15
 nvcc -std=c++17 -O3 -arch=native -Xcompiler=-Wall,-Wextra -isystem "$d/upstream" tests/ports/nvidia.cu -o "$d/nvidia"
-python3 -B vg.py build tests/ports/measure.vg --native tests/ports/clock.cpp --target vulkan --out "$d/vulkan/measure"
+./vg build tests/ports/measure.vg --native tests/ports/clock.cpp --target vulkan --out "$d/vulkan/measure"
 OPENBLAS_NUM_THREADS=1 python3 -B tests/ports/samples.py vulkan nvidia --rounds 31
 ```
 

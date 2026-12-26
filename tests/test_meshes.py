@@ -1,6 +1,4 @@
 """Meshes made at run time: values, index buffers, facing and integer attributes."""
-from contextlib import redirect_stderr
-import io
 import re
 import subprocess
 import unittest
@@ -108,9 +106,9 @@ class MeshTest(GpuTest):
     def test_faults(self, name, make, code, text):
         source = POINTS.replace("BODY", f"Array<Point> three(3); print(7); Mesh<Point> m = {make} print(8);")
         self.assertEqual(evaluate(source), ([7], code))
-        with redirect_stderr(io.StringIO()) as log, self.assertRaises(subprocess.CalledProcessError):
+        with self.assertRaises(subprocess.CalledProcessError) as error:
             self.execute(source)
-        self.assertRegex(log.getvalue(), f"^VG {code}  .*{re.escape(text)}\n  courtyard.vg:.*main")
+        self.assertRegex(error.exception.stdout, f"\nVG {code}  .*{re.escape(text)}\n  <source>:.*main")
 
     def test_value_errors(self):
         for body, error in (("Mesh<Point> a = make(3); move(a, 1);", "E0103.*pass &m"),
@@ -134,7 +132,7 @@ class MeshTest(GpuTest):
     def pixels(self, body, functions="", **options):
         """The colors at the centers of four columns, and the counters."""
         source = SCREEN.replace("BODY", body).replace("GPU", functions)
-        image, _, stats = self.execute(source, headless=True, **options)
+        image, _, stats = self.execute(source, **options)
         names = {(0,0,0): "K", (255,0,0): "R", (0,255,0): "G", (0,0,255): "B"}
         row = 540 * 1440
         return "".join(names.get(tuple(image[4*(row+x):4*(row+x)+3]), "?") for x in (180, 540, 900, 1260)), stats

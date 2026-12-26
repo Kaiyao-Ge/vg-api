@@ -4,11 +4,10 @@ import re
 import tempfile
 import unittest
 
-from compiler.frontend import LIB
-from compiler.host import array_uses
+from .tools import LIB
 from .cases import each
 from .differential import check, observe
-from .programs import parse
+from .programs import parse, products
 from .reference import evaluate
 from .test_app import APPLICATIONS, build, run
 
@@ -181,8 +180,8 @@ class ScatterAddTest(unittest.TestCase):
                     self.assertRegex(result.stderr, "iteration [14]")
 
     def test_merged_bins_stay_on_the_device(self):
-        use = array_uses(parse(SCATTERS["count"][0]))
-        self.assertEqual((use(None, "bins"), use(None, "values")), ("Gpu", "Host"))
+        uses = re.findall(r'call i8\* @"vg_alloc".*i32 (\d)\)', products(SCATTERS["count"][0]).host)
+        self.assertEqual(uses[:3], ["2", "0", "1"])  # Both use the keys, the CPU its values, the GPU the bins.
 
     def test_invalid(self):
         for body in ("scatterAdd(keys,1.5,&bins);", "scatterAdd(1,keys,&bins);", "scatterAdd(keys,values);",

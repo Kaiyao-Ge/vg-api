@@ -2,10 +2,9 @@
 import subprocess
 import unittest
 
-import demo
 from .differential import launched
 from .gpu import GpuTest
-from .programs import lower, parse, products
+from .programs import parse, products
 from .shaders import host_calls
 
 FIXED = """
@@ -52,18 +51,7 @@ class CoreTest(unittest.TestCase):
                         source = source.replace("fill(&a);", "wrapper(); fill(&a);")
                     ir = parse(source, fuse=fuse)
                     self.assertEqual(ir.functions["fill"], parse(base, fuse=fuse).functions["fill"])
-                    self.assertNotIn("vg_domain", products(ir)[-1])
-
-    def test_returned_value_keeps_the_definition_read_inside_print(self):
-        for fuse in (False, True):
-            early, late = [parse(s, fuse=fuse).dump().split("definitions")[-1]
-                           for s in (EARLY, LATE)]
-            self.assertNotEqual(early, late)
-            self.assertRegex(early, r"let a#1 -> saved#1")
-            self.assertRegex(early, r"return saved#1 -> value.result#1")
-            self.assertRegex(late, r"return a#2 -> value.result#1")
-            self.assertIn("print value.result#1", early)
-            self.assertNotIn("print a#1 -> a#2", late)
+                    self.assertNotIn("vg_domain", products(source, fuse=fuse).host)
 
     def test_reduction_inside_a_user_helper_matches_builtin_dot(self):
         src = """
@@ -73,14 +61,8 @@ gpu auto norm(auto a) { return sum(map(a, a, times)); }
 gpu void run() { total = norm(x); }
 cpu void main() { run(); print(total); }
 """
-        own, library = (parse(text).dump() for text in (src, src.replace("norm(x)", "dot(x, x)")))
+        own, library = (str(parse(text).plan) for text in (src, src.replace("norm(x)", "dot(x, x)")))
         self.assertEqual(own.replace("times", "vgProduct"), library)
-
-    def test_one_final_plan(self):
-        program = parse((demo.EXAMPLES / "lanterns.vg").read_text(encoding="utf-8"))
-        plan = program.batches()
-        products(program)
-        self.assertIs(plan, program.batches())
 
     def test_no_fusion_preserves_the_loop_locals(self):
         src = """
@@ -93,7 +75,6 @@ cpu void main() { run(); }
         ir = parse(src)
         self.assertEqual([s.op for s in ir.functions["run"].body[0].body], ["let", "store"])
         self.assertEqual(ir.source["run"], parse(src, fuse=False).source["run"])
-        self.assertIn("let", ir.dump())
 
     def test_length_stays_logical_until_backend(self):
         ir = parse(OTHER + "cpu void main() { choose(); }")
@@ -106,7 +87,7 @@ cpu void main() { run(); }
         entry = "cpu void main() { choose(); score(); print(selected.length()); }"
         gpu = OTHER + "int total = 0; gpu void score() { total = sum(other); }"
         for src in (entry + gpu, gpu + entry):
-            host = lower(src)[-1]
+            host = products(src).host
             self.assertIn("length", host_calls(host, "main"))
 
     def test_capacity_does_not_prove_loop_coverage(self):
@@ -163,8 +144,9 @@ cpu void main() { run(); }
 
 class CoreGpuTest(GpuTest):
     def test_order(self):
-        self.assertEqual(self.compute(launched(EARLY)), ["7"])
-        self.assertEqual(self.compute(launched(LATE)), ["0"])
+        for fuse in (True, False):
+            self.assertEqual(self.compute(launched(EARLY), fuse=fuse), ["7"])
+            self.assertEqual(self.compute(launched(LATE), fuse=fuse), ["0"])
 
     def test_multi_statement_library(self):
         for fuse in (True, False):

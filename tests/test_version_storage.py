@@ -2,14 +2,15 @@
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from compiler.frontend import LIB
+from . import tools
 from .cases import each
 from .differential import launched, mismatch
-from .programs import lower, parse
+from .programs import parse, products
 from .reference import evaluate
 from .shaders import host_calls, indirect
 from .test_app import APPLICATIONS, DEVICE, build, run
@@ -96,7 +97,7 @@ gpu void update(Array<int>& a) {
 }
 cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]); }
 """
-        host = lower(source, target="vulkan")[-1]
+        host = products(source).host
         self.assertEqual(indirect(host, "update"), 1)
         self.assertIn("fit", host_calls(host, "update"))  # The host knows this length if it is not live.
         self.assertRegex(host, r"zext i1 0 to i32\n.*vg_successor")  # It keeps nothing.
@@ -104,25 +105,31 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
 
     def test_plan(self):
         from .test_versions import SCATTER
-        for target in ("vulkan", "native"):
-            with self.subTest(target=target):
-                src = SOURCE.split("Array<int> data")[0]
-                src += "cpu void main() { Array<int> a(4); shift(&a,4); guarded(&a,4); }"
-                plans = parse(src, target=target).plan
-                for batch in plans:
-                    line, = batch.storage_plan()
-                    self.assertIn("cross-lane", line)
-                    self.assertIn("dynamic", line)
-                    self.assertIn("copy", line)
-                scatter, = parse(SCATTER, target=target).plan
-                self.assertIn("check writers b", " ".join(scatter.storage_plan()))
+        source = SOURCE.split("Array<int> data")[0]
+        source += "cpu void main() { Array<int> a(4); shift(&a,4); guarded(&a,4); }"
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/"app.vg"
+
+            def shown(source, target):
+                path.write_text(source)
+                return subprocess.check_output([tools.VG, "build", path, "--target", target, "--out", path.parent/"out",
+                                                "--dump-plan"], text=True)
+
+            for target in ("vulkan", "native"):
+                with self.subTest(target=target):
+                    lines = re.findall(" version .*", shown(source, target))
+                    self.assertEqual(len(lines), len(parse(source, target=target).plan))
+                    for line in lines:
+                        for word in ("cross-lane", "dynamic", "copy"):
+                            self.assertIn(word, line)
+                    self.assertIn("check writers b", shown(SCATTER, target))
 
     @each(APPLICATIONS)
     def test_execution(self, target):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
             root = Path(folder)
             path = root / "storage.vg"
-            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + SOURCE)
+            path.write_text(f'import "{(tools.LIB/"system.vg").as_posix()}";\n' + SOURCE)
             exe = build(root, path, target)
             for n, expected in [(4, [10,13,7,8,2]), (2, [10,13,5,6,2]), (0, [10,4,5,6,2]),
                                 (-4, [10,13,7,8,2]), (-6, [10,13,7,8,2]), (8, [80]),
@@ -182,7 +189,7 @@ cpu void main() {
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
             root = Path(folder)
             path = root / "step.vg"
-            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + source)
+            path.write_text(f'import "{(tools.LIB/"system.vg").as_posix()}";\n' + source)
             for target in APPLICATIONS:
                 exe = build(root, path, target)
                 peaks = set()
@@ -211,7 +218,7 @@ class VulkanStorageTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / "mixed.vg"
-            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + """
+            path.write_text(f'import "{(tools.LIB/"system.vg").as_posix()}";\n' + """
 cpu Array<float> make() { Array<float> x(4); x[0]=3; return x; }
 gpu void twice(Array<float>& a) {
     parallel for (int i:range(a.length())) a[i] *= 2;
@@ -290,7 +297,7 @@ cpu void main() {
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             path = root / "sizes.vg"
-            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + source)
+            path.write_text(f'import "{(tools.LIB/"system.vg").as_posix()}";\n' + source)
             exe = build(root, path, "vulkan")
             for unit in (25000, 100000):
                 with self.subTest(unit=unit):
@@ -309,7 +316,7 @@ cpu void main() {
                         self.assertLessEqual(counts[12] - counts[2], 12 - 2)
 
     def test_temporaries_of_repeated_sizes_share_storage(self):
-        source = f'import "{(LIB/"system.vg").as_posix()}";' + """
+        source = f'import "{(tools.LIB/"system.vg").as_posix()}";' + """
 gpu bool odd(int x) { return x % 2 == 1; }
 gpu void number(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = i; }
 gpu int pick(Array<int> a, int n) {

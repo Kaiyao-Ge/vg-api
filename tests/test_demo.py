@@ -1,4 +1,4 @@
-"""Run with the same Python as demo.py. The integration test requires Vulkan."""
+"""The examples and how their loops, draws and calls become work of the GPU."""
 from contextlib import redirect_stdout
 import io
 import re
@@ -7,13 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-import demo
-from compiler.collectives import GROUP_SIZE
-from compiler.ir import COLOR, DEPTH
-from compiler.spirv import BINDING, LOCATION, READONLY, WRITEONLY
+from . import tools
 from .gpu import GpuTest
-from .programs import lower, parse, products
-from .shaders import calls, host_calls, instructions, marked, names, operand, steps
+from .ir import COLOR, DEPTH
+from .programs import parse, products
+from .shaders import (BINDING, GROUP_SIZE, LOCATION, READONLY, WRITEONLY, calls, host_calls, instructions, marked,
+                      names, operand, steps)
 
 
 SCENE = """struct Vertex { vec3 position; vec3 normal; vec3 albedo; };
@@ -35,23 +34,26 @@ COPY = """parallel for (auto f : rasterize(scene, eye, target(result,z2))) {
 """
 
 
+def launches(plan):
+    """The plan without what the launcher reads before and after it."""
+    return [line for line in plan if line.split()[0] not in ("workgroup", "mesh", "batch")]
+
+
 class TypedTest(unittest.TestCase):
-    arrays = (demo.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
-    chain = (demo.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
+    arrays = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
+    chain = (tools.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
 
     def test_typed_ir(self):
-        self.assertTrue(hasattr(demo, "parse"), "no typed frontend")
         program = parse(self.chain, fuse=False)
         scale, add = (program.functions[name].body[0] for name in ("scale", "add"))
-        self.assertEqual(scale.effects(), {"src": "read", "dst": "write"})
-        self.assertEqual(add.effects(), {"values": "read_write"})
-        self.assertEqual(program.functions["main"].body[0].effects(), {"a": "write"})
+        self.assertEqual(program.effects(scale), {"src": "read", "dst": "write"})
+        self.assertEqual(program.effects(add), {"values": "read_write"})
         # The CPU call takes an f32, including for the integer literal in scale(a,&b,2).
         call = program.functions["main"].body[1]
         self.assertEqual(str(call.args[2].type), "f32")
         self.assertEqual(str(scale.body[0].args[-1].type), "f32")
-        self.assertEqual(parse(self.arrays).functions["compute"].body[0].effects(),
-                         {"a": "read", "b": "write"})
+        batch, = parse(self.arrays).plan
+        self.assertEqual(batch.accesses[0].uses, {"a": "read", "b": "write"})
 
     def test_type_errors(self):
         explicit = self.arrays.replace("b = map(a, twice);",
@@ -65,26 +67,17 @@ class TypedTest(unittest.TestCase):
             (explicit.replace("range(1024)", "range(1.5)"), "range"),
         ]:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
-                lower(source)
+                products(source)
 
     def test_binding_from_effects(self):
         code = self.chain.replace("float factor", "float factor, Array<float> unused")
         code = code.replace("scale(a, &b, 2)", "scale(a, &b, 2, a)")
         code = code.replace("scale(b, &a, 0.5)", "scale(b, &a, 0.5, b)")
-        plan, shaders, *_ = lower(code)
-        self.assertIn("arrays 2", plan)
-        self.assertEqual(marked(shaders["0.comp"], BINDING), ["v_src", "v_dst"])
-        self.assertEqual(marked(shaders["0.comp"], READONLY), ["v_src"])
-        self.assertEqual(marked(shaders["0.comp"], WRITEONLY), ["v_dst"])
-
-    def test_ir_calls(self):
-        # The same formal parameters denote different allocations at each call site.
-        program = parse(self.chain)
-        calls = program.functions["main"].body
-        self.assertEqual(program.effects(calls[1]), {"a": "read", "b": "write"})
-        self.assertEqual(program.effects(calls[-2]), {"b": "read", "a": "write"})
-        alias = parse(self.chain.replace("scale(a, &b, 2)", "scale(a, &a, 2)"))
-        self.assertEqual(alias.effects(alias.functions["main"].body[1]), {"a": "read_write"})
+        made = products(code)
+        self.assertIn("arrays 2", made.plan)
+        self.assertEqual(marked(made.shaders["0.comp"], BINDING), ["v_src", "v_dst"])
+        self.assertEqual(marked(made.shaders["0.comp"], READONLY), ["v_src"])
+        self.assertEqual(marked(made.shaders["0.comp"], WRITEONLY), ["v_dst"])
 
 
 class MapTest(unittest.TestCase):
@@ -105,15 +98,15 @@ cpu void main() {
 
     def test_fuse_calls(self):
         program = parse(self.source)
-        batch, = program.batches()
+        batch, = program.plan
         self.assertEqual(program.effects(batch.loops[0]), {"a": "read", "b": "write"})
-        plan, shaders, *_ = products(program)
-        self.assertEqual(len(shaders), 1)
-        self.assertIn("arrays 2", plan)
-        self.assertEqual(steps(shaders["0.comp"]), ["FMul", "FAdd"])
-        used = operand(shaders["0.comp"], "AccessChain", 2)
+        made = products(self.source)
+        shader, = made.shaders.values()
+        self.assertIn("arrays 2", made.plan)
+        self.assertEqual(steps(shader), ["FMul", "FAdd"])
+        used = operand(shader, "AccessChain", 2)
         self.assertEqual((used.count("v_a"), used.count("v_b")), (1, 1))
-        self.assertEqual(len(parse(self.source, fuse=False).batches()), 2)
+        self.assertEqual(len(parse(self.source, fuse=False).plan), 2)
 
     def test_boundaries(self):
         for change in [
@@ -124,7 +117,7 @@ cpu void main() {
             self.source.replace("add(&b,1);", "add(&b,a[0]);"),
         ]:
             with self.subTest(change=change):
-                self.assertEqual(len(parse(change).batches()), 2)
+                self.assertEqual(len(parse(change).plan), 2)
 
     def test_nested(self):
         code = """
@@ -136,14 +129,14 @@ gpu void paint() { colors = map(map(data, halfValue), grey); }
 cpu void main() { paint(); }
 """
         program = parse(code)
-        batch, = program.batches()
+        batch, = program.plan
         self.assertEqual(program.effects(batch.loops[0]), {"data": "read", "colors": "write"})
-        _, shaders, _, _, host = products(program)
-        self.assertEqual(host.count('call i8* @"vg_alloc"'), 2)
-        self.assertEqual(steps(shaders["0.comp"]), ["ConvertSToF", "FMul", "CompositeConstruct"])
+        made = products(code)
+        self.assertEqual(made.host.count('call i8* @"vg_alloc"'), 2)
+        self.assertEqual(steps(made.shaders["0.comp"]), ["ConvertSToF", "FMul", "CompositeConstruct"])
         for change, error in [("Array<vec3> colors(7)", "length"), ("Array<float> colors(8)", "vec3")]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
-                lower(code.replace("Array<vec3> colors(8)", change))
+                products(code.replace("Array<vec3> colors(8)", change))
 
     def test_in_place_source_stays_live(self):
         # a is both the input and the output of the first call, even though passed once.
@@ -155,7 +148,7 @@ cpu void main() { paint(); }
         code = code.replace("scale(a,&b,2);", "scale(a,&t,2); scale(t,&u,2); scale(u,&b,2);")
         program = parse(code)
         self.assertEqual(list(program.arrays), ["a", "b"])
-        self.assertEqual(len(program.batches()), 1)
+        self.assertEqual(len(program.plan), 1)
         with self.assertRaisesRegex(ValueError, "length"):
             parse(code.replace("u(65)", "u(64)"))
 
@@ -177,7 +170,7 @@ parallel for (auto f : coverage(map(points, project), map(points, identity), tar
 
 
 class LoopInferenceTest(unittest.TestCase):
-    source = (demo.EXAMPLES / "loops.vg").read_text(encoding="utf-8")
+    source = (tools.EXAMPLES / "loops.vg").read_text(encoding="utf-8")
     split = source.replace("    parallel for (int j", "}\ngpu void finish() {\n    parallel for (int j")
     split = split.replace("run();", "run(); finish();")
     inplace = source.replace("    parallel for (int j",
@@ -190,24 +183,25 @@ class LoopInferenceTest(unittest.TestCase):
         self.assertEqual(loop.name, "map")
         self.assertEqual(program.effects(loop), {"a": "read", "b": "write"})
         self.assertNotIn("scratch", program.arrays)
-        plan, shaders, _, _, host = products(program)
-        self.assertEqual(plan, ["arrays 2", "kernel run"])
-        self.assertNotIn("scratch", " ".join(names(shaders["0.comp"])))
-        self.assertNotIn("g.scratch", host)
-        self.assertEqual(len(parse(self.source, fuse=False).batches()), 2)
+        made = products(self.source)
+        self.assertEqual(launches(made.plan), ["arrays 2", "kernel run"])
+        self.assertNotIn("scratch", " ".join(names(made.shaders["0.comp"])))
+        self.assertNotIn("g.scratch", made.host)
+        self.assertEqual(len(parse(self.source, fuse=False).plan), 2)
 
     def test_ordinary_loop_matches_explicit_map(self):
         explicit = TypedTest.arrays
         loop = explicit.replace("b = map(a, twice);",
                                 "parallel for (int i : range(1024)) { b[i] = twice(a[i]); }")
-        self.assertEqual(parse(explicit).dump(), parse(loop).dump())
-        first, second = map(list, (lower(explicit), lower(loop)))
-        for lowered in (first, second):  # Only the source positions differ.
-            lowered[-1] = re.sub(r'\[\d+ x i8\]( c"<source>.*")?', "", lowered[-1])
-            code = instructions(lowered[1]["0.comp"])
-            lowered[1]["0.comp"] = [(op, args) for op, args in code if op != "Line"]
-        self.assertEqual(first, second)
-        self.assertNotIn("parallel map", parse(loop, fuse=False).dump())
+        self.assertEqual(parse(explicit).plan, parse(loop).plan)
+
+        def compiled(source):  # Only the source positions differ.
+            made = products(source)
+            code = [(op, args) for op, args in instructions(made.shaders["0.comp"]) if op != "Line"]
+            return made.plan, code, re.sub(r'\[\d+ x i8\]( c"<source>.*")?', "", made.host)
+
+        self.assertEqual(compiled(explicit), compiled(loop))
+        self.assertEqual(parse(loop, fuse=False).plan[0].loops[0].name, "")
 
     def test_loop_dependencies(self):
         for before, after in [
@@ -222,13 +216,13 @@ class LoopInferenceTest(unittest.TestCase):
         ]:
             with self.subTest(after=after):
                 program = parse(self.source.replace(before, after))
-                self.assertEqual(len(program.batches()), 2)
+                self.assertEqual(len(program.plan), 2)
                 self.assertIn("scratch", program.arrays)
 
     def test_live_output_still_fuses(self):
         observed = self.source.replace("print(b[64]);", "print(scratch[64]); print(b[64]);")
         program = parse(observed)
-        batch, = program.batches()
+        batch, = program.plan
         self.assertEqual(program.effects(batch.loops[0]),
                          {"a": "read", "scratch": "write", "b": "write"})
         self.assertIn("scratch", program.arrays)
@@ -237,7 +231,7 @@ class LoopInferenceTest(unittest.TestCase):
         for source in (self.split, self.inplace):
             with self.subTest(source=source):
                 program = parse(source)
-                batch, = program.batches()
+                batch, = program.plan
                 self.assertEqual(program.effects(batch.loops[0]), {"a": "read", "b": "write"})
                 self.assertNotIn("scratch", program.arrays)
         # A separate call still needs the original producer and its output.
@@ -249,21 +243,21 @@ class LoopInferenceTest(unittest.TestCase):
         src = self.source.replace("parallel for (int j : range(scratch.length())) {\n"
                                   "        b[j] = scratch[j] + 1;\n    }", "b = map(scratch, twice);")
         self.assertNotEqual(src, self.source)
-        self.assertEqual(len(parse(src).batches()), 1)
+        self.assertEqual(len(parse(src).plan), 1)
         same = self.source.replace("a[i];", "a[i] + a[i];")
-        self.assertEqual(len(parse(same).batches()), 1)
+        self.assertEqual(len(parse(same).plan), 1)
 
     def test_value_capture_and_two_reads(self):
         source = "float gain = 2;\n" + self.source.replace("x * 2", "x * gain")
         source = source.replace("scratch[j] + 1", "scratch[j] * scratch[j]")
         program = parse(source)
-        batch, = program.batches()
+        batch, = program.plan
         self.assertEqual(program.effects(batch.loops[0]), {"a": "read", "b": "write", "gain": "read"})
-        self.assertEqual(calls(products(program)[1]["0.comp"]).count("twice"), 1)
+        self.assertEqual(calls(products(source).shaders["0.comp"]).count("twice"), 1)
 
 
 class StreamGraphTest(unittest.TestCase):
-    graph = (demo.EXAMPLES / "graph.vg").read_text(encoding="utf-8")
+    graph = (tools.EXAMPLES / "graph.vg").read_text(encoding="utf-8")
     join = """
 Array<float> a(65);
 Array<float> b(65);
@@ -308,15 +302,16 @@ gpu void run() {
 }
 cpu void main() { run(); }
 """
-        loop, = parse(source).functions["run"].body
+        program = parse(source)
+        loop, = program.functions["run"].body
         self.assertEqual(loop.name, "map")
-        self.assertEqual(loop.effects(), {"a": "read", "b": "read", "c": "write"})
+        self.assertEqual(program.effects(loop), {"a": "read", "b": "read", "c": "write"})
         partial, = parse(source.replace("b(65)", "b(66)")).functions["run"].body
         self.assertEqual(partial.name, "")
 
     def test_diamond(self):
         raw = parse(self.graph, fuse=False)
-        self.assertEqual(len(raw.batches()), 4)
+        self.assertEqual(len(raw.plan), 4)
         program = parse(self.graph)
         loop, = program.functions["run"].body
         self.assertEqual(program.effects(loop), {"a": "read", "b": "read", "result": "write"})
@@ -324,14 +319,14 @@ cpu void main() { run(); }
         # The shared a[i] + b[i] must be evaluated once.
         self.assertEqual([s.op for s in loop.body], ["let", "store"])
         self.assertEqual(loop.body[0].args[1].op, "+")
-        self.assertEqual(products(program)[0], ["arrays 3", "kernel run"])
+        self.assertEqual(launches(products(self.graph).plan), ["arrays 3", "kernel run"])
 
     def test_join_and_nested_map(self):
         program = parse(self.join)
-        self.assertEqual(len(program.batches()), 1)
+        self.assertEqual(len(program.plan), 1)
         self.assertEqual(list(program.arrays), ["a", "b", "result"])
         nested = self.join.replace("result = map(x, y, add);", "result = map(map(x, twice), y, add);")
-        self.assertEqual(steps(lower(nested)[1]["0.comp"]), ["FMul", "FMul", "FAdd"])
+        self.assertEqual(steps(products(nested).shaders["0.comp"]), ["FMul", "FMul", "FAdd"])
         with self.assertRaisesRegex(ValueError, "length"):
             parse(self.join.replace("y(65)", "y(66)"))
 
@@ -339,32 +334,32 @@ cpu void main() { run(); }
         observed = self.graph.replace("print(result", "print(c[64]); print(result")
         program = parse(observed)
         self.assertEqual(list(program.arrays), ["a", "b", "c", "result"])
-        self.assertEqual(len(program.batches()), 1)
+        self.assertEqual(len(program.plan), 1)
         for change in ("b[64 - i]", "b[0]", "b[i] + a[0]"):
             with self.subTest(change=change):
                 blocked = parse(self.graph.replace("a[i] + b[i]", "a[i] + " + change))
-                self.assertEqual(len(blocked.batches()), 2)
+                self.assertEqual(len(blocked.plan), 2)
                 self.assertIn("c", blocked.arrays)
         with self.assertRaisesRegex(ValueError, "exceeds b"):
-            lower(self.graph.replace("b(65)", "b(64)"))
+            products(self.graph.replace("b(65)", "b(64)"))
         # Two unrelated writes with the same extent do not form a dependency.
         disjoint = self.join.replace("    result = map(x, y, add);", "")
-        self.assertEqual(len(parse(disjoint).batches()), 2)
+        self.assertEqual(len(parse(disjoint).plan), 2)
 
     def test_call_aliases(self):
         program = parse(self.calls)
-        batch, = program.batches()
+        batch, = program.plan
         self.assertEqual(program.effects(batch.loops[0]),
                          {"a": "read_write", "b": "read", "result": "write"})
         self.assertNotIn("t", program.arrays)
         observed = self.calls.replace("sum(t, a, &a);", "print(t[64]); sum(t, a, &a);")
         self.assertIn("t", parse(observed).arrays)
-        self.assertEqual(len(parse(observed).batches()), 2)
+        self.assertEqual(len(parse(observed).plan), 2)
 
 
 class GraphicsIRTest(GpuTest):
-    live = (demo.EXAMPLES / "live.vg").read_text(encoding="utf-8")
-    sail = (demo.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
+    live = (tools.EXAMPLES / "live.vg").read_text(encoding="utf-8")
+    sail = (tools.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
 
     def test_coverage_ir(self):
         program = parse(self.live)
@@ -374,10 +369,10 @@ class GraphicsIRTest(GpuTest):
         position, payload = color.args[2].args
         self.assertEqual((position.op, position.name), ("call", "fromEye"))
         self.assertEqual(position.args[0], payload)
-        self.assertNotIn("rasterize", program.dump())
+        self.assertNotIn("rasterize", [node.name for node in color.walk()])
         self.assertIn("ortho", program.functions)
         self.assertIn("shadowTest", program.functions)
-        shaders = products(program)[1]
+        shaders = products(self.live).shaders
         self.assertNotIn("0.frag", shaders)
         self.assertNotIn("vgSurface", names(shaders["0.vert"]))
         self.assertNotIn("shadowTest", names(shaders["1.vert"]))
@@ -401,15 +396,16 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         draw, = program.functions[""].body
         self.assertEqual(str(draw.args[0].type), "f32")
         self.assertEqual(program.effects(draw)["gain"], "read")
-        plan, shaders, *_ = products(program)
-        self.assertEqual(plan, ["color screen pic z"])
+        made = products(source)
+        shaders = made.shaders
+        self.assertEqual(launches(made.plan), ["color screen pic z"])
         self.assertEqual(marked(shaders["0.vert"], LOCATION), ["vgSurface"])
         self.assertIn(("vgSurface", "TypeFloat"), list(zip(operand(shaders["0.vert"], "Variable", 1),
                                                            operand(shaders["0.vert"], "Variable", 0))))
         self.assertIn("red", names(shaders["0.vert"]))
         self.assertNotIn("red", names(shaders["0.frag"]))
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            pixels = demo.render(source, Path(tmp), self.device)
+        with tempfile.TemporaryDirectory() as tmp:
+            pixels = tools.render(source, Path(tmp), self.device)
             self.assertLess(pixels[0], 10)
             self.assertTrue(130 < pixels[720*4] < 145)
             self.assertTrue(180 < pixels[1439*4] < 195)
@@ -434,12 +430,10 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         self.assertEqual(program.effects(color), {
             "scene.vertices": "read", "camera": "read", "sun": "read", "skyColor": "read",
             "shadow": "read", "color": "read_write", "depth": "read_write"})
-        self.assertEqual(program.effects(program.functions["update"].body[0]), {"camera": "write"})
-        self.assertEqual(products(program)[0], lower(self.live)[0])
 
     def test_sail_groups(self):
         program = parse(self.sail)
-        edit, draws = program.batches()
+        edit, draws = program.plan
         self.assertEqual(edit.resources, {"boat.vertices": "read_write"})
         self.assertEqual(len(draws.loops), 4)
         self.assertEqual(draws.output, "picture")
@@ -447,18 +441,19 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         self.assertEqual([str(loop.args[0].type) for loop in draws.loops],
                          ["f32", "Paper", "Point", "Point"])
         self.assertEqual(program.effects(draws.loops[1])["z"], "read_write")
-        groups = parse(EYE + DRAW + BLACK + DRAW).batches()
+        groups = parse(EYE + DRAW + BLACK + DRAW).plan
         self.assertEqual([b.output for b in groups], ["pic", "", "pic"])
 
     def test_coverage_library(self):
         code = SCENE + "gpu vec4 eye(Vertex v) { return vec4(v.position,1); }\n" + DRAW
-        with self.assertRaisesRegex(ValueError, "rasterize"):
-            parse(code, library="")
+        with tools.library(""), self.assertRaisesRegex(ValueError, "rasterize"):
+            parse(code)
         user = """import "math.vg"; gpu auto view(auto m, auto position, auto dst) {
             return coverage(map(m.vertices, position), m.vertices, dst);
         }"""
-        self.assertEqual(parse(code).dump(),
-                         parse(code.replace("rasterize", "view"), library=user).dump())
+        with tools.library(user):
+            own = parse(code.replace("rasterize", "view"))
+        self.assertEqual(own.plan, parse(code).plan)
         bad = code.replace("gpu vec4 eye", "gpu bool index(Vertex v) { return 1 > 0; } gpu vec4 eye")
         with self.assertRaisesRegex(ValueError, "Invalid map result bool"):
             parse(bad.replace("rasterize(scene, eye,",
@@ -472,14 +467,14 @@ parallel for (auto f : rasterize(scene, eye, depthOnly(zmap))) { f.emit(); }
 parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(indirect(zmap))); }
 """
         program = parse(source)
-        self.assertEqual(program.samples(program.batches()[-1].loops[0]), ["zmap"])
-        fragment = lower(source)[1]["1.frag"]
+        self.assertEqual(list(program.plan[-1].accesses[0].samples), ["zmap"])
+        fragment = products(source).shaders["1.frag"]
         self.assertIn("v_zmap", marked(fragment, BINDING))
         self.assertIn(("v_zmap", "TypeImage"), list(zip(operand(fragment, "Variable", 1),
                                                                operand(fragment, "Variable", 0))))
         # A filter that never samples needs no image.
         constant = source.replace("return value(s);", "return 1.0;")
-        self.assertNotIn("v_zmap", marked(lower(constant)[1]["1.frag"], BINDING))
+        self.assertNotIn("v_zmap", marked(products(constant).shaders["1.frag"], BINDING))
         with self.assertRaisesRegex(ValueError, r"No indirect takes \(Image<vec4>\)"):
             parse(source.replace("indirect(zmap)", "indirect(pic)"))
 
@@ -492,16 +487,16 @@ parallel for (auto f : draw(scene.vertices, depthOnly(zmap))) { f.emit(); }
 parallel for (auto f : draw(scene.vertices, target(pic,z))) { f.emit(vec3(f)); }
 """
         program = parse(source)
-        depth, color = program.batches()
+        depth, color = program.plan
         self.assertFalse(depth.arrays)
         self.assertEqual(program.effects(color.loops[0])["tint"], "read")
-        shaders = products(program)[1]
+        shaders = products(source).shaders
         self.assertNotIn("v_tint", names(shaders["0.vert"]))
         self.assertIn("attr", calls(shaders["1.vert"]))
 
     def test_library_scope(self):
         source = self.live + "\ngpu void step() { parallel for (auto v : scene.vertices) { } }"
-        self.assertIn("shadowTest", calls(lower(source)[1]["1.frag"]))
+        self.assertIn("shadowTest", calls(products(source).shaders["1.frag"]))
 
     def test_graphics_types(self):
         for before, after, error in [
@@ -517,8 +512,8 @@ parallel for (auto f : draw(scene.vertices, target(pic,z))) { f.emit(vec3(f)); }
                 parse(self.live.replace(before, after))
 
     def test_split_dependencies(self):
-        program = parse((demo.EXAMPLES / "split.vg").read_text(encoding="utf-8"))
-        shadow, day, edit, final = program.batches()
+        program = parse((tools.EXAMPLES / "split.vg").read_text(encoding="utf-8"))
+        shadow, day, edit, final = program.plan
         self.assertEqual(shadow.resources["occlusion"], "read_write")
         self.assertIn(("occlusion", DEPTH, "read"), day.arrays)
         self.assertEqual(edit.resources["scene.vertices"], "read_write")
@@ -533,9 +528,9 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(1,0,0
 parallel for (auto f : rasterize(scene, eye, target(result,z2))) { f.emit(readPrevious()); }
 """
         program = parse(code)
-        self.assertIn(("pic", COLOR, "read"), program.batches()[1].arrays)
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(code, Path(tmp), self.device)
+        self.assertIn(("pic", COLOR, "read"), program.plan[1].arrays)
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
+            pixels = tools.render(code, Path(tmp), self.device)
             self.assertEqual(max(pixels[0::4]), 255)
             self.assertIn("host_waits=1", log.getvalue())
         with self.assertRaisesRegex(ValueError, "reads its own target"):
@@ -551,17 +546,17 @@ parallel for (int i : range(palette.length())) { palette[i] = 1; }
 parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(red()); }
 """
         program = parse(source)
-        update, draw = program.batches()
+        update, draw = program.plan
         self.assertEqual(program.effects(update.loops[0])["palette"], "write")
         self.assertEqual(program.effects(draw.loops[0])["palette"], "size")
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            pixels = demo.render(source, Path(tmp), self.device, headless=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            pixels = tools.render(source, Path(tmp), self.device)
             self.assertEqual(max(pixels[0::4]), 255)
 
 
 class DemoTest(GpuTest):
-    source = demo.EXAMPLE.read_text(encoding="utf-8")
-    live = (demo.EXAMPLES / "live.vg").read_text(encoding="utf-8")
+    source = (tools.EXAMPLES / "courtyard.vg").read_text(encoding="utf-8")
+    live = (tools.EXAMPLES / "live.vg").read_text(encoding="utf-8")
 
     def test_mesh_compute_with_array_gpu(self):
         code = """
@@ -580,10 +575,10 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
         self.assertEqual(self.compute(code, dispatches=1, waits=1), ["2"])
 
     def test_cpu_main(self):
-        plan, shaders, _, _, host = lower(self.live)
-        self.assertEqual(plan, ["images 1 0", "depth scene shadow", "color scene color depth"])
-        self.assertIn("next", host_calls(host, "main"))
-        self.assertTrue(all("nextFrame" not in names(stage) for stage in shaders.values()))
+        made = products(self.live)
+        self.assertEqual(launches(made.plan), ["images 1 0", "depth scene shadow", "color scene color depth"])
+        self.assertIn("next", host_calls(made.host, "main"))
+        self.assertTrue(all("nextFrame" not in names(stage) for stage in made.shaders.values()))
         for change, error in [
             (self.live.replace("cpu void main()", "cpu void other()"), "main"),
             (self.live.replace("gpu void render()", "gpu float render()"), "Missing return"),
@@ -591,14 +586,14 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
             (self.live + "gpu void render() {" + DRAW + "}", "Duplicate"),
         ]:
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
-                lower(change)
+                products(change)
 
     def test_arrays_gpu(self):
-        source = (demo.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
+        source = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
         self.assertEqual(self.compute(source, dispatches=1, waits=1), ["84"])
 
     def test_chain_gpu(self):
-        source = (demo.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
+        source = (tools.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
         for fuse, count in [(False, 3), (True, 2)]:
             with self.subTest(fuse=fuse):
                 self.assertEqual(self.compute(source, dispatches=count, waits=2, arrays=2, fuse=fuse),
@@ -795,7 +790,7 @@ cpu void main() {
     print(b[0]);
 }
 """
-        self.assertIn("arrays 2", lower(code)[0])
+        self.assertIn("arrays 2", products(code).plan)
         self.assertEqual(self.compute(code, dispatches=2, waits=1), ["15"])
 
     def test_array_layout_gpu(self):
@@ -827,7 +822,7 @@ cpu void main() {
         self.assertEqual(self.compute(code), ["7", "62", "0"])
 
     def test_array_errors(self):
-        source = (demo.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
+        source = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
         for change, error in [
             ("Array<float> a(0);", "length"),
             ("Array<Unknown> a(1024);", "Unknown"),
@@ -835,7 +830,7 @@ cpu void main() {
             ("Array<float> a(1023);", "length"),
         ]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
-                lower(source.replace("Array<float> a(1024);", change))
+                products(source.replace("Array<float> a(1024);", change))
 
     def test_array_bounds_gpu(self):
         code = """
@@ -891,8 +886,8 @@ cpu void main() {
     }
 }
 """
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            pixels = demo.render(code, Path(tmp), self.device, headless=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            pixels = tools.render(code, Path(tmp), self.device)
             self.assertEqual(pixels[:4], bytes([255, 255, 255, 255]))
 
     def test_frame_state_gpu(self):
@@ -923,30 +918,30 @@ gpu void paint() {
     }
 }
 """
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
-            first = demo.render(code, Path(tmp), self.device, frames=1, headless=True)
-            last = demo.render(code, Path(tmp), self.device, frames=4, headless=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            first = tools.render(code, Path(tmp), self.device, frames=1)
+            last = tools.render(code, Path(tmp), self.device, frames=4)
             self.assertEqual(first[0], first[1])
             self.assertTrue(130 < first[0] < 145)
             self.assertEqual(first[2], 0)
             self.assertEqual(last[:4], b"\xff\xff\xff\xff")
 
     def test_live_gpu(self):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             # The live scene leaves the original albedos intact.
-            reference = demo.render(self.source.replace("v.albedo *=", "v.albedo += 0.0 *"),
+            reference = tools.render(self.source.replace("v.albedo *=", "v.albedo += 0.0 *"),
                                     out, self.device)
-            first = demo.render(self.live, out, self.device, headless=True)
-            later = demo.render(self.live, out, self.device, headless=True, frames=61)
+            first = tools.render(self.live, out, self.device)
+            later = tools.render(self.live, out, self.device, frames=61)
             self.assertEqual(first, reference)
             self.assertNotEqual(first, later)
 
     def test_source_order(self):
-        plan, shaders, *_ = lower(EYE + DRAW + BLACK + RED + COPY)
-        self.assertEqual(plan, ["images 1 0", "color scene pic z", "compute scene", "compute scene",
-                                "color scene result z2"])
-        self.assertEqual(len(shaders), 6)
+        made = products(EYE + DRAW + BLACK + RED + COPY)
+        self.assertEqual(launches(made.plan), ["images 1 0", "color scene pic z", "compute scene", "compute scene",
+                                               "color scene result z2"])
+        self.assertEqual(len(made.shaders), 6)
 
     def test_undeclared_images(self):
         for source, name in [
@@ -958,31 +953,31 @@ gpu void paint() {
             (self.live.replace("Image<vec4> color(vec4(0));", ""), "color"),
         ]:
             with self.subTest(source=source), self.assertRaisesRegex(ValueError, f"E0101.*Unknown variable {name}"):
-                lower(source)
+                products(source)
 
     def test_feedback_and_missing_output(self):
         with self.assertRaisesRegex(ValueError, "reads its own target pic"):
-            lower(EYE + DRAW + COPY.replace("result", "pic"))
+            products(EYE + DRAW + COPY.replace("result", "pic"))
         with self.assertRaisesRegex(ValueError, "target"):
-            lower(SCENE + BLACK)
+            products(SCENE + BLACK)
 
     def test_image_types(self):
         with self.assertRaisesRegex(ValueError, "named twice"):
-            lower(EYE + DRAW.replace("pic,z", "pic,pic"))
+            products(EYE + DRAW.replace("pic,z", "pic,pic"))
 
     def test_two_inputs(self):
-        split = (demo.EXAMPLES / "split.vg").read_text(encoding="utf-8")
-        plan, *_ = lower(split)
-        self.assertEqual(plan, ["arrays 1", "images 2 0", "depth scene occlusion", "color scene day z",
-                                "compute scene", "color scene split z"])
+        split = (tools.EXAMPLES / "split.vg").read_text(encoding="utf-8")
+        self.assertEqual(launches(products(split).plan),
+                         ["arrays 1", "images 2 0", "depth scene occlusion", "color scene day z",
+                          "compute scene", "color scene split z"])
 
     def test_missing_emit(self):
         with self.assertRaisesRegex(ValueError, "emit"):
-            lower(self.source.replace("f.emit();", ""))
+            products(self.source.replace("f.emit();", ""))
 
     def test_unknown_source(self):
         with self.assertRaises(ValueError):
-            lower(self.source.replace("scene.vertices", "another.mesh"))
+            products(self.source.replace("scene.vertices", "another.mesh"))
 
     def test_mesh_errors(self):
         for change, error in [
@@ -997,13 +992,13 @@ gpu void paint() {
             (EYE + BLACK.replace("scene.", "other."), "other"),
         ]:
             with self.subTest(source=change), self.assertRaisesRegex(ValueError, error):
-                lower(change + DRAW)
+                products(change + DRAW)
 
     def test_variables(self):
-        first = lower(EYE + DRAW)
-        second = lower(EYE.replace("8, 10, 14", "-8, 10, 14") + DRAW)
-        self.assertEqual(first[:3], second[:3])
-        self.assertNotEqual(first[3], second[3])
+        first = products(EYE + DRAW).files
+        second = products(EYE.replace("8, 10, 14", "-8, 10, 14") + DRAW).files
+        self.assertNotEqual(first.pop("globals.bin"), second.pop("globals.bin"))
+        self.assertEqual(first, second)
         for decl, error in [
             ("float eyePosition = 1;", "eyePosition"),
             ("vec3 tint = vec2(1, 2);", "tint"),
@@ -1013,10 +1008,7 @@ gpu void paint() {
             ("Missing lamp = { 1 };", "Missing"),
         ]:
             with self.subTest(decl=decl), self.assertRaisesRegex(ValueError, error):
-                lower(EYE + decl + DRAW)
-        for name in ("missing", "camera", "sunAngle"):
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
-                lower(self.source, {name: float("inf")})
+                products(EYE + decl + DRAW)
 
     def test_variables_gpu(self):
         # Two instances of the same type and a scalar in a vec3's fourth slot.
@@ -1041,9 +1033,9 @@ parallel for (auto f : rasterize(screen, project, target(pic,z))) {
     f.emit(f.tint + radiance(fill));
 }
 """
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             def pixel(src):
-                return demo.render(src, Path(tmp), self.device)[:4]
+                return tools.render(src, Path(tmp), self.device)[:4]
 
             self.assertEqual(pixel(code), bytes([255, 255, 0, 255]))
             self.assertEqual(pixel(code.replace("vec3(1, 0, 0), 1", "vec3(1, 0, 0), 0")),
@@ -1073,9 +1065,9 @@ gpu vec4 farEye(Back v) { return vec4(v.point, 0.8, 1); }
         paint = "parallel for (auto v : small.vertices) { v.tint.r = 1; }"
         front = "parallel for (auto f : rasterize(small, nearEye, target(pic,z))) { f.emit(f.tint); }"
         back = "parallel for (auto f : rasterize(large, farEye, target(pic,z))) { f.emit(vec3(0,0,1)); }"
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             def render(loops):
-                return demo.render(data + loops, Path(tmp), self.device)
+                return tools.render(data + loops, Path(tmp), self.device)
 
             frame = render(paint + front + back)
             self.assertEqual(frame[:4], bytes([0, 0, 255, 255]))
@@ -1097,11 +1089,11 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertEqual(depths[center:center+4], frame[center:center+4])
 
     def test_sail_gpu(self):
-        sail = demo.EXAMPLES / "sail.vg"
+        sail = tools.EXAMPLES / "sail.vg"
         code = sail.read_text(encoding="utf-8")
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
-            demo.render(code, out, self.device, source_path=sail)
+            tools.render(code, out, self.device, source_path=sail)
             self.assertEqual((out / "globals.bin").stat().st_size, 0)
             self.assertNotIn("Args", names((out / "1.vert.spv").read_bytes()))
             rows = (out / "plan.txt").read_text(encoding="utf-8").splitlines()
@@ -1115,24 +1107,24 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertIn("rw:boat.vertices", rows[8])
             self.assertIn("batch 4 picture", rows[9])
             self.assertEqual((out / "meshes.bin").stat().st_size, 384)
-            self.assertTrue((out / "sail.png").is_file())
+            self.assertTrue((out / "frame.png").is_file())
             # An old plan without the shader's group size cannot be dispatched safely.
             (out / "plan.txt").write_text("\n".join(rows), encoding="utf-8")
-            old = subprocess.run([demo.launcher("vulkan"), "--raw", ".", "--device", self.device], cwd=out, text=True,
+            old = subprocess.run([tools.launcher("vulkan"), "--raw", ".", "--device", self.device], cwd=out, text=True,
                                  capture_output=True)
             self.assertNotEqual(old.returncode, 0)
             self.assertIn("workgroup size", old.stderr)
 
     def test_unknown_device(self):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             with redirect_stdout(io.StringIO()) as shown, self.assertRaises(subprocess.CalledProcessError):
-                demo.render(EYE + DRAW, Path(tmp), "Abacus")
+                tools.render(EYE + DRAW, Path(tmp), "Abacus")
             self.assertRegex(shown.getvalue(), f"No GPU has Abacus in its name. Vulkan found: .*{self.device}")
 
     def test_reordered_gpu(self):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             def render(loops):
-                return demo.render(EYE + loops, Path(tmp), self.device)
+                return tools.render(EYE + loops, Path(tmp), self.device)
 
             def frame(*loops):
                 """The same loops in one frame, where every draw starts from cleared images."""
@@ -1141,8 +1133,8 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
                 clear = {DRAW: "clear(pic, vec4(0)); clear(z, 1);", COPY: "clear(result, vec4(0)); clear(z2, 1);"}
                 body = " ".join(f"{clear.get(loop, '')} step{steps.index(loop)}();" for loop in loops)
                 shown = "result" if loops[-1] == COPY else "pic"
-                return demo.render(f"{code}cpu void main() {{ while (nextFrame()) {{ {body} present({shown}); }} }}",
-                                   Path(tmp), self.device, headless=True)
+                return tools.render(f"{code}cpu void main() {{ while (nextFrame()) {{ {body} present({shown}); }} }}",
+                                   Path(tmp), self.device)
 
             plain = render(DRAW)
             red = render(BLACK + RED + DRAW)
@@ -1156,9 +1148,9 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertEqual(frame(BLACK, DRAW, COPY, RED, DRAW, COPY), red)
 
     def test_gpu(self):
-        with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
+        with tempfile.TemporaryDirectory() as tmp:
             def render(code):
-                return demo.render(code, Path(tmp), self.device)
+                return tools.render(code, Path(tmp), self.device)
 
             original = render(self.source)
             renamed = self.source.replace("camera", "viewer").replace("sun", "key")
@@ -1167,7 +1159,6 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertNotEqual(moved, original)
             rotated = render(self.source.replace("float sunAngle = 0;", "float sunAngle = -81;"))
             self.assertNotEqual(rotated, original)
-            self.assertEqual(rotated, demo.render(self.source, Path(tmp), self.device, {"sunAngle": -81}))
             unshadowed = render(self.source.replace(
                 "shadowTest(shadow, lightMatrix(), f.position, f.normal)", "1.0"))
             # Sunlight can only increase the red channel when occlusion is removed.

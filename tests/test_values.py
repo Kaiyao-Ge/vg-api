@@ -2,11 +2,11 @@
 import subprocess
 import unittest
 
-from compiler.collectives import GROUP_SIZE
 from .differential import launched, observe, variants
 from .gpu import GpuTest
 from .programs import parse
 from .reference import evaluate
+from .shaders import GROUP_SIZE
 from .test_app import APPLICATIONS
 
 
@@ -254,7 +254,9 @@ cpu void main() { m[1,2] = 5; t[1,0,1] = 7; add(m[1,2],t[1,0,1],g[1]); print(g[0
 
 class ValueTest(unittest.TestCase):
     def test_evaluation_on_all_targets(self):
-        cases = [(STREAMS, None), (ELEMENTS, None), (INSIDE, None)]
+        cases = [(source, None) for source in (STREAMS, ELEMENTS, INSIDE, REGION, *(
+            ORDER.replace("CALL", f"show(total, {second}); print(total);")
+            for second in ("change()", "a[0]==3 ? 2 : change()", "a[0]==4 ? 2 : change()")))]
         for common, function, bodies, faults in (
                 (STATE, TRIAL, EVALUATION, FAULTS), (KERNEL, TRIAL_STEP, HELPERS, LOST),
                 (KERNEL, TRIAL_STEP, SUBSCRIPTS, OUTSIDE)):
@@ -268,27 +270,11 @@ class ValueTest(unittest.TestCase):
                     with self.subTest(source, target=target, options=options):
                         self.assertEqual(observe(source, target, options), expected)
 
-    def test_order_in_definitions(self):
-        trace = parse(ORDER.replace("CALL", "show(total,change());")).dump().split("definitions")[1]
-        self.assertIn("total#1 ->", trace)
-        self.assertLess(trace.index("total#1 ->"), trace.index("-> total#2"))
-        self.assertRegex(trace, r"parallel .*x#1.*y#1.* -> out#1")
-
-    def test_conditional_dependencies_join(self):
-        code = ORDER.replace("CALL", "show(total, a[0]==3 ? 2 : change()); print(total);")
-        trace = parse(code).dump().split("definitions")[1]
-        self.assertRegex(trace, r"join total#1 or total#2 -> total#3")
-        self.assertIn("print total#3", trace)
-
     def test_no_collective_from_one_lane(self):
         invalid = COMPOSE.replace("chosen = pick(data); total = measure(chosen);",
                                   "parallel for(int i : range(8)){chosen[i]=measure(data);}")
         with self.assertRaisesRegex(ValueError, "entry|region"):
             parse(invalid)
-
-    def test_typed_argument_is_bound_before_refilter(self):
-        trace = parse(REGION).dump().split("definitions")[1]
-        self.assertLess(trace.index("items.length#1 ->"), trace.index("items.length#2"))
 
 
 class ValueGpuTest(GpuTest):
