@@ -44,9 +44,7 @@ struct Launch {
   size_t slot = 0;
 
   const ArrayView& resolved(const std::string& name) const { return schedule.resolve(bindings, name); }
-  const ArrayView& mesh(const Loop& op) const {
-    return std::ranges::find(bindings, op.source + ".vertices", &Binding::name)->view;
-  }
+  const ArrayView& mesh(const Loop& op) const { return resolved(op.source + ".vertices"); }
   uint32_t corners(const Loop& op) const {
     const auto& m = mesh(op);
     return uint32_t(m.indices ? m.indices->count : m.count);
@@ -77,19 +75,6 @@ struct Launch {
       if (t.kind == Surface::Depth)
         frames.fail("VG E0102  Cannot read " + t.ref->name +
                     ", which has four samples per pixel. Create it with a height and a width", nullptr);
-    }
-    // Only the legacy implicit targets carry initialization on the first write.
-    for (const auto& [name, mode] : batch.effects) {
-      if (mode != AccessMode::Write)
-        continue;
-      auto& image = schedule.globals[name];
-      const bool color = name == batch.output;
-      if (!image.storage)
-        image = batch.output.empty()
-                    ? frames.surface(name, Surface::Depth32, {int(shadowSize), int(shadowSize)}, 1)
-                    : frames.surface(name, color ? Surface::Color : Surface::Depth, {int(height), int(width)},
-                                     color ? 4 : 1);
-      frames.reset(image, {color ? 0.f : 1.f});
     }
     findTargets();
     arrays.prepare(args, count);
@@ -410,12 +395,8 @@ struct Launch {
       else
         zOut = result;
     }
-    if (!batch.output.empty()) {
-      if (!presenter.active)
-        frames.fail("Draw into the undeclared image " + batch.output + " inside nextFrame()", nullptr);
-      if (!presenter.presented)
-        presenter.implicit = resolved(batch.output);
-    }
+    if (!batch.output.empty())
+      presenter.implicit = resolved(batch.output);
     render(outputs, zOut, [&] {
       for (auto j = batch.begin; j < batch.end; ++j) {
         auto& draw = loops[j];

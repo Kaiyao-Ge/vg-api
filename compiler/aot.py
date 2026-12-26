@@ -282,7 +282,7 @@ class Code:
             if ty == fp:
                 return fp(float(name.rstrip("fF")))
             return ty(int(name=="true") if ty==i1 else int(name))
-        if op in ("var", "global", "builtin_var", "partials", "image", "mesh"):
+        if op in ("var", "global", "builtin_var", "partials", "mesh"):
             value = self.var(slot_name(node))
             return self.call("vg_chars", ptr, value) if node.type == STRING else value
         if op == "member" and not self.kernel:
@@ -962,12 +962,8 @@ class Code:
                     self.rt("cube", void, self.string(cubes[key].show()))
             for target in drawn_targets(batch):
                 self.rt("edit", void, self.expr(target), i32(-1))
-            drawn = {name for name, (kind, _) in p.arrays.items() if kind.image}
-            drawn.update(q.name for q in fn.params if q.type.image)
             for key in batch.resources:
-                name = key.removesuffix(".vertices")
-                if name != key or name in drawn:
-                    self.rt("bind_name", void, self.string(key), self.var(name))
+                self.rt("bind_name", void, self.string(key), self.var(key.removesuffix(".vertices")))
             kernel = i32(number)
             if batch.fast:
                 safe = i1(1)

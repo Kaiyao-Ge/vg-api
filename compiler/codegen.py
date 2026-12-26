@@ -41,7 +41,7 @@ def fetched(batch):
 
 
 def named(batch, access):
-    """Undeclared targets, and a depth that the same draw tests, are found by name. Cubes are found by slot."""
+    """A depth that the same draw tests is found by name. Cubes are found by slot."""
     return ([n for n in access.samples if n in batch.resources]
             + [f"#{i}" for i, (n, *_) in enumerate(batch.arrays) if n in access.cubes])
 
@@ -75,9 +75,9 @@ def places(program, base):
 
 
 def drawn_targets(batch):
-    """The declared images a batch writes."""
+    """The images a batch writes."""
     loop = batch.loops[0]
-    return [t for t, use in zip(attachments(loop), loop.args[3:]) if t.op == "var" and use.op != "in"]
+    return [t for t, use in zip(attachments(loop), loop.args[3:]) if use.op != "in"]
 
 
 def draw_row(loop, reads):

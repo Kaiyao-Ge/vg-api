@@ -16,7 +16,7 @@
 #include "backend.hpp"
 #include "window.hpp"
 
-constexpr uint32_t width = 1440, height = 1080, shadowSize = 2048;
+constexpr uint32_t width = 1440, height = 1080;
 constexpr auto depthFormat = vk::Format::eD32Sfloat;
 constexpr auto colorFormat = vk::Format::eR8G8B8A8Srgb;
 using Stage = vk::PipelineStageFlagBits;

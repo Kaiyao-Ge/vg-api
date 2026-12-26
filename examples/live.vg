@@ -3,6 +3,9 @@ struct Camera { vec3 eye; vec3 target; vec2 halfSize; };
 struct Light { vec3 position; vec3 color; float halfSize; };
 
 Mesh<Vertex> scene = load("courtyard.bin");
+Depth shadow(shadowSize, 1);
+Image<vec4> color(vec4(0));
+Depth depth(1);
 Camera camera = { vec3(8, 10, 14), vec3(0.32, 1.42, 0), vec2(8.4, 6.3) };
 Light sun = { vec3(-10, 14, 6), vec3(1.05, 0.89, 0.65), 10 };
 vec3 skyColor = vec3(0.26, 0.32, 0.43);
@@ -15,7 +18,11 @@ cpu void update(float t) {
 cpu void main() {
     while (nextFrame()) {
         update(seconds());
+        clear(shadow, 1);
+        clear(color, vec4(0));
+        clear(depth, 1);
         render();
+        present(color);
     }
 }
 

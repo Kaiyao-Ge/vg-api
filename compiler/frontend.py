@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site,
-                 Op, Program, Type, attachments, branches, diagnostic, endings, ends, inspect, legacy_targets, limited,
+                 Op, Program, Type, attachments, branches, colors, diagnostic, endings, ends, inspect, limited,
                  resource_name, temporary, updates)
 from .streams import STREAM_OPS, ZERO, element, lower_streams, overwritten, rename, single, stream, substitute
 from .domains import infer_lengths, inline_scalars
@@ -34,9 +34,6 @@ LIB = Path(__file__).resolve().parents[1] / "lib"
 PRELUDE = LIB / "prelude.vg"
 AUTO = Type("auto")
 SAMPLED = Type("sampled")
-# The height and width of undeclared images, as in runtime/device.hpp.
-FIXED = {"color": (1080, 1440), "camera-depth": (1080, 1440), "depth": (2048, 2048)}
-STORED = {"color": "Surface::Color", "camera-depth": "Surface::Depth", "depth": "Surface::Depth32"}
 HOSTED = "vgHost_"
 # A call of one of these always means the language's own function.
 RESERVED = {"print", "clear", "present", "target", "depthOnly", "ivec2", *CPU, *NUMERIC}
@@ -219,7 +216,7 @@ class Parser:
         self.values = {}
         self.globals = {}  # Until the first function these are the constants.
         self.shared = {}  # The constants of the library.
-        self.records, self.meshes, self.images = {}, {}, {}
+        self.records, self.meshes = {}, {}
         self.clears = []
         self.signatures = {}
         self.work = []
@@ -441,9 +438,10 @@ class Parser:
                 if self.constant:
                     initial = self.settled(initial, f"initializer for {name}")
                 self.take(")")
-                role = "depth" if shadow else "camera-depth" if kind == DEPTH else "color"
-                shape = (Op("literal", I32, name=str(n)) for n in FIXED[role])
-                return Op("allocate", kind, (*shape, Op("builtin_var", name=STORED[role]), initial), name)
+                sizes = (2048, 2048) if shadow else (1080, 1440)
+                stored = "Depth32" if shadow else "Depth" if kind == DEPTH else "Color"
+                shape = (Op("literal", I32, name=str(n)) for n in sizes)
+                return Op("allocate", kind, (*shape, Op("builtin_var", name="Surface::" + stored), initial), name)
             self.pos = start
         first, sizes = self.site(), []
         while len(sizes) < kind.rank:
@@ -649,10 +647,9 @@ class Parser:
                         stack.append(op.name)
                     if op.op == "var" and op.type.array:
                         used.add(op.name)
-        program = Program(self.arrays, self.values, functions, self.records, self.meshes, self.images,
-                          merge=fuse, source=functions.copy(),
-                          exports=public, files=self.files, shapes=self.shapes, formats=self.formats, names=self.names,
-                          reserved=self.reserved,
+        program = Program(self.arrays, self.values, functions, self.records, self.meshes, merge=fuse,
+                          source=functions.copy(), exports=public, files=self.files, shapes=self.shapes,
+                          formats=self.formats, names=self.names, reserved=self.reserved,
                           startup=tuple(s for s in (*self.clears, *setup) if s.args[0].name in used))
         infer_lengths(program, self.declared, self.array_sites, reached, used, self.globals)
         program.functions, program.source = ({n: f for n, f in table.items() if n in reached}
@@ -674,7 +671,7 @@ class Parser:
                     region, = self.standard("vgScan" if loop.op == "scan" else "vgSum", (src, dst), loop.site)
                     program.sequential[loop.op] = src, dst, region
         share_values(program)
-        self.check_images(program)
+        self.check_draws(program)
         if any(not i.cpu for i in self.instructions):
             self.check_derivatives(program)
         return program
@@ -707,7 +704,7 @@ class Parser:
                 body.append(self.statement())
         if self.result != VOID and not ends(body, "return"):
             self.fail(f"Missing return from {name}")
-        return Function(self.stage, params, tuple(legacy_targets(body)), self.result, writable=writable)
+        return Function(self.stage, params, tuple(body), self.result, writable=writable)
 
     def launched(self, name):
         """Is this function with a result a launch of its own? All others are evaluated wherever they are called.
@@ -750,42 +747,19 @@ class Parser:
         if self.trial:
             raise Launch
 
-    def check_images(self, program):
-        entries = [fn for fn in program.functions.values() if fn.entry]
+    def check_draws(self, program):
         for fn in program.functions.values():
-            for stmt in fn.body:
-                for node in stmt.walk():
-                    if node.op not in ("sample", "call"):
-                        continue
-                    for arg in node.args:
-                        if arg.op != "image":
-                            continue
-                        role = self.images.get(arg.name)
-                        if not role:
-                            self.fail(f"{arg.name} read before first write", site=node.site or stmt.site)
-                        if (role == "camera-depth" or (arg.type == DEPTH and role != "depth")
-                                or (arg.type == COLOR and role != "color")):
-                            self.fail(f"cannot use {arg.name} as input to {node.name}", site=node.site or stmt.site)
-        written = set()
-        for fn in entries:
-            written.clear()
-            for loop in fn.body:
-                access = inspect(loop, program.functions)
+            for loop in fn.body if fn.entry else ():
                 if loop.op != "coverage":
                     for n in loop.walk():
                         if n.op == "instance":
                             self.fail("instance requires a vertex expression", site=n.site or loop.site)
                 targets = {arg.name for arg, use in zip(attachments(loop), loop.args[3:]) if use.op != "in"}
-                for resource, site in access.pixels.items():
-                    site = site or loop.site
+                for resource, site in inspect(loop, program.functions).pixels.items():
                     if resource in targets:
                         self.fail(f"The draw reads its own target {resource}. Pass the image a second time, "
-                                  "to a parameter without &", site=site)
-                    elif resource in self.images and len(entries) == 1 and resource not in written:
-                        self.fail(f"{resource} read before first write", site=site)
-                written.update(targets)
-        if (self.images or "" in program.functions) and "color" not in self.images.values() and not any(
-                t.type != DEPTH for fn in entries for s in fn.body for t in attachments(s)):
+                                  "to a parameter without &", site=site or loop.site)
+        if "" in program.functions and not any(map(colors, program.functions[""].body)):
             self.fail("Expected a target(color, depth) for output")
 
     def check_derivatives(self, program):
@@ -804,21 +778,8 @@ class Parser:
                 for n in filter(reaches, (s.args[2] if s.op == "coverage" else s).walk()):
                     self.fail(f"{self.title(n.name)} requires a fragment of a draw", site=n.site or s.site)
 
-    def image(self, role):
-        name = self.identifier()
-        if name in self.meshes or self.images.setdefault(name, role) != role:
-            self.fail(f"conflicting uses of image {name}")
-        self.shapes[name] = FIXED[role]
-        return Op("image", DEPTH if role == "depth" else Type(role), name=name)
-
     def target(self):
         """The images of target(a, b, z): colors first, then at most one depth."""
-        if self.token not in self.vars and self.token != "in" and self.tokens[self.pos + 1][0] == ",":
-            color = self.image("color")
-            self.take(",")
-            if self.token in self.vars:
-                self.fail("Declare both color and depth or use two implicit targets")
-            return color, self.image("camera-depth")
         targets = []
         while not targets or self.accept(","):
             use = next((w for w in ("in", "smooth") if self.word(w)), "")
@@ -1049,8 +1010,7 @@ class Parser:
             source = self.expr()
             if source.op == "coverage":
                 targets = source.args[2:]
-                self.outputs = tuple(t.type.element or VEC4 for t in targets
-                                     if t.type.name not in ("Depth", "camera-depth"))
+                self.outputs = tuple(t.type.element for t in targets if t.type != DEPTH)
                 op, kind, args = "coverage", source.type.element, source.args
             elif source.op == "stream" and source.args[0].op == "mesh" and source.args[1].op == "input":
                 op, kind, args = "vertices", source.type.element, source.args[:1]
@@ -1446,15 +1406,10 @@ class Parser:
 
     @nested
     def image_argument(self, kind):
-        name = self.identifier()
-        if name in self.vars or not kind:
-            value = self.variable(name)
-            if not value.type.image or value.op == "layer" and kind != SAMPLED or not kind and value.type.rank > 2:
-                self.fail(f"Expected an image, got {'a layer' if value.op == 'layer' else value.type}")
-            return value
-        if kind == SAMPLED:
-            kind = DEPTH if self.images.get(name) == "depth" else COLOR
-        return Op("image", kind, name=name)
+        value = self.variable(self.identifier())
+        if not value.type.image or value.op == "layer" and kind != SAMPLED or not kind and value.type.rank > 2:
+            self.fail(f"Expected an image, got {'a layer' if value.op == 'layer' else value.type}")
+        return value
 
     def stream_inputs(self, args):
         sources = [stream(a) if a.type.array or a.op == "filter" else a for a in args]
@@ -1479,9 +1434,7 @@ class Parser:
     def argument(self, kinds):
         """One argument for a parameter of one of these types."""
         images = [k for k in kinds if k.image or k == SAMPLED]
-        new = (self.token.isidentifier() and self.tokens[self.pos + 1][0] in (",", ")")
-               and self.token not in ("true", "false", *self.vars, *self.meshes) and not self.visible(self.token))
-        if self.stage == "gpu" and images and (new or len(images) == len(kinds)):
+        if self.stage == "gpu" and images and len(images) == len(kinds):
             return self.image_argument(images[0])
         if SAMPLED in kinds and self.token in self.vars and self.vars[self.token].type.image:
             value = self.primary(layers=True)  # A pixel can start any expression.
@@ -1499,11 +1452,9 @@ class Parser:
         if name in ("depthOnly", "target"):
             if name == "target":
                 targets = self.target()
-            elif self.token in self.vars:
+            else:
                 self.check_writable(self.token)
                 targets = self.convert(self.image_argument(None), DEPTH),
-            else:
-                targets = self.image("depth"),
             self.take(")")
             return Op("target", Type("Target"), targets)
         functions = self.visible(name)
@@ -1743,7 +1694,7 @@ class Parser:
         uses = [] if inline else self.body_uses.setdefault(name, [])  # Each expansion has its own callbacks.
         self.uses.append(Call(name, actual, site, uses))
         if not inline:
-            if self.stage == "gpu" and any(a.type.resource and a.op not in ("var", "image") for a in actual):
+            if self.stage == "gpu" and any(a.type.resource and a.op != "var" for a in actual):
                 self.fail("Expected the name of an array or image")
             if hosted:
                 name = self.hosted(name, site)

@@ -23,7 +23,7 @@ struct Presenter {
   size_t frame = 0, imageCopies = 0, imageCopyBytes = 0;
   vk::Extent2D shown{width, height};
   bool active = false, presented = false, finished = false;
-  ArrayView implicit{};
+  ArrayView implicit{};  // The last color image of a program that is only loops.
   std::string output{};
 
   void observe(const ArrayView& source) {
@@ -80,7 +80,7 @@ struct Presenter {
     images.frameStart = jobs.issued;
     active = false;
     ++frame;
-    if (live && !presented && implicit.storage)
+    if (live && implicit.storage)
       observe(implicit);
   }
 
@@ -90,7 +90,6 @@ struct Presenter {
         frames.fail("Expected one present per active frame", site);
       observe(image);
       presented = true;
-      implicit = {};
     };
     frames.next = [&] {
       finishFrame();
@@ -120,7 +119,6 @@ struct Presenter {
           live ? std::chrono::duration<float>(Clock::now() - start).count() : float(frame) / 60.0f;
       frames.delta = frame ? elapsed - frames.elapsed : 0.0f;
       frames.elapsed = frame ? elapsed : 0.0f;
-      implicit = {};
       presented = false;
       active = true;
       return true;

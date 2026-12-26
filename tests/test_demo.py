@@ -9,7 +9,7 @@ from pathlib import Path
 
 import demo
 from compiler.collectives import GROUP_SIZE
-from compiler.ir import COLOR
+from compiler.ir import COLOR, DEPTH
 from compiler.spirv import BINDING, LOCATION, READONLY, WRITEONLY
 from .gpu import GpuTest
 from .shaders import calls, host_calls, instructions, marked, names, operand, steps
@@ -17,6 +17,7 @@ from .shaders import calls, host_calls, instructions, marked, names, operand, st
 
 SCENE = """struct Vertex { vec3 position; vec3 normal; vec3 albedo; };
 Mesh<Vertex> scene = load("courtyard.bin");
+Image<vec4> pic(vec4(0)); Image<vec4> result(vec4(0)); Depth z(1); Depth z2(1); Depth zmap(shadowSize, 1);
 """
 EYE = SCENE + """vec3 eyePosition = vec3(8, 10, 14);
 gpu vec4 eye(Vertex v) {
@@ -27,7 +28,7 @@ gpu vec4 eye(Vertex v) {
 BLACK = "parallel for (auto v : scene.vertices) { v.albedo = vec3(0.0); }\n"
 RED = "parallel for (auto v : scene.vertices) { v.albedo.r = 1.0; }\n"
 DRAW = "parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(f.albedo); }\n"
-COPY = """parallel for (auto f : rasterize(scene, eye, target(result,z))) {
+COPY = """parallel for (auto f : rasterize(scene, eye, target(result,z2))) {
     f.emit(sample(pic, f.pixel / vec2(1440, 1080)).rgb);
 }
 """
@@ -162,7 +163,7 @@ cpu void main() { paint(); }
 Array<Vertex> points(3);
 gpu vec4 project(Vertex v) { return vec4(v.position, 1); }
 gpu Vertex identity(Vertex v) { return v; }
-parallel for (auto f : coverage(map(points, project), map(points, identity), target(c,z))) {
+parallel for (auto f : coverage(map(points, project), map(points, identity), target(pic,z))) {
     f.emit(f.albedo);
 }
 """
@@ -385,6 +386,8 @@ class GraphicsIRTest(GpuTest):
         source = """
 struct V { vec2 p; float weight; };
 Mesh<V> screen = { {vec2(-1,-1),0}, {vec2(3,-1),1}, {vec2(-1,3),0} };
+Image<vec4> pic(vec4(0));
+Depth z(1);
 float gain = 1;
 gpu vec4 project(V v) { return vec4(v.p, 0.5, 1); }
 gpu float red(V v) { return v.weight * gain; }
@@ -426,10 +429,10 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         depth, color = program.functions["render"].body
         self.assertEqual(depth.args[1].type.element, program.meshes["scene"].vertex)
         self.assertEqual(program.effects(depth), {
-            "scene.vertices": "read", "sun": "read", "shadow": "write"})
+            "scene.vertices": "read", "sun": "read", "shadow": "read_write"})
         self.assertEqual(program.effects(color), {
             "scene.vertices": "read", "camera": "read", "sun": "read", "skyColor": "read",
-            "shadow": "read", "color": "write", "depth": "write"})
+            "shadow": "read", "color": "read_write", "depth": "read_write"})
         self.assertEqual(program.effects(program.functions["update"].body[0]), {"camera": "write"})
         self.assertEqual(demo.codegen.lower(program)[0], demo.lower(self.live)[0])
 
@@ -442,10 +445,9 @@ parallel for (auto f : paint(screen, target(pic,z))) { f.emit(vec3(f,0,0)); }
         self.assertEqual(draws.resources["boat.vertices"], "read")
         self.assertEqual([str(loop.args[0].type) for loop in draws.loops],
                          ["f32", "Paper", "Point", "Point"])
-        self.assertEqual([loop.name for loop in draws.loops], ["clear"] + ["preserve"] * 3)
         self.assertEqual(program.effects(draws.loops[1])["z"], "read_write")
         groups = demo.parse(EYE + DRAW + BLACK + DRAW).batches()
-        self.assertEqual([b.loops[0].name for b in groups if b.output], ["clear", "clear"])
+        self.assertEqual([b.output for b in groups], ["pic", "", "pic"])
 
     def test_coverage_library(self):
         code = SCENE + "gpu vec4 eye(Vertex v) { return vec4(v.position,1); }\n" + DRAW
@@ -477,7 +479,7 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(indir
         # A filter that never samples needs no image.
         constant = source.replace("return value(s);", "return 1.0;")
         self.assertNotIn("v_zmap", marked(demo.lower(constant)[1]["1.frag"], BINDING))
-        with self.assertRaisesRegex(ValueError, "cannot use pic"):
+        with self.assertRaisesRegex(ValueError, r"No indirect takes \(Image<vec4>\)"):
             demo.parse(source.replace("indirect(zmap)", "indirect(pic)"))
 
     def test_depth_skips_attributes(self):
@@ -516,27 +518,27 @@ parallel for (auto f : draw(scene.vertices, target(pic,z))) { f.emit(vec3(f)); }
     def test_split_dependencies(self):
         program = demo.parse((demo.EXAMPLES / "split.vg").read_text(encoding="utf-8"))
         shadow, day, edit, final = program.batches()
-        self.assertEqual(shadow.resources["occlusion"], "write")
-        self.assertEqual(day.resources["occlusion"], "read")
+        self.assertEqual(shadow.resources["occlusion"], "read_write")
+        self.assertIn(("occlusion", DEPTH, "read"), day.arrays)
         self.assertEqual(edit.resources["scene.vertices"], "read_write")
         self.assertIn(("day", COLOR, "read"), final.arrays)
-        self.assertEqual(final.resources["occlusion"], "read")
+        self.assertIn(("occlusion", DEPTH, "read"), final.arrays)
 
     def test_indirect_sample_gpu(self):
         code = EYE + """
 gpu vec3 previous() { return sample(pic, vec2(0.5)).rgb; }
 gpu vec3 readPrevious() { return previous(); }
 parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(1,0,0)); }
-parallel for (auto f : rasterize(scene, eye, target(outColor,z))) { f.emit(readPrevious()); }
+parallel for (auto f : rasterize(scene, eye, target(result,z2))) { f.emit(readPrevious()); }
 """
         program = demo.parse(code)
-        self.assertEqual(program.batches()[1].resources["pic"], "read")
+        self.assertIn(("pic", COLOR, "read"), program.batches()[1].arrays)
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
             pixels = demo.render(code, Path(tmp), self.device)
             self.assertEqual(max(pixels[0::4]), 255)
             self.assertIn("host_waits=1", log.getvalue())
         with self.assertRaisesRegex(ValueError, "reads its own target"):
-            demo.parse(code.replace("outColor", "pic"))
+            demo.parse(code.replace("target(result", "target(pic"))
         with self.assertRaisesRegex(ValueError, "reads its own target"):  # The first draw uses eye too.
             demo.parse(code.replace("return view *", "vec3 c = previous(); return view *"))
 
@@ -578,7 +580,7 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
 
     def test_cpu_main(self):
         plan, shaders, _, _, host = demo.lower(self.live)
-        self.assertEqual(plan, ["depth scene shadow", "color scene color depth shadow"])
+        self.assertEqual(plan, ["images 1 0", "depth scene shadow", "color scene color depth"])
         self.assertIn("next", host_calls(host, "main"))
         self.assertTrue(all("nextFrame" not in names(stage) for stage in shaders.values()))
         for change, error in [
@@ -860,6 +862,10 @@ Array<vec3> colors(1);
 struct Corner { vec2 xy; };
 struct Light { vec3 rgb; float intensity; };
 Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
+Image<vec4> base(vec4(0));
+Image<vec4> pic(vec4(0));
+Depth z(1);
+Depth z2(1);
 gpu vec4 eye(Corner v) { return vec4(v.xy, 0.5, 1); }
 gpu void compose(Array<vec3> tint, Light extra) {
     parallel for (auto f : rasterize(screen, eye, target(pic,z))) {
@@ -867,7 +873,7 @@ gpu void compose(Array<vec3> tint, Light extra) {
     }
 }
 gpu void paint() {
-    parallel for (auto f : rasterize(screen, eye, target(base,z))) {
+    parallel for (auto f : rasterize(screen, eye, target(base,z2))) {
         f.emit(colors[0]);
     }
 }
@@ -880,15 +886,13 @@ cpu void main() {
         paint();
         change(&colors, vec3(0, 1, 0));
         compose(colors, Light{vec3(0, 0, 1), 1});
+        present(pic);
     }
 }
 """
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             pixels = demo.render(code, Path(tmp), self.device, headless=True)
             self.assertEqual(pixels[:4], bytes([255, 255, 255, 255]))
-            with self.assertRaises(subprocess.CalledProcessError) as error:
-                demo.render(code.replace("paint();", ""), Path(tmp), self.device, headless=True)
-            self.assertIn("base read before first write", error.exception.stdout)
 
     def test_frame_state_gpu(self):
         # Both host variables and mesh edits must survive the previous frame.
@@ -896,6 +900,8 @@ cpu void main() {
 struct Corner { vec2 xy; float red; };
 struct Paint { vec3 rgb; float step; };
 Paint ink = { vec3(0,0,0), 0.25 };
+Image<vec4> pic(vec4(0));
+Depth z(1);
 Mesh<Corner> sheet = {
     {vec2(-1,-1), 0}, {vec2(3,-1), 0}, {vec2(-1,3), 0}
 };
@@ -903,7 +909,9 @@ cpu void change(float dt) { ink.rgb.y += ink.step; ink.rgb.z = 60 * dt; }
 cpu void main() {
     while (nextFrame()) {
         change(deltaTime());
+        clear(z, 1);
         paint();
+        present(pic);
     }
 }
 gpu vec4 eye(Corner v) { return vec4(v.xy, 0.5, 1); }
@@ -935,15 +943,21 @@ gpu void paint() {
 
     def test_source_order(self):
         plan, shaders, *_ = demo.lower(EYE + DRAW + BLACK + RED + COPY)
-        self.assertEqual(plan, ["color scene pic z", "compute scene", "compute scene",
-                                "color scene result z pic"])
+        self.assertEqual(plan, ["images 1 0", "color scene pic z", "compute scene", "compute scene",
+                                "color scene result z2"])
         self.assertEqual(len(shaders), 6)
 
-    def test_bad_order(self):
-        with self.assertRaisesRegex(ValueError, "pic.*before"):
-            demo.lower(EYE + COPY + DRAW)
-        with self.assertRaisesRegex(ValueError, "shadow.*before"):
-            demo.lower(self.source.replace("depthOnly(shadow)", "depthOnly(unused)"))
+    def test_undeclared_images(self):
+        for source, name in [
+            (self.source.replace("depthOnly(shadow)", "depthOnly(unused)"), "unused"),
+            (self.source.replace("target(color, depth)", "target(unused, depth)"), "unused"),
+            (self.source.replace("target(color, depth)", "target(color, unused)"), "unused"),
+            (self.source.replace("shadowTest(shadow,", "shadowTest(unused,"), "unused"),
+            (EYE + DRAW + COPY.replace("sample(pic,", "sample(unused,"), "unused"),
+            (self.live.replace("Image<vec4> color(vec4(0));", ""), "color"),
+        ]:
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, f"E0101.*Unknown variable {name}"):
+                demo.lower(source)
 
     def test_feedback_and_missing_output(self):
         with self.assertRaisesRegex(ValueError, "reads its own target pic"):
@@ -952,16 +966,14 @@ gpu void paint() {
             demo.lower(SCENE + BLACK)
 
     def test_image_types(self):
-        with self.assertRaisesRegex(ValueError, "conflicting"):
+        with self.assertRaisesRegex(ValueError, "named twice"):
             demo.lower(EYE + DRAW.replace("pic,z", "pic,pic"))
-        with self.assertRaisesRegex(ValueError, "cannot use z"):
-            demo.lower(EYE + DRAW + COPY.replace("result,z", "result,z2").replace("pic", "z"))
 
     def test_two_inputs(self):
         split = (demo.EXAMPLES / "split.vg").read_text(encoding="utf-8")
         plan, *_ = demo.lower(split)
-        self.assertEqual(plan, ["arrays 1", "images 2 0", "depth scene occlusion", "color scene day z occlusion",
-                                "compute scene", "color scene split z occlusion"])
+        self.assertEqual(plan, ["arrays 1", "images 2 0", "depth scene occlusion", "color scene day z",
+                                "compute scene", "color scene split z"])
 
     def test_missing_emit(self):
         with self.assertRaisesRegex(ValueError, "emit"):
@@ -1015,6 +1027,8 @@ float exposure = 1;
 Lens lens = { vec2(0, 0), 1 };
 Lamp key = { vec3(1, 0, 0), 1 };
 Lamp fill = { vec3(0, 1, 0), 1 };
+Image<vec4> pic(vec4(0));
+Depth z(1);
 struct Corner { vec2 xy; vec3 tint; };
 Mesh<Corner> screen = {
     {vec2(-1,-1), vec3(0,0,0)}, {vec2(3,-1), vec3(0,0,0)}, {vec2(-1,3), vec3(0,0,0)}
@@ -1049,6 +1063,9 @@ Mesh<Front> small = {
 Mesh<Back> large = {
     { vec2(-1,-1) }, { vec2(3,-1) }, { vec2(-1,3) }
 };
+Image<vec4> pic(vec4(0));
+Depth z(1);
+Depth shadow(shadowSize, 1);
 gpu vec4 nearEye(Front v) { return vec4(v.xy, v.z, 1); }
 gpu vec4 farEye(Back v) { return vec4(v.point, 0.8, 1); }
 """
@@ -1116,6 +1133,16 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             def render(loops):
                 return demo.render(EYE + loops, Path(tmp), self.device)
 
+            def frame(*loops):
+                """The same loops in one frame, where every draw starts from cleared images."""
+                steps = [DRAW, COPY, BLACK, RED]
+                code = EYE + "".join(f"gpu void step{i}() {{ {step} }}\n" for i, step in enumerate(steps))
+                clear = {DRAW: "clear(pic, vec4(0)); clear(z, 1);", COPY: "clear(result, vec4(0)); clear(z2, 1);"}
+                body = " ".join(f"{clear.get(loop, '')} step{steps.index(loop)}();" for loop in loops)
+                shown = "result" if loops[-1] == COPY else "pic"
+                return demo.render(f"{code}cpu void main() {{ while (nextFrame()) {{ {body} present({shown}); }} }}",
+                                   Path(tmp), self.device, headless=True)
+
             plain = render(DRAW)
             red = render(BLACK + RED + DRAW)
             black = render(RED + BLACK + DRAW)
@@ -1124,8 +1151,8 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertNotEqual(plain, red)
             # A named image retains its original pixels across a later mesh edit.
             self.assertEqual(render(DRAW + BLACK + COPY), plain)
-            self.assertEqual(render(DRAW + BLACK + DRAW), black)
-            self.assertEqual(render(BLACK + DRAW + COPY + RED + DRAW + COPY), red)
+            self.assertEqual(frame(DRAW, BLACK, DRAW), black)
+            self.assertEqual(frame(BLACK, DRAW, COPY, RED, DRAW, COPY), red)
 
     def test_gpu(self):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:

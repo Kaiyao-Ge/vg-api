@@ -1,6 +1,7 @@
 // Same geometry and light, two palettes. The saved day image survives the mesh edit.
 struct Vertex { vec3 position; vec3 normal; vec3 albedo; };
 Mesh<Vertex> scene = load("courtyard.bin");
+Depth occlusion(shadowSize, 1);
 
 vec3 viewpoint = vec3(8, 10, 14);
 vec3 focus = vec3(0.32, 1.42, 0);

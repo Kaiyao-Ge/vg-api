@@ -90,10 +90,13 @@ cpu void main() { update(&a,a); change(&a); print(a[1]); }
     def test_image_helper_requires_the_right_kind(self):
         src = SCREEN.split("gpu void paint")[0] + """
 gpu vec3 readColor(Image<vec4> src) { return sample(src, vec2(0.5)).rgb; }
+Image<vec4> pic(vec4(0));
+Depth z(1);
+Depth shadow(shadowSize, 1);
 parallel for (auto f : rasterize(screen, project, depthOnly(shadow))) { f.emit(); }
 parallel for (auto f : rasterize(screen, project, target(pic,z))) { f.emit(readColor(shadow)); }
 """
-        with self.assertRaisesRegex(ValueError, "cannot use shadow"):
+        with self.assertRaisesRegex(ValueError, r"No readColor takes \(Depth\)"):
             demo.parse(src)
 
     def test_types_and_initialization(self):
@@ -126,6 +129,35 @@ Depth z(0);
 parallel for (auto f : rasterize(screen,project,target(bg,z))) { f.emit(vec3(1,0,0)); }
 """
         self.assertEqual(self.frame(src)[0][:4], GREEN)
+
+    def test_loops_show_the_last_image_and_pile_up(self):
+        def add(target, ink):
+            return f"parallel for (auto f : rasterize(screen,project,target({target}))) {{ f.add({ink}); }}\n"
+
+        src = SCREEN.split("gpu void paint")[0] + """
+Image<vec4> first(vec4(0,0,1,1));
+Image<vec4> last(vec4(0,0,0,1));
+"""
+        red, green = "vec3(1,0,0)", "vec3(0,1,0)"
+        loops = add("last", red) + add("first", red) + add("last", green)
+        for source, expected in [(src + loops, [255,255,0,255]), (src + loops + add("first", green), [255]*4)]:
+            for fuse in (True, False):
+                self.assertEqual(self.frame(source, fuse=fuse)[0][:4], bytes(expected))
+
+    def test_every_frame_starts_from_the_cleared_values(self):
+        src = SCREEN + """
+Image<vec4> pic(vec4(0,0,1,1));
+Depth z(1);
+gpu void brighten() {
+    parallel for (auto f : rasterize(screen,project,target(pic,z))) { f.add(vec3(0.25,0,0)); }
+}
+cpu void main() { while (nextFrame()) { RESET brighten(); present(pic); } }
+"""
+        both = "clear(pic, vec4(0,0,1,1)); clear(z, 1);"
+        for reset, frames, expected in [("", 1, 137), (both, 1, 137), (both, 5, 137), ("", 5, 137),
+                                        ("clear(z, 1);", 5, 255)]:
+            with self.subTest(reset=reset, frames=frames):
+                self.assertPixel(self.frame(src.replace("RESET", reset), frames=frames)[0][:4], [expected,0,255,255])
 
     def test_present_initial_value_without_draw(self):
         src = "cpu void main() { Image<vec4> p(vec4(1,0,0,1)); present(p); }"
@@ -206,6 +238,7 @@ cpu void main() {
     def test_sail_survives_interleaved_targets_and_unmerged_passes(self):
         source = (demo.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
         reference, _ = self.frame(source)
+        source = source.replace("Image<vec4> picture(vec4(0));\nDepth z(1);\n", "")
         source = source.replace("parallel for (auto v : boat.vertices)", """
 gpu void objects(Image<vec4>& picture, Depth& z) {
 parallel for (auto v : boat.vertices)""")

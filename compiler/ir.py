@@ -92,7 +92,7 @@ class Op:
         return effects(self, {})
 
     def dump(self, indent="", functions=None):
-        if self.op in ("var", "literal", "global", "mesh", "image", "builtin_var"):
+        if self.op in ("var", "literal", "global", "mesh", "builtin_var"):
             name = repr(self.name) if self.op == "literal" and self.type == STRING else self.name
             return f"{name}:{self.type}"
         args = ", ".join(arg.dump() for arg in self.args)
@@ -258,8 +258,8 @@ def inspect(root, functions):
         if node.op in ("load", "sample") and args[0].type.image:
             image = resource_name(args[0])
             access.pixels.setdefault(bindings.get(image, image), node.site)
-        if node.op == "load" and (args[0].type == DEPTH or args[0].op == "image"):
-            node = replace(node, op="sample")  # These images are always bound whole.
+        if node.op == "load" and args[0].type == DEPTH:
+            node = replace(node, op="sample")  # A depth image is always bound whole.
         if node.op in ("instance", "load", "store", "length"):
             key = args[0].name
             access.lengths[bindings.get(key, key)] = None
@@ -319,7 +319,7 @@ def inspect(root, functions):
             mark(bindings.get(mesh, mesh), "read_write" if node.op == "vertices" and updates(node) else "read")
             for target, tested in zip(attachments(node), args[3:]):
                 mark(bindings.get(target.name, target.name),
-                     "read" if tested.op == "in" else "write" if node.name == "clear" else "read_write")
+                     "read" if tested.op == "in" else "read_write")
         elif node.op == "sample":
             image = resource_name(args[0])
             sampled.setdefault(bindings.get(image, image), node.site)
@@ -361,18 +361,7 @@ def attachments(loop):
 
 
 def colors(loop):
-    return tuple(t for t in attachments(loop) if t.type.name not in ("Depth", "camera-depth"))
-
-
-def legacy_targets(body):
-    """Expand undeclared targets using only the original, adjacent-draw convention."""
-    previous = ()
-    for step in body:
-        targets = step.args[3:] if step.op == "coverage" else ()
-        if targets and targets[0].op == "image":
-            step = replace(step, name="preserve" if targets == previous else "clear")
-        previous = targets
-        yield step
+    return tuple(t for t in attachments(loop) if t.type != DEPTH)
 
 
 @dataclass
@@ -412,7 +401,7 @@ class Batch:
                 yield f"check writers {a} / {b} (possible conflict at dispatch)"
 
     def row(self):
-        modes = {"read": "r", "write": "w", "read_write": "rw"}
+        modes = {"read": "r", "read_write": "rw"}
         return " ".join(["batch", str(len(self.loops)), self.output or "-",
                          *(f"{modes[mode]}:{name}" for name, mode in self.resources.items())])
 
@@ -441,7 +430,6 @@ class Program:
     functions: dict[str, Function]
     records: dict[str, dict[str, Type]] = field(default_factory=dict)
     meshes: dict[str, Mesh] = field(default_factory=dict)
-    images: dict[str, str] = field(default_factory=dict)
     merge: bool = True
     eliminated: dict = field(default_factory=dict)
     # Both name an array by its function, or None if it is global.
@@ -503,9 +491,8 @@ class Program:
 
     @property
     def graphics(self):
-        return bool(self.images) or any(
-            n.op in ("coverage", "present") for fn in self.functions.values()
-            for s in fn.body for n in s.walk())
+        return any(n.op in ("coverage", "present")
+                   for fn in self.functions.values() for s in fn.body for n in s.walk())
 
     @property
     def interactive(self):
@@ -546,7 +533,7 @@ class Program:
                 previous = targets
                 batch = batches[-1]
                 batch.loops.append(loop)
-                if colors(loop) and (not name or targets[0].op == "image"):
+                if colors(loop) and not name:
                     batch.output = colors(loop)[0].name
         scopes = []
         for batch in batches:
@@ -588,17 +575,13 @@ class Program:
             drawn = {n.name for loop in batch.loops for n in attachments(loop)}
             for resource, mode in uses.items():
                 kind = scope.get(resource)
-                if mode == "size" and (resource in self.images or kind and kind.image):
+                if mode == "size" and kind and kind.image:
                     continue  # The size of an image reaches the shader as integers.
                 if kind and resource not in drawn:
                     batch.arrays.append((resource, kind, mode))
                     continue
-                if resource.endswith(".vertices") or resource in self.images or resource in scope:
+                if kind or resource.endswith(".vertices"):
                     batch.resources[resource] = mode
-            first = batch.loops[0]
-            if first.name == "clear":
-                for target in attachments(first):
-                    batch.resources[target.name] = "write"
         for batch in batches[:]:
             loop, tests = unchecked(batch.loops[0])
             if tests:

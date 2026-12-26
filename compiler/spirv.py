@@ -327,7 +327,7 @@ class Module:
         if node.op == "member" and (node.args[0].type not in WIDTH or len(node.name) == 1):
             place = self.locate(node.args[0])
             return place and (*place[:2], (*place[2], self.constant(I32, self.field(node))))
-        named = node.op in ("var", "global", "builtin_var", "image", "input")
+        named = node.op in ("var", "global", "builtin_var", "input")
         return self.places.get(place_name(node)) if named else None
 
     def field(self, node):
@@ -906,7 +906,7 @@ def fragment_shader(program, rows, loop, push, images, abi):
     var = loop.args[0]
     module.share("gl_FragCoord", module.type(VEC4), INPUT, (BUILTIN, 15))
     for i, target in enumerate(colors(loop)):
-        kind = target.type.element or VEC4  # An implicit target has no element type.
+        kind = target.type.element
         module.share(output(i, kind).name, module.type(kind), OUTPUT, (LOCATION, i))
     body = loop.body
     fields = module.records.get(var.type.name, {})

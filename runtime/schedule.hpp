@@ -1,7 +1,6 @@
 #pragma once
 #include "frames.hpp"
 #include <algorithm>
-#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -15,7 +14,6 @@ struct Batch {
 
 struct Schedule {
   std::vector<Batch> batches;
-  std::map<std::string, ArrayView> globals;
 
   void readBatch(std::istringstream& fields, size_t loopCount) {
     size_t begin = batches.empty() ? 0 : batches.back().end;
@@ -27,23 +25,15 @@ struct Schedule {
     for (std::string use; fields >> use;) {
       auto sep = use.find(':');
       auto mode = use.substr(0, sep);
-      if (sep == std::string::npos || (mode != "r" && mode != "w" && mode != "rw"))
+      if (sep == std::string::npos || (mode != "r" && mode != "rw"))
         throw std::runtime_error("Invalid batch effect: " + use);
-      batch.effects.emplace_back(use.substr(sep + 1), mode == "r"   ? AccessMode::Read
-                                                      : mode == "w" ? AccessMode::Write
-                                                                    : AccessMode::ReadWrite);
+      batch.effects.emplace_back(use.substr(sep + 1), mode == "r" ? AccessMode::Read : AccessMode::ReadWrite);
     }
     batches.push_back(std::move(batch));
   }
 
-  const ArrayView& resolve(Bindings bindings, const std::string& name) const {
-    for (const auto& entry : bindings)
-      if (entry.name == name)
-        return entry.view;
-    auto it = globals.find(name);
-    if (it == globals.end())
-      throw std::runtime_error(name + " read before first write");
-    return it->second;
+  static const ArrayView& resolve(Bindings bindings, const std::string& name) {
+    return std::ranges::find(bindings, name, &Binding::name)->view;
   }
 
   void submit(const Batch& batch, Arrays arrays, Bindings bindings, auto&& enqueue) {

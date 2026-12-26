@@ -192,12 +192,6 @@ cpu void main() { go(); print(t); print(half(a)); }"""
         with self.assertRaisesRegex(ValueError, "E0101  <source>:.*" + error):
             demo.analyze(program([call]))
 
-    def test_an_image_that_a_call_creates(self):
-        """Its name is still unknown when the arguments decide which function is meant."""
-        path = demo.EXAMPLES/"live.vg"
-        source = path.read_text(encoding="utf8") + "\nstruct A { float x; }; gpu int shadowTest(A x) { return 1; }"
-        self.assertEqual(demo.parse(source, source_path=path).images["shadow"], "depth")
-
     def test_operators(self):
         """x+3x-x/2 is 3.5x, and here x is the square of i with its derivative."""
         expected = [-1, -2, 12, 12.25*(1 - 16), 12.25*(4 - 32), *[-2, 1, 6]*4]

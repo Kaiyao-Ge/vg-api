@@ -387,20 +387,9 @@ cpu void main() {
             with self.subTest(frames=frames):
                 _, values, _ = self.execute(source, frames=frames, headless=True)
                 self.assertEqual(values, [2*frames + 2]*2 + [0, 0, frames])
-        implicit = SHAPES + "gpu void draw() {" + draw("left", "middle", "picture,depth", "emit(vec3(1))") + "}"
-        for body, message in (("draw(); while (nextFrame()) draw();", "undeclared image picture inside nextFrame"),
-                              ("draw(); while (nextFrame()) {}", "undeclared image picture inside nextFrame"),
-                              ("present(a); while (nextFrame()) draw();", r"one present per active frame\n  .*:\d+:\d+ ")):
-            with self.subTest(body), self.assertRaises(subprocess.CalledProcessError) as error:
-                self.run_program(implicit + "cpu void main() { " + body + " }", headless=True)
-            self.assertRegex(error.exception.stdout, message)
-
-    def test_parameter_named_like_an_undeclared_target(self):
-        source = SHAPES + ("gpu void draw() {" + draw("left", "middle", "color,depth", "emit(vec3(1))") + "}"
-                           "gpu void paint(Image<vec4>& color) {" + draw("left", "middle", "color", "add(vec3(5))") + "}"
-                           "cpu void main() { while (nextFrame()) { draw(); paint(&a); } paint(&a); reds(a); show(4); }")
-        image, values, _ = self.execute(source, frames=2, headless=True)
-        self.assertEqual((len(image), values), (4*1440*1080, [15, 15, 0, 0]))
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.run_program(SHAPES + "cpu void main() { present(a); while (nextFrame()) {} }", headless=True)
+        self.assertRegex(error.exception.stdout, r"one present per active frame\n  .*:\d+:\d+ ")
 
     def test_present_and_sample(self):
         source = SHAPES + """
