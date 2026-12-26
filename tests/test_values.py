@@ -178,11 +178,36 @@ HELPERS = [
     "a[i] = 2+i; for (int j=0; j<back(a,i,2)%5; ++j) a[i] += get(a,b[i],j)%7;"
      "if (get(a,b[b[i]],2) > 9) a[i] -= nested(a,i)%5;",
 ]
+SUBSCRIPTS = [
+    "a[b[(b[(i+1)%3]+1)%3]] = i*10; a[b[(b[(i+1)%3]+1)%3]] += b[(1+b[(2+b[(i+1)%3])%3])%3];",
+    "a[i] = 2-i; int k = b[b[a[i]]+0]; a[i] = i; a[i] = b[b[a[i]]+0]*10+k;",
+    "a[i] = 0; for (int j=0; j<b[b[b[i]]+0]; ++j) a[i] += b[b[j]+0]+1; while (a[i] < b[b[b[1]]+1]*3) a[i] += 2;",
+]
+OUTSIDE = [
+    "a[i] = b[b[b[b[i]]+1]];",
+    "a[i] = b[b[b[b[i]]]+1];",
+    "a[b[b[b[i]+1]]] = 1;",
+    "a[b[b[b[i]]]+1] = 1;",
+]
 # An argument counts even if the helper does not use it.
 LOST = [
     "a[i] = 7; a[i] += only(a,i,b[b[i]*2]);",
     "a[i] = 7; a[i] += i < 2 ? 1 : only(a,i,b[b[i]*2]);",
 ]
+
+# The helper ends up inside each loop, which has stored into r before. Both save an equal subscript.
+INSIDE = launched("""
+Array<int> r = {1,2,3,0}; Array<int,2> c(4,4); Array<int> o(4);
+gpu int get(int i) { return r[r[r[(i+1)%4]]]; }
+gpu void load() { parallel for (int i : range(4)) { r[i] = (i+1)%4; o[i] = c[r[r[(i+1)%4]],get(1)]; } }
+gpu void store() { parallel for (int i : range(4)) { r[i] = (i+1)%4; c[r[r[(i+1)%4]],get(1)] = i+5; } }
+cpu void main() {
+    for (int i=0; i<16; ++i) c[i/4,i%4] = i;
+    load(); store();
+    for (int i=0; i<4; ++i) print(o[i]);
+    for (int i=0; i<16; ++i) print(c[i/4,i%4]);
+}
+""")
 
 
 def trials(common, function, bodies):
@@ -229,9 +254,10 @@ cpu void main() { m[1,2] = 5; t[1,0,1] = 7; add(m[1,2],t[1,0,1],g[1]); print(g[0
 
 class ValueTest(unittest.TestCase):
     def test_evaluation_on_all_targets(self):
-        cases = [(STREAMS, None), (ELEMENTS, None)]
+        cases = [(STREAMS, None), (ELEMENTS, None), (INSIDE, None)]
         for common, function, bodies, faults in (
-                (STATE, TRIAL, EVALUATION, FAULTS), (KERNEL, TRIAL_STEP, HELPERS, LOST)):
+                (STATE, TRIAL, EVALUATION, FAULTS), (KERNEL, TRIAL_STEP, HELPERS, LOST),
+                (KERNEL, TRIAL_STEP, SUBSCRIPTS, OUTSIDE)):
             cases.append((trials(common, function, bodies), None))
             cases.extend((trials(common, function, [body]), "E0201") for body in faults)
         for source, error in cases:

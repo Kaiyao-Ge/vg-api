@@ -115,7 +115,7 @@ def adapt(ir, target, reference):
         def unchecked(n):
             if n.op == "select" and n.args[0].op == "valid":
                 n = n.args[1]
-            return replace(n, args=tuple(map(unchecked, n.args)))
+            return replace(n, args=tuple(map(unchecked, n.args)), body=tuple(map(unchecked, n.body)))
 
         # The host reads the extents of a launch and checks every subscript itself.
         for name, fn in program.functions.items():

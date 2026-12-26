@@ -305,7 +305,8 @@ def linear_forms(root, constant=lambda length: None, steady=()):
     lets = {}
     for n in nodes:
         if n.op == "let":  # Sibling scopes may reuse a name.
-            lets[n.args[0]] = None if n.args[0] in (*lets, *counters) else n.args[1]
+            var, value = n.args
+            lets[var] = value if lets.get(var, value) == value and var not in counters else None
 
     def resolve(x):
         while lets.get(x) and writes[x] <= 0:
@@ -457,6 +458,17 @@ def check_access(program, reference=False):
                     needed[comparison(max(alike, key=lambda f: f.get(None, 0)))] = None
         return tuple(needed)
 
+    def once(subscript, before):
+        """The check and the access read a subscript. With a check of its own inside, it would double at every level."""
+        def save(i):
+            if not any(n.op == "valid" for n in i.walk()):
+                return i
+            if i not in saved:  # Equal subscripts stay equal.
+                saved[i] = program.temporary("vgAt", None, I32)
+            before.append(Op("let", args=(saved[i], i)))
+            return saved[i]
+        return replace(subscript, args=tuple(map(save, subscript.args))) if subscript.op == "index" else save(subscript)
+
     def visit(node, facts, guarded=False):
         nonlocal leaves
         if not (node.args or node.body):
@@ -483,11 +495,13 @@ def check_access(program, reference=False):
             if required(i, layers, facts) == () and not reference and (
                     node.op == "layer" or not any(n.op in ("load", "call", "valid") for n in i.walk())):
                 return node if node.op == "layer" else side
-            valid = Op("valid", BOOL, (i, layers), site=node.site)
             if node.op == "axis":
-                return Op("select", I32, (valid, side, ZERO))
+                return Op("select", I32, (Op("valid", BOOL, (i, layers), site=node.site), side, ZERO))
             # Choose another layer instead of branching, so that derivatives stay defined.
-            return replace(node, args=(a, Op("select", I32, (valid, i, ZERO))))
+            before = []
+            i = once(i, before)
+            layer = Op("select", I32, (Op("valid", BOOL, (i, layers), site=node.site), i, ZERO))
+            return replace(node, args=(a, Op("sequence", I32, (layer,), body=tuple(before)) if before else layer))
         if node.op not in ("load", "store", "merge"):
             return node
         a, subscript = args[:2]
@@ -507,15 +521,21 @@ def check_access(program, reference=False):
         conditions = required(subscript, length, facts)
         if conditions == () and not reference:
             return node
+        before = []
+        subscript = once(subscript, before)
+        node = replace(node, args=(a, subscript, *node.args[2:]))
         valid = Op("valid", BOOL, (subscript, length, *(conditions or ())), site=node.site)
         if node.op != "load":
-            return Op("if", args=(valid,), body=(node,))
-        return Op("select", node.type, (valid, node, filled(node.type, program.records)))
+            checked = Op("if", args=(valid,), body=(node,))
+            return Op("block", body=(*before, checked)) if before else checked
+        checked = Op("select", node.type, (valid, node, filled(node.type, program.records)))
+        return Op("sequence", node.type, (checked,), body=tuple(before)) if before else checked
 
     fresh = numbers()
     for name, fn in program.functions.items():
         if fn.stage != "gpu":
             continue
+        saved = {}  # Not shared: a helper can end up inside its caller.
         live, unknown, arrays = program.changing(name), program.live(name), program.fixed(name)
         steps, leaves = [], False
         for step in fn.body:

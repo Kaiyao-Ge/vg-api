@@ -5,6 +5,7 @@ from math import gcd, prod
 
 from .access import combine, counted_range, linear_forms
 from .shapes import axes
+from .streams import substitute
 
 # These give equal results for equal operands.
 PURE = {*("+ - * / % & | ^ ! ~ << >> < <= > >= == != neg "
@@ -13,6 +14,8 @@ PURE = {*("+ - * / % & | ^ ! ~ << >> < <= > >= == != neg "
 
 def bare(node):
     """Without the checks of indices. Loads of one element are equal, and all of them give zero if it does not exist."""
+    if node.op == "sequence":
+        return bare(substitute(node.args[0], {let.args[0]: let.args[1] for let in node.body}))
     if node.op == "select" and node.args[0].op == "valid":
         return bare(node.args[1])
     return replace(node, args=tuple(map(bare, node.args)), body=tuple(map(bare, node.body)))

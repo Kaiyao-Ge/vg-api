@@ -2,9 +2,11 @@
 import subprocess
 import unittest
 
+from .cases import each
 from .gpu import GpuTest
 from .programs import lower, parse
 from .reference import evaluate
+from .shaders import opcodes
 
 
 CROP = """
@@ -52,6 +54,12 @@ cpu void main() {
 }
 """
 
+NESTED = """
+Array<int> a(4); Array<int> b(4); Array<int,2> c(4,4);
+gpu void run(Images<float> m) { parallel for (int i : range(4)) { BODY } }
+cpu void main() { Images<float> m(4,1,1); run(m); }
+"""
+
 
 class AccessTest(unittest.TestCase):
     def test_conditional_extent(self):
@@ -61,6 +69,22 @@ class AccessTest(unittest.TestCase):
             for target in ("vulkan", "native"):  # Before any emitter runs.
                 with self.assertRaisesRegex(ValueError, "exceeds dst"):
                     parse(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse, target=target)
+
+    @each({"load": ("a[i] = DEEP;",), "store": ("a[DEEP] = i;",), "update": ("a[DEEP] += i;",),
+           "axes": ("c[DEEP,DEEP] = i;",), "layer": ("a[i] = int(m[DEEP][0,0]);",),
+           "loop": ("for (int j=0; j<DEEP; ++j) a[i] = j;",)})
+    def test_nested_subscripts_do_not_double(self, _, body):
+        """A check and its access share the subscript, with the checks inside it."""
+        def checks(levels):
+            subscript = "i"
+            for _ in range(levels):
+                subscript = f"b[({subscript}+1)%4]"
+            shaders = lower(NESTED.replace("BODY", body.replace("DEEP", subscript)))[1]
+            return opcodes(shaders["0.comp"]).count("FunctionCall")
+
+        few, some, many = map(checks, (2, 4, 6))
+        self.assertGreater(some, few)
+        self.assertEqual(many - some, some - few)
 
     def test_snapshot_of_cross_lane_reads(self):
         for expr in ("data[3-i]", "data[data.length()-1-i]", "data[0]", "i>0 ? data[i-1] : 0",
