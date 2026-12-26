@@ -138,7 +138,7 @@ endif()
 # Everything that a user needs: cmake --install FOLDER --prefix dist --component package, after the same without it.
 install(DIRECTORY lib examples docs assets DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL
   PATTERN "*.cpp" EXCLUDE PATTERN CMakeLists.txt EXCLUDE PATTERN site EXCLUDE)
-install(FILES README.md LICENSE DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL)
+install(FILES README.md README.zh-CN.md LICENSE DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL)
 install(FILES runtime/extern.c DESTINATION vg/runtime COMPONENT package EXCLUDE_FROM_ALL)
 install(DIRECTORY build/llvm/llvmlite-0.48.0.dist-info/licenses DESTINATION vg/llvm COMPONENT package EXCLUDE_FROM_ALL)
 

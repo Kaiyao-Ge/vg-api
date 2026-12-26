@@ -1,16 +1,18 @@
-# 与原版项目比较
+# Comparison with the original projects
 
-这里检查 `examples/compute` 中两组改写自开源项目的示例：[cuda-samples](../../examples/compute/cuda-samples/main.vg) 与 [NVIDIA CUDA Samples](https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878)，[micrograd](../../examples/compute/micrograd/main.vg) 与 [karpathy/micrograd](https://github.com/karpathy/micrograd/tree/7bc720e951fe422b8f8814aa5aa1b64121d26b4c)。所有命令在仓库根目录执行。
+[中文](README.zh-CN.md)
 
-日常测试运行示例并核对输出，可以离线进行：
+The programs in this folder check two groups of examples in `examples/compute` that are adapted from open-source projects: [cuda-samples](../../examples/compute/cuda-samples/main.vg) against [NVIDIA CUDA Samples](https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878), and [micrograd](../../examples/compute/micrograd/main.vg) against [karpathy/micrograd](https://github.com/karpathy/micrograd/tree/7bc720e951fe422b8f8814aa5aa1b64121d26b4c). Run all commands in the root of the repository.
+
+The routine test runs the examples and checks their output. It works offline:
 
 ```powershell
 python -m tests test_ports
 ```
 
-## 完整对照
+## Full comparison
 
-需要 NumPy。第一条命令下载指定版本的上游文件并核对 SHA-256，文件和结果都在 `build/ports/`。
+NumPy is required. The first command downloads the specified versions of the upstream files and checks their SHA-256. The files and the results are all in `build/ports/`.
 
 ```powershell
 python -B tests/ports/upstream.py --fetch
@@ -23,12 +25,12 @@ python -B tests/ports/samples.py vulkan native
 python -B tests/ports/gradients.py vulkan native --rounds 31
 ```
 
-- [samples.py](samples.py) 用固定的随机输入检查求和、矩阵乘和直方图的完整结果。整数逐项相等。较大的矩阵与双精度结果比较，最大绝对误差须小于 0.001，相对 L2 误差小于 0.00001。
-- [gradients.py](gradients.py) 运行上游的表达式测试和两个小型网络，比较损失、梯度和更新后的参数，并用中心差分独立复核。
+- [samples.py](samples.py) uses fixed random inputs to check the complete results of the sum, the matrix multiplication and the histogram. Integers must be equal element by element. Larger matrices are compared with a double-precision result. The maximum absolute error must be less than 0.001 and the relative L2 error less than 0.00001.
+- [gradients.py](gradients.py) runs the expression tests of the upstream project and two small networks. It compares the loss, the gradients and the updated parameters, and it verifies the gradients independently with central differences.
 
-## NVIDIA 原版
+## The NVIDIA originals
 
-在 Linux 或 WSL 中可以同时运行 NVIDIA 的原版内核。`nvcc` 用来编译原版，VG 使用 Vulkan。
+On Linux or WSL you can also run the original NVIDIA kernels. `nvcc` compiles the originals, and VG uses Vulkan.
 
 ```sh
 python3 -B tests/ports/upstream.py --fetch
@@ -38,12 +40,12 @@ nvcc -std=c++17 -O3 -arch=native -Xcompiler=-Wall,-Wextra -isystem "$d/upstream"
 OPENBLAS_NUM_THREADS=1 python3 -B tests/ports/samples.py vulkan nvidia --rounds 31
 ```
 
-[nvidia.cu](nvidia.cu) 调用原版的 `reduce6`、`MatrixMulCUDA<32>` 和直方图内核，另有一份普通写法的矩阵乘。两边都预热一次，再测量从发起计算到 CPU 取得第一个结果的时间。确认 Vulkan 和 CUDA 使用同一块显卡，可以用 `VG_TEST_VULKAN` 指定 Vulkan 设备。
+[nvidia.cu](nvidia.cu) calls the original `reduce6`, `MatrixMulCUDA<32>` and histogram kernels. It also contains a plain matrix multiplication. Both sides warm up once. Then the time from the start of the computation until the CPU has the first result is measured. Make sure that Vulkan and CUDA use the same GPU. You can specify the Vulkan device with `VG_TEST_VULKAN`.
 
-## 与原版的差别
+## Differences from the originals
 
-- 原版的矩阵乘使用共享内存分块，VG 版每次迭代计算一个元素。
-- 直方图的原版每个键占一个字节，VG 占四个字节。
-- micrograd 的 VG 版把节点存放在数组中，用编号代替对象引用。它支持加、乘、ReLU、倒数及其组合，原版还支持任意实数幂。VG 版每次反向计算先清空梯度，原版会累积。
+- The original matrix multiplication works in blocks with shared memory. The VG version computes one element per iteration.
+- In the original histogram each key takes one byte. In VG it takes four bytes.
+- The VG version of micrograd stores the nodes in arrays and refers to them by number instead of by object reference. It supports addition, multiplication, ReLU, the reciprocal and their combinations. The original also supports arbitrary real powers. The VG version clears the gradients before each backward pass. The original accumulates them.
 
-分发这些示例时保留各文件夹中的 `LICENSE`。
+When you distribute these examples, keep the `LICENSE` in each folder.

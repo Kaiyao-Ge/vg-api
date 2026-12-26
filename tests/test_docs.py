@@ -1,5 +1,6 @@
-"""The links and programs of the documentation and the program versions in docs/process.md. Every public function and
-struct name of lib/ needs a heading in docs/library.md."""
+"""The links and programs of the documentation and the program versions in docs/process.md. A page has the same
+headings, programs and measurements in both languages. Every public function and struct name of lib/ needs a heading in
+docs/library.md."""
 from pathlib import Path
 import re
 import subprocess
@@ -16,9 +17,18 @@ import process  # noqa: E402
 
 PAGES = [tools.HERE / "README.md", *(path for folder in ("docs", "examples", "tests")
                                      for path in sorted((tools.HERE / folder).rglob("*.md")))]
+CHINESE = [path for path in PAGES if path.name.endswith(".zh-CN.md")]
 FENCED = re.compile(r"^```.*?^```$", re.S | re.M)
-# The programs, each with the output in the text block directly after it, if any.
-PROGRAMS = {f"{path.stem} {k}": (program[1], program[2]) for path in PAGES for k, program in enumerate(
+
+
+def english(path):
+    return path.with_name(path.name.replace(".zh-CN", ""))
+
+
+# The programs, each with the output in the text block directly after it, if any. A page has the same programs in both
+# languages, so the Chinese ones count only without an English page.
+PROGRAMS = {f"{path.stem} {k}": (program[1], program[2]) for path in PAGES
+            if path not in CHINESE or not english(path).exists() for k, program in enumerate(
     re.finditer(r"^```cpp\n(.*?)^```$(?:\s*^```text\n(.*?)^```$)?", path.read_text(encoding="utf8"), re.S | re.M), 1)
     if "cpu void main()" in program[1] and "extern cpu" not in program[1]}
 
@@ -31,7 +41,21 @@ def anchors(path):
         set(re.findall(r'<a id="([^"]+)"', text))
 
 
+def common(path):
+    """Returns what both languages of a page have in common: the levels of the headings, the code without comments and
+    without the diagram, and the numbers with a decimal point."""
+    text = path.read_text(encoding="utf8")
+    code = [re.sub(r"\s*(//|#).*", "", block) for block in FENCED.findall(text) if "──" not in block]
+    return re.findall(r"^#+ ", FENCED.sub("", text), re.M), code, sorted(re.findall(r"\d+\.\d+", text))
+
+
 class DocsTest(unittest.TestCase):
+    def test_languages(self):
+        for path in CHINESE:
+            if english(path).exists():
+                with self.subTest(page=path.name):
+                    self.assertEqual(common(path), common(english(path)))
+
     def test_links(self):
         for path in PAGES:
             for link in re.findall(r"\]\(([^)\s]+)\)", FENCED.sub("", path.read_text(encoding="utf8"))):

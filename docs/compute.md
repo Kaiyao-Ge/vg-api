@@ -1,17 +1,19 @@
-# 计算
+# Compute
 
-本页按主题说明 VG 的计算能力。每条规则的精确定义见[语言规范](spec.md)。
+[中文](compute.zh-CN.md)
 
-## 函数和执行位置
+This page describes the compute capabilities of VG by topic. The [language specification](spec.zh-CN.md) (in Chinese) defines each rule exactly.
 
-| 写法 | 含义 |
+## Functions and where they run
+
+| Code | Meaning |
 |---|---|
-| `cpu` 函数 | 在 CPU 上运行。可以调用其他 `cpu` 函数、GPU 入口和只计算数值的 `gpu` 函数 |
-| `gpu` 函数，含 `parallel for` 或整组运算 | GPU 入口。每次调用启动一次计算。通常写成 `gpu void`，也可以返回数组或归约的结果 |
-| `gpu` 函数，返回一个值，其中没有 `parallel for` 和整组运算 | 元素函数。GPU 循环对每个元素调用它，CPU 也可以直接调用 |
-| `extern cpu` 函数 | 用 C 或 C++ 实现，见[与 C 和 C++ 互相调用](interop.md) |
+| `cpu` function | Runs on the CPU. It can call other `cpu` functions, GPU entry points, and `gpu` functions that only compute values |
+| `gpu` function with a `parallel for` or a whole-array operation | A GPU entry point. Each call starts one computation. It is usually declared `gpu void`, and can also return an array or the result of a reduction |
+| `gpu` function that returns a value and contains no `parallel for` and no whole-array operation | An element function. A GPU loop calls it for each element, and the CPU can also call it directly |
+| `extern cpu` function | Implemented in C or C++. See [Calling C and C++, and being called](interop.md) |
 
-同名函数可以有不同的形参类型。只涉及 `float` 的 `gpu` 函数也接受向量，逐分量计算。返回类型或形参类型写 `auto` 时，按每次调用的实参类型确定。`operator+`、`operator-`、`operator*`、`operator/` 为自己的结构体定义运算：
+Functions with the same name can have different parameter types. A `gpu` function that involves only `float` also accepts vectors and is then applied to each component. A return type or parameter type written as `auto` is determined by the argument types of each call. `operator+`, `operator-`, `operator*` and `operator/` define operations for your own structs:
 
 ```cpp
 struct Dual { float x; float d; };
@@ -31,30 +33,30 @@ cpu void main() {
 27
 ```
 
-## 类型
+## Types
 
-| 类型 | 说明 |
+| Type | Description |
 |---|---|
-| `int`、`float` | 32 位整数和单精度浮点。`int` 自动转换为 `float`，反向写 `int(x)` |
-| `bool` | 条件和比较的结果。可以作局部变量和返回值，不能作形参、字段、全局变量或数组元素 |
-| `vec2`、`vec3`、`vec4`、`mat4` | 浮点向量和矩阵。分量用 `v.x`、`v.rgb` 等选取。`mat3` 是库中的结构体 |
-| `struct` | 字段为数值或矩阵的记录。只在 CPU 上使用的记录也可以含数组 |
-| `Array<T>`、`Array<T,2>`、`Array<T,3>` | 一至三维数组 |
-| `Image<T>`、`Images<T>`、`Depth`、`Mesh<V>` | 图像、多层图像、深度图像、网格，见[图形](graphics.md) |
-| `string` | 只在 CPU 上使用的字符串 |
+| `int`, `float` | 32-bit integers and single-precision floating-point numbers. `int` converts to `float` automatically. For the other direction write `int(x)` |
+| `bool` | The result of conditions and comparisons. It can be a local variable or a return value, but not a parameter, a field, a global variable or an array element |
+| `vec2`, `vec3`, `vec4`, `mat4` | Floating-point vectors and matrices. Components are selected with `v.x`, `v.rgb` and so on. `mat3` is a struct in the library |
+| `struct` | A record whose fields are numeric values or matrices. A record that is used only on the CPU can also contain arrays |
+| `Array<T>`, `Array<T,2>`, `Array<T,3>` | Arrays with one to three dimensions |
+| `Image<T>`, `Images<T>`, `Depth`, `Mesh<V>` | Images, images with several layers, depth images and meshes. See [Graphics](graphics.md) |
+| `string` | Strings, which are used only on the CPU |
 
-`const int size = 16;` 为常量起名，写在函数外。它可以用于其他常量和全局数组的长度。
+`const int size = 16;` gives a constant a name. It is written outside functions. The constant can be used in other constants and in the lengths of global arrays.
 
-## 数组
+## Arrays
 
 ```cpp
-Array<int> table = {1, 2, 3};  // 全局数组，在整个运行期间保留
-Array<float> field(1024);      // 1024 个零
+Array<int> table = {1, 2, 3};  // A global array lives as long as the program runs
+Array<float> field(1024);      // 1024 zeros
 
 cpu void main() {
     int n = 100;
-    Array<float,2> local(n, 2*n);  // CPU 函数里的长度可以在运行时决定
-    Array<int> copy = table;       // 独立的值
+    Array<float,2> local(n, 2*n);  // In a CPU function, the length can be decided at run time
+    Array<int> copy = table;       // An independent value
     copy[0] = 9;
     print(table[0]);
     print(local.length());
@@ -70,12 +72,12 @@ cpu void main() {
 1024
 ```
 
-- 数组、图像和网格按值赋值、传参和返回。实际的复制推迟到修改时，需要时才进行。
-- 数组形参默认只读。要修改时，形参写 `Array<int>& a`，实参写 `&a`。同一次调用可以写 `step(a, &a)`，只读形参保持调用时的内容。
-- 二维写 `a[y,x]`，三维写 `a[z,y,x]`，最后一维在内存中连续。`reshape(a,h,w)` 和 `flatten(p)` 在 CPU 上转换形状。
-- 编译器能证明安全的下标省去检查，其余的在运行时逐次检查。
+- Arrays, images and meshes are assigned, passed and returned by value. The actual copy is postponed until one of them is modified, and is made only if it is needed.
+- Array parameters are read-only by default. To modify an array, write the parameter as `Array<int>& a` and the argument as `&a`. One call can use the same array for both, as in `step(a, &a)`. The read-only parameter then keeps the contents from the time of the call.
+- Write `a[y,x]` for two dimensions and `a[z,y,x]` for three. The last dimension is contiguous in memory. `reshape(a,h,w)` and `flatten(p)` convert the shape on the CPU.
+- Indices that the compiler can prove safe need no check. The others are checked at run time, each time they are used.
 
-## 并行循环
+## Parallel loops
 
 ```cpp
 parallel for (int i : range(n)) { ... }
@@ -83,12 +85,12 @@ parallel for (int y, int x : range(h, w)) { ... }
 parallel for (int z, int y, int x : range(d, h, w)) { ... }
 ```
 
-- 各次迭代没有先后次序。每次迭代读到循环开始时的内容和自己写入的结果，看不到其他迭代写入的结果。
-- 循环体可以使用 `if`、`for`、`while` 和局部变量，可以调用元素函数。局部变量不能是数组。
-- 直接写在并行循环中的 `continue` 结束当前迭代。`break` 只能用来退出循环体里的 `for` 或 `while`，不能退出并行循环，否则报告 `E0101`。
-- 两次迭代写同一个元素报告 `E0203`，即使写入的值相同。`bins[key[i]] += 1` 遇到重复的键也报错，应改用 `scatterAdd`。
+- The iterations run in no particular order. Each iteration reads the contents from the start of the loop and the results it has written itself. It does not see the results that other iterations write.
+- The loop body can use `if`, `for`, `while` and local variables, and can call element functions. Local variables cannot be arrays.
+- A `continue` directly in the parallel loop ends the current iteration. `break` can only leave a `for` or `while` inside the loop body. It cannot leave the parallel loop, and using it for that is reported as `E0101`.
+- Two iterations that write the same element are reported as `E0203`, even if they write the same value. `bins[key[i]] += 1` also fails when a key occurs more than once. Use `scatterAdd` instead.
 
-一个 GPU 入口可以包含多个循环、整组运算和局部数组，它们按源码顺序生效：
+A GPU entry point can contain several loops, whole-array operations and local arrays. They take effect in source order:
 
 ```cpp
 gpu void normalizeRows(Array<float,2>& a) {
@@ -115,27 +117,27 @@ cpu void main() {
 1
 ```
 
-## 整组运算
+## Whole-array operations
 
-整组运算写在 GPU 入口中，也可以写在返回标量或数组的 `gpu` 函数中。
+Whole-array operations are written in GPU entry points. They can also be written in `gpu` functions that return a scalar or an array.
 
-| 写法 | 结果 |
+| Code | Result |
 |---|---|
-| `map(a, f, k...)` | 每个元素为 `f(a[i], k...)` |
-| `map(a, b, f, k...)` | 每个元素为 `f(a[i], b[i], k...)`，两个数组的形状必须相同 |
-| `filter(a, p, k...)` | 保留满足 `p(a[i], k...)` 的元素，顺序不变 |
-| `scan(a)` | 前缀和，第 `i` 项是第 0 至 `i` 项之和 |
-| `sum(a)`、`max(a)`、`dot(a, b)` | 和、最大值、内积 |
-| `scatterAdd(keys, values, &bins)` | 对每个 `i` 执行 `bins[keys[i]] += values[i]`，合并重复的键。`values` 也可以是一个整数 |
-| `exclusive(a, &b)` | 不含当前项的整数前缀和，写入 `b` 的前 `a.length()` 项 |
+| `map(a, f, k...)` | Each element is `f(a[i], k...)` |
+| `map(a, b, f, k...)` | Each element is `f(a[i], b[i], k...)`. Both arrays must have the same shape |
+| `filter(a, p, k...)` | The elements for which `p(a[i], k...)` is true, in the same order |
+| `scan(a)` | Prefix sums. Item `i` is the sum of items 0 to `i` |
+| `sum(a)`, `max(a)`, `dot(a, b)` | Sum, maximum, dot product |
+| `scatterAdd(keys, values, &bins)` | Performs `bins[keys[i]] += values[i]` for each `i` and combines repeated keys. `values` can also be a single integer |
+| `exclusive(a, &b)` | Integer prefix sums without the current item, written to the first `a.length()` items of `b` |
 
-它们可以嵌套，例如 `sum(map(filter(a, p), f))`。直接接在一起时，`map` 并入归约的第一次派发，不产生中间数组。完整的规则见[哪些步骤会合并](performance.md#哪些步骤会合并)。
+They can be nested, for example `sum(map(filter(a, p), f))`. When a reduction takes the result of a `map` directly, the `map` is fused into the first dispatch of the reduction and produces no intermediate array. The complete rules are in [Which steps are fused](performance.md#which-steps-are-fused).
 
-`map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
+`map` can take the result of `map` or `filter`, and so can `sum` and `scan`. `max`, `dot`, `scatterAdd` and `exclusive` can take the result of `map`. The input of `filter` must be an array, and the result of `scan` must first be stored in an array.
 
-## 有效长度
+## Live length
 
-`filter` 的结果有多少项由数据决定。没有写长度的全局数组可以接收这样的结果：
+The data decides how many items the result of `filter` has. A global array without a length in its declaration can hold such a result:
 
 ```cpp
 Array<int> numbers(1000);
@@ -161,13 +163,13 @@ cpu void main() {
 90000
 ```
 
-`square` 在 GPU 上直接用 `chosen` 的长度决定工作量。CPU 执行到 `print`，需要这个长度时才等待 GPU。
+`square` uses the length of `chosen` directly on the GPU to decide how much work there is. The CPU waits for the GPU only at `print`, where it needs this length.
 
-数组最多能存放的元素个数叫容量。声明时写了长度，容量就是这个长度。没有写长度的全局数组，容量取各次输入中最大的一个，这里是 1000。容量小于输入时，在写入任何元素之前报告 `E0202`。
+The number of elements that an array can hold is its capacity. If the declaration gives a length, the capacity is this length. For a global array without a length, the capacity is the largest capacity among the inputs of all operations that are assigned to it, which is 1000 here. If the capacity is smaller than the input, `E0202` is reported before any element is written.
 
-## 记录中的数组
+## Arrays in records
 
-CPU 函数可以把相关的数组放进一个记录，一起传递和返回：
+A CPU function can put related arrays into one record, and pass and return them together:
 
 ```cpp
 struct Waves { Array<float,2> height; Array<float,2> speed; };
@@ -194,16 +196,17 @@ cpu void main() {
 0.9
 ```
 
-记录本身不能传给 GPU 函数，各个字段可以。
+The record itself cannot be passed to a GPU function. Its fields can.
 
-## 哪些操作会等待 GPU
+## Which operations wait for the GPU
 
-调用 GPU 入口时，CPU 通常只提交工作，不等它完成。以下操作可能等待 GPU：
+When the CPU calls a GPU entry point, it usually only submits the work and does not wait until it is finished. The following operations may wait for the GPU:
 
-- CPU 读取 GPU 写过的数组元素，或者对 GPU 算出的长度和标量做运算、判断、打印。
-- `print`、`present`、`nextFrame()` 和调用 `extern cpu` 函数。前面的计算还有未确认的运行时检查时，它们先等这些计算完成，确认没有错误。
-- 调用 GPU 入口，而它要用 GPU 算出的标量来分配临时数组，或者确定多维循环的范围。这两件事由 CPU 完成。
-- 提交的工作太多，队列已满。
-- 程序正常结束。
+- The CPU reads an array element that the GPU has written, or computes with, tests or prints a length or scalar that the GPU has computed.
+- The CPU writes to an array that it can access directly while earlier submitted work still uses the array. This is often the case for arrays smaller than 64 KiB. See [Where arrays are stored](performance.md#where-arrays-are-stored).
+- Reading an element of any array, `print`, `present`, `nextFrame()` and calls of `extern cpu` functions. If earlier computations have run-time checks that are not confirmed yet, these operations first wait for the computations to finish and make sure that there was no error.
+- A call of a GPU entry point that needs a scalar computed by the GPU to allocate a temporary array or to determine the range of a multidimensional loop. The CPU does both of these.
+- Too much work has been submitted and the queue is full, or too many unconfirmed checks or too much storage waiting for reuse have accumulated.
+- The normal end of the program.
 
-其他情况下，GPU 算出的 `int` 或 `float` 留在显卡上，可以直接传给下一个 GPU 函数，CPU 不必等待。
+In other cases, an `int` or `float` that the GPU has computed stays on the GPU. It can be passed directly to the next GPU function, and the CPU does not have to wait.

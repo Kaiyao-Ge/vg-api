@@ -1,49 +1,51 @@
-# 命令行
+# Command line
 
-`vg` 编译并运行 `.vg` 文件。Windows 的 PowerShell 中写 `.\vg`，Linux 和 WSL 中写 `./vg`。不带参数运行会显示帮助。
+[中文](cli.zh-CN.md)
 
-| 命令 | 作用 |
+`vg` compiles and runs `.vg` files. Write `.\vg` in PowerShell on Windows, and `./vg` on Linux and in WSL. Without arguments, it shows help.
+
+| Command | Effect |
 |---|---|
-| `vg run 源文件 [选项] [-- 参数]` | 编译并运行。`--` 之后的参数交给程序 |
-| `vg build 源文件 [选项]` | 编译成独立程序，打印可执行文件的路径 |
-| `vg module 源文件 --export 函数... --out 文件夹` | 生成 C++ 程序可以调用的模块，见[与 C 和 C++ 互相调用](interop.md) |
-| `vg emit 源文件 --out 文件夹 [选项]` | 写出编译器的全部产物，供查看和测试 |
+| `vg run SOURCE [OPTION]... [-- ARGUMENT...]` | Compiles and runs. The arguments after `--` are passed to the program |
+| `vg build SOURCE [OPTION]...` | Compiles to a standalone program and prints the path of the executable file |
+| `vg module SOURCE --export FUNCTION... --out FOLDER` | Generates a module that a C++ program can call, see [Calling C and C++, and being called](interop.md) |
+| `vg emit SOURCE --out FOLDER [OPTION]...` | Writes everything that the compiler produces, for inspection and testing |
 
-## 编译选项
+## Compiler options
 
-| 选项 | 适用于 | 作用 |
+| Option | Applies to | Effect |
 |---|---|---|
-| `--target vulkan\|native` | 全部 | `gpu` 函数在哪里运行。默认 `vulkan` |
-| `--out 文件夹` | 全部 | 输出位置。`run` 和 `build` 默认使用 VG 目录下的 `dist/<目标>/<源文件主名>/` |
-| `--native 文件` | `run`、`build` | 加入实现 `extern cpu` 函数的 C 或 C++ 源文件，可以重复 |
-| `--dump-plan` | `run`、`build` | 列出每次派发的位置、读写和存储决定 |
-| `--export 函数...` | `module`、`emit` | 可从 C++ 调用的函数 |
-| `--after 位置` | `emit` | 在 `typed`、`access`、`streams`、`logical`、`target` 或 `plan` 处停下，写出文本 |
-| `--no-fuse` | `emit` | 不合并循环和绘制 |
-| `--reference` | `emit` | 用库中的顺序定义计算整数求和与扫描，保留全部下标检查 |
+| `--target vulkan\|native` | All | Where `gpu` functions run. The default is `vulkan` |
+| `--out FOLDER` | All | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the VG directory |
+| `--native FILE` | `run`, `build` | Adds a C or C++ source file that implements `extern cpu` functions. Can be repeated |
+| `--dump-plan` | `run`, `build` | Lists the source location, the reads and writes, and the storage decisions of each dispatch |
+| `--export FUNCTION...` | `module`, `emit` | Functions that can be called from C++ |
+| `--after PLACE` | `emit` | Stops at `typed`, `access`, `streams`, `logical`, `target` or `plan` and writes the text |
+| `--no-fuse` | `emit` | Does not fuse loops or merge draws |
+| `--reference` | `emit` | Computes integer sums and scans with the sequential definitions in the library, and also keeps the bounds checks of accesses that can be proved safe |
 
-## 目标
+## Targets
 
-| 目标 | `gpu` 函数的执行方式 | 需要 |
+| Target | How `gpu` functions are executed | Needs |
 |---|---|---|
-| `vulkan` | 在显卡上计算和绘制 | 支持 Vulkan 1.3 的显卡驱动 |
-| `native` | 在 CPU 上依次执行，不支持图形。`gpu` 函数不能使用向量和矩阵 | 无 |
+| `vulkan` | Compute and draw on the GPU | A GPU driver that supports Vulkan 1.3 |
+| `native` | Run sequentially on the CPU, without support for graphics. `gpu` functions cannot use vectors and matrices | Nothing |
 
-不含派发、图像、网格和绘制的程序按 `native` 构建，运行时不启动显卡。
+A program that contains no dispatches, images, meshes or draws is built as `native` and does not use the GPU at run time.
 
-## 程序的选项
+## Program options
 
-这些选项写在 `--` 之后，或直接交给编译好的程序：
+Write these options after `--`, or pass them directly to the compiled program:
 
-| 选项 | 作用 |
+| Option | Effect |
 |---|---|
-| `--device 名称` | 选择名称中含有这段文字的 Vulkan 设备，例如 `RTX`、`llvmpipe` |
-| `--headless` | 不打开窗口。最后一帧写入当前目录的 `preview.png` |
-| `--frames N` | 运行 `N` 帧后结束。离屏时默认 1 帧 |
-| `--size 宽x高` | 窗口的初始尺寸，默认 960×720 |
-| `--storage 策略` | 数组的存储位置，见[性能与存储](performance.md#数组的存储位置) |
+| `--device NAME` | Selects a Vulkan device whose name contains this text, for example `RTX` or `llvmpipe` |
+| `--headless` | Does not open a window. The last frame is written to `preview.png` in the current directory |
+| `--frames N` | Ends after `N` frames. Without a window, the default is 1 frame |
+| `--size WxH` | Initial size of the window. The default is 960×720 |
+| `--storage POLICY` | Where arrays are stored, see [Performance and storage](performance.md#where-arrays-are-stored) |
 
-程序调用 `argumentCount()` 或 `argument()` 时，`--frames`、`--size` 和其余参数由它自己处理。
+If the program calls `argumentCount()` or `argument()`, it handles `--frames`, `--size` and the remaining arguments itself.
 
 ```powershell
 .\vg run examples/graphics/room/main.vg
@@ -53,22 +55,22 @@
 ```
 
 <a id="output"></a>
-## 输出文件夹
+## Output folder
 
-每个输出文件夹只属于一个程序或模块。其中的 `vg-files.txt` 列出构建写入的文件。再次构建时只替换这些文件，其他文件保持不变。
+Each output folder belongs to only one program or module. The file `vg-files.txt` in it lists the files that the build wrote. A new build replaces only these files. Other files do not change.
 
-- 程序用源文件主名区分。两个都叫 `main.vg` 的程序会互相替换，请用 `--out` 分开。
-- 文件夹属于另一个名称的程序，或者有内容却没有清单时，构建报错并且不改动任何文件。用 `--out` 另选文件夹，或者清空它。
-- 构建失败时恢复原来的文件。构建被强行终止时，再构建一次即可。
-- 分发程序时复制整个文件夹。可执行文件从旁边的 `resources/` 读取代码。目标机器不用安装 VG，操作系统须相同，使用显卡的程序还需要显卡驱动。Windows 所需的 PNG 和 zlib 动态库已经收集在文件夹中，Linux 使用系统的 libpng。
+- Programs are distinguished by the source file name without its extension. Two programs that are both called `main.vg` replace each other. Use `--out` to separate them.
+- If the folder belongs to a program with another name, or has contents but no list, the build reports an error and does not change any file. Choose another folder with `--out`, or empty this one.
+- If a build fails, the original files are restored. If a build was forcibly terminated, build once more.
+- To distribute a program, copy the whole folder. The executable file reads its code from `resources/` next to it. VG does not have to be installed on the target machine. The operating system must be the same, and a program that uses the GPU also needs a GPU driver. The PNG and zlib dynamic libraries that Windows needs are already in the folder. Linux uses the libpng of the system.
 
-## 环境变量
+## Environment variables
 
-| 变量 | 作用 |
+| Variable | Effect |
 |---|---|
-| `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项 |
-| `VG_PROFILE=1` | 程序结束时多输出 GPU 时间和帧间隔，见[性能与存储](performance.md#测量) |
+| `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC |
+| `VG_PROFILE=1` | At the end of the program, also prints GPU times and frame intervals, see [Performance and storage](performance.md#measuring) |
 
-## 退出码
+## Exit codes
 
-程序正常结束时为 0。VG 错误为 1，原因写到标准错误。编译器自身的错误为 3，请附上源文件报告。
+The exit code is 0 if the program ends normally. It is 1 for a VG error, and the reason is written to standard error. It is 3 for an error in the compiler itself. Please report it with the source file.

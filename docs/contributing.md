@@ -1,16 +1,18 @@
-# 开发与测试
+# Development and testing
 
-## 修改之后重新构建
+[中文](contributing.zh-CN.md)
+
+## Rebuilding after a change
 
 ```powershell
 cmake --build build/cmake --target install
 ```
 
-测试命令会先自动执行这一步。
+The test command runs this step first.
 
-## 运行测试
+## Running the tests
 
-测试使用 Python 3.12 或更新版本的标准库，不需要安装其他包。测试着色器需要 Vulkan SDK 中的 `spirv-val`。
+The tests use only the standard library of Python 3.12 or later and need no other packages. The shader tests need `spirv-val` from the Vulkan SDK.
 
 ```powershell
 python -m tests
@@ -18,54 +20,54 @@ python -m tests test_shapes test_filter
 python -m tests test_shapes.ShapesTest -j 4
 ```
 
-第一条运行全部测试，后两条只运行指定的模块或类。`-j` 指定进程数。测试在离屏方式下运行。真实窗口的测试只在设置 `VG_TEST_WINDOW=1` 时运行，它会占用鼠标和键盘。
+The first command runs all tests. The other two run only the given modules or classes. `-j` sets the number of processes. The tests run without windows. Tests with real windows run only if `VG_TEST_WINDOW=1` is set, and they take over the mouse and the keyboard.
 
-| 环境变量 | 作用 |
+| Environment variable | Effect |
 |---|---|
-| `VG_TEST_VULKAN` | 运行 GPU 测试的设备，写名称的一部分，例如 `RTX`、`llvmpipe` |
-| `VG_TEST_TARGETS` | 只测试列出的目标，例如 `native` |
-| `VG_TEST_STORAGE` | 数组的存储位置。llvmpipe 没有独立的显存，使用 `mapped` |
-| `VG_TEST_ALL_FRAMES` | 设为 `1` 时检查长动画的每一帧 |
+| `VG_TEST_VULKAN` | The device for the GPU tests, given as a part of its name, for example `RTX` or `llvmpipe` |
+| `VG_TEST_TARGETS` | Test only the listed targets, for example `native` |
+| `VG_TEST_STORAGE` | Where arrays are stored. llvmpipe has no separate GPU memory, so use `mapped` for it |
+| `VG_TEST_ALL_FRAMES` | Set to `1` to check every frame of long animations |
 
-在 Windows 上，GPU 测试默认打开 Vulkan 验证层和同步检查，任何报告都算失败。
+On Windows, the GPU tests turn on the Vulkan validation layers and synchronization validation by default. Any message counts as a failure.
 
-## 参考实现和差分测试
+## Reference implementation and differential testing
 
-`tests/reference.py` 是标量和数组子集的解释器，与编译器分开实现。差分测试用它生成随机程序的正确结果，再与各目标比较：
+`tests/reference.py` is an interpreter for the subset with scalars and arrays. It is implemented separately from the compiler. Differential testing uses it to compute the correct results of random programs, and compares them with the results of each target:
 
 ```powershell
 python -m tests.differential --targets native --seeds 0 1
 python -m tests.differential --targets native vulkan --extended
 ```
 
-不一致时，原程序和缩减后的程序写入 `build/differential/`。各条语言规则对应的测试见[规范第 11.3 节](spec.md#s11)。
+If the results differ, the original program and a reduced program are written to `build/differential/`. [Section 11.3 of the specification](spec.zh-CN.md#s11) (in Chinese) lists the tests for each language rule.
 
-## 性能对照
+## Performance comparison
 
-[tests/bench](../tests/bench/README.md) 比较图形程序与手写 Vulkan、计算程序与手写 CUDA。[tests/ports](../tests/ports/README.md) 把改写自 NVIDIA CUDA Samples 和 micrograd 的示例与原版比较。测量时关闭其他占用显卡的程序。
+[tests/bench](../tests/bench/README.md) compares graphics programs with hand-written Vulkan and compute programs with hand-written CUDA. [tests/ports](../tests/ports/README.md) compares the examples that were adapted from the NVIDIA CUDA Samples and micrograd with the originals. Close other programs that use the GPU when you measure.
 
-## 生成文档
+## Generating the documentation
 
-文档是 `docs/` 中的 Markdown 文件。安装 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本后，可以生成带搜索的网页。这一步还需要 Python，并且要先编译并安装带有 `vulkan` 目标的 VG，因为[编译过程](process.md)一页的内容由编译器给出。生成时只编译这一页的示例，不运行它们，因此不需要显卡：
+The documentation consists of the Markdown files in `docs/`. The English pages are named `X.md` and the Chinese pages `X.zh-CN.md`. The language specification exists only in Chinese for now. With [Doxygen](https://www.doxygen.nl/) 1.10 or later you can generate web pages with a search field. This step also needs Python, and VG must be built and installed with the `vulkan` target first, because the compiler provides the contents of the page [How programs are compiled](process.md). Only the examples of this page are compiled. They are not run, so no GPU is needed. Run:
 
 ```powershell
 cmake -S . -B build/cmake
 cmake --build build/cmake --target docs
 ```
 
-打开 `build/docs/index.html`。页面可以离线使用，也可以放到静态网站上。推送到 `main` 之后，GitHub Actions 生成同样的网页并发布到 [GitHub Pages](https://kaiyao-ge.github.io/vg-api/)。仓库设置中 Pages 的来源要先选为 GitHub Actions。
+Open `build/docs/index.html`. The Chinese pages are in `build/docs/zh-CN`. The pages work offline and can also be placed on a static website. After a push to `main`, GitHub Actions generates the same pages and publishes them on [GitHub Pages](https://kaiyao-ge.github.io/vg-api/). For this, the source of Pages in the repository settings must first be set to GitHub Actions.
 
-`docs/process.md` 中的每个 `diff` 块对应一个例子的两个版本。生成网页时，[process.py](site/process.py) 编译这两个版本，用可以切换的源码和步骤列表代替这个块。
+Each `diff` block in `docs/process.md` contains the two versions of one example. When the web pages are generated, [process.py](site/process.py) compiles both versions and replaces the block with the source and a list of steps, and the reader can switch between the versions.
 
-`python -m tests test_docs` 检查链接、库参考是否完整，编译和运行文档中的完整程序，并编译 `docs/process.md` 中的各个版本。绘制的程序和 `docs/process.md` 需要设置 `VG_TEST_VULKAN`，否则跳过。
+`python -m tests test_docs` checks the links and the completeness of the library reference, compiles and runs the complete programs in the documentation, and compiles the versions in `docs/process.md`. It also checks that both languages show the same programs. The drawing programs and the versions in `docs/process.md` are skipped unless `VG_TEST_VULKAN` is set.
 
-## 代码约定
+## Code conventions
 
-- C++20，写法接近 C。名称用 camelCase，缩进两格，每行不超过 120 个字符。
-- 注释用英文，只说明代码本身看不出来的内容。
-- 新能力优先用 VG 写进标准库。只有库无法表达时才修改编译器，修改时推广已有的规则，避免为单个函数增加特例。
-- 修复错误时先加入能重现它的测试。
+- C++20, in a style close to C. Names use camelCase, the indentation is two spaces, and a line has at most 120 characters.
+- Comments are in English and explain only what the code itself does not show.
+- New capabilities go into the standard library, written in VG, where possible. The compiler is changed only if a library cannot express the capability. Such a change generalizes the existing rules and avoids special cases for a single function.
+- Before you fix a bug, add a test that reproduces it.
 
-## 持续集成
+## Continuous integration
 
-GitHub Actions 对 `main` 的推送和合并请求构建并测试 VG。它使用 Ubuntu 24.04，先在没有 Vulkan 的环境中测试编译器和 `native`，再用 llvmpipe 在 CPU 上运行 GPU 测试。Windows 和独立显卡上的测试需要在本机运行。
+GitHub Actions builds and tests VG for pushes to `main` and for pull requests. It uses Ubuntu 24.04. First it tests the compiler and `native` in an environment without Vulkan, then it runs the GPU tests on the CPU with llvmpipe. Tests on Windows and on discrete GPUs have to be run on your own machine.

@@ -1,20 +1,22 @@
 # VG
 
-VG 是一门实验性编程语言，计算和图形写在同一个程序里。你用 `cpu` 和 `gpu` 写明代码在哪里执行。数组放在哪里、何时传输、怎样同步，由编译器和运行时决定。
+[中文](README.zh-CN.md)
 
-默认的目标是 `vulkan`：GPU 上的计算和绘制编译成 SPIR-V，通过 Vulkan 在显卡上运行。不含并行循环和整组运算的 `gpu` 函数也可以由 CPU 代码直接调用，这时在 CPU 上执行。支持 Windows 和 Linux。
+VG is an experimental programming language in which compute and graphics are written in the same program. You mark where code runs with `cpu` and `gpu`. The compiler and the runtime decide where arrays are stored, when data is transferred and how work is synchronized.
 
-[安装](docs/install.md) · [教程](docs/tutorial.md) · [编译过程](docs/process.md) · [文档](docs/index.md)（[网页版](https://kaiyao-ge.github.io/vg-api/)） · [示例](examples/README.md) · [语言规范](docs/spec.md)
+The default target is `vulkan`: VG compiles the compute and drawing code for the GPU to SPIR-V and runs it on the GPU through Vulkan. CPU code can also call a `gpu` function directly if the function contains no parallel loop and no whole-array operation. It then runs on the CPU. VG supports Windows and Linux.
+
+[Installation](docs/install.md) · [Tutorial](docs/tutorial.md) · [How programs are compiled](docs/process.md) · [Documentation](docs/index.md) ([web version](https://kaiyao-ge.github.io/vg-api/)) · [Examples](examples/README.md) · [Language specification](docs/spec.zh-CN.md) (in Chinese)
 
 | | | |
 |:---:|:---:|:---:|
-| <img src="assets/fluid.png" width="270"><br>[二维流体](examples/simulation/fluid/README.md) | <img src="assets/room.png" width="270"><br>[材质、阴影与 96 盏灯](examples/graphics/room/main.vg) | <img src="assets/flow.png" width="270"><br>[水面与一百万个光点](examples/simulation/flow/main.vg) |
+| <img src="assets/fluid.png" width="270"><br>[Two-dimensional fluid](examples/simulation/fluid/README.md) | <img src="assets/room.png" width="270"><br>[Materials, shadows and 96 lamps](examples/graphics/room/main.vg) | <img src="assets/flow.png" width="270"><br>[Water surface and one million points of light](examples/simulation/flow/main.vg) |
 
-更多画面和程序见[示例](examples/README.md)。
+The [examples](examples/README.md) contain more pictures and programs.
 
-## 三个短程序
+## Three short programs
 
-### CPU 和 GPU 使用同一个数组
+### The CPU and the GPU use the same array
 
 ```cpp
 gpu void twice(Array<int>& a) {
@@ -33,9 +35,9 @@ cpu void main() {
 84
 ```
 
-`twice` 在显卡上运行，`main` 在 CPU 上运行，两者使用同一个 `a`。`&a` 允许函数修改它。传输和同步由 VG 安排。`print` 需要结果，因此 CPU 在这里等待 GPU。
+`twice` runs on the GPU and `main` runs on the CPU. Both use the same `a`. `&a` allows the function to modify it. VG arranges the transfers and the synchronization. `print` needs the result, so the CPU waits for the GPU there.
 
-### 每个元素读取邻居
+### Each element reads its neighbors
 
 ```cpp
 gpu void soften(Array<float>& a) {
@@ -59,9 +61,9 @@ cpu void main() {
 0
 ```
 
-一次迭代能读到自己刚写入的内容，看不到其他迭代在本轮的写入。这里的 `a[i-1]` 和 `a[i+1]` 由其他迭代更新，读到的是循环开始时的值，因此程序里只写一个数组。编译器会为结果另开一份存储，占用的显存与自己写两个数组轮流交换相同。流体的压力计算用同样的写法，编译器的处理见[编译过程](docs/process.md#流体的压力迭代)。
+An iteration reads what it has written itself, and does not see what other iterations write during the same loop. Here `a[i-1]` and `a[i+1]` are updated by other iterations, so the reads return the values from the start of the loop. The program therefore needs only one array. The compiler allocates separate storage for the result, so the program uses the same amount of GPU memory as one with two arrays that you swap yourself. The pressure computation of the fluid is written in the same way. [How programs are compiled](docs/process.md#pressure-iteration-in-a-fluid-solver) shows what the compiler does with it.
 
-### 绘制也是一种循环
+### Drawing is also a loop
 
 ```cpp
 struct Corner { vec2 at; vec3 color; };
@@ -85,40 +87,40 @@ cpu void main() {
 }
 ```
 
-`place` 计算每个顶点的位置，循环对三角形覆盖的每个像素执行一次。`f.color` 是三个顶点的颜色在这个像素处的插值。光栅化由显卡的硬件完成。
+`place` computes the position of each vertex. The loop runs once for each pixel that the triangle covers. `f.color` is the interpolated value of the three vertex colors at this pixel. The GPU hardware does the rasterization.
 
-## 特点
+## Features
 
-- **数据是值。** 数组、图像和网格可以赋值、传参和返回，之后互相独立。赋值和传参本身不复制内容，等到修改其中一个时才按需要复制。
-- **自动绑定和同步。** 描述符、屏障和命令缓冲区由 VG 处理。CPU 读取 GPU 的结果时会等待，在哪里读、读几次由程序决定。
-- **计算和绘制的写法相同。** 两者都是 `parallel for`，顶点和像素的计算是普通的 `gpu` 函数。
-- **检查错误。** 下标越界、长度不符和两次迭代写同一个元素都报告错误，并指出源码位置。编译器能证明安全的访问省去检查，其余的在运行时检查，速度会变慢，见[性能](#性能)。
-- **整组运算。** `map`、`filter`、`scan`、`sum` 和 `scatterAdd` 可以组合。后续的计算和实例绘制在 GPU 上直接使用筛选结果的长度。一部分步骤合并成一次派发，见[合并的规则](docs/performance.md#哪些步骤会合并)。
-- **标准库主要用 VG 编写。** 相机、阴影和实例绘制都用 VG 写成，源码见 [lib/graphics.vg](lib/graphics.vg)。`map`、筛选、归约、扫描、按键累加和光栅化需要编译器支持。
-- **可以放进 C++ 工程。** CMake 函数 `vg_add_module` 编译 VG 代码并生成 C++ 接口。VG 程序也可以调用 C 和 C++ 函数。用法见[互相调用](docs/interop.md)。
-- **也能在 CPU 上计算。** 只用标量和数组的计算代码可以原样编译为 CPU 程序，在单个线程上运行。
+- **Data has value semantics.** Arrays, images and meshes can be assigned, passed and returned, and are independent of each other afterwards. Assigning and passing do not copy the contents. A copy is made, if needed, when one of the values is modified.
+- **Automatic binding and synchronization.** VG handles descriptors, barriers and command buffers. The CPU waits when it reads a result of the GPU. Your program determines where it reads and how often.
+- **Compute and drawing are written in the same way.** Both are `parallel for` loops, and the vertex and pixel computations are ordinary `gpu` functions.
+- **VG checks for errors.** An index out of bounds, lengths that do not match, and two iterations that write the same element are reported with the source location. Accesses that the compiler can prove safe need no check. The others are checked at run time, which makes the program slower. See [Performance](#performance).
+- **Whole-array operations.** `map`, `filter`, `scan`, `sum` and `scatterAdd` can be combined. Later computations and instanced draws use the length of a filter result directly on the GPU. Some of the steps are fused into one dispatch. See [the rules](docs/performance.md#which-steps-are-fused).
+- **The standard library is written mainly in VG.** This includes the cameras, shadows and instanced drawing. Their source is in [lib/graphics.vg](lib/graphics.vg). `map`, filters, reductions, scans, accumulation by key and rasterization need support in the compiler.
+- **VG code can be part of a C++ project.** The CMake function `vg_add_module` compiles VG code and generates a C++ interface. VG programs can also call C and C++ functions. See [Calling C and C++, and being called](docs/interop.md).
+- **Compute also runs on the CPU.** Compute code that uses only scalars and arrays can be compiled to a CPU program without changes. It runs on a single thread.
 
-## 性能
+## Performance
 
-在 RTX 5070 上与手写程序比较。倍数是 VG 的时间除以手写版的时间，小于 1 表示 VG 用时较短。
+These are comparisons with hand-written programs on an RTX 5070. The ratio is the VG time divided by the hand-written time. A ratio below 1 means that VG takes less time.
 
-| 与手写 C++ Vulkan 比较，GPU 时间 | 倍数 | 与手写 CUDA 比较，含提交和等待 | 倍数 |
+| Compared with hand-written C++ Vulkan, GPU time | Ratio | Compared with hand-written CUDA, including submission and waiting | Ratio |
 |---|---:|---|---:|
-| [材质与灯光](examples/graphics/room/main.vg) | 1.08 | 二维矩阵乘 | 0.95 |
-| [水面与光点](examples/simulation/flow/main.vg) | 0.99 | 二维四邻域 | 1.03 |
-| [延迟渲染](examples/graphics/deferred/main.vg) | 1.09 | 扫描 | 1.29 |
-| [烟雾与火花](examples/graphics/sparks/main.vg) | 1.02 | 求和并读回 CPU | 2.7 至 3.1 |
+| [Materials and lights](examples/graphics/room/main.vg) | 1.08 | Two-dimensional matrix multiplication | 0.95 |
+| [Water and points of light](examples/simulation/flow/main.vg) | 0.99 | Two-dimensional four-neighbor stencil | 1.03 |
+| [Deferred rendering](examples/graphics/deferred/main.vg) | 1.09 | Scan | 1.29 |
+| [Smoke and sparks](examples/graphics/sparks/main.vg) | 1.02 | Sum, read back to the CPU | 2.7 to 3.1 |
 
-- 四个图形程序相邻两帧的间隔是手写版的 1.02 至 1.14 倍。
-- 用一维数组手算下标时，编译器证明不了访问安全，要保留检查：矩阵乘是 2.13 倍，四邻域是 1.74 倍。改用二维数组可以省去检查。
-- 对 1,048,576 项求和用时 65 至 70 微秒，其中 GPU 计算约 17.5 微秒，其余是提交、同步和读回等开销。
-- 手写版由本项目编写，源码在 [tests/bench](tests/bench/README.md)。测量日期是 2026 年 12 月 26 日，完整的表格和条件见[性能与存储](docs/performance.md#与手写程序比较)。
+- For the four graphics programs, the frame interval (the time between two consecutive frames) is 1.02 to 1.14 times that of the hand-written versions.
+- With a one-dimensional array and indices computed by hand, the compiler cannot prove the accesses safe and keeps the checks: the ratio is 2.13 for the matrix multiplication and 1.74 for the four-neighbor stencil. With two-dimensional arrays, the checks can be left out.
+- The sum of 1,048,576 items takes 65 to 70 microseconds. About 17.5 microseconds of this are GPU computation. The rest is overhead such as submission, synchronization and reading back.
+- The hand-written versions were written for this project. Their source is in [tests/bench](tests/bench/README.md). The measurements are from December 26, 2026. [Performance and storage](docs/performance.md#comparison-with-hand-written-programs) has the complete tables and the conditions.
 
-## 开始使用
+## Getting started
 
-需要 CMake 3.25、Ninja、GCC 13 或更新的版本（Windows 上为 MinGW-w64）、libpng，以及用来取得 LLVM 的 Python 3.10。编译 `vulkan` 目标还需要 GLM 和 Vulkan SDK 1.3，Linux 上另需 X11 头文件。没有 Vulkan SDK 时只编译 `native` 目标。[安装说明](docs/install.md)列出了各系统的安装方法。
+You need CMake 3.25 or later, Ninja, GCC 13 or later (MinGW-w64 on Windows), libpng, and Python 3.10 or later, which is used to obtain LLVM. The `vulkan` target also needs GLM and the Vulkan SDK for Vulkan 1.3 or later, and on Linux the X11 headers. Without the Vulkan SDK, only the `native` target is built. [Installation](docs/install.md) describes how to install these on each system.
 
-下面的命令在 Windows 上使用。Linux 上把 `python` 换成 `python3`，把 `.\vg` 换成 `./vg`。
+The commands below are for Windows. On Linux, replace `python` with `python3` and `.\vg` with `./vg`.
 
 ```powershell
 python -m pip install --target build/llvm llvmlite==0.48.0
@@ -126,7 +128,7 @@ cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-运行示例：
+Run the examples:
 
 ```powershell
 .\vg run examples/compute/arrays.vg
@@ -134,48 +136,48 @@ cmake --build build/cmake --target install
 .\vg run examples/simulation/fluid/viewer.vg
 ```
 
-第一条打印 `84`，后两条打开窗口。如果只编译了 `native` 目标，执行第一条时加 `--target native`，后两条无法运行。
+The first one prints `84`. The other two open a window. If only the `native` target was built, add `--target native` to the first command. The other two do not run without the `vulkan` target.
 
-编译好 VG 之后，编写和运行 VG 程序只需要 `vg` 命令，调用 C 或 C++ 函数时还需要相应的编译器。`.\vg build` 生成的文件夹可以复制到使用相同操作系统的电脑上运行，Linux 上还需要 libpng。
+Once VG is built, you need only the `vg` command to write and run VG programs. Programs that call C or C++ functions also need the corresponding compiler. The folder that `.\vg build` produces can be copied to another computer with the same operating system and run there. On Linux, that computer also needs libpng.
 
-| 目标 | `gpu` 函数在哪里运行 | 需要 |
+| Target | Where `gpu` functions run | Requires |
 |---|---|---|
-| `vulkan`（默认） | 显卡，支持计算与图形 | 支持 Vulkan 1.3 的驱动 |
-| `native` | 单个 CPU 线程，只支持计算 | 无 |
+| `vulkan` (default) | On the GPU, compute and graphics | A driver that supports Vulkan 1.3 |
+| `native` | On a single CPU thread, compute only | Nothing |
 
-只含 CPU 函数的程序按 `native` 构建，不启动显卡。
+A program that contains only CPU functions is built for `native` and does not use the GPU.
 
-## 文档
+## Documentation
 
 | | |
 |---|---|
-| [教程](docs/tutorial.md) | 九节，八个可以运行的程序 |
-| [编译过程](docs/process.md) | 四个程序，看编译器怎样安排存储、派发和绘制 |
-| [计算](docs/compute.md)、[图形](docs/graphics.md) | 按主题说明语言的能力 |
-| [库参考](docs/library.md) | 每个函数的签名、含义和要求 |
-| [与 C 和 C++ 互相调用](docs/interop.md) | 原生函数，C++ 模块 |
-| [命令行](docs/cli.md)、[错误与排查](docs/errors.md)、[性能与存储](docs/performance.md) | 日常使用 |
-| [语言规范](docs/spec.md) | 每条规则的精确定义 |
-| [内部结构](docs/internals.md)、[开发与测试](docs/contributing.md) | 修改 VG 本身 |
+| [Tutorial](docs/tutorial.md) | Nine sections with eight programs that you can run |
+| [How programs are compiled](docs/process.md) | Four programs that show how the compiler arranges storage, dispatches and draws |
+| [Compute](docs/compute.md), [Graphics](docs/graphics.md) | The capabilities of the language by topic |
+| [Library reference](docs/library.md) | Signature, meaning and requirements of every function |
+| [Calling C and C++, and being called](docs/interop.md) | Native functions and C++ modules |
+| [Command line](docs/cli.md), [Errors and troubleshooting](docs/errors.md), [Performance and storage](docs/performance.md) | Daily use |
+| [Language specification](docs/spec.zh-CN.md) (in Chinese) | The exact definition of every rule |
+| [Internals](docs/internals.md), [Development and testing](docs/contributing.md) | Changing VG itself |
 
-安装 Doxygen 并重新执行 `cmake -S . -B build/cmake` 之后，`cmake --build build/cmake --target docs` 把文档生成为带搜索的网页，入口是 `build/docs/index.html`。生成时会编译图形示例，因此 VG 要带有 `vulkan` 目标。这一步只编译示例，不需要显卡。
+After you install Doxygen and run `cmake -S . -B build/cmake` again, `cmake --build build/cmake --target docs` generates the documentation as web pages with a search field. The start page is `build/docs/index.html`. This step compiles graphics examples, so VG must include the `vulkan` target. The examples are only compiled, so no GPU is needed.
 
-## 状态
+## Status
 
-VG 是实验性项目，语法和规则在正式版之前可能改变。目前的限制：
+VG is an experimental project. The syntax and the rules may change before the first stable release. The current limits are:
 
-- 处理器须为 x86-64，系统为 Windows 或 Linux。使用 `vulkan` 目标时，显卡须支持 Vulkan 1.3。
-- 数值类型只有 32 位的 `int` 和 `float`，以及 `float` 的向量和 4×4 矩阵。
-- `native` 目标在单个线程上运行，只支持计算，`gpu` 函数中不能使用向量和矩阵。
-- 光线追踪、几何着色器、曲面细分和网格着色器尚未支持。
-- 编辑器插件、调试器和包管理器尚未提供。
+- The processor must be x86-64 and the system must be Windows or Linux. The `vulkan` target requires a GPU that supports Vulkan 1.3.
+- The only numeric types are 32-bit `int` and `float`, and vectors and 4×4 matrices of `float`.
+- The `native` target runs on a single thread and supports compute only. Its `gpu` functions cannot use vectors or matrices.
+- Ray tracing, geometry shaders, tessellation and mesh shaders are not supported yet.
+- There is no editor plugin, debugger or package manager yet.
 
-## 许可证
+## License
 
-VG 按 [MIT 许可证](LICENSE)发布。下列内容来自他人，保留各自的许可：
+VG is released under the [MIT License](LICENSE). The following parts come from others and keep their own licenses:
 
-- [examples/compute/cuda-samples](examples/compute/cuda-samples/LICENSE) 改写自 NVIDIA CUDA Samples。
-- [examples/compute/micrograd](examples/compute/micrograd/LICENSE) 改写自 Andrej Karpathy 的 micrograd。
-- [examples/simulation/fluid](examples/simulation/fluid/LICENSE) 移植自 Pavel Dobryakov 的 WebGL Fluid Simulation。
-- 构建时使用 llvmlite 附带的 LLVM，它的许可随发布包一起安装。
-- `assets/coffee.png` 是 Rachel Michetti 拍摄的照片，取自 [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html)，以 CC0 发布。
+- [examples/compute/cuda-samples](examples/compute/cuda-samples/LICENSE) is adapted from the NVIDIA CUDA Samples.
+- [examples/compute/micrograd](examples/compute/micrograd/LICENSE) is adapted from micrograd by Andrej Karpathy.
+- [examples/simulation/fluid](examples/simulation/fluid/LICENSE) is ported from WebGL Fluid Simulation by Pavel Dobryakov.
+- The build uses the LLVM that comes with llvmlite. Its license is installed with the package.
+- `assets/coffee.png` is a photograph by Rachel Michetti, taken from [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html) and released under CC0.

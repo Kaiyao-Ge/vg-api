@@ -1,23 +1,25 @@
-# 手写 Vulkan 版本
+# Hand-written Vulkan versions
 
-这里有四个用 C++、GLSL 和 Vulkan API 手写的图形程序，用来测量 VG 的性能。它们画的内容与[示例](../../../examples/README.md)中的 `room`、`flow`、`deferred` 和 `sparks` 相同。
+[中文](README.zh-CN.md)
 
-测量时，两个版本在同一台电脑上交替运行。VG 的时间除以手写版的时间，就是[性能与存储](../../../docs/performance.md#图形程序)中的倍数。手写版由本项目编写。
+This folder contains four graphics programs written by hand with C++, GLSL and the Vulkan API. They are used to measure the performance of VG. They draw the same content as `room`, `flow`, `deferred` and `sparks` in the [examples](../../../examples/README.md).
 
-## 四个程序
+For a measurement, the two versions run alternately on the same computer. The VG time divided by the hand-written time is the ratio in [Performance and storage](../../../docs/performance.md#graphics-programs). The hand-written versions were written for this project.
 
-| 画面 | 内容 | 源码 |
+## The four programs
+
+| Picture | Contents | Source code |
 |:---:|---|---|
-| <img src="../../../assets/room.png" width="200"> | `room`：大厅里有 576 个旋转的物体、8 种材质、一张阴影图和 96 盏灯 | [VG](../../../examples/graphics/room/main.vg)、[手写](room.cpp) |
-| <img src="../../../assets/flow.png" width="200"> | `flow`：水面波动，带动一百万个光点 | [VG](../../../examples/simulation/flow/main.vg)、[手写](flow.cpp) |
-| <img src="../../../assets/deferred.png" width="200"> | `deferred`：夜晚的城市，有 576 盏灯、环境光遮蔽和泛光 | [VG](../../../examples/graphics/deferred/main.vg)、[手写](deferred.cpp) |
-| <img src="../../../assets/sparks.png" width="200"> | `sparks`：五个火盆，有烟雾、火花和文字 | [VG](../../../examples/graphics/sparks/main.vg)、[手写](sparks.cpp) |
+| <img src="../../../assets/room.png" width="200"> | `room`: a hall with 576 rotating objects, 8 materials, one shadow map and 96 lamps | [VG](../../../examples/graphics/room/main.vg), [hand-written](room.cpp) |
+| <img src="../../../assets/flow.png" width="200"> | `flow`: waves on water carry a million points of light | [VG](../../../examples/simulation/flow/main.vg), [hand-written](flow.cpp) |
+| <img src="../../../assets/deferred.png" width="200"> | `deferred`: a city at night with 576 lamps, ambient occlusion and bloom | [VG](../../../examples/graphics/deferred/main.vg), [hand-written](deferred.cpp) |
+| <img src="../../../assets/sparks.png" width="200"> | `sparks`: five fire bowls with smoke, sparks and text | [VG](../../../examples/graphics/sparks/main.vg), [hand-written](sparks.cpp) |
 
-着色器在同一个文件夹，文件名以程序名开头。四个程序公用的代码在 [setup.hpp](setup.hpp)，例如创建设备、分配内存、建立管线和计时。
+The shaders are in the same folder. Their file names start with the name of the program. The code that the four programs share is in [setup.hpp](setup.hpp), for example creating the device, allocating memory, creating pipelines and timing.
 
-## 构建和运行
+## Building and running
 
-需要 CMake、Ninja、C++20 编译器、libpng、GLM 和 Vulkan SDK。在仓库根目录执行：
+You need CMake, Ninja, a C++20 compiler, libpng, GLM and the Vulkan SDK. Run in the root of the repository:
 
 ```sh
 cmake -S tests/bench/hand -B build/hand -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -25,7 +27,7 @@ cmake --build build/hand
 build/hand/room --passes
 ```
 
-程序不打开窗口，画 300 帧后把最后一帧存成当前文件夹中的 `room.png`，再输出时间。下面是在 RTX 5070 上运行一次的结果：
+The program does not open a window. It draws 300 frames, saves the last one as `room.png` in the current folder and then prints the times. This is the result of one run on an RTX 5070:
 
 ```text
 gpu        1.410 ms, p95 1.623
@@ -35,36 +37,36 @@ shade      1.189 ms, p95 1.402
 copy       0.132 ms, p95 0.132
 ```
 
-每行先是中位数，再是第 95 百分位，即 95% 的帧不超过这个时间。开始的四分之一用来预热，不计入。
+Each line gives the median first, then the 95th percentile: 95% of the frames do not take longer than this time. The first quarter of the frames is the warm-up and is not counted.
 
-- `gpu` 是显卡处理一帧的时间。
-- `frame` 是相邻两帧完成的间隔，显卡空闲的时间也计算在内。
-- 其余各行是一帧中的每一步，加上 `--passes` 才输出。`room` 先画阴影图，再画出画面。最后的 `copy` 把画面复制到 CPU 可以读取的内存，VG 不开窗口时每帧也做这一步。
+- `gpu` is the time that the GPU takes to process one frame.
+- `frame` is the interval between the completion of two consecutive frames. It includes the time in which the GPU is idle.
+- The other lines are the steps within one frame. They are printed only with `--passes`. `room` first draws the shadow map and then the picture. At the end, `copy` copies the picture to memory that the CPU can read. VG also does this in each frame when it does not open a window.
 
-| 选项 | 作用 |
+| Option | Effect |
 |---|---|
-| `--device 名称` | 选择显卡，默认 `RTX` |
-| `--frames N` | 画多少帧，默认 300 |
-| `--passes` | 输出每一步的时间 |
-| `--wait` | 显卡做完一帧之后，才准备下一帧。默认提前准备一帧 |
-| `--out 文件` | 最后一帧存到哪里。扩展名为 `.rgba` 时只存像素，每个像素 4 字节 |
-| `--validate` | 打开 Vulkan 验证层，有告警就以失败结束 |
+| `--device NAME` | Selects the GPU, `RTX` by default |
+| `--frames N` | Number of frames to draw, 300 by default |
+| `--passes` | Prints the time of each step |
+| `--wait` | Prepares the next frame only after the GPU has finished the current one. By default, one frame is prepared ahead |
+| `--out FILE` | Where to save the last frame. With the extension `.rgba`, only the pixels are saved, 4 bytes per pixel |
+| `--validate` | Turns on the Vulkan validation layers. Any warning makes the program end with a failure |
 
-[scenes.py](../scenes.py) 交替运行两个版本，算出倍数并比较画面。用法见[性能对照](../README.md#四个图形程序)。
+[scenes.py](../scenes.py) runs the two versions alternately, computes the ratios and compares the pictures. [Performance comparison](../README.md#four-graphics-programs) explains how to use it.
 
-## 怎样比较
+## How the versions are compared
 
-两个版本的模型、灯光、绘制次序、图像格式和分辨率（1280×720）相同。画面随时间变化，第一帧对应 0 秒，以后每帧推进 1/60 秒。画面有少量像素不同，数目见[实测记录](../results.md#与手写-vulkan-比较)。
+The two versions have the same models, lights, drawing order, image formats and resolution (1280×720). The picture changes over time. The first frame corresponds to 0 seconds, and each later frame advances by 1/60 second. A small number of pixels differ. [Measured results](../results.md#comparison-with-hand-written-vulkan) gives the numbers.
 
-`room`、`flow` 和 `deferred` 每帧都有一些下标要在运行时检查。VG 在显示画面之前确认检查通过，所以每帧都等显卡做完。手写版省去了检查，默认提前准备下一帧。因此两种时间用不同的方式比较：
+In `room`, `flow` and `deferred`, some indices have to be checked at run time in every frame. VG confirms that the checks have passed before it displays the picture, so it waits for the GPU to finish in every frame. The hand-written versions omit the checks and by default prepare the next frame ahead. The two times are therefore compared in different ways:
 
-- `gpu`：前三个程序与手写版加 `--wait` 的结果比较，两版都等显卡做完一帧，再准备下一帧。`sparks` 只在启动时检查下标，画每帧时不等待，两版都用默认方式。在 2026 年 12 月 26 日的测量中，前三个手写程序的 `gpu` 中位数在两种方式下相同。
-- `frame`：手写版用默认方式，VG 因等待多用的时间计入差距。
+- `gpu`: the first three programs are compared with the hand-written versions with `--wait`. Both versions then wait until the GPU has finished a frame before they prepare the next one. `sparks` checks indices only at startup and does not wait while drawing each frame, so both versions use the default mode. In the measurement of December 26, 2026, the `gpu` medians of the first three hand-written programs were the same in both modes.
+- `frame`: the hand-written versions use the default mode. The additional time that VG takes because of the wait counts toward the difference.
 
-两个版本的写法还有以下差别：
+The two versions also differ in the following ways:
 
-- 用计算循环处理图像时，VG 每 16×8 个像素一组。手写版每组 16×16 或 8×8，换成 16×8 后时间相同。
-- VG 把顶点的全部数据放在一起。手写的 `room` 把位置另外存放，画阴影图时只读位置。
-- `deferred` 最后显示画面，再画出灯的标记。VG 用两个渲染通道，手写版用一个。
-- VG 的 `sparks` 为每个粒子存下所属的火盆，手写版由序号算出。
-- 画完之后，VG 保留 `flow` 和 `sparks` 的深度图像，手写版丢弃。
+- When a compute loop processes an image, VG uses groups of 16×8 pixels. The hand-written versions use groups of 16×16 or 8×8. Changing them to 16×8 gave the same time.
+- VG stores all data of a vertex together. The hand-written `room` stores the positions separately and reads only the positions when it draws the shadow map.
+- At the end, `deferred` draws the finished picture and then the lamp markers. VG uses two render passes for this, and the hand-written version uses one.
+- `sparks` in VG stores for each particle the fire bowl that it belongs to. The hand-written version computes it from the index.
+- After drawing, VG keeps the depth images of `flow` and `sparks`. The hand-written versions discard them.

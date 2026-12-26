@@ -1,120 +1,122 @@
-# 性能与存储
+# Performance and storage
 
-## 编译器的优化
+[中文](performance.zh-CN.md)
 
-- 合并一部分连续的循环、`map` 和归约，省去中间数组，见[哪些步骤会合并](#哪些步骤会合并)。
-- 省去能够证明安全的下标检查。多维循环的其余检查常可由派发前的一次比较代替。
-- 赋值和传参时不复制数组。修改时，如果另一个变量还共用这份内容，或者循环还要读旧值，就换用新的存储，需要时先复制旧内容。其余情况就地更新。
-- 用间接派发和间接绘制，让后续的 GPU 工作直接使用 GPU 算出的长度和标量，CPU 通常不必等待。例外见[哪些操作会等待 GPU](compute.md#哪些操作会等待-gpu)。
-- 合并目标相同的相邻绘制，按实际的读写关系安排同步。
+## What the compiler optimizes
 
-用 `--dump-plan` 查看结果：
+- It fuses some consecutive loops, `map` operations and reductions, which avoids intermediate arrays. See [Which steps are fused](#which-steps-are-fused).
+- It leaves out bounds checks that it can prove unnecessary. The remaining checks of a multidimensional loop can often be replaced by one comparison before the dispatch.
+- It does not copy an array when the array is assigned or passed. When an array is modified while another variable still shares its contents, or while the loop still reads the old values, the array moves to new storage, and the old contents are copied first if they are needed. In all other cases the array is updated in place.
+- It uses indirect dispatches and indirect draws. Later GPU work can then directly use the lengths and scalars that the GPU has computed, and the CPU usually does not have to wait. For the exceptions, see [Which operations wait for the GPU](compute.md#which-operations-wait-for-the-gpu).
+- It merges adjacent draws that have the same target, and arranges synchronization according to the actual reads and writes.
+
+Use `--dump-plan` to see the result:
 
 ```powershell
 .\vg build examples/simulation/heat.vg --dump-plan
 ```
 
-每次派发一行，列出源码位置和读写的数组。`overwrite` 表示直接写满新的版本，`preserve by copy` 表示先复制旧内容，`dynamic overwrite` 表示运行时比较长度后决定。`check writers` 表示运行时检查写冲突。`no bounds checks if …` 列出派发前比较的条件。
+There is one line for each dispatch, with its source location and the arrays that it reads and writes. `overwrite` means that the new version is filled directly, `preserve by copy` means that the old contents are copied first, and `dynamic overwrite` means that the choice is made at run time by comparing the lengths. `check writers` means that write conflicts are checked at run time. `no bounds checks if …` lists the conditions that are tested before the dispatch.
 
-## 哪些步骤会合并
+## Which steps are fused
 
-合并的步骤放进同一次派发，只供这些步骤使用的中间数组不占存储。后一步必须逐项使用前一步的结果，编译器才会考虑合并。两个互不相关的循环即使长度相同，也不会合并。
+Fused steps run in the same dispatch, and an intermediate array that only these steps use takes no storage. The compiler considers fusing only if the later step uses the results of the earlier step item by item. Two unrelated loops are not fused, even if they have the same length.
 
-| 写法 | 是否合并 |
+| Code | Fused |
 |---|---|
-| `map`、`sum`、`max`、`dot`、`scan` 直接接收 `map` 的结果，例如 `sum(map(a, f))` | 合并 |
-| 函数中连续的循环或 `map`，后一个逐项使用前一个的结果。它们直接使用长度相同的一维定长全局数组，每次迭代只读写自己的元素。每个循环只写一个数组，循环变量只用作下标，每个局部变量只使用一次，循环中没有 `if` 和内层循环 | 合并 |
-| `main` 最外层相邻的两次 GPU 调用，不在循环或 `if` 中，各自只有一个循环，两个循环满足上一行的条件 | 合并 |
-| 紧接在 `filter` 之后的 `map`，筛选的输入是直接使用的全局数组，`map` 的函数只使用元素本身和全局标量，并且没有其他代码读取筛选结果的元素。只读取它的长度不影响合并 | `map` 并入筛选的最后一次派发 |
-| 分成几条语句，读写的数组中有形参 | 不合并。例外是对同一个数组连续做 `map`，例如 `q = map(p, f); q = map(q, g);` |
-| 后一个循环读取别的元素，例如 `s[i-1]` | 不合并 |
-| `sum(map(filter(a, p), f))` | `map` 只与 `sum` 合并，筛选的结果仍是一个数组 |
-| 对同一个数组分别求几个和 | 不合并 |
+| `map`, `sum`, `max`, `dot` or `scan` takes the result of `map` directly, for example `sum(map(a, f))` | Yes |
+| Consecutive loops or `map` operations in a function, where the later one uses the results of the earlier one item by item. They use one-dimensional global arrays of the same fixed length directly, and each iteration reads and writes only its own element. Each loop writes only one array, uses the loop variable only as an index, uses each local variable only once, and contains no `if` and no inner loop | Yes |
+| Two adjacent GPU calls at the outermost level of `main`, outside loops and `if`, each with exactly one loop, where the two loops meet the conditions of the row above | Yes |
+| A `map` directly after a `filter`, where the input of the filter is a global array that is used directly, the function of the `map` uses only the element itself and global scalars, and no other code reads the elements of the filter result. Reading only its length does not prevent fusing | The `map` is fused into the last dispatch of the filter |
+| Separate statements, if at least one of the arrays that they read or write is a parameter | No. The exception is a series of `map` operations on the same array, for example `q = map(p, f); q = map(q, g);` |
+| The later loop reads other elements, for example `s[i-1]` | No |
+| `sum(map(filter(a, p), f))` | The `map` is fused only with the `sum`. The filter result is still an array |
+| Several separate sums over the same array | No |
 
-筛选和扫描按块进行，长度越大，分块的层数越多，派发次数也越多。归约的输入容量不超过 128 项时只需一次派发，超过时用两次。筛选结果的容量等于筛选前的长度。扫描和归约前面的 `map` 并入它们的第一次派发，筛选前面的 `map` 单独派发。
+Filters and scans work in blocks. The greater the length, the more levels of blocks and the more dispatches there are. A reduction needs one dispatch if the capacity of its input is at most 128 items, and two if it is larger. The capacity of a filter result is the length before the filter. A `map` in front of a scan or a reduction is fused into its first dispatch. A `map` in front of a filter is dispatched separately.
 
-## 写出更快的程序
+## Writing faster programs
 
-- 多维数据用 `Array<T,2>` 和 `Array<T,3>`。与手算 `y*w+x` 相比，编译器更容易证明这样的下标安全。
-- 用 `sum`、`scan`、`scatterAdd` 代替自己写的归约。
-- 避免在循环中途把 GPU 的结果取回 CPU。每次取回都要等待，见[哪些操作会等待 GPU](compute.md#哪些操作会等待-gpu)。
-- 每次派发以 128 次迭代为一组，沿最后一维连续。用到图像的二维循环改为 16×8 个像素一组。让相邻的迭代访问相邻的数据会更快。
-- 每次迭代尽量只写自己的元素，例如 `a[i]`、`c[y,x]`。编译器能证明这类写入互不冲突，省去检查。
+- Use `Array<T,2>` and `Array<T,3>` for multidimensional data. The compiler can prove such indices safe more easily than indices computed by hand as `y*w+x`.
+- Use `sum`, `scan` and `scatterAdd` instead of reductions that you write yourself.
+- Avoid reading GPU results back to the CPU in the middle of a loop. The CPU has to wait each time. See [Which operations wait for the GPU](compute.md#which-operations-wait-for-the-gpu).
+- A dispatch runs in groups of 128 iterations that are consecutive along the last dimension. A two-dimensional loop that uses images runs in groups of 16×8 pixels instead. It is faster if neighboring iterations access neighboring data.
+- Let each iteration write only its own element where possible, for example `a[i]` or `c[y,x]`. The compiler can prove that such writes do not conflict, and leaves out the check.
 
-## 数组的存储位置
+## Where arrays are stored
 
-程序不指定数组放在哪里。运行时默认按编译器分析的使用方式选择，也可以用 `--storage` 指定，结果相同：
+A program does not say where its arrays are stored. By default, the runtime chooses the location based on the compiler's analysis of how each array is used. You can also choose it with `--storage`. The choice does not change the results of the program:
 
-| 策略 | 作用 |
+| Policy | Effect |
 |---|---|
-| `auto` | 独立程序的默认值。只有 CPU 使用的数组放在 CPU 可以直接访问的内存，只有 GPU 使用的放在显存。两边都使用的，小于 64 KiB 时可直接访问，其余放在显存 |
-| `mapped` | C++ 模块的默认值。CPU 直接访问全部数组 |
-| `device` | 全部放在显存 |
-| `mixed`、`mixed-reverse` | 新数组轮流使用 `mapped` 和 `device`，供测试使用。`mixed-reverse` 从 `device` 开始 |
+| `auto` | The default for standalone programs. Arrays that only the CPU uses are in memory that the CPU can access directly, and arrays that only the GPU uses are in GPU memory. Arrays that both use are directly accessible if they are smaller than 64 KiB, and are in GPU memory otherwise. When an array moves to new storage because it is modified, the new storage is always in GPU memory |
+| `mapped` | The default for C++ modules. The CPU accesses all arrays directly |
+| `device` | All arrays are in GPU memory |
+| `mixed`, `mixed-reverse` | New arrays alternate between `mapped` and `device`. This is meant for tests. `mixed-reverse` starts with `device` |
 
-CPU 逐项读取显存中的数组时，第一次只取回需要的字节。之后再读到还没有取回的部分，就一次取回至多 64 KiB。对不超过 64 MiB 的数组，这样的取回次数多到不如取回整个数组时，就改为一次取回整个数组。CPU 的连续写入合并成一次上传。
+When the CPU reads the elements of an array in GPU memory one by one, the first read transfers only the bytes that it needs. A later read of a part that has not been read back yet transfers up to 64 KiB at once. For arrays of at most 64 MiB, once there have been so many of these transfers that reading back the whole array would have cost less, the runtime reads back the whole array at once. Consecutive writes by the CPU are combined into uploads of at most 64 KiB each.
 
-不再使用的数组交还给数组池，供以后的数组复用。空闲的部分至多保留 8 块，合计 4 MiB。
+Arrays that are no longer used return to an array pool, and later arrays reuse their storage. The pool keeps at most 8 free blocks and at most 4 MiB in total.
 
-## 测量
+## Measuring
 
-程序结束时打印运行统计。设置环境变量 `VG_PROFILE=1` 后还会输出时间：
+A program prints statistics when it ends. With the environment variable `VG_PROFILE=1` it also prints times:
 
 ```powershell
 $env:VG_PROFILE = '1'
 .\vg run examples/graphics/room/main.vg -- --headless --frames 300 --device RTX
 ```
 
-| 统计 | 含义 |
+| Statistic | Meaning |
 |---|---|
-| `gpu_us`、`gpu_p95_us` | 每帧 GPU 工作时间的中位数和第 95 百分位，单位为微秒 |
-| `frame_us`、`frame_p95_us` | 相邻两帧在 GPU 上结束的间隔，包含等待 |
-| `program_us` | 主程序的总时间，不含启动 |
-| `dispatches`、`draws`、`passes` | 派发、绘制和渲染通道的次数 |
-| `barriers`、`queue_submits` | 屏障和提交的次数 |
-| `host_reads`、`host_waits` | CPU 读取的数组元素个数、调用等待的次数。调用等待时 GPU 可能已经做完，所以 `host_waits` 可以大于 CPU 真正停下的次数 |
-| `upload_bytes`、`download_bytes`、`copy_bytes` | 上传、取回和在显存内复制的字节数 |
-| `pool_bytes`、`peak_pool_bytes` | 数组占用的字节数和峰值，不含图像 |
-| `array_allocations`、`array_reuses` | 新分配和复用存储的次数 |
-| `image_allocations`、`image_bytes` | 创建图像的次数、图像占用的显存 |
-| `control_*`、`diagnostic_*` | 长度与派发参数、错误状态的传输 |
+| `gpu_us`, `gpu_p95_us` | Median and 95th percentile of the GPU time per frame, in microseconds |
+| `frame_us`, `frame_p95_us` | Interval between the ends of two consecutive frames on the GPU, including waits |
+| `program_us` | Total time of the main program, without startup |
+| `dispatches`, `draws`, `passes` | Number of dispatches, draws and render passes |
+| `barriers`, `queue_submits` | Number of barriers and submissions |
+| `host_reads`, `host_waits` | Number of array elements that the CPU read, and number of wait calls. The GPU may already be finished at the time of a wait call, so `host_waits` can be greater than the number of times the CPU actually stopped |
+| `upload_bytes`, `download_bytes`, `copy_bytes` | Bytes uploaded, read back, and copied within GPU memory |
+| `pool_bytes`, `peak_pool_bytes` | Bytes used by arrays and their peak, without images |
+| `array_allocations`, `array_reuses` | How often storage was newly allocated and reused |
+| `image_allocations`, `image_bytes` | How often an image was created, and the GPU memory that images use |
+| `control_*`, `diagnostic_*` | Transfers of lengths and dispatch parameters, and of error states |
 
-前四分之一的帧用于预热，不计入时间。测量时应关闭 Vulkan 验证层和其他占用显卡的程序。
+The first quarter of the frames is the warm-up and is not included in the times. When you measure, turn off the Vulkan validation layers and close other programs that use the GPU.
 
-## 与手写程序比较
+## Comparison with hand-written programs
 
-[tests/bench](../tests/bench/README.md) 中有可以重复运行的对照程序。以下是 2026 年 12 月 26 日在 RTX 5070 上的结果，验证层关闭。倍数是 VG 的时间除以手写版的时间，小于 1 表示 VG 用时较短。手写版由本项目编写。
+[tests/bench](../tests/bench/README.md) contains the programs of this comparison, and you can run them again. The results below are from December 26, 2026 on an RTX 5070, with the validation layers off. The ratio is the VG time divided by the hand-written time. A ratio below 1 means that VG takes less time. The hand-written versions were written for this project.
 
-### 图形程序
+### Graphics programs
 
-四个程序，1280×720，与手写的 [C++ Vulkan 版本](../tests/bench/hand/README.md)比较：
+Four programs at 1280×720, compared with the hand-written [C++ Vulkan versions](../tests/bench/hand/README.md):
 
-| 程序 | GPU 时间 | 帧间隔 | 帧间隔，第 95 百分位 | 代码行数，VG / 手写 |
+| Program | GPU time | Frame interval | Frame interval, 95th percentile | Lines of code, VG / hand-written |
 |---|---:|---:|---:|---:|
 | `room` | 1.08 | 1.13 | 1.19 | 284 / 398 |
 | `flow` | 0.99 | 1.03 | 1.04 | 141 / 306 |
 | `deferred` | 1.09 | 1.14 | 1.25 | 205 / 431 |
 | `sparks` | 1.02 | 1.02 | 1.05 | 189 / 269 |
 
-行数不含公用文件：VG 有 44 行，手写版有 511 行。GPU 时间一列，`room`、`flow` 和 `deferred` 与同样等待显卡的手写版（`--wait`）比较，`sparks` 与默认方式比较。帧间隔都与默认方式比较，即提前准备一帧。
+The line counts do not include shared files, which are 44 lines for VG and 511 lines for the hand-written versions. In the GPU time column, `room`, `flow` and `deferred` are compared with the hand-written version that waits for the GPU in the same way (`--wait`), and `sparks` is compared with the default mode. The frame intervals are all compared with the default mode, which prepares one frame ahead.
 
-`room`、`flow` 和 `deferred` 每帧都有下标要在运行时检查。VG 显示画面前要等 GPU 做完，确认检查通过，帧间隔里因此包含一段 GPU 空闲的时间。
+In every frame, `room`, `flow` and `deferred` have indices that must be checked at run time. Before VG shows the picture, it waits until the GPU has finished and the checks have passed. The frame interval therefore contains a period in which the GPU is idle.
 
-### 计算程序
+### Compute programs
 
-与手写的 [CUDA 版本](../tests/bench/hand.cu)比较，时间包含提交和末尾的等待：
+Compared with the hand-written [CUDA versions](../tests/bench/hand.cu). The times include submission and the wait at the end:
 
-| 计算 | 倍数 | 计算 | 倍数 |
+| Computation | Ratio | Computation | Ratio |
 |---|---:|---|---:|
-| 二维矩阵乘，512² | 0.95 | n-body，8192 个 | 0.31 |
-| 二维四邻域，2048² | 1.03 | 按键累加，65,536 项 | 0.65 |
-| 更新 400 万个元素 | 1.01 | 扫描，1,048,576 项 | 1.29 |
-| 一维写法的矩阵乘 | 2.13 | 求和并读回，1,048,576 项 | 2.7 至 3.1 |
-| 一维写法的四邻域 | 1.74 | | |
+| Two-dimensional matrix multiplication, 512² | 0.95 | n-body, 8192 bodies | 0.31 |
+| Two-dimensional four-neighbor stencil, 2048² | 1.03 | Accumulation by key, 65,536 items | 0.65 |
+| Update of 4 million elements | 1.01 | Scan, 1,048,576 items | 1.29 |
+| Matrix multiplication with one-dimensional arrays | 2.13 | Sum and read back, 1,048,576 items | 2.7 to 3.1 |
+| Four-neighbor stencil with one-dimensional arrays | 1.74 | | |
 
-- 一维写法手算 `y*w+x`，编译器证明不了下标安全，因此保留检查。
-- 求和共用 65 至 70 微秒，其中 GPU 计算约 17.5 微秒，其余是提交、同步和读回等开销。
-- 手写 CUDA 由 Python 调用，调用开销也计算在内。它对按键累加这样的短任务影响较大。
-- n-body 的差距主要来自编译选项。手写 CUDA 用 NVRTC 的默认选项，除法和开方按精确舍入计算。加上 `-prec-div=false -prec-sqrt=false` 之后，倍数是 0.71。
+- The versions with one-dimensional arrays compute `y*w+x` by hand. The compiler cannot prove these indices safe and keeps the checks.
+- The sum takes 65 to 70 microseconds in total. About 17.5 microseconds of this are GPU computation. The rest is overhead such as submission, synchronization and reading back.
+- The hand-written CUDA code is called from Python, and the cost of the call is included. This cost has a larger effect on short tasks such as accumulation by key.
+- The difference for n-body comes mainly from compiler options. The hand-written CUDA code uses the default options of NVRTC, with which division and square root are correctly rounded. With `-prec-div=false -prec-sqrt=false`, the ratio is 0.71.
 
-各次测量之间有波动，范围和方法见[实测记录](../tests/bench/results.md)。
+The measurements vary from run to run. The ranges and the method are in [Measured results](../tests/bench/results.md).

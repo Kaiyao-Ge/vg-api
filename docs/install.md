@@ -1,33 +1,35 @@
-# 安装
+# Installation
 
-VG 支持 Windows 和 Linux（包括 WSL），处理器须为 x86-64。目前需要从源码编译一次。编译好之后，编写和运行 VG 程序只需要 `vg` 命令，使用显卡时还需要驱动。
+[中文](install.zh-CN.md)
 
-## 需要的工具
+VG supports Windows and Linux (including WSL) on x86-64 processors. At present you have to compile it from source once. After that, writing and running VG programs requires only the `vg` command. Using the GPU also requires a driver.
 
-| 工具 | 版本 | 用途 |
+## Required tools
+
+| Tool | Version | Purpose |
 |---|---|---|
-| CMake、Ninja | CMake 3.25 或更新 | 构建 |
-| GCC | 13 或更新。Windows 上使用 MinGW-w64 | 编译 VG |
-| libpng、zlib | libpng 1.6 | 读写图片 |
-| LLVM | 22.1，取自 llvmlite 0.48.0 | 生成 CPU 代码 |
-| Python 和 pip | 3.10 或更新 | 只用来取得 LLVM |
-| Vulkan SDK、GLM | Vulkan 1.3 | 只有 `vulkan` 目标需要 |
-| X11 头文件 | | 只有 Linux 上的 `vulkan` 目标需要 |
+| CMake, Ninja | CMake 3.25 or later | Build |
+| GCC | 13 or later. On Windows, use MinGW-w64 | Compile VG |
+| libpng, zlib | libpng 1.6 | Read and write pictures |
+| LLVM | 22.1, taken from llvmlite 0.48.0 | Generate CPU code |
+| Python and pip | 3.10 or later | Only to obtain LLVM |
+| Vulkan SDK, GLM | Vulkan 1.3 | Only for the `vulkan` target |
+| X11 headers | | Only for the `vulkan` target on Linux |
 
-缺少 Vulkan SDK 时，只编译 `native` 目标。
+Without the Vulkan SDK, only the `native` target is compiled.
 
-在 Ubuntu 24.04 上安装依赖：
+Install the dependencies on Ubuntu 24.04:
 
 ```sh
 sudo apt-get install cmake ninja-build g++ libpng-dev python3-pip \
   libvulkan-dev libglm-dev libx11-dev
 ```
 
-在 Windows 上安装 [Vulkan SDK](https://vulkan.lunarg.com/)，再安装带有 libpng 的 MinGW-w64，例如 MSYS2 的 UCRT64 环境。运行编译器还需要 Microsoft Visual C++ 运行库（`VCRUNTIME140.dll` 和 `VCRUNTIME140_1.dll`），LLVM 依赖它。多数 Windows 已经带有。
+On Windows, install the [Vulkan SDK](https://vulkan.lunarg.com/), then a MinGW-w64 that includes libpng, for example the UCRT64 environment of MSYS2. Running the compiler also requires the Microsoft Visual C++ runtime (`VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`), because LLVM depends on it. Most Windows installations already have it.
 
-## 编译
+## Compiling
 
-在仓库根目录执行。Linux 上把 `python` 写成 `python3`：
+Run these commands in the root of the repository. On Linux, write `python3` instead of `python`:
 
 ```powershell
 python -m pip install --target build/llvm llvmlite==0.48.0
@@ -35,9 +37,9 @@ cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-第一条命令把 llvmlite 下载到 `build/llvm/`。VG 只使用其中的 LLVM 动态库，不使用它的 Python 代码。编译结果在 `build/vg/`，由根目录的 `vg.cmd` 和 `vg` 启动。
+The first command downloads llvmlite to `build/llvm/`. VG uses only the LLVM dynamic library in it, not its Python code. The result of the build is in `build/vg/`. `vg.cmd` and `vg` in the root of the repository start it.
 
-## 检查安装
+## Checking the installation
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
@@ -45,22 +47,22 @@ cmake --build build/cmake --target install
 .\vg run examples/graphics/live.vg
 ```
 
-前两条命令打印 `84`，第一条用 CPU，第二条用显卡。第三条打开窗口，显示光影变化的庭院。按 Esc 退出。只编译了 `native` 目标时，执行第一条即可，后两条需要 `vulkan`。
+The first two commands print `84`. The first uses the CPU and the second uses the GPU. The third opens a window and shows a courtyard with changing light and shadow. Press Esc to exit. If you compiled only the `native` target, run only the first command. The other two need `vulkan`.
 
-## 打包
+## Packaging
 
 ```powershell
 cmake --install build/cmake --prefix dist
 cmake --install build/cmake --prefix dist --component package
 ```
 
-`dist/vg/` 包含编译器、运行时、标准库、示例和文档，可以复制到其他机器上使用。那台机器使用显卡时需要驱动。Windows 上还需要上述 Visual C++ 运行库，Linux 上还需要 libpng。
+`dist/vg/` contains the compiler, the runtime, the standard library, the examples and the documentation. You can copy it to other machines and use it there. Such a machine needs a driver to use the GPU. Windows also needs the Visual C++ runtime described above, and Linux also needs libpng.
 
-## 常见问题
+## Common problems
 
-| 现象 | 处理 |
+| Symptom | Solution |
 |---|---|
-| CMake 提示 `LLVM is missing` | 先执行第一条 `pip` 命令 |
-| 运行时提示 `launchers/vulkan` 不存在 | 编译时没有找到 Vulkan。安装 Vulkan SDK 后重新执行两条 `cmake` 命令 |
-| 电脑上缺少支持 Vulkan 1.3 的显卡 | 用 `--target native` 运行计算程序。Linux 上可以安装 Mesa 的 llvmpipe，加 `--device llvmpipe` 在 CPU 上绘制 |
-| 找到多块显卡，用错了一块 | 加 `--device` 和名称的一部分，例如 `-- --device RTX` |
+| CMake reports `LLVM is missing` | Run the first command (`pip`) before CMake |
+| When you run a program, an error says that `launchers/vulkan` does not exist | Vulkan was not found during the build. Install the Vulkan SDK, then run the two `cmake` commands again |
+| The computer has no GPU that supports Vulkan 1.3 | Run compute programs with `--target native`. On Linux you can install llvmpipe from Mesa and add `--device llvmpipe` to draw on the CPU |
+| There are several GPUs and the wrong one is used | Add `--device` and a part of the name, for example `-- --device RTX` |

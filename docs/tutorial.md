@@ -1,17 +1,19 @@
-# 教程
+# Tutorial
 
-本教程从一个数组开始，最后在同一个程序里移动两万个点并把它们画出来。每个程序都可以直接保存成 `.vg` 文件运行。前六节可以加 `--target native` 在 CPU 上运行，不需要显卡。
+[中文](tutorial.zh-CN.md)
 
-先按[安装](install.md)编译好 `vg`。下文假设程序保存为 `demo.vg`，在仓库根目录执行：
+This tutorial starts with one array. At the end, a single program moves 20,000 points and draws them. You can save each program as a `.vg` file and run it. The programs of the first six sections also run on the CPU with `--target native`, without a GPU.
+
+First build `vg` as described in [Installation](install.md). The text below assumes that the program is saved as `demo.vg` and that you run these commands in the root folder of the repository:
 
 ```powershell
 .\vg run demo.vg
 .\vg run demo.vg --target native
 ```
 
-程序结束时还会打印几行设备名称和运行统计，下文的输出只列出 `print` 的结果。
+When a program ends, it also prints a few lines with the device name and statistics. The outputs below show only what `print` writes.
 
-## 1　第一个程序
+## 1. The first program
 
 ```cpp
 gpu void twice(Array<float>& a) {
@@ -30,16 +32,16 @@ cpu void main() {
 84
 ```
 
-- `cpu` 和 `gpu` 说明函数在哪里运行。程序从 `cpu void main()` 开始。
-- `Array<float> a(1024);` 创建 1024 个零。CPU 和 GPU 使用同一个 `a`，上传、下载和等待由 VG 安排。
-- `parallel for` 对每个 `i` 执行一次循环体，各次之间没有先后顺序。
-- `Array<float>& a` 表示函数会修改 `a`。调用时也要写 `&a`，这样从调用处就能看出谁会被修改。
+- `cpu` and `gpu` say where a function runs. The program starts at `cpu void main()`.
+- `Array<float> a(1024);` creates 1024 zeros. The CPU and the GPU use the same `a`. VG arranges uploads, downloads and waits.
+- `parallel for` runs the loop body once for each `i`. The iterations run in no particular order.
+- `Array<float>& a` means that the function modifies `a`. The call must say `&a` as well, so the call shows what is going to be modified.
 
-`twice(&a)` 可能在 GPU 完成之前就返回。`print(a[0])` 需要这个值，运行时在这里等待。
+`twice(&a)` may return before the GPU has finished. `print(a[0])` needs the value, so the runtime waits there.
 
-## 2　数组是值
+## 2. Arrays are values
 
-赋值得到一个独立的数组。之后修改其中一个，另一个不变。
+An assignment gives you an independent array. If you modify one of the two afterwards, the other one keeps its contents.
 
 ```cpp
 gpu void add(Array<int>& a, int k) {
@@ -60,11 +62,11 @@ cpu void main() {
 1
 ```
 
-`before = a` 本身不复制数据，两个名字先共用一份存储。等到其中一个要被修改，才分成两份。没有 `&` 的数组形参是只读的，写入它会在编译时报错 `E0103`。
+`before = a` does not copy the data. Both names share the same storage at first. They get separate storage only when one of the arrays is about to be modified. An array parameter without `&` is read-only. Writing to it is the compile-time error `E0103`.
 
-## 3　读取邻居
+## 3. Reading neighbors
 
-一次迭代能看到自己写过的内容，看不到其他迭代写的内容。因此平滑可以直接写在同一个数组上，不必准备第二个数组。
+An iteration sees what it has written itself, and does not see what other iterations write. A smoothing step can therefore work on one array, without a second array.
 
 ```cpp
 gpu void soften(Array<float>& a) {
@@ -87,13 +89,13 @@ cpu void main() {
 0
 ```
 
-这里每次读取得到的都是进入循环时的值。编译器发现迭代之间互相读写，就为这次循环保留旧内容。
+Every read here returns the value from the start of the loop. The compiler detects that iterations read elements that other iterations write, and keeps the old contents for this loop.
 
-两次迭代写同一个元素是错误，报告为 `E0203`。要把多个值加到同一个位置，用下一节的 `scatterAdd`。
+Two iterations that write the same element are an error, reported as `E0203`. To add several values to the same place, use `scatterAdd` from the next section.
 
-## 4　整组运算
+## 4. Whole-array operations
 
-`map`、`filter`、`sum`、`scan` 等对整个数组操作，可以嵌套使用。
+`map`, `filter`, `sum`, `scan` and similar operations work on a whole array and can be nested.
 
 ```cpp
 struct Order { int customer; float price; };
@@ -123,9 +125,9 @@ cpu void main() {
 2
 ```
 
-`large` 和 `price` 是普通函数，每次处理一个元素。写在函数名后面的 `limit` 是附加的参数。`filter` 的结果有多长，要到 GPU 算完才知道，后面的 `map` 和 `sum` 直接在 GPU 上使用这个长度。
+`large` and `price` are ordinary functions that handle one element at a time. `limit`, written after the function name, is an additional argument. The length of the `filter` result is known only when the GPU has computed it. The `map` and `sum` that follow use this length directly on the GPU.
 
-## 5　二维数组
+## 5. Two-dimensional arrays
 
 ```cpp
 gpu void spread(Array<float,2>& t) {
@@ -153,11 +155,11 @@ cpu void main() {
 128
 ```
 
-形状是数组的一部分，`t.length(0)` 是行数，`t.length(1)` 是列数。每一维分别检查越界。即使上一行存在，`t[y, -1]` 也会报错，不会读到上一行的末尾。
+The shape is part of the array. `t.length(0)` is the number of rows and `t.length(1)` is the number of columns. Each dimension has its own bounds check. `t[y, -1]` is an error even if there is a row before `y`, and does not read the end of that row.
 
-## 6　出错时看什么
+## 6. What an error shows
 
-把第 3 节的条件改成 `if (i > 0)`，最后一次迭代就会读到数组外面：
+If you change the condition in section 3 to `if (i > 0)`, the last iteration reads past the end of the array:
 
 ```text
 VG E0201  GPU array index out of bounds (index 5, length 5)
@@ -168,11 +170,11 @@ VG E0201  GPU array index out of bounds (index 5, length 5)
   called from demo.vg:8:5 in main()
 ```
 
-错误里有下标、长度、源码位置、迭代号和调用位置。编译器能证明安全的访问省去检查。各个编号的含义见[错误与排查](errors.md)。
+The error shows the index, the length, the source location, the number of the iteration and the location of the call. Accesses that the compiler can prove safe need no check. [Errors and troubleshooting](errors.md) explains the error codes.
 
-## 7　第一张图
+## 7. The first picture
 
-从这里开始需要 Vulkan。
+From here on, you need Vulkan.
 
 ```cpp
 gpu void paint(Image<vec4>& picture, float t) {
@@ -192,15 +194,15 @@ cpu void main() {
 }
 ```
 
-`Image<vec4>` 的用法与二维数组相同，每个像素是一个 `vec4`。`nextFrame()` 开始新的一帧，关闭窗口后返回假。`present` 显示图像。也可以不打开窗口，把画面存成文件：
+`Image<vec4>` is used like a two-dimensional array in which each pixel is a `vec4`. `nextFrame()` starts a new frame, and returns false after the window is closed. `present` shows the image. You can also run the program without a window and save the picture to a file:
 
 ```powershell
 .\vg run demo.vg -- --headless --frames 30
 ```
 
-最后一帧写入当前目录的 `preview.png`。
+The last frame is written to `preview.png` in the current folder.
 
-## 8　绘制三角形
+## 8. Drawing a triangle
 
 ```cpp
 struct Vertex { vec2 at; vec3 color; };
@@ -227,14 +229,14 @@ cpu void main() {
 }
 ```
 
-- `Mesh<Vertex>` 每三个顶点组成一个三角形，顶点是普通结构体。
-- `place` 对每个顶点计算屏幕上的位置。`x` 从 −1 到 1 对应从左到右，`y` 从 −1 到 1 对应从上到下。
-- `rasterize` 得到三角形覆盖的像素，循环对每个像素执行一次。`f.color` 是三个顶点的颜色在这个像素处的插值。
-- `f.emit` 写入像素。新图像的四个分量都是 0，`clear` 先把它填成不透明的深色。
+- In a `Mesh<Vertex>`, every three vertices form a triangle. A vertex is an ordinary struct.
+- `place` computes the position of each vertex on the screen. `x` goes from −1 to 1 from left to right, and `y` goes from −1 to 1 from top to bottom.
+- `rasterize` gives the pixels that the triangle covers, and the loop runs once for each of them. `f.color` is the interpolated value of the three vertex colors at this pixel.
+- `f.emit` writes the pixel. All four components of a new image are 0, so `clear` first fills it with an opaque dark color.
 
-绘制也是一个 `parallel for`，着色器、绑定和管线由 VG 生成。
+Drawing is a `parallel for` as well. VG generates the shaders, the bindings and the pipeline.
 
-## 9　计算和绘制用同一份数据
+## 9. Computing and drawing with the same data
 
 ```cpp
 struct Corner { vec2 at; };
@@ -285,13 +287,13 @@ cpu void main() {
 }
 ```
 
-`move` 写入 `dots`，`draw` 读取它。运行时从函数的读写关系得出先后顺序，数据一直留在显存里。`instances` 为每个 `Dot` 画一次 `square`。`f.add` 把颜色加到已有的像素上。
+`move` writes `dots` and `draw` reads it. The runtime derives the order from what the functions read and write, and the data stays in GPU memory the whole time. `instances` draws `square` once for each `Dot`. `f.add` adds the color to the existing color of the pixel.
 
-用 `seconds()` 和 `deltaTime()` 取时间。离屏运行时每帧固定为 1/60 秒，重复运行会得到相同的画面。
+`seconds()` and `deltaTime()` give the time. Without a window, each frame advances by exactly 1/60 of a second, so repeated runs produce the same pictures.
 
-## 接下来
+## Next steps
 
-- [计算](compute.md)和[图形](graphics.md)按主题说明全部能力。
-- [示例](../examples/README.md)里有延迟渲染、流体、软阴影、屏幕空间反射等完整程序。
-- [与 C 和 C++ 互相调用](interop.md)说明怎样把 VG 放进已有的工程。
-- [性能与存储](performance.md)说明怎样测量，以及编译器做了哪些优化。
+- [Compute](compute.md) and [Graphics](graphics.md) describe all capabilities by topic.
+- The [examples](../examples/README.md) contain complete programs for deferred rendering, fluids, soft shadows, screen-space reflections and more.
+- [Calling C and C++, and being called](interop.md) explains how to use VG in an existing project.
+- [Performance and storage](performance.md) explains how to measure and what the compiler optimizes.

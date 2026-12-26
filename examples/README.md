@@ -1,76 +1,78 @@
-# 示例
+# Examples
 
-示例分为三组。`compute/` 只做计算，大多在两个目标上都能运行。`graphics/` 以绘制为主。`simulation/` 同时使用两者：先计算，再把结果画出来。建议先读[教程](../docs/tutorial.md)。`pressure`、`lanterns`、`room` 和 `descent` 四个示例在[编译过程](../docs/process.md)中有逐步的说明。
+[中文](README.zh-CN.md)
 
-在仓库根目录运行。计算程序可以加 `--target native` 在 CPU 上运行：
+The examples are in three groups. `compute/` only computes, and most of its programs run on both targets. `graphics/` mainly draws. `simulation/` uses both: it computes first and then draws the result. Read the [tutorial](../docs/tutorial.md) first. [How programs are compiled](../docs/process.md) explains four examples step by step: `pressure`, `lanterns`, `room` and `descent`.
+
+Run the examples in the root of the repository. You can add `--target native` to a compute program to run it on the CPU:
 
 ```powershell
 .\vg run examples/compute/filter.vg --target native
 .\vg run examples/graphics/live.vg
 ```
 
-调用 `nextFrame()` 的程序逐帧显示画面，例如 `live`。它们默认打开窗口，按 Esc 退出。加 `--headless` 时不打开窗口，只保存画面：
+Programs that call `nextFrame()` display one frame after another, for example `live`. By default they open a window. Press Esc to exit. With `--headless` they only save the picture, without opening a window:
 
 ```powershell
 .\vg run examples/graphics/live.vg -- --headless --frames 60
 ```
 
-最后一帧写入当前文件夹的 `preview.png`。`sail`、`courtyard`、`split` 和 `floor` 只画一帧，不打开窗口，直接写出 `preview.png`。
+The last frame is written to `preview.png` in the current folder. `sail`, `courtyard`, `split` and `floor` draw only one frame. They write `preview.png` directly, without opening a window.
 
-## compute：计算
+## compute: computation
 
-| 程序 | 内容 | 输出 |
+| Program | Contents | Output |
 |---|---|---|
-| [arrays.vg](compute/arrays.vg) | 第一个程序：GPU 把数组乘以 2 | 84 |
-| [chain.vg](compute/chain.vg) | CPU 和 GPU 轮流修改同一组数组 | 129、66 |
-| [loops.vg](compute/loops.vg) | 编译器把两个循环合并成一次派发 | 129 |
-| [graph.vg](compute/graph.vg) | 四个循环共用输入和中间结果 | 32 |
-| [reduce.vg](compute/reduce.vg) | 整个数组的和、最大值与内积 | 12299、3、8202 |
-| [scan.vg](compute/scan.vg) | 前缀和 | 1、2080、2145、8515 |
-| [filter.vg](compute/filter.vg) | 筛选，后续循环只处理留下的元素 | 87、259 |
-| [compact.vg](compute/compact.vg) | 用前缀和手写筛选 | 5、7、3、7、1、9 |
-| [pressure.vg](compute/pressure.vg) | 流体的压力迭代，每个格子读取邻居的旧值 | 约 0.822 |
-| [descent.vg](compute/descent.vg) | 用梯度下降拟合一条直线，各步之间不取回参数 | 约 0.044 |
-| [cuda-samples](compute/cuda-samples/main.vg) | NVIDIA CUDA Samples 中的求和、直方图与矩阵乘 | 7、3、14、32 |
-| [micrograd](compute/micrograd/main.vg) | 自动微分和一个小型神经网络，在 CPU 上训练 | 见程序 |
+| [arrays.vg](compute/arrays.vg) | The first program: the GPU multiplies an array by 2 | 84 |
+| [chain.vg](compute/chain.vg) | The CPU and the GPU take turns changing the same arrays | 129, 66 |
+| [loops.vg](compute/loops.vg) | The compiler fuses two loops into one dispatch | 129 |
+| [graph.vg](compute/graph.vg) | Four loops share inputs and intermediate results | 32 |
+| [reduce.vg](compute/reduce.vg) | Sum, maximum and dot product of whole arrays | 12299, 3, 8202 |
+| [scan.vg](compute/scan.vg) | Prefix sum | 1, 2080, 2145, 8515 |
+| [filter.vg](compute/filter.vg) | Filter. The following loops process only the elements that remain | 87, 259 |
+| [compact.vg](compute/compact.vg) | A filter written by hand with a prefix sum | 5, 7, 3, 7, 1, 9 |
+| [pressure.vg](compute/pressure.vg) | Pressure iteration of a fluid. Each cell reads the old values of its neighbors | about 0.822 |
+| [descent.vg](compute/descent.vg) | Fits a line with gradient descent. The parameters are not read back between steps | about 0.044 |
+| [cuda-samples](compute/cuda-samples/main.vg) | Sum, histogram and matrix multiplication from NVIDIA CUDA Samples | 7, 3, 14, 32 |
+| [micrograd](compute/micrograd/main.vg) | Automatic differentiation and a small neural network, trained on the CPU | see the program |
 
-## graphics：图形
+## graphics: drawing
 
-| 程序 | 内容 |
+| Program | Contents |
 |---|---|
-| [sail.vg](graphics/sail.vg) | 最小的绘制：顶点写在源码中的帆船 |
-| [courtyard.vg](graphics/courtyard.vg) | 从文件读取网格，绘制阴影和画面，省略了 `main` |
-| [live.vg](graphics/live.vg) | 同一座庭院，太阳和相机移动 |
-| [split.vg](graphics/split.vg) | 保存白天的画面，再修改网格画出夜晚 |
-| [floor.vg](graphics/floor.vg) | 读取照片作贴图，用计算循环柔化远处 |
-| [lanterns.vg](graphics/lanterns.vg) | GPU 筛选可见的灯笼，按结果绘制实例 |
-| [views.vg](graphics/views.vg) | 两台相机，各自保留历史和曝光 |
-| [soft-shadows.vg](graphics/soft-shadows.vg) | 圆形光源的软阴影（PCSS） |
-| [reflections.vg](graphics/reflections.vg) | 屏幕空间反射，用最近表面的多级图像加速 |
-| [gbuffer.vg](graphics/gbuffer.vg) | 多层图像、级联阴影与体积雾 |
-| [room](graphics/room/main.vg) | 八种带法线贴图的材质、576 个物体、96 盏灯、多重采样 |
-| [deferred](graphics/deferred/main.vg) | 夜晚的城市：延迟渲染、环境光遮蔽、泛光 |
-| [sparks](graphics/sparks/main.vg) | 烟雾按次序混合、火花叠加、文字 |
+| [sail.vg](graphics/sail.vg) | The smallest drawing: a sailboat with its vertices in the source code |
+| [courtyard.vg](graphics/courtyard.vg) | Reads a mesh from a file and draws the shadows and the picture. `main` is omitted |
+| [live.vg](graphics/live.vg) | The same courtyard with a moving sun and camera |
+| [split.vg](graphics/split.vg) | Saves the daytime picture, then changes the mesh and draws the night scene |
+| [floor.vg](graphics/floor.vg) | Reads a photo as a texture and blurs the distant part with a compute loop |
+| [lanterns.vg](graphics/lanterns.vg) | The GPU selects the visible lanterns with a filter and draws an instance for each of them |
+| [views.vg](graphics/views.vg) | Two cameras, each with its own history and exposure |
+| [soft-shadows.vg](graphics/soft-shadows.vg) | Soft shadows of a round light source (PCSS) |
+| [reflections.vg](graphics/reflections.vg) | Screen-space reflections, accelerated by an image of the nearest surface with several mip levels |
+| [gbuffer.vg](graphics/gbuffer.vg) | Images with several layers, cascaded shadows and volumetric fog |
+| [room](graphics/room/main.vg) | Eight materials with normal maps, 576 objects, 96 lamps, multisampling |
+| [deferred](graphics/deferred/main.vg) | A city at night: deferred rendering, ambient occlusion, bloom |
+| [sparks](graphics/sparks/main.vg) | Smoke blended in order, additive sparks, text |
 
 | | | |
 |:---:|:---:|:---:|
-| ![sail](../assets/sail.png) sail | ![courtyard](../assets/courtyard.png) courtyard、live | ![lanterns](../assets/lanterns.png) lanterns |
+| ![sail](../assets/sail.png) sail | ![courtyard](../assets/courtyard.png) courtyard, live | ![lanterns](../assets/lanterns.png) lanterns |
 | ![views](../assets/views.png) views | ![soft-shadows](../assets/soft-shadows.png) soft-shadows | ![reflections](../assets/reflections.png) reflections |
 | ![gbuffer](../assets/fog.png) gbuffer | ![room](../assets/room.png) room | ![deferred](../assets/deferred.png) deferred |
 | ![sparks](../assets/sparks.png) sparks | | |
 
-[scene.vg](graphics/scene.vg) 是几个图形程序共用的形状和公式，由它们导入。
+[scene.vg](graphics/scene.vg) contains shapes and formulas that several graphics programs share. Those programs import it.
 
-## simulation：计算与绘制
+## simulation: compute and drawing
 
-| 程序 | 内容 |
+| Program | Contents |
 |---|---|
-| [trail.vg](simulation/trail.vg) | 最短的一个：热量扩散，再画成图像 |
-| [heat.vg](simulation/heat.vg) | 二维热扩散，两个移动热源 |
-| [feedback.vg](simulation/feedback.vg) | CPU 每帧读取一行温度，据此调节热源 |
-| [flow](simulation/flow/main.vg) | 水面波动，带动一百万个光点 |
-| [fluid](simulation/fluid/README.md) | 可以用鼠标搅动的二维流体，支持障碍、录制与存档 |
-| [thermal](simulation/thermal/main.vg) | 热量在照片中扩散。同一份计算有三个入口：命令行 `main.vg`、窗口 `viewer.vg`、C++ 工程 `main.cpp` |
+| [trail.vg](simulation/trail.vg) | The shortest one: heat spreads and is then drawn as an image |
+| [heat.vg](simulation/heat.vg) | Two-dimensional heat diffusion with two moving heat sources |
+| [feedback.vg](simulation/feedback.vg) | The CPU reads one row of temperatures in each frame and adjusts the heat sources accordingly |
+| [flow](simulation/flow/main.vg) | Waves on water carry a million points of light |
+| [fluid](simulation/fluid/README.md) | A two-dimensional fluid that you can stir with the mouse. It supports obstacles, recording and checkpoints |
+| [thermal](simulation/thermal/main.vg) | Heat spreads in a photo. The same computation has three entry points: the command line `main.vg`, the window `viewer.vg` and the C++ project `main.cpp` |
 
 | | | |
 |:---:|:---:|:---:|
@@ -84,6 +86,6 @@ cmake -S examples/simulation/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYP
 cmake --build build/thermal
 ```
 
-## 来源与许可
+## Sources and licenses
 
-`cuda-samples`、`micrograd` 和 `fluid` 改写自其他开源项目，各文件夹中的 `LICENSE` 是原项目的许可。
+`cuda-samples`, `micrograd` and `fluid` are adapted from other open-source projects. The `LICENSE` in each of these folders is the license of the original project.

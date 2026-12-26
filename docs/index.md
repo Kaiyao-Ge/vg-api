@@ -1,6 +1,8 @@
-# VG 文档
+# VG documentation
 
-VG 是一门实验性编程语言，计算和图形写在同一个程序里。你用 `cpu` 和 `gpu` 写明代码在哪里执行，两种函数共用数组、图像和结构体。数组放在哪里、何时传输、怎样同步，由编译器和运行时决定。
+[中文](index.zh-CN.md)
+
+VG is an experimental programming language in which compute and graphics are written in the same program. You mark where code runs with `cpu` and `gpu`. Both kinds of functions share arrays, images and structs. The compiler and the runtime decide where arrays are stored, when data is transferred and how work is synchronized.
 
 ```cpp
 Array<int> numbers(1000);
@@ -19,34 +21,34 @@ cpu void main() {
 144
 ```
 
-`fill` 在显卡上运行，`print` 在 CPU 上读取结果，中间的等待和传输由 VG 处理。
+`fill` runs on the GPU and `print` reads the result on the CPU. VG handles the waiting and the transfer between them.
 
-## 开始
+## Getting started
 
-- [安装](install.md)：准备工具，编译 VG，检查安装。
-- [教程](tutorial.md)：从第一个数组到由 GPU 更新和绘制的粒子，九节，八个完整程序。
-- [编译过程](process.md)：用四个程序说明编译器怎样安排存储、派发、绘制和等待。
-- [示例](../examples/README.md)：按计算、图形和模拟分组。
+- [Installation](install.md): prepare the tools, build VG, check the installation.
+- [Tutorial](tutorial.md): from the first array to particles that the GPU updates and draws, in nine sections with eight complete programs.
+- [How programs are compiled](process.md): four programs that show how the compiler arranges storage, dispatches, draws and waits.
+- [Examples](../examples/README.md): grouped into compute, graphics and simulation.
 
-## 使用
+## Using VG
 
-- [计算](compute.md)：数组、并行循环、整组运算、有效长度。
-- [图形](graphics.md)：图像、网格、绘制、深度、混合、实例。
-- [性能与存储](performance.md)：编译器的优化、测量方法、与手写程序的比较。
-- [与 C 和 C++ 互相调用](interop.md)：调用原生函数，把 VG 用在 C++ 工程中。
-- [错误与排查](errors.md)：错误编号、常见原因和改法。
+- [Compute](compute.md): arrays, parallel loops, whole-array operations, live length.
+- [Graphics](graphics.md): images, meshes, drawing, depth, blending, instances.
+- [Performance and storage](performance.md): what the compiler optimizes, how to measure, comparison with hand-written programs.
+- [Calling C and C++, and being called](interop.md): call native functions, use VG in a C++ project.
+- [Errors and troubleshooting](errors.md): error codes, common causes and what to change.
 
-## 查阅
+## Reference
 
-- [库参考](library.md)：全部内建函数和标准库函数。
-- [命令行](cli.md)：命令、选项、环境变量、输出文件夹。
-- [语言规范](spec.md)：每条规则的精确定义。
+- [Library reference](library.md): all built-in functions and standard library functions.
+- [Command line](cli.md): commands, options, environment variables, output folder.
+- [Language specification](spec.zh-CN.md) (in Chinese): the exact definition of every rule.
 
-## 开发 VG
+## Developing VG
 
-- [内部结构](internals.md)：编译步骤、运行时、目录。
-- [开发与测试](contributing.md)：构建、测试、生成文档、代码约定。
+- [Internals](internals.md): the steps of compilation, the runtime, the folders.
+- [Development and testing](contributing.md): build, test, generate the documentation, code conventions.
 
-## 当前状态
+## Current status
 
-VG 是实验性语言，语法和规则可能改变。支持 Windows 和 Linux，x86-64。使用显卡时需要支持 Vulkan 1.3 的驱动。`native` 目标在单个 CPU 线程上运行，只支持计算。包管理器、调试器和编辑器插件尚未提供。
+VG is an experimental language. The syntax and the rules may change. It supports Windows and Linux on x86-64. Using the GPU requires a driver that supports Vulkan 1.3. The `native` target runs on a single CPU thread and supports compute only. There is no package manager, debugger or editor plugin yet.

@@ -1,8 +1,10 @@
-# 图形
+# Graphics
 
-VG 的绘制也是 `parallel for`。顶点变换和像素计算是普通的 `gpu` 函数，图像和网格是普通的值，绑定、布局和资源状态由 VG 处理。图形需要 `vulkan` 目标。
+[中文](graphics.zh-CN.md)
 
-## 帧
+Drawing in VG is a `parallel for` as well. Vertex transformations and pixel computations are ordinary `gpu` functions, and images and meshes are ordinary values. VG handles bindings, layouts and resource states. Graphics requires the `vulkan` target.
+
+## Frames
 
 ```cpp
 while (nextFrame()) {
@@ -11,36 +13,36 @@ while (nextFrame()) {
 }
 ```
 
-`nextFrame()` 结束上一帧并开始新的一帧，关闭窗口或达到 `--frames` 指定的帧数后返回假。`seconds()` 是从第一帧开始的时间，`deltaTime()` 是与上一帧的间隔，单位都是秒。离屏运行时每帧固定前进 1/60 秒。`present(image)` 每帧至多调用一次，图像可以是任意尺寸，显示时按比例缩放到窗口。
+`nextFrame()` ends the previous frame and starts a new one. It returns false after the window is closed or after the number of frames given with `--frames`. `seconds()` is the time since the first frame, and `deltaTime()` is the time since the previous frame, both in seconds. Without a window, each frame advances by exactly 1/60 of a second. `present(image)` can be called at most once per frame. The image can have any size. It is scaled to the window and keeps its aspect ratio.
 
-[input.vg](../lib/input.vg) 提供键盘、鼠标和窗口尺寸，见[库参考](library.md#input)。
+[input.vg](../lib/input.vg) provides the keyboard, the mouse and the window size. See the [library reference](library.md#input).
 
-## 图像
+## Images
 
 ```cpp
-Image<vec4> color(720, 1280);         // 高、宽，像素初始为 0
-Image<vec4, unorm8> small(256, 256);  // 每个分量 8 位
-Image<float, f32> height(512, 512);   // 每个像素一个 32 位浮点
-Images<vec4> layers(4, 720, 1280);    // 四张同样大小的图像
-Depth z(720, 1280);                   // 深度，初始为 1
+Image<vec4> color(720, 1280);         // Height, width. The pixels are 0 at first
+Image<vec4, unorm8> small(256, 256);  // 8 bits per component
+Image<float, f32> height(512, 512);   // One 32-bit floating-point number per pixel
+Images<vec4> layers(4, 720, 1280);    // Four images of the same size
+Depth z(720, 1280);                   // Depth, 1 at first
 ```
 
-像素类型为 `float`、`vec2` 或 `vec4`。存储格式默认为 16 位浮点，另有 `f32`、`unorm8` 和 `srgb8`。计算始终使用 32 位浮点。`srgb8` 只用于 `vec4`，可以绘制和赋值，不能在循环中写入。
+The pixel type is `float`, `vec2` or `vec4`. The default storage format is 16-bit floating point. The others are `f32`, `unorm8` and `srgb8`. Computations always use 32-bit floating point. `srgb8` is available only for `vec4`. Such an image can be drawn into and assigned, but a loop cannot write it.
 
-| 写法 | 作用 | 位置 |
+| Code | Effect | Where |
 |---|---|---|
-| `a[y,x]` | 读写一个像素 | GPU 循环。片元只能读 |
-| `sample(a, uv)`、`tile(a, uv)` | 在像素之间插值。`uv` 从 0 到 1 覆盖整张图，`tile` 在图外重复 | 循环、顶点和片元 |
-| `sample(a, uv, level)` | 指定 mipmap 级别。0 是原图，每加 1 边长减半 | 同上 |
-| `cube(m, direction)` | 把六层当作立方体贴图采样 | 同上 |
-| `a = mipmaps(a);` | 生成较小的级别 | CPU |
-| `m[i]`、`a.level(k)` | 图像的一层、一个级别。可以像图像变量一样传递和赋值 | CPU |
-| `clear(a, value);` | 把全部像素设为同一个值 | CPU |
-| `readImage(path)`、`writePng(path, a)` | 读写 PNG，需要导入 [image.vg](../lib/image.vg) | CPU |
+| `a[y,x]` | Reads or writes one pixel | GPU loops. Fragments can only read |
+| `sample(a, uv)`, `tile(a, uv)` | Interpolates between pixels. `uv` from 0 to 1 covers the whole image. `tile` repeats outside the image | Loops, vertices and fragments |
+| `sample(a, uv, level)` | Selects a mipmap level. 0 is the original image, and each further level halves the side lengths | As above |
+| `cube(m, direction)` | Samples six layers as a cube map | As above |
+| `a = mipmaps(a);` | Generates the smaller levels | CPU |
+| `m[i]`, `a.level(k)` | One layer or one level of an image. It can be passed and assigned like an image variable | CPU |
+| `clear(a, value);` | Sets all pixels to the same value | CPU |
+| `readImage(path)`, `writePng(path, a)` | Reads and writes PNG files, requires importing [image.vg](../lib/image.vg) | CPU |
 
-图像保存线性颜色，显示和写出 PNG 时转换为 sRGB。
+Images hold linear color. The color is converted to sRGB when the image is shown or written to a PNG file.
 
-下面的程序计算一张图，再把它的较小级别叠加回去，得到发光的效果：
+The program below computes an image and then adds its smaller levels to it, which gives a glow:
 
 ```cpp
 gpu void rings(Image<vec4>& a) {
@@ -68,7 +70,7 @@ cpu void main() {
 }
 ```
 
-## 网格
+## Meshes
 
 ```cpp
 struct Vertex { vec3 position; vec3 normal; };
@@ -76,35 +78,35 @@ Mesh<Vertex> triangle = { {vec3(0,1,0), vec3(0,0,1)}, {vec3(-1,-1,0), vec3(0,0,1
 Mesh<Vertex> model = load("model.bin");
 ```
 
-顶点是普通结构体。没有索引时，每三个顶点组成一个三角形。CPU 代码可以用数组建立网格，写 `mesh(vertices)` 或 `mesh(vertices, indices)`。数组可以由 GPU 循环算出。`load` 读取没有文件头的顶点数据，布局见[规范 11.1 节](spec.md#s11)。
+A vertex is an ordinary struct. Without indices, every three vertices form a triangle. CPU code can create a mesh from arrays with `mesh(vertices)` or `mesh(vertices, indices)`. A GPU loop can compute these arrays. `load` reads vertex data without a file header. [Section 11.1 of the specification](spec.zh-CN.md#s11) (in Chinese) describes the layout.
 
-`parallel for (auto v : mesh.vertices)` 逐个修改顶点。
+`parallel for (auto v : mesh.vertices)` modifies the vertices one by one.
 
-## 绘制
+## Drawing
 
 ```cpp
 parallel for (auto f : rasterize(mesh, project, target(color, z))) f.emit(...);
 ```
 
-- `project` 接收一个顶点，返回裁剪空间中的 `vec4`。
-- `f` 是一个片元。`f.字段名` 是顶点字段的插值，`f.pixel` 是像素中心。
-- 循环体的每条路径以一次输出或 `discard` 结束。
+- `project` takes a vertex and returns a `vec4` in clip space.
+- `f` is a fragment. `f.name` is the interpolated value of the vertex field `name`, and `f.pixel` is the center of the pixel.
+- Every path through the loop body ends with one output or with `discard`.
 
-绘制到哪里、怎样比较深度、怎样混合，都写在这个循环里：
+This loop also says where to draw, how to compare the depth and how to blend:
 
-| 写法 | 作用 |
+| Code | Effect |
 |---|---|
-| `target(a, z)` | 写颜色，比较并写入深度 |
-| `target(a, b, z)` | 同时写多张图像，`f.emit` 传入一个结构体，字段依次对应各张图像 |
-| `target(a, in z)` | 只比较深度，不写入 |
-| `target(a)`、`target(z)` | 不使用深度、只写深度 |
-| `target(smooth(a), z)` | 每个像素四个样本，绘制结束时取平均 |
-| `f.emit(value)` | 替换像素。只写深度时写 `f.emit()` |
-| `f.over(color)` | 按预乘 alpha 覆盖在原像素上 |
-| `f.add(rgb)` | 加到原像素上 |
-| `front(mesh)`、`back(mesh)` | 只画正面、只画背面。正面的顶点在屏幕上按逆时针排列 |
+| `target(a, z)` | Writes the color, compares and writes the depth |
+| `target(a, b, z)` | Writes several images at once. `f.emit` takes a struct whose fields correspond to the images in order |
+| `target(a, in z)` | Only compares the depth and does not write it |
+| `target(a)`, `target(z)` | Uses no depth, writes only the depth |
+| `target(smooth(a), z)` | Four samples per pixel, averaged when drawing ends |
+| `f.emit(value)` | Replaces the pixel. If only the depth is written, use `f.emit()` |
+| `f.over(color)` | Blends the color over the existing pixel with premultiplied alpha |
+| `f.add(rgb)` | Adds the color to the pixel |
+| `front(mesh)`, `back(mesh)` | Draws only the front faces, only the back faces. The vertices of a front face are in counterclockwise order on the screen |
 
-完整的三维例子。`camera` 是全局变量，CPU 每帧更新它，顶点函数直接读取：
+A complete three-dimensional example follows. `camera` is a global variable. The CPU updates it in every frame, and the vertex function reads it directly:
 
 ```cpp
 struct Vertex { vec3 position; vec3 normal; };
@@ -146,30 +148,30 @@ cpu void main() {
 }
 ```
 
-## 实例
+## Instances
 
-`instances(mesh, items, project, payload, destination)` 为数组中的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回传给片元的属性值，可以是结构体，也可以是一个数或向量。`items` 是一个数组。它可以是接收了 `filter` 结果的数组，这时直接按 GPU 上的长度绘制。教程第 9 节有[完整的程序](tutorial.md)。
+`instances(mesh, items, project, payload, destination)` draws the mesh once for each item of an array. `project(vertex, item)` returns the position. `payload(vertex, item)` returns the attribute value that is passed to the fragments. It can be a struct, a number or a vector. `items` is an array. It can be an array that holds the result of `filter`, and the draw then uses its length directly on the GPU. Section 9 of the [tutorial](tutorial.md) has a complete program.
 
-需要把相机矩阵或其他数值传给 `project` 时，写成 `instances(mesh, items, project, payload, view, destination)`。
+To pass a camera matrix or other values to `project`, write `instances(mesh, items, project, payload, view, destination)`.
 
-## 相机与阴影
+## Cameras and shadows
 
-- `perspective(eye, target, fovY, aspect, near, far)` 和 `ortho(eye, target, halfSize, near, far)` 返回观察与投影合成的矩阵。
-- 从光源的位置画一张深度图，再用 `shadowTest(shadow, view, position, normal)` 得到受光比例，就能绘制阴影。[courtyard.vg](../examples/graphics/courtyard.vg) 是最短的例子。
-- 点光源可以用 `cubeFace` 画六个面，级联阴影可以用 `copy` 把深度存入 `Images<float,f32>` 的各层。
+- `perspective(eye, target, fovY, aspect, near, far)` and `ortho(eye, target, halfSize, near, far)` return a matrix that combines view and projection.
+- To draw shadows, draw a depth image from the position of the light, and then use `shadowTest(shadow, view, position, normal)`, which returns the fraction of the light that arrives. [courtyard.vg](../examples/graphics/courtyard.vg) is the shortest example.
+- For a point light, `cubeFace` can be used to draw six faces. For cascaded shadows, `copy` can store the depth in the layers of an `Images<float,f32>`.
 
-## 常见算法的写法
+## How to write common algorithms
 
-| 算法 | 示例 |
+| Algorithm | Example |
 |---|---|
-| 阴影图、级联阴影、PCSS 软阴影 | [courtyard.vg](../examples/graphics/courtyard.vg)、[gbuffer.vg](../examples/graphics/gbuffer.vg)、[soft-shadows.vg](../examples/graphics/soft-shadows.vg) |
-| 基于物理的材质、法线贴图、多重采样 | [room](../examples/graphics/room/main.vg) |
-| 延迟渲染、环境光遮蔽、泛光 | [deferred](../examples/graphics/deferred/main.vg) |
-| 屏幕空间反射，用最近表面的多级图像加速 | [reflections.vg](../examples/graphics/reflections.vg) |
-| 体积雾 | [gbuffer.vg](../examples/graphics/gbuffer.vg) |
-| 半透明排序混合、叠加混合、文字 | [sparks](../examples/graphics/sparks/main.vg) |
-| 跨帧累积 | [flow](../examples/simulation/flow/main.vg)、[views.vg](../examples/graphics/views.vg) |
+| Shadow maps, cascaded shadows, PCSS soft shadows | [courtyard.vg](../examples/graphics/courtyard.vg), [gbuffer.vg](../examples/graphics/gbuffer.vg), [soft-shadows.vg](../examples/graphics/soft-shadows.vg) |
+| Physically based materials, normal maps, multisampling | [room](../examples/graphics/room/main.vg) |
+| Deferred rendering, ambient occlusion, bloom | [deferred](../examples/graphics/deferred/main.vg) |
+| Screen-space reflections, accelerated with image levels that hold the nearest surface | [reflections.vg](../examples/graphics/reflections.vg) |
+| Volumetric fog | [gbuffer.vg](../examples/graphics/gbuffer.vg) |
+| Sorted blending of transparent surfaces, additive blending, text | [sparks](../examples/graphics/sparks/main.vg) |
+| Accumulation over frames | [flow](../examples/simulation/flow/main.vg), [views.vg](../examples/graphics/views.vg) |
 
-## 与 GPU 调试器一起使用
+## Using a GPU debugger
 
-生成的 SPIR-V 带有 VG 的文件名和行号，可以在 RenderDoc 等工具中查看。`.\vg build` 加 `--dump-plan` 列出每次派发和绘制的源码位置与资源读写。
+The generated SPIR-V contains the VG file names and line numbers, which tools such as RenderDoc can show. `.\vg build` with `--dump-plan` lists the source location of each dispatch and draw, and the resources that it reads and writes.

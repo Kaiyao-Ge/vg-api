@@ -1,58 +1,60 @@
-# 实测记录
+# Measured results
 
-2026-12-26，Windows，Ryzen 5 9600X，RTX 5070，驱动 616.92，NVRTC 13.0，验证层关闭，显卡空闲。步骤见[说明](../bench/README.md)。AMD 核显的数字测于 2026-12-24，用的是较早版本的编译器。
+[中文](results.zh-CN.md)
 
-## 与手写 CUDA 比较
+December 26, 2026, Windows, Ryzen 5 9600X, RTX 5070, driver 616.92, NVRTC 13.0, validation layers off, GPU idle. The [instructions](../bench/README.md) describe the steps. The numbers for the AMD integrated GPU were measured on December 24, 2026 with an earlier version of the compiler.
 
-每格是中位数，单位微秒，括号内是最小值和最大值。临时数组是 400 轮的合计，其他各项是每次迭代的时间。各版本交替测五组。每组预热一次后计时，更新 64 个元素 10000 次，更新 400 万个元素 500 次，二维四邻域 1000 次，一维四邻域和求和各 200 次，矩阵乘和扫描各 100 次，直方图 2000 次，n-body 20 次。流体计默认的 120 步，包含建立初始场和末尾的等待。
+## Comparison with hand-written CUDA
 
-| 计算 | 手写 CUDA | VG |
+Each cell is the median in microseconds, with the minimum and the maximum in parentheses. The row for the temporary arrays gives the total time of 400 iterations. All other rows give the time per iteration. The versions run alternately for five rounds. Each round warms up once before timing. It updates 64 elements 10000 times and 4 million elements 500 times, and runs the two-dimensional four-neighbor stencil 1000 times, the one-dimensional four-neighbor stencil and the sums 200 times each, the matrix multiplications and the scan 100 times each, the histogram 2000 times and n-body 20 times. The fluid is measured over the default 120 steps, including the creation of the initial fields and the wait at the end.
+
+| Computation | Hand-written CUDA | VG |
 |---|---:|---:|
-| 更新 64 个元素 | 6.00 (5.90–7.76) | 3.16 (3.13–3.24) |
-| 更新 400 万个元素 | 20.81 (20.59–22.04) | 20.93 (20.93–21.46) |
-| 二维四邻域 2048² | 26.78 (26.74–26.90) | 27.62 (27.35–27.79) |
-| 二维矩阵乘 512² | 147.71 (145.71–149.52) | 140.19 (137.49–141.13) |
-| 一维四邻域 2048² | 26.59 (26.46–26.64) | 46.31 (46.06–47.77) |
-| 一维矩阵乘 512² | 147.11 (145.98–149.21) | 312.89 (311.37–314.58) |
-| 形参数组求和 1,048,576 | 24.02 (21.98–37.91) | 64.97 (64.14–66.64) |
-| 全局数组求和 1,048,576 | 22.79 (21.45–24.48) | 70.11 (65.84–73.53) |
-| 扫描 1,048,576 | 30.32 (29.69–32.48) | 39.10 (38.99–39.25) |
-| 直方图 65,536，`scatterAdd` | 10.62 (10.60–20.90) | 6.94 (6.73–6.97) |
+| Update of 64 elements | 6.00 (5.90–7.76) | 3.16 (3.13–3.24) |
+| Update of 4 million elements | 20.81 (20.59–22.04) | 20.93 (20.93–21.46) |
+| Two-dimensional four-neighbor stencil 2048² | 26.78 (26.74–26.90) | 27.62 (27.35–27.79) |
+| Two-dimensional matrix multiplication 512² | 147.71 (145.71–149.52) | 140.19 (137.49–141.13) |
+| One-dimensional four-neighbor stencil 2048² | 26.59 (26.46–26.64) | 46.31 (46.06–47.77) |
+| One-dimensional matrix multiplication 512² | 147.11 (145.98–149.21) | 312.89 (311.37–314.58) |
+| Sum of a parameter array 1,048,576 | 24.02 (21.98–37.91) | 64.97 (64.14–66.64) |
+| Sum of a global array 1,048,576 | 22.79 (21.45–24.48) | 70.11 (65.84–73.53) |
+| Scan 1,048,576 | 30.32 (29.69–32.48) | 39.10 (38.99–39.25) |
+| Histogram 65,536, `scatterAdd` | 10.62 (10.60–20.90) | 6.94 (6.73–6.97) |
 | n-body 8192 | 1352.26 (1345.92–1352.69) | 412.90 (410.95–416.80) |
-| 流体单步 | — | 229.53 (220.60–236.82) |
-| 临时数组 400 轮 | — | 6739 (6568–7095) |
+| One step of the fluid | — | 229.53 (220.60–236.82) |
+| Temporary arrays, 400 iterations | — | 6739 (6568–7095) |
 
-- 更新 64 个元素时几乎没有计算，测到的主要是一次派发的固定开销。手写 CUDA 由 Python 调用，Python 的开销也计算在内，因此这一项不能说明哪一方的派发更快。
-- 求和每轮把结果读回 CPU。VG 的 GPU 计算约 17.5 µs，其余约 47 至 53 µs 是提交、同步和读回等开销，这一部分已经超过手写 CUDA 的总时间。
-- 一维写法手算下标，编译器证明不了它们安全，因此保留检查。二维写法省去了检查。
-- n-body 的差距主要来自编译选项。NVRTC 默认按精确舍入计算除法和开方。12 月 26 日另测三组，手写 CUDA 用默认选项是 1370.4 µs，加上 `-prec-div=false -prec-sqrt=false` 是 582.0 µs，同时测得 VG 是 413.2 和 410.4 µs，倍数由 0.30 变为 0.71。同样的选项对二维矩阵乘没有影响。重复这项测量的方法见[手写 CUDA](README.md#手写-cuda)。
-- 临时数组测的主要是 CPU 逐个填数组。
-- 打开 `VG_PROFILE` 会给每次提交加约 5 µs，用于记录 GPU 时间，因此测量计算程序时不打开它。
+- The update of 64 elements contains almost no computation. It mainly measures the fixed overhead of one dispatch. Python calls the hand-written CUDA code, and the overhead of Python is included. This row therefore cannot show which side dispatches faster.
+- The sums read the result back to the CPU in each iteration. The GPU computation of VG takes about 17.5 µs. The remaining time, about 47 to 53 µs, is overhead such as submission, synchronization and reading back. This part alone exceeds the total time of the hand-written CUDA code.
+- The one-dimensional forms compute the indices by hand. The compiler cannot prove them safe, so it keeps the checks. The two-dimensional forms avoid the checks.
+- The difference in n-body comes mainly from the compiler options. By default, division and square root are correctly rounded with NVRTC. In a separate measurement of three rounds on December 26, the hand-written CUDA code took 1370.4 µs with the default options and 582.0 µs with `-prec-div=false -prec-sqrt=false`. VG, measured at the same time, took 413.2 and 410.4 µs. The ratio changed from 0.30 to 0.71. The same options have no effect on the two-dimensional matrix multiplication. [Hand-written CUDA](README.md#hand-written-cuda) explains how to repeat this measurement.
+- The case with temporary arrays mainly measures how the CPU fills the arrays element by element.
+- Turning on `VG_PROFILE` adds about 5 µs to each submission to record the GPU time. It is therefore off when compute programs are measured.
 
-## 与手写 Vulkan 比较
+## Comparison with hand-written Vulkan
 
-四个图形程序与[手写的 C++ Vulkan 版本](hand/README.md)，1280×720，每帧毫秒数，写作“中位数 / P95”。两版的几何、格式、帧号、预热、输出和计时起讫都相同。RTX 5070 交替跑 5 次、每次 300 帧，AMD 核显 3 次、每次 60 帧。
+Four graphics programs and the [hand-written C++ Vulkan versions](hand/README.md), 1280×720, milliseconds per frame, written as "median / P95". Both versions have the same geometry, formats, frame numbers, warm-up, output, and start and end of timing. The RTX 5070 ran 5 alternating rounds of 300 frames each, the AMD integrated GPU 3 rounds of 60 frames each.
 
-GPU 时间。VG 每帧等 GPU 的三个程序与同样等待的手写版（`--wait`）比较，`sparks` 与默认方式比较：
+GPU time. The three programs in which VG waits for the GPU in each frame are compared with the hand-written version that waits in the same way (`--wait`). `sparks` is compared with the default mode:
 
-| 程序 | RTX VG | RTX 手写 | 倍数 | AMD VG | AMD 手写 | 倍数 |
+| Program | RTX VG | RTX hand-written | Ratio | AMD VG | AMD hand-written | Ratio |
 |---|---:|---:|---:|---:|---:|---:|
 | `room` | 1.528 / 1.604 | 1.410 / 1.469 | 1.08 / 1.09 | 28.8 / 29.5 | 33.0 / 33.8 | 0.87 / 0.87 |
 | `flow` | 1.752 / 1.873 | 1.774 / 1.930 | 0.99 / 0.97 | 38.5 / 38.9 | 37.9 / 38.1 | 1.01 / 1.02 |
 | `deferred` | 1.357 / 1.364 | 1.240 / 1.244 | 1.09 / 1.10 | 31.2 / 31.4 | 31.2 / 31.3 | 1.00 / 1.00 |
 | `sparks` | 1.373 / 1.459 | 1.349 / 1.373 | 1.02 / 1.06 | 19.4 / 19.5 | 19.4 / 19.5 | 1.00 / 1.00 |
 
-相邻两帧的间隔，手写版用默认方式，即提前录制一帧：
+Interval between two consecutive frames. The hand-written version uses the default mode, in which it records one frame ahead:
 
-| 程序 | RTX VG | RTX 手写 | 倍数 | AMD 倍数 | 行数 VG / 手写 |
+| Program | RTX VG | RTX hand-written | Ratio | AMD ratio | Lines VG / hand-written |
 |---|---:|---:|---:|---:|---:|
 | `room` | 1.604 / 1.760 | 1.414 / 1.476 | 1.13 / 1.19 | 0.89 / 0.89 | 284 / 398 |
 | `flow` | 1.826 / 2.020 | 1.780 / 1.940 | 1.03 / 1.04 | 1.03 / 1.04 | 141 / 306 |
 | `deferred` | 1.423 / 1.561 | 1.246 / 1.249 | 1.14 / 1.25 | 1.02 / 1.03 | 205 / 431 |
 | `sparks` | 1.378 / 1.464 | 1.352 / 1.396 | 1.02 / 1.05 | 1.00 / 1.01 | 189 / 269 |
 
-- 行数包括注释和空行，不含公用部分：VG 的 `scene.vg` 44 行，手写版的 `setup.hpp` 511 行。
-- `room` 和 `deferred` 的帧间隔分别是手写版的 1.13 倍和 1.14 倍。VG 显示画面前要等 GPU 做完，确认下标检查通过，之后录制下一帧时 GPU 空闲约 0.07 至 0.08 毫秒。12 月 24 日临时去掉这次等待后，`room` 的间隔短了 5%，`deferred` 短 1% 左右。`flow` 没有变短：去掉等待后，它每帧的 GPU 时间长了 4% 至 9%，抵消了省下的空闲。
-- RTX 上不同时段的结果有出入。12 月 24 日几次测量的 GPU 倍数，`flow` 在 0.82 至 1.08 之间，主要是手写版在 1.6 至 2.1 毫秒之间变化；`deferred` 在 1.03 至 1.10 之间，其余两个相差不到 0.03。
-- `deferred` 剩下的差距来自逐灯的循环：其中一部分计算每盏灯都相同，编译器还没有把它们移到循环外。
-- 两版画面有少量像素不同。比较第 1、2、10、30、60、120 帧，每帧相差超过 1 级（共 256 级）的像素，RTX 上 `room` 最多 5522 个，`flow` 1 个，`deferred` 4750 个，`sparks` 97 个，全图 921,600 个。相差超过 8 级的依次最多 115、0、320、7 个，AMD 上为 50、0、46、51 个。`room` 和 `deferred` 的差别来自贴图坐标和深度的舍入。
+- The line counts include comments and empty lines. They do not include the shared parts: 44 lines in `scene.vg` of VG and 511 lines in `setup.hpp` of the hand-written versions.
+- The frame intervals of `room` and `deferred` are 1.13 times and 1.14 times those of the hand-written versions. Before VG displays a picture, it waits until the GPU has finished and confirms that the bounds checks have passed. While it then records the next frame, the GPU is idle for about 0.07 to 0.08 milliseconds. When this wait was temporarily removed on December 24, the interval of `room` became 5% shorter and that of `deferred` about 1% shorter. `flow` did not become shorter: without the wait, its GPU time per frame became 4% to 9% longer, which offset the idle time that was saved.
+- On the RTX 5070, the results vary between measurements taken at different times. In several measurements on December 24, the GPU ratio of `flow` was between 0.82 and 1.08, mainly because the hand-written version varied between 1.6 and 2.1 milliseconds. The ratio of `deferred` was between 1.03 and 1.10. The other two varied by less than 0.03.
+- The remaining difference in `deferred` comes from the loop over the lamps. Some of its computations are the same for every lamp, and the compiler does not yet move them out of the loop.
+- A small number of pixels differ between the pictures of the two versions. Frames 1, 2, 10, 30, 60 and 120 were compared. The number of pixels per frame that differ by more than 1 level (of 256) on the RTX is at most 5522 in `room`, 1 in `flow`, 4750 in `deferred` and 97 in `sparks`, out of 921,600 in the whole picture. The number of pixels that differ by more than 8 levels is at most 115, 0, 320 and 7 in the same order, and 50, 0, 46 and 51 on the AMD. The differences in `room` and `deferred` come from the rounding of texture coordinates and depth.

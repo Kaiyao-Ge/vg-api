@@ -1,144 +1,146 @@
-# 库参考
+# Library reference
 
-本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对于写有 `import` 的文件：
+[中文](library.zh-CN.md)
+
+This page lists the functions that are built into the language and the functions of the standard library `lib/`. The numeric functions and the graphics functions are available automatically. [system.vg](../lib/system.vg), [image.vg](../lib/image.vg) and [input.vg](../lib/input.vg) must be imported. The path is relative to the file that contains the `import`:
 
 ```cpp
 import "../lib/image.vg";
 ```
 
-签名中 `F` 表示 `float` 或任意一种浮点向量，`V` 表示浮点向量，`T` 表示元素或像素类型。对向量，数值函数逐分量计算，可以混用一种向量和 `float`。需要 `float` 的位置可以写整数。除非另外说明，函数在 CPU 和 GPU 代码中都能使用。
+In the signatures, `F` stands for `float` or any floating-point vector, `V` for a floating-point vector and `T` for the type of an element or pixel. For vectors, the numeric functions work on each component, and you can mix one vector type with `float`. You can write an integer where a `float` is needed. Unless stated otherwise, the functions can be used in both CPU and GPU code.
 
-输入不满足“要求”时结果不确定，运行时不报错。下标越界和长度不符例外，总会报错。
+If an argument has a value that does not meet a requirement stated with "must", the result is undefined and no error is reported at run time. An index out of bounds and a length mismatch are exceptions. They are always reported.
 
-## 数值
+## Numbers
 
 ### sin, cos, tan
 
-`F sin(F x)`、`F cos(F x)`、`F tan(F x)`。三角函数，角度以弧度计。
+`F sin(F x)`, `F cos(F x)`, `F tan(F x)`. Trigonometric functions. Angles are in radians.
 
 ### asin, acos
 
-`F asin(F x)`、`F acos(F x)`。反正弦和反余弦。要求 `x` 在 −1 到 1 之间。
+`F asin(F x)`, `F acos(F x)`. Arcsine and arccosine. `x` must be between −1 and 1.
 
 ### atan
 
-`F atan(F x)`。反正切。
+`F atan(F x)`. Arctangent.
 
-`F atan(F y, F x)`。点 `(x, y)` 的方位角，从 −π 到 π。要求两者不同时为零。
+`F atan(F y, F x)`. The angle of the point `(x, y)`, from −π to π. The two must not both be zero.
 
 ### exp, log, log2
 
-`F exp(F x)`、`F log(F x)`、`F log2(F x)`。指数、自然对数、以 2 为底的对数。对数要求 `x > 0`。
+`F exp(F x)`, `F log(F x)`, `F log2(F x)`. Exponential function, natural logarithm and base-2 logarithm. For the logarithms, `x > 0` must hold.
 
 ### pow
 
-`F pow(F x, F y)`。`x` 的 `y` 次方。要求 `x > 0`，或 `x` 为 0 且 `y > 0`。整数次方可以直接写乘法。
+`F pow(F x, F y)`. `x` to the power of `y`. `x` must be greater than 0, or `x` must be 0 and `y` greater than 0. For an integer power, you can write out the multiplication instead.
 
 ### sqrt
 
-`F sqrt(F x)`。平方根。要求 `x` 不小于 0。
+`F sqrt(F x)`. Square root. `x` must not be less than 0.
 
 ### abs, sign
 
-`F abs(F x)`、`int abs(int x)`、`F sign(F x)`。绝对值。符号，结果为 −1、0 或 1。
+`F abs(F x)`, `int abs(int x)`, `F sign(F x)`. Absolute value. Sign, with the result −1, 0 or 1.
 
 ### floor, ceil, round, fract
 
-`F floor(F x)`、`F ceil(F x)`、`F round(F x)`、`F fract(F x)`。向下取整、向上取整、最近的整数（一半时向上）、小数部分 `x - floor(x)`。`fract` 的结果总小于 1。
+`F floor(F x)`, `F ceil(F x)`, `F round(F x)`, `F fract(F x)`. Round down, round up, nearest integer (halves round up), fractional part `x - floor(x)`. The result of `fract` is always less than 1.
 
 ### mod
 
-`F mod(F x, F y)`。`x - y*floor(x/y)`，结果的符号与 `y` 相同。要求 `y` 不为 0。整数用 `%`，它的符号与被除数相同。
+`F mod(F x, F y)`. `x - y*floor(x/y)`. The result has the same sign as `y`. `y` must not be 0. For integers, use `%`, whose result has the same sign as the dividend.
 
 ### min, max, clamp
 
-`F min(F a, F b)`、`F max(F a, F b)`、`F clamp(F x, F low, F high)`。较小值、较大值、截断到 `low` 至 `high`。整数也可以使用。`clamp` 要求 `low` 不大于 `high`。
+`F min(F a, F b)`, `F max(F a, F b)`, `F clamp(F x, F low, F high)`. The smaller value, the larger value, and `x` limited to the range from `low` to `high`. They also work with integers. For `clamp`, `low` must not be greater than `high`.
 
-对整个数组写 `max(a)`，见[数组](#sum-max-dot)。
+For a whole array, write `max(a)`, see [Arrays](#sum-max-dot).
 
 ### mix
 
-`F mix(F a, F b, F t)`。`a + (b - a)*t`。`t` 可以超出 0 到 1。
+`F mix(F a, F b, F t)`. `a + (b - a)*t`. `t` can be outside the range from 0 to 1.
 
 ### step, smoothstep
 
-`F step(F edge, F x)`。`x < edge` 时为 0，否则为 1。
+`F step(F edge, F x)`. 0 if `x < edge`, otherwise 1.
 
-`F smoothstep(F low, F high, F x)`。从 `low` 到 `high` 由 0 平滑升到 1。要求 `low < high`。
+`F smoothstep(F low, F high, F x)`. Rises smoothly from 0 to 1 between `low` and `high`. `low < high` must hold.
 
 ### radians
 
-`F radians(F degrees)`。角度转弧度。
+`F radians(F degrees)`. Converts degrees to radians.
 
 ### int, float
 
-`int(x)`、`float(x)`。转换类型。浮点转整数向零截断。`bool` 转换为 0 或 1。`int` 到 `float` 会自动转换。
+`int(x)`, `float(x)`. Convert the type. A conversion from floating point to integer truncates toward zero. A `bool` becomes 0 or 1. `int` converts to `float` automatically.
 
 ### dFdx, dFdy, fwidth
 
-`F dFdx(F x)`、`F dFdy(F x)`、`F fwidth(F x)`。片元与右侧、下方相邻片元的差，以及两者绝对值之和。只能用于片元。常用来画宽度固定的线。
+`F dFdx(F x)`, `F dFdy(F x)`, `F fwidth(F x)`. The difference from the neighboring fragment to the right, the difference from the neighboring fragment below, and the sum of the absolute values of both. Only for fragments. They are often used to draw lines of constant width.
 
-## 向量和矩阵
+## Vectors and matrices
 
 ### vec2, vec3, vec4
 
-由分量或较短的向量构造，例如 `vec4(p, 1)`。一个数会复制到全部分量。分量写作 `v.x`、`v.rgb`、`v.zyx`。
+Constructed from components or shorter vectors, for example `vec4(p, 1)`. A single number is copied to all components. Components are written as `v.x`, `v.rgb`, `v.zyx`.
 
 ### mat4
 
-由四列 `vec4` 构造。`m.x` 至 `m.w` 是各列。`m*v` 变换向量。乘积 `(a*b)*v` 先用 `b` 再用 `a`。
+Constructed from four `vec4` columns. `m.x` to `m.w` are the columns. `m*v` transforms a vector. The product `(a*b)*v` applies `b` first and then `a`.
 
 ### mat3
 
-`struct mat3 { vec3 x; vec3 y; vec3 z; }`，三个字段是各列，写作 `mat3{x, y, z}`。支持 `mat3*vec3`、`mat3*mat3` 和 `transpose`。
+`struct mat3 { vec3 x; vec3 y; vec3 z; }`. The three fields are the columns. Write it as `mat3{x, y, z}`. It supports `mat3*vec3`, `mat3*mat3` and `transpose`.
 
 ### dot
 
-`float dot(V a, V b)`。内积。两个数组的内积见[数组](#sum-max-dot)。
+`float dot(V a, V b)`. Dot product. For the dot product of two arrays, see [Arrays](#sum-max-dot).
 
 ### length, distance, normalize
 
-`float length(V v)`、`float distance(V a, V b)`、`V normalize(V v)`。长度、距离、同方向的单位向量。`normalize` 要求 `v` 不为零，长度最好在约 1e-18 到 1e18 之间，以免平方时溢出或变成零。数组的长度写作 `a.length()`。
+`float length(V v)`, `float distance(V a, V b)`, `V normalize(V v)`. Length, distance, and the unit vector in the same direction. For `normalize`, `v` must not be zero, and its length should be between about 1e-18 and 1e18, so that the square does not overflow or become zero. The length of an array is written as `a.length()`.
 
 ### cross
 
-`vec3 cross(vec3 a, vec3 b)`。叉积，右手系。
+`vec3 cross(vec3 a, vec3 b)`. Cross product, right-handed.
 
 ### reflect, refract
 
-`V reflect(V v, V n)`。方向 `v` 在法线为 `n` 的表面上反射后的方向。
+`V reflect(V v, V n)`. The direction of `v` after reflection at a surface with the normal `n`.
 
-`V refract(V v, V n, float eta)`。折射后的方向，`eta` 是入射一侧与另一侧的折射率之比。全反射时为零向量。
+`V refract(V v, V n, float eta)`. The direction after refraction. `eta` is the refractive index on the incident side divided by the refractive index on the other side. For total internal reflection, the result is the zero vector.
 
-`n` 应为单位向量，`refract` 的 `v` 也应为单位向量。
+`n` should be a unit vector. For `refract`, `v` should also be a unit vector.
 
 ### transpose, inverse
 
-`mat4 transpose(mat4 m)`、`mat4 inverse(mat4 m)`。转置和逆矩阵。求逆要求矩阵可逆。
+`mat4 transpose(mat4 m)`, `mat4 inverse(mat4 m)`. Transpose and inverse. For the inverse, the matrix must be invertible.
 
 ### tangentFrame
 
-`mat3 tangentFrame(vec3 normal)`。第三列为 `normal` 的旋转矩阵，用于在表面周围取方向。要求单位向量。
+`mat3 tangentFrame(vec3 normal)`. A rotation matrix whose third column is `normal`, for choosing directions around a surface. `normal` must be a unit vector.
 
 ### rotateY
 
-`vec3 rotateY(vec3 p, float degrees)`。绕 Y 轴旋转，角度以度计。
+`vec3 rotateY(vec3 p, float degrees)`. Rotates around the Y axis. The angle is in degrees.
 
-## 数组
+## Arrays
 
-除 `length`、`reshape` 和 `flatten` 外，本节的函数写在 GPU 入口或返回数组、标量的 `gpu` 函数中。`map`、`filter`、`scan` 的结果可以返回，也可以赋给数组。
+Except for `length`, `reshape` and `flatten`, the functions in this section are called in a GPU entry point or in a `gpu` function that returns an array or a scalar. The result of `map`, `filter` and `scan` can be returned or assigned to an array.
 
-`map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
+`map` can take the result of `map` or `filter`, and so can `sum` and `scan`. `max`, `dot`, `scatterAdd` and `exclusive` can take the result of `map`. `filter` accepts only an array as its input, and the result of `scan` has to be stored in an array first.
 
 ### length
 
-`int a.length()`、`int a.length(k)`。元素总数、第 `k` 维的长度，`k` 是写出的数字。用于数组和图像。
+`int a.length()`, `int a.length(k)`. The total number of elements, and the length of dimension `k`, where `k` is a literal number. For arrays and images.
 
 ### map
 
-`map(a, f, k...)`。第 `i` 项为 `f(a[i], k...)`。
+`map(a, f, k...)`. Element `i` is `f(a[i], k...)`.
 
-`map(a, b, f, k...)`。第 `i` 项为 `f(a[i], b[i], k...)`。两个数组的形状不同时报告 `E0202`。
+`map(a, b, f, k...)`. Element `i` is `f(a[i], b[i], k...)`. If the two arrays have different shapes, `E0202` is reported.
 
 ```cpp
 gpu float weigh(float x, float w, float bias) { return w*x + bias; }
@@ -157,27 +159,27 @@ cpu void main() {
 
 ### filter
 
-`filter(a, p, k...)`。按原顺序保留满足 `p(a[i], k...)` 的元素。结果的长度由 GPU 得出，见[有效长度](compute.md#有效长度)。
+`filter(a, p, k...)`. Keeps the elements that satisfy `p(a[i], k...)`, in their original order. The GPU determines the length of the result, see [Live length](compute.md#live-length).
 
 ### scan
 
-`scan(a)`。前缀和，第 `i` 项是第 0 至 `i` 项之和。用于一维的 `int` 或 `float` 数组。
+`scan(a)`. Prefix sum. Element `i` is the sum of elements 0 to `i`. For one-dimensional `int` or `float` arrays.
 
 ### exclusive
 
-`void exclusive(a, &b)`。不含当前项的前缀和：`b[0]` 为 0，`b[i]` 是 `a` 的第 0 至 `i-1` 项之和。只用于整数。
+`void exclusive(a, &b)`. Prefix sum without the current element: `b[0]` is 0, and `b[i]` is the sum of elements 0 to `i-1` of `a`. Only for integers.
 
-`b` 至少要有 `a.length()` 个元素，多出的元素不变。`a` 为空时不写入 `b`。`b` 太短时报错：`a` 的长度在循环开始前已知时为 `E0202`，`a` 是筛选结果时为 `E0201`。
+`b` needs at least `a.length()` elements. Additional elements do not change. If `a` is empty, `b` is not written. If `b` is too short, an error is reported: `E0202` if the length of `a` is known before the loop starts, and `E0201` if `a` is the result of a filter.
 
 ### sum, max, dot
 
-`T sum(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`max` 的输入须有固定的长度，因此不能是 `filter` 的结果。
+`T sum(a)`, `T max(a)`, `T dot(a, b)`. The sum of all elements, the largest element, and the sum of the products of corresponding elements. For `int` or `float` arrays with any number of dimensions. For an empty array, `sum` and `dot` are 0. `max` accepts only an input of fixed length, so it cannot take the result of `filter`.
 
-浮点求和的次序由实现决定，因此不同设备算出的结果可能在最后几位上不同。
+The implementation determines the order of a floating-point sum. The results of different devices can therefore differ in the last digits.
 
 ### scatterAdd
 
-`void scatterAdd(keys, values, &bins)`。对每个 `i` 执行 `bins[keys[i]] += values[i]`，合并重复的键。三者都是一维整数数组，`values` 也可以是一个整数。键越界报告 `E0201`。
+`void scatterAdd(keys, values, &bins)`. Performs `bins[keys[i]] += values[i]` for every `i` and combines repeated keys. All three are one-dimensional integer arrays. `values` can also be a single integer. If a key is out of bounds, `E0201` is reported.
 
 ```cpp
 gpu void count(Array<int> keys, Array<int>& bins) { scatterAdd(keys, 1, &bins); }
@@ -196,195 +198,195 @@ cpu void main() {
 
 ### reshape, flatten
 
-`reshape(a, h, w)`、`reshape(a, d, h, w)`、`flatten(p)`。把一维数组转换为二维或三维，以及反向转换，元素的次序不变。大小不符时报告 `E0202`。只用于 CPU 代码。
+`reshape(a, h, w)`, `reshape(a, d, h, w)`, `flatten(p)`. Convert a one-dimensional array to two or three dimensions, and back. The order of the elements does not change. If the sizes do not match, `E0202` is reported. Only for CPU code.
 
-## 图像
+## Images
 
 ### sample, tile
 
-`T sample(a, vec2 uv)`、`T tile(a, vec2 uv)`。在四个相邻像素之间插值。`uv` 从左上角的 `(0,0)` 到右下角的 `(1,1)`，先横后纵。`sample` 在图外取边缘的像素，`tile` 把图像向四周重复。
+`T sample(a, vec2 uv)`, `T tile(a, vec2 uv)`. Interpolate between four neighboring pixels. `uv` runs from `(0,0)` at the top left to `(1,1)` at the bottom right, horizontal first and vertical second. Outside the image, `sample` uses the pixels at the edge, and `tile` repeats the image in all directions.
 
-加第三个实参 `float level` 指定级别。不写时，片元按相邻片元的 `uv` 之差选择级别，其他代码使用级别 0。用于循环、顶点和片元。
+Add a third argument `float level` to select a level. Without it, a fragment selects the level from the difference between its `uv` and the `uv` of neighboring fragments, and other code uses level 0. Both functions can be used in loops, vertices and fragments.
 
-在片元的条件分支里采样时要写明级别，否则级别不确定。深度图像只能用 `sample`，结果是最近的像素。
+If you sample inside a conditional branch of a fragment, specify the level. Otherwise the level is undefined. Of these two functions, only `sample` accepts a depth image. The result is the nearest pixel.
 
 ### cube
 
-`T cube(m, vec3 direction)`。`m` 是六层正方形图像，依次为 +X、−X、+Y、−Y、+Z、−Z 面。返回从中心沿 `direction` 看到的颜色。可以加第三个实参指定级别。
+`T cube(m, vec3 direction)`. `m` is a square image with six layers, which are the faces +X, −X, +Y, −Y, +Z, −Z in this order. Returns the color seen from the center in the direction `direction`. You can add a third argument to select a level.
 
 ### mipmaps, level, levels
 
-`a = mipmaps(a);` 返回带全部较小级别的图像，每级的长宽各减半。`a.levels()` 是级别数，`a.level(k)` 是第 `k` 级，可以像图像变量一样读写。只用于 CPU 代码。
+`a = mipmaps(a);` returns the image with all smaller levels. Each level has half the width and half the height of the previous one. `a.levels()` is the number of levels. `a.level(k)` is level `k`, which can be read and written like an image variable. Only for CPU code.
 
 ### clear
 
-`void clear(a, value)`。把全部像素设为 `value`。用于图像和深度图像，只用于 CPU 代码。
+`void clear(a, value)`. Sets all pixels to `value`. For images and depth images. Only for CPU code.
 
 ### volume
 
-`T volume(layers, vec3 p)`。把 `Images` 的各层当作立体的切片，在三个方向插值。三个坐标都从 0 到 1，第 `k` 层的中心在 `(k + 0.5)/n`。只读级别 0。只用于 GPU 代码。
+`T volume(layers, vec3 p)`. Treats the layers of an `Images` as the slices of a volume and interpolates in three directions. All three coordinates run from 0 to 1, and the center of layer `k` is at `(k + 0.5)/n`. Reads only level 0. Only for GPU code.
 
 ### copy
 
-`void copy(z, &a)`。把深度图像存入同样大小的 `Image<float, f32>`，例如阴影图的一层 `&shadows[k]`。
+`void copy(z, &a)`. Stores a depth image in an `Image<float, f32>` of the same size, for example in one layer `&shadows[k]` of a shadow map.
 
 ### linear
 
-`F linear(F c)`。把按屏幕值（sRGB）选择的颜色换算成线性值。要求各分量在 0 到 1 之间。
+`F linear(F c)`. Converts a color that was chosen by its screen values (sRGB) to linear values. Each component must be between 0 and 1.
 
-## 绘制
+## Drawing
 
 ### mesh, load
 
-`mesh(vertices)`、`mesh(vertices, indices)`。由 `Array<V>` 和可选的 `Array<int>` 建立网格。索引越界报告 `E0201`。只用于 CPU 代码。
+`mesh(vertices)`, `mesh(vertices, indices)`. Creates a mesh from an `Array<V>` and an optional `Array<int>`. If an index is out of bounds, `E0201` is reported. Only for CPU code.
 
-`Mesh<V> m = load("file.bin");` 从文件读取全局网格。
+`Mesh<V> m = load("file.bin");` reads a global mesh from a file.
 
 ### rasterize
 
-`rasterize(mesh, project, destination)`。网格覆盖的片元，用在 `parallel for (auto f : ...)` 中。`project` 接收一个顶点，返回裁剪空间的 `vec4`。
+`rasterize(mesh, project, destination)`. The fragments that the mesh covers, for use in `parallel for (auto f : ...)`. `project` takes a vertex and returns a `vec4` in clip space.
 
 ### instances
 
-`instances(mesh, items, project, payload, destination)`。为数组 `items` 的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回传给片元的属性值，可以是结构体，也可以是一个数或向量。
+`instances(mesh, items, project, payload, destination)`. Draws the mesh once for each element of the array `items`. `project(vertex, item)` returns the position. `payload(vertex, item)` returns the attribute values that are passed to the fragments. They can be a struct, or a single number or vector.
 
-在 `destination` 之前加一个实参 `view` 时，`project(vertex, item, view)` 多收到这个值。
+If you add an argument `view` before `destination`, `project(vertex, item, view)` also receives this value.
 
 ### coverage, instance
 
-`coverage(positions, values, destination)`。`rasterize` 和 `instances` 的基础。`positions` 和 `values` 来自同一个网格的顶点：前者是算出位置的 `map`，后者给出交给片元的值，可以是顶点本身，也可以是 `map`。在这样的 `map` 中用 `instance(items)` 取当前实例的那一项。
+`coverage(positions, values, destination)`. The basis of `rasterize` and `instances`. `positions` and `values` come from the vertices of the same mesh. `positions` is a `map` that computes the positions. `values` provides the values that are passed to the fragments, and can be the vertices themselves or a `map`. In such a `map`, use `instance(items)` to get the element that belongs to the current instance.
 
 ### front, back
 
-`front(mesh)`、`back(mesh)`。只画正面或背面，写在网格的位置。正面的顶点在屏幕上按逆时针排列。
+`front(mesh)`, `back(mesh)`. Draw only the front faces or only the back faces. Use them where a mesh argument is expected. The vertices of a front face are in counterclockwise order on the screen.
 
 ### target, smooth, depthOnly
 
-`target(a, b, ..., z)`。绘制的目标：若干张图像，最后可以有一个深度图像。`in z` 表示只比较深度。`smooth(a)` 表示每个像素取四个样本。`depthOnly(z)` 与 `target(z)` 相同。全部写法见[绘制](graphics.md#绘制)。
+`target(a, b, ..., z)`. The target of a draw: any number of images, optionally followed by a depth image. `in z` means that the depth is only compared. `smooth(a)` means that each pixel takes four samples. `depthOnly(z)` is the same as `target(z)`. For all forms, see [Drawing](graphics.md#drawing).
 
 ### emit, over, add, discard
 
-`f.emit(value)` 替换像素，`f.over(vec4)` 按预乘 alpha 覆盖，`f.add(vec3)` 相加，`discard` 去掉这个片元。`f.pixel` 是像素中心的坐标。
+`f.emit(value)` replaces the pixel, `f.over(vec4)` blends the color over it with premultiplied alpha, `f.add(vec3)` adds to it, and `discard` drops the fragment. `f.pixel` is the coordinate of the pixel center.
 
 ### ortho, perspective
 
-`mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float near, float far)`。正交投影，`halfSize` 是画面宽和高的一半。
+`mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float near, float far)`. Orthographic projection. `halfSize` is half the width and half the height of the view.
 
-`mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float near, float far)`。透视投影，`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高。
+`mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float near, float far)`. Perspective projection. `fovY` is the full vertical angle of view in radians, and `aspect` is the width divided by the height.
 
-两者都包含观察变换，坐标为右手系。深度在 `near` 处为 0，在 `far` 处为 1。
+Both include the view transform and use right-handed coordinates. The depth is 0 at `near` and 1 at `far`.
 
 ### cubeFace
 
-`mat4 cubeFace(vec3 eye, int face, float near, float far)`。从 `eye` 透过立方体第 `face` 面看出去的矩阵。画入 `m[face]` 的点 `p` 由 `cube(m, p - eye)` 取回。绘制时使用 `back(mesh)`，因为立方体的面左右相反。
+`mat4 cubeFace(vec3 eye, int face, float near, float far)`. The matrix for the view from `eye` through face `face` of a cube. A point `p` that was drawn into `m[face]` is read with `cube(m, p - eye)`. Use `back(mesh)` when drawing, because the faces of a cube are mirrored left to right.
 
 ### shadowTest
 
-`float shadowTest(Depth shadow, mat4 view, vec3 p, vec3 normal)`。位置 `p` 受光的比例，从 0 到 1，取阴影图中 5×5 个像素的平均。`view` 是绘制阴影图时的矩阵。阴影图以外的位置为 1。
+`float shadowTest(Depth shadow, mat4 view, vec3 p, vec3 normal)`. The fraction of the light that reaches the position `p`, from 0 to 1, averaged over 5×5 pixels of the shadow map. `view` is the matrix that was used to draw the shadow map. Positions outside the shadow map return 1.
 
-`float shadowTest(Images<float> shadows, int k, mat4 view, vec3 p, vec3 normal)`。阴影图是第 `k` 层。
+`float shadowTest(Images<float> shadows, int k, mat4 view, vec3 p, vec3 normal)`. The shadow map is layer `k`.
 
-两者只用于 GPU 代码。
+Both are only for GPU code.
 
-## 帧和输出
+## Frames and output
 
-本节的函数只用于 CPU 代码。
+The functions in this section are only for CPU code.
 
 ### nextFrame
 
-`bool nextFrame()`。结束上一帧，开始新的一帧。关闭窗口或达到帧数后返回假。
+`bool nextFrame()`. Ends the previous frame and starts a new one. Returns false after the window is closed or the number of frames is reached.
 
 ### seconds, deltaTime
 
-`float seconds()`、`float deltaTime()`。第一帧以来的秒数、与上一帧相隔的秒数，第一帧都为 0。离屏时每帧固定前进 1/60 秒。
+`float seconds()`, `float deltaTime()`. The seconds since the first frame, and the seconds since the previous frame. Both are 0 in the first frame. Without a window, each frame advances the time by a fixed 1/60 second.
 
 ### present
 
-`void present(a)`。显示图像，每帧至多一次。离屏时它是输出的画面。
+`void present(a)`. Shows an image, at most once per frame. Without a window, this image is the output.
 
 ### print
 
-`void print(x)`。打印一个整数、浮点数或字符串，然后换行。
+`void print(x)`. Prints an integer, a floating-point number, a `bool` or a string, followed by a newline. A `bool` is printed as 0 or 1.
 
 <a id="system"></a>
 ## system.vg
 
-只用于 CPU 代码。读写失败时程序以 `E0301` 结束。
+Only for CPU code. If reading or writing fails, the program ends with `E0301`.
 
 ### argumentCount, argument
 
-`int argumentCount()`、`string argument(int i)`。命令行参数，从 0 开始，不含程序名。使用它们的程序自己处理 `--frames` 和 `--size`。
+`int argumentCount()`, `string argument(int i)`. The command-line arguments, counted from 0, without the program name. A program that uses these functions handles `--frames` and `--size` itself.
 
 ### parseInt, intString
 
-`int parseInt(string text)`、`string intString(int value)`。整数与字符串的转换。`parseInt` 只接受十进制数字和前面的负号，其他文字报错。
+`int parseInt(string text)`, `string intString(int value)`. Convert between integers and strings. `parseInt` accepts only decimal digits with an optional leading minus sign. Any other text is an error.
 
 ### startsWith
 
-`int startsWith(string text, string prefix)`。`text` 以 `prefix` 开头时返回 1。
+`int startsWith(string text, string prefix)`. Returns 1 if `text` starts with `prefix`.
 
 ### fail
 
-`void fail(string message)`。以错误结束程序。
+`void fail(string message)`. Ends the program with an error.
 
 ### platform, hasWindow
 
-`string platform()` 返回 `"windows"` 或 `"linux"`。`int hasWindow()` 在有窗口时返回 1。
+`string platform()` returns `"windows"` or `"linux"`. `int hasWindow()` returns 1 if there is a window.
 
 ### fileStem, joinPath, makeDirectory
 
-`string fileStem(string path)` 返回不含扩展名的文件名。`string joinPath(string folder, string file)` 拼接路径。`void makeDirectory(string path)` 建立文件夹和它的上级。
+`string fileStem(string path)` returns the file name without its extension. `string joinPath(string folder, string file)` joins paths. `void makeDirectory(string path)` creates a folder and its parent folders.
 
 ### readText, writeText, appendText
 
-`string readText(string path)`、`void writeText(string path, string text)`、`void appendText(string path, string text)`。读写 UTF-8 文本文件。
+`string readText(string path)`, `void writeText(string path, string text)`, `void appendText(string path, string text)`. Read and write UTF-8 text files.
 
 ### loadFloats, floatCount, readFloats, writeFloats, appendFloats
 
-`Array<float> loadFloats(string path, int limit)`。读取整个文件。文件为空或超过 `limit` 个数时程序报错结束。
+`Array<float> loadFloats(string path, int limit)`. Reads a whole file. If the file is empty or holds more than `limit` numbers, the program ends with an error.
 
-`int floatCount(string path)`、`void readFloats(string path, a)`、`void writeFloats(string path, a)`、`void appendFloats(string path, a)`。数的个数、读满数组 `a`、写出、追加。
+`int floatCount(string path)`, `void readFloats(string path, a)`, `void writeFloats(string path, a)`, `void appendFloats(string path, a)`. These return the number of values, fill the array `a` from the file, write the array and append it. `readFloats` requires that the file holds exactly as many values as the array.
 
-文件是小端 32 位浮点数，没有文件头。读写时遇到 NaN 或无穷大都报错。
+The files hold little-endian 32-bit floating-point numbers without a file header. NaN or infinity is an error both when reading and when writing.
 
 <a id="image"></a>
 ## image.vg
 
-只用于 CPU 代码。`readImage` 和 `writePng` 需要 Vulkan，其余函数在两个目标上都能使用。
+Only for CPU code. `readImage` and `writePng` need Vulkan. The other functions work on both targets.
 
 ### readImage, writePng
 
-`Image<vec4> readImage(string path)`、`void writePng(string path, Image<vec4> a)`。读写 PNG。文件保存 sRGB 颜色，图像保存线性颜色，两者自动转换。写出时超出 0 至 1 的部分截断。
+`Image<vec4> readImage(string path)`, `void writePng(string path, Image<vec4> a)`. Read and write PNG files. The file stores sRGB colors and the image stores linear colors. The conversion between them is automatic. When writing, values outside the range from 0 to 1 are clamped.
 
 ### previewPath
 
-`void previewPath(string path)`。离屏运行时最后一帧的文件名，默认 `preview.png`。
+`void previewPath(string path)`. Sets the file name for the last frame when the program runs without a window. The default is `preview.png`.
 
 ### pngSize, readPng, storePng
 
-`void pngSize(string path, shape)`、`void readPng(string path, int w, int h, rgba)`、`void storePng(string path, int w, int h, rgba)`。以 0 至 255 的整数数组读写 PNG。`shape` 有两项，依次为宽和高。`rgba` 每个像素四项。`storePng` 只取每个数的低 8 位，需要先限制到 0 至 255。
+`void pngSize(string path, shape)`, `void readPng(string path, int w, int h, rgba)`, `void storePng(string path, int w, int h, rgba)`. Read and write PNG files as arrays of integers from 0 to 255. `shape` has two elements, the width and then the height. `rgba` has four elements per pixel. `storePng` uses only the low 8 bits of each number, so limit the numbers to 0 to 255 first.
 
 ### writePgm
 
-`void writePgm(string path, int w, int h, pixels)`。写出 16 位灰度图。
+`void writePgm(string path, int w, int h, pixels)`. Writes a 16-bit grayscale image.
 
 <a id="input"></a>
 ## input.vg
 
-输入在 `nextFrame()` 时采集一次，一帧之内不变。没有窗口或窗口没有焦点时，按键和按钮都为 0，指针坐标为 −1。
+The input is read once in `nextFrame()` and does not change during a frame. Without a window, or if the window does not have focus, all keys and buttons are 0 and the pointer coordinates are −1.
 
 ### keyDown
 
-`int keyDown(int code)`。按键按下时返回 1。两次采集之间按下又松开的键也算按下一次。`code` 是 Windows 虚拟键码，在 Linux 上相同：方向键左、上、右、下为 37 至 40，空格为 32，字母为大写字母的 ASCII 码。
+`int keyDown(int code)`. Returns 1 if the key is down. A key that was pressed and released between two readings also counts as pressed once. `code` is a Windows virtual key code, and is the same on Linux: the arrow keys left, up, right and down are 37 to 40, the space bar is 32, and a letter key has the ASCII code of its uppercase letter.
 
 ### mouseDown
 
-`int mouseDown(int button)`。鼠标按钮，1 为左键，2 为右键。
+`int mouseDown(int button)`. Mouse buttons. 1 is the left button and 2 is the right button.
 
 ### mouseX, mouseY
 
-`int mouseX()`、`int mouseY()`。指针在最近一次显示的图像中的像素坐标，图像以外为 −1。
+`int mouseX()`, `int mouseY()`. The position of the pointer in pixels of the most recently shown image, or −1 outside the image.
 
 ### windowWidth, windowHeight
 
-`int windowWidth()`、`int windowHeight()`。窗口内容区的像素数。没有窗口时为 1440 和 1080，或 `--size` 指定的值。
+`int windowWidth()`, `int windowHeight()`. The size of the content area of the window in pixels. Without a window, they are 1440 and 1080, or the values given with `--size`.
