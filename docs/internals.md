@@ -27,7 +27,7 @@ main.vg ──► 编译器 build/vg/vg ──┬─► app.o        CPU 代码�
 |---|---|---|
 | `typed` | 名称、重载和类型已经确定，泛型函数已经展开 | `lexer`、`parser`、`calls`、`vgtypes` |
 | `access` | 数组形参的读写范围、长度、容量和下标检查已经确定 | `flow`、`borrows`、`access` |
-| `streams` | 相邻的 `map`、`filter` 和循环已经合并 | `streams`、`collectives` |
+| `streams` | 能够合并的 `map`、`filter` 和循环已经合并 | `streams`、`collectives` |
 | `logical` | 与目标无关的程序已经完成。所有目标从这里分开 | `domains`、`disjoint`、`versions`、`logical` |
 | `target` | 按目标决定存储和标量的传递方式 | `targets`、`forward`、`host`、`shapes` |
 | `plan` | 派发和绘制的顺序、并行版本、写冲突检查和绑定的版本已经确定 | `plan`、`codegen` |

@@ -25,6 +25,7 @@ IMAGE_PATH             = assets
 
 # The programs are there to read. Doxygen need not understand them.
 EXTRACT_ALL            = NO
+EXCLUDE_SYMBOLS        = *
 SOURCE_BROWSER         = YES
 SHOW_FILES             = YES
 WARN_IF_UNDOCUMENTED   = NO

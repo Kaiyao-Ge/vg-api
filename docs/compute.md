@@ -129,7 +129,7 @@ cpu void main() {
 | `scatterAdd(keys, values, &bins)` | 对每个 `i` 执行 `bins[keys[i]] += values[i]`，合并重复的键。`values` 也可以是一个整数 |
 | `exclusive(a, &b)` | 不含当前项的前缀和 |
 
-它们可以嵌套，例如 `sum(map(filter(a, p), f))`。编译器把能合并的步骤放进同一次派发，不产生中间数组。
+它们可以嵌套，例如 `sum(map(filter(a, p), f))`。直接接在一起的 `map` 与归约在同一次派发中完成，不产生中间数组。完整的规则见[哪些步骤会合并](performance.md#哪些步骤会合并)。
 
 `map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
 

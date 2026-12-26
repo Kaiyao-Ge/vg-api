@@ -8,6 +8,20 @@ from urllib.parse import unquote
 
 HERE = Path(__file__).resolve().parents[2]
 SITE = HERE / "build/docs"
+REPOSITORY = "https://github.com/Kaiyao-Ge/vg-api/blob/main/"
+
+
+def broken_links():
+    texts = {page.name: page.read_text(encoding="utf8") for page in SITE.glob("*.html")}
+    places = {name: {"", *re.findall(r'(?:id|name)="([^"]+)"', text)} for name, text in texts.items()}
+    broken = []
+    for name, text in texts.items():
+        for link in re.findall(r'(?:href|src)="([^"]+)"', text):
+            file, _, place = unquote(link).partition("#")
+            known = place in places[file or name] if (file or name) in places else (SITE / file).exists()
+            if not known and not re.match(r"\w+:", link):
+                broken.append(f"{name}: {link}")
+    return broken
 
 
 def main():
@@ -33,8 +47,8 @@ def main():
             if ":" in target or (SITE / (target or page)).exists():
                 return match[0]
             target = (source.parent / target).resolve()
-            if target not in pages:  # Not in these pages, so only its name remains.
-                return match[2]
+            if target not in pages:  # Not in these pages, but in the repository.
+                return f'<a href="{REPOSITORY}{target.relative_to(HERE).as_posix()}">{match[2]}</a>'
             return f'<a href="{pages[target]}{"#" * bool(place)}{place}">{match[2]}</a>'
 
         def picture(match):
@@ -45,6 +59,8 @@ def main():
         text = re.sub(r'<a (?:class="el" )?href="([^"]*)">(.*?)</a>', link, texts[page])
         text = re.sub(r'<img src="(\.\.?/[^"]*)"', picture, text)
         (SITE / page).write_text(text, encoding="utf8", newline="\n")
+    if broken := broken_links():
+        sys.exit("Links without a target:\n" + "\n".join(broken))
     print(SITE / "index.html")
 
 
