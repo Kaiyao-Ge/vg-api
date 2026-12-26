@@ -1,6 +1,11 @@
-# 计算标尺
+# 性能对照
 
-画面程序与手写 Vulkan 比较，计算程序与手写 CUDA 比较。结果见[实测记录](results.md)。所有命令在仓库根目录执行。
+这个文件夹用来测量 VG 比手写程序快多少或慢多少。同一个计算或画面各有两个版本，一个用 VG 写，一个手写，在同一台电脑上交替运行：
+
+- 画面程序与[手写 Vulkan 版本](hand/README.md)比较。
+- 计算程序与[手写 CUDA 版本](hand.cu)比较。
+
+结果见[实测记录](results.md)。下面说明怎样重复这些测量，使用 VG 不需要它们。所有命令在仓库根目录执行。
 
 ## 手写 CUDA
 
@@ -27,7 +32,7 @@ python -B tests/bench/scenes.py build/hand --device AMD --scenes room flow --fra
 
 ## 与 VG 交替测量
 
-每个目标各构建三个程序。只测 VG 时可省去 `hand`，无需 NVRTC。只测 Vulkan 时，构建和测量均只保留 Vulkan 一项。编译 VG 的方法见[安装](../../docs/install.md)。Vulkan 默认选择设备名含 RTX 的设备，可用 `VG_TEST_VULKAN` 指定。手写标尺选择 NVIDIA 设备 0。计时前关闭验证层和其他 GPU 任务。
+每个目标各构建三个程序。只测 VG 时可省去 `hand`，无需 NVRTC。只测 Vulkan 时，构建和测量均只保留 Vulkan 一项。编译 VG 的方法见[安装](../../docs/install.md)。Vulkan 默认选择设备名含 RTX 的设备，可用 `VG_TEST_VULKAN` 指定。手写 CUDA 选择 NVIDIA 设备 0。计时前关闭验证层和其他 GPU 任务。
 
 ```powershell
 foreach ($t in 'vulkan','native') {
@@ -50,7 +55,7 @@ python -B tests/bench/measure.py build/bench/vulkan --cases isum idot imax fsum 
 
 前六项是整数（`i`）和浮点（`f`）参数的 `sum`、`dot`、`max`，后四项依次为参数、全局、筛选后全部选中、约选中 43% 的 `scan`。输入都是 `i%7`，结果按公式精确核对。
 
-脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写标尺中的 Python 调用开销对短任务影响较大。`--delta` 改用程序输出的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
+脚本按参数顺序和逆序交替跑五组，`--rounds` 可修改组数。每组重置输入，预热一次并同步。[VG 程序](kernels.vg) 用 [tick](../ports/clock.cpp) 计时，手写 CUDA 用 `perf_counter_ns`。两者都包含提交和末尾等待，整数求和每轮还读回标量。手写 CUDA 中的 Python 调用开销对短任务影响较大。`--delta` 改用程序输出的 `program_us`，以运行 k+1 次和 1 次的差除以 k。
 
 `stencil2` 和 `matmul2` 是四邻域和矩阵乘的二维写法，与同一个手写 CUDA 内核比较。逐项更新与四邻域连续更新，其他内核重复读取同一输入。矩阵 A、B 分别用 `(i%13)/4`、`(i%11)/4`。n-body 从同一组 8192 个七浮点数的粒子出发，每轮算一步。整数求和与包含当前位置的扫描用 `i%7`，直方图用 `i%256`。手写求和每块处理 1024 项，递归归约到一个标量。扫描递归计算块偏移。手写直方图每轮清零后用原子加，VG 的 `hist` 每桶扫描所有键，`hist2` 清零后调用 `scatterAdd`。
 
