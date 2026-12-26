@@ -48,7 +48,7 @@ class HostLoopTest(unittest.TestCase):
         for step, runs in (("a[i] = 2*i", True), ("a[i] = a[8-i]", False), ("a[8-i] = i", False), ("a[0] = i", False),
                            ("g[0,i] = i", False)):
             with self.subTest(step):
-                code = demo.compile_object(demo.parse(source.replace("STEP", step), target="cpu-ref"))
+                code = demo.compile_object(demo.parse(source.replace("STEP", step), target="native"))
                 self.assertEqual(b"vg_each" in code, runs)
 
 
@@ -121,7 +121,7 @@ class MovementTest(GpuTest):
     def test_order_of_a_loop(self, name, loops, downloads, uploads):
         source = ORDERS.replace("LOOPS", loops)
         values, stats = self.run_program(source, "device")
-        self.assertEqual((values, None), observe(source, "cpu-ref", {}))
+        self.assertEqual((values, None), observe(source, "native", {}))
         self.assertLessEqual(stats["downloads"], downloads + 1)  # The total is one more.
         self.assertLessEqual(stats["uploads"], uploads)
 
@@ -139,7 +139,7 @@ class MovementTest(GpuTest):
     @each("01")
     def test_generated_long_arrays(self, seed):
         source = generate_transfers(int(seed), (20000,))  # The interpreter would take ten seconds.
-        self.assertEqual("", mismatch(observe(source, "cpu-ref", {}), observe(source, "vulkan", {"storage": "device"})))
+        self.assertEqual("", mismatch(observe(source, "native", {}), observe(source, "vulkan", {"storage": "device"})))
 
     def test_group_submits_and_observe_partial_groups(self):
         src = """
@@ -294,7 +294,7 @@ cpu void main() {
             self.assertGreater(stats["array_reuses"], 0)
 
     def test_idle_budget_and_live_aliases(self):
-        code = "cpu void main(){\n"
+        code = "Array<int> n(1); gpu void use() { parallel for (int i : range(1)) n[i] = 1; }\ncpu void main(){ use();\n"
         for i in range(12):
             code += f"Array<int> a{i}(64); a{i}[0]={i};\n"
         code += "Array<int> big(1100000); big[1]=77; print(big[1]);\n"

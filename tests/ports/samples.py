@@ -84,7 +84,7 @@ def measure(args):
 
 if __name__=="__main__":
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("targets",nargs="+",choices=("cpu-ref","vulkan","native","nvidia"))
+    cli.add_argument("targets",nargs="+",choices=("vulkan","native","nvidia"))
     cli.add_argument("--rounds",type=int,default=0)
     args = cli.parse_args()
     with (WORK/("samples-"+"-".join(args.targets)+".csv")).open("w",newline="") as f:

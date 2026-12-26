@@ -66,16 +66,6 @@ struct Diagnostics {
     }
     ++current.depth;
   }
-  template<class F> decltype(auto) call(const char* caller, F body) {
-    const auto saved = current.callers;
-    enter(caller);
-    struct Restore {
-      Trace& trace;
-      const decltype(Trace::callers)& saved;
-      ~Restore() { trace.callers = saved; --trace.depth; }
-    } restore{current, saved};
-    return body();
-  }
 
   [[noreturn]] static void fail(const Trace& trace, std::string message, const char* origin,
                                 int iteration = -1, int row = -1) {

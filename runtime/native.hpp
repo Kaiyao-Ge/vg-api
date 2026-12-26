@@ -58,16 +58,15 @@ template<class T> struct Borrow {
   bool writable;
   std::vector<T> data;
 
-  Borrow(NativeCall& call, const Array<T>& a, bool read, bool write, const ArrayView* slot = nullptr)
-      : frames(call.frames), view(a.view), writable(write) {
+  Borrow(NativeCall& call, const ArrayView& slot, bool read, bool write)
+      : frames(call.frames), view(slot), writable(write) {
     static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
     // Two distinct slots may share storage. A write may also detach a single slot.
-    if (!slot) slot = &a.view;
     for (auto [other, written] : call.borrowed)
-      if (other == slot && (write || written))
+      if (other == &slot && (write || written))
         call.fail("overlapping arguments require read-only borrows", "E0302");
-    call.borrowed.emplace_back(slot, write);
-    data.resize(frames.length(a));
+    call.borrowed.emplace_back(&slot, write);
+    data.resize(frames.length(view));
     if (read && !data.empty())
       frames.readBytes(view, 0, std::as_writable_bytes(std::span(data)));
   }

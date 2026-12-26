@@ -243,19 +243,22 @@ cpu void main() {
         src = """
 struct V { vec2 p; };
 Mesh<V> unused = load("unreferenced.bin");
+Array<int> n(1);
+gpu void use() { parallel for (int i : range(1)) n[i] = 1; }
 cpu Array<int> make(int n) {
     Array<int> data(n);
     data[0] = n;
     return data;
 }
 cpu void main() {
+    use();
     Array<int> a = make(17);
     Array<int> b = a;
     b[0] += 1;
     print(a[0]);
 }
 """
-        self.assertEqual(self.compute(src, dispatches=0), ["17"])
+        self.assertEqual(self.compute(src, dispatches=1), ["17"])
 
     def test_dynamic_alias_length_and_bounds(self):
         source = """

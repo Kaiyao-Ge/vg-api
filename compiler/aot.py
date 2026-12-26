@@ -9,11 +9,12 @@ import struct
 
 from llvmlite import binding as llvm, ir
 
+from .access import dispatch_arrays
 from .codegen import complete, control_arrays, drawn_targets, hidden_axes, launch_size, used_meshes
 from .collectives import GROUP_SIZE
-from .compute import captures, dispatch_shape
 from .host import array_uses, continuous, local_uses
-from .ir import (BOOL, F32, I32, I64, MAT4, PARTS, STRING, VEC4, VOID, Op, Type, branches, diagnostic, step_first)
+from .ir import (BOOL, F32, I32, I64, MAT4, PARTS, STRING, VEC4, VOID, Op, Type, branches, diagnostic, helpers,
+                 step_first)
 from .shapes import unfold
 from .instructions import instruction
 from .native import symbol
@@ -61,6 +62,24 @@ def slot_name(node):
 def pack(axes):
     """A subscript or an extent in the C ABI: its rank, then always three axes."""
     return [i32(len(axes)), *axes, *[zero]*(3-len(axes))]
+
+
+def captures(program, fn, loop):
+    """The names of the scalars that a kernel reads from outside."""
+    inside = {n.name for f in helpers(program, *loop.body).values() for s in f.body for n in s.walk() if n.op == "global"}
+    inside.update(n.name for s in loop.body for n in s.walk() if n.op in ("var", "global"))
+    scalars = *program.values, *(p.name for p in fn.params if not p.type.array), *program.axes
+    return [name for name in dict.fromkeys(scalars) if name in inside]
+
+
+def dispatch_shape(program, batch):
+    """The count of a launch, the arrays that must hold it, lengths that must equal it and an output of that size."""
+    loop, = batch.loops
+    _, count, *checks = loop.args
+    if loop.op == "parallel" and loop.name != "map":
+        # Equal lengths already cover every array that the index addresses.
+        return count, () if checks else dispatch_arrays(program, batch, loop), checks, None
+    return count, None, checks, loop.body[-1].args[0] if loop.op != "reduce" else None
 
 
 class Code:
@@ -602,7 +621,7 @@ class Code:
         self.exits, self.marks = outer
 
     def stmt(self, s):
-        if s.op == "for" and not self.kernel and (span := continuous(s, True)):
+        if s.op == "for" and not self.kernel and (span := continuous(s)):
             return self.window(s, *span)
         if s.op not in ("let", "assign", "store", "call", "sequence", "present", "clear") or not self.holds((s,)):
             return self.step(s)
@@ -995,7 +1014,7 @@ class Code:
                 with b.if_then(b.icmp_unsigned("==", dst, prev)):
                     self.rt("conflict", void, self.string("VG E0203  Array arguments have overlapping outputs"), site)
 
-        _, scalars, _ = captures(self.p, fn, loop)
+        scalars = captures(self.p, fn, loop)
         actuals = [self.ctx, n]
         for key, _, mode in batch.arrays:
             handle = self.var(key)

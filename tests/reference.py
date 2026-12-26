@@ -1,7 +1,7 @@
 """Small executable model of the scalar/array part of spec.md.
 
 Only for finite, well-typed test programs. Deliberately independent of demo,
-compiler, generated C++ and the VG prelude. No fusion, storage plan or GPU.
+compiler, generated code and the VG prelude. No fusion, storage plan or GPU.
 """
 from dataclasses import dataclass
 from contextlib import suppress

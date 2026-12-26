@@ -58,7 +58,7 @@ class AccessTest(unittest.TestCase):
         for fuse in (True, False):
             for index in ("i", "i+0"):
                 demo.lower(CROP.replace("dst[i]", f"dst[{index}]"), fuse=fuse)
-            for target in ("vulkan", "cpu-ref"):  # Before any emitter runs.
+            for target in ("vulkan", "native"):  # Before any emitter runs.
                 with self.assertRaisesRegex(ValueError, "exceeds dst"):
                     demo.parse(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse, target=target)
 

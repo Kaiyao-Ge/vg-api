@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 import demo
-from .test_app import BACKENDS, build, run
+from .test_app import APPLICATIONS, build, run
 
 
 class PortTest(unittest.TestCase):
@@ -14,7 +14,7 @@ class PortTest(unittest.TestCase):
         conflict = """Array<int> bins(256);
 gpu void hist(){parallel for (int i:range(4)) bins[0]+=1;}
 cpu void main(){hist();print(bins[0]);}"""
-        for target in ("cpu-ref","vulkan"):
+        for target in ("native","vulkan"):
             with self.assertRaisesRegex(ValueError, "E0103.*read-only"):
                 demo.lower(first.read_text(encoding="utf8"),target=target)
             borrowed = first.read_text().replace("leaf(Tape t", "leaf(Tape& t").replace("leaf(t,", "leaf(&t,")
@@ -24,7 +24,7 @@ cpu void main(){hist();print(bins[0]);}"""
 
     def test_standalone_examples(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for target in BACKENDS:
+            for target in APPLICATIONS:
                 for sample, cases in (
                     ("cuda-samples", [((),[7,3,14,32,32])]),
                     ("micrograd", [((),[18,12,.9033203125,.62652892388]),

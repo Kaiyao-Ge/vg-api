@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 project(vg LANGUAGES CXX)
-set(VG_TARGET "vulkan" CACHE STRING "VG execution target (vulkan or cpu-ref)")
+set(VG_TARGET "vulkan" CACHE STRING "VG execution target (vulkan or native)")
 if(VG_TARGET STREQUAL "vulkan")
   # FindVulkan also searches for shader compilers.
   find_path(Vulkan_INCLUDE_DIR vulkan/vulkan.hpp HINTS "$ENV{VULKAN_SDK}/Include" REQUIRED)
@@ -8,7 +8,7 @@ if(VG_TARGET STREQUAL "vulkan")
   add_library(vg_runtime OBJECT runtime/render.cpp)
   target_include_directories(vg_runtime SYSTEM PUBLIC "${Vulkan_INCLUDE_DIR}")
   target_link_libraries(vg_runtime PUBLIC "${Vulkan_LIBRARY}")
-elseif(VG_TARGET STREQUAL "cpu-ref")
+elseif(VG_TARGET STREQUAL "native")
   add_library(vg_runtime OBJECT runtime/compute.cpp)
   target_compile_definitions(vg_runtime PUBLIC VG_COMPUTE)
 else()
@@ -19,15 +19,6 @@ target_compile_features(vg_runtime PUBLIC cxx_std_20)
 target_include_directories(vg_runtime PUBLIC runtime)
 if(MSVC)
   target_compile_definitions(vg_runtime PUBLIC _CRT_SECURE_NO_WARNINGS)
-endif()
-add_library(vg_cli OBJECT runtime/main.cpp)
-# The program that VG generates for the CPU. demo.py repeats the commands of this target for each one.
-set(programs)
-if(VG_TARGET STREQUAL "cpu-ref")
-  set(programs vg_host)
-  set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/vg_host.cpp" PROPERTIES GENERATED TRUE)
-  add_executable(vg_host EXCLUDE_FROM_ALL "${CMAKE_CURRENT_BINARY_DIR}/vg_host.cpp")
-  target_link_libraries(vg_host PRIVATE vg_runtime vg_cli)
 endif()
 
 # Bake the sample once. The renderer has no dependency on its geometry or vertex type.
@@ -44,7 +35,7 @@ add_custom_command(OUTPUT courtyard.bin COMMAND make_courtyard courtyard.bin
                    DEPENDS make_courtyard VERBATIM)
 add_custom_target(sample_assets DEPENDS courtyard.bin)
 
-foreach(target vg_runtime vg_cli ${programs} make_courtyard)
+foreach(target vg_runtime make_courtyard)
   target_include_directories(${target} PRIVATE runtime)
   target_compile_features(${target} PRIVATE cxx_std_20)
   if(MSVC)
@@ -56,12 +47,6 @@ foreach(target vg_runtime vg_cli ${programs} make_courtyard)
     target_link_options(${target} PRIVATE -static)
   endif()
 endforeach()
-if(programs AND NOT MSVC)
-  # The author of a VG program may leave a name unused, and cannot change the generated code.
-  target_compile_options(vg_host PRIVATE -Wno-unused-variable -Wno-unused-but-set-variable
-                         -Wno-unused-parameter)
-endif()
-
 # An external C++ executable owns main(). Only the selected VG functions are public.
 function(vg_add_module target source)
   find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)

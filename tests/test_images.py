@@ -660,7 +660,7 @@ class ImagesTest(GpuTest):
             with self.subTest(name), self.assertRaisesRegex(ValueError, message):
                 demo.parse(source)
         with self.assertRaisesRegex(ValueError, "E0102.*requires graphics"):
-            demo.parse(PROGRAMS["in place"][0], target="cpu-ref")  # The native target shares this check.
+            demo.parse(PROGRAMS["in place"][0], target="native")  # The native target shares this check.
 
     def test_dispatch_check_of_a_layer(self):
         """The launch checks this load, so the load has to stay."""

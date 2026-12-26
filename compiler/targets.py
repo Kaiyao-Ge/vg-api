@@ -6,43 +6,58 @@ from .codegen import Layout
 from .collectives import split_collectives
 from .domains import bind_lengths, bind_scalars
 from .values import forward_values
-from .ir import diagnostic
+from .ir import MAT4, VECTORS, diagnostic
 from .streams import substitute
 
-TARGETS = ("vulkan", "cpu-ref")
+TARGETS = ("vulkan", "native")
+
+
+def reachable(program):
+    """The functions that can run, each with the entry that needs it first. A caller comes before what it calls."""
+    found = {}
+
+    def visit(name, entry):
+        if name not in found:
+            found[name] = entry
+            for n in (n for stmt in program.steps(name) for n in stmt.walk()):
+                if n.op == "call" and n.name in program.functions:
+                    visit(n.name, entry)
+
+    for entry in program.exports or ["main" if "main" in program.functions else ""]:
+        visit(entry, entry)
+    return found
+
+
+def graphical(node):
+    return (node.op in ("coverage", "vertices", "sample", "present", "clear")
+            or node.type.image or node.type.name == "Mesh")
+
+
+def needs_gpu(program):
+    return any(program.functions[name].entry or any(graphical(n) for s in program.steps(name) for n in s.walk())
+               for name in reachable(program))
 
 
 def check_compute(program):
-    """Report the selected entry that needs unavailable hardware."""
-    seen, objects, types = set(), set(), set()
-
-    def visit(name):
-        if name in seen:
-            return
-        seen.add(name)
-        steps = program.steps(name)
-        for stmt in steps:
+    """Report what only a GPU can do, and drop what no entry needs."""
+    objects, found = set(), reachable(program)
+    for name, entry in found.items():
+        gpu = program.functions[name].stage == "gpu"
+        for stmt in program.steps(name):
             for n in stmt.walk():
                 if n.op in ("var", "global"):
                     objects.add(n.name)
                 kind = n.type.element if n.type.array else n.type
-                types.add(kind.name)
-                if n.op in ("coverage", "vertices", "sample", "present", "clear") or n.type.image:
-                    message = f"{program.target}: {entry} requires graphics ({name})"
+                fields = program.records.get(kind.name, {}).values()
+                problem = ""
+                if graphical(n):
+                    problem = "requires graphics"
+                elif gpu and any(t in (*VECTORS.values(), MAT4) for t in (kind, *fields)):
+                    problem = f"uses unsupported type {kind} in a GPU function"
+                if problem:
+                    message = f"{program.target}: {entry} {problem} ({name})"
                     raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
-                fields = program.records.get(kind.name, {})
-                if any(t.name in ("vec2", "vec3", "vec4", "mat4", "Mesh") for t in (kind, *fields.values())):
-                    message = f"{program.target}: {entry} uses unsupported type {kind}"
-                    raise ValueError(diagnostic("E0102", message, n.site or stmt.site))
-
-        # First what this function does itself, so that an error names the call and not the library.
-        for n in (n for stmt in steps for n in stmt.walk() if n.op == "call" and n.name in program.functions):
-            visit(n.name)
-
-    for entry in program.exports or ["main" if "main" in program.functions else ""]:
-        visit(entry)
-    program.functions = {n: f for n, f in program.functions.items() if n in seen}
-    program.records = {n: r for n, r in program.records.items() if n in types}
+    program.functions = {n: f for n, f in program.functions.items() if n in found}
     program.arrays = {n: a for n, a in program.arrays.items() if n in objects}
     program.values = {n: v for n, v in program.values.items() if n in objects}
     program.images, program.meshes = {}, {}
@@ -86,13 +101,15 @@ def place_arrays(program):
 def specialize(ir, target="vulkan", reference=False):
     if ir.target or target not in TARGETS:
         raise ValueError(f"Expected a logical program and a supported target, got {target}")
+    if not (ir.exports or needs_gpu(ir)):
+        target = "native"  # Without Vulkan. The runtime of a module was chosen with its C++ project.
     # Operations and functions are immutable. Only the rewritten tables need copying.
     program = replace(ir, target=target, functions=ir.functions.copy(), values=ir.values.copy(),
                       arrays=ir.arrays.copy(), files=ir.files.copy(), reserved=ir.reserved.copy(),
                       entering=ir.entering.copy(), levels={}, axes={})
     # The host keeps a capacity and a length for these, without elements.
     counted = {n: ir.eliminated[n] for n in sorted(ir.count_only)}
-    if target == "cpu-ref":
+    if target == "native":
         check_compute(program)
 
         def unchecked(n):

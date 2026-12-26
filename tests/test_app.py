@@ -1,5 +1,4 @@
 """Build and move a real application. No compiler or project directory at run time."""
-import importlib.util
 import os
 import re
 from pathlib import Path
@@ -14,15 +13,12 @@ from .cases import each
 from .test_domains import BASE, FILL
 
 DEVICE = os.environ.get("VG_TEST_VULKAN")
-BACKENDS = ("cpu-ref", "vulkan") if DEVICE else ("cpu-ref",)
-HAS_LLVM = importlib.util.find_spec("llvmlite") is not None
-APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or BACKENDS + (("native",) if HAS_LLVM else ())
+APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or ("native", *["vulkan"]*bool(DEVICE))
 CLI = [sys.executable, "-B", demo.HERE / "vg.py"]
 
 
 def build(root, source, target, *flags):
-    if target != "cpu-ref":
-        demo.build(target)  # A launcher from before a runtime edit would hide it.
+    demo.build(target)  # A launcher from before a runtime edit would hide it.
     out = root / ("package-" + target)
     subprocess.run([*CLI, "build", source, "--target", target, "--out", out, *flags], check=True)
     moved = root / ("detached " + target)
@@ -102,15 +98,15 @@ cpu void main() {
     print(b[0]+b[2]);
 }
 """, encoding="utf8")
-            exe = build(root, src, "cpu-ref")
+            exe = build(root, src, "native")
             path = root / "values.bin"
-            p = run(exe, "cpu-ref", path, "write")
+            p = run(exe, "native", path, "write")
             self.assertEqual(p.returncode, 0, p.stderr)
             self.assertIn("0.75", p.stdout)
             self.assertEqual(path.read_bytes(), bytes.fromhex("0000a03f00000000000000bf00000000"))
             for bad in (b"", b"abc", bytes(20), bytes.fromhex("0000807f") + bytes(12)):
                 path.write_bytes(bad)
-                p = run(exe, "cpu-ref", path)
+                p = run(exe, "native", path)
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn("E0301", p.stderr)
 
@@ -132,16 +128,16 @@ cpu void main() {
 }
 """, encoding="utf8")
             file = root / "input.txt"
-            result = subprocess.run([*CLI, "run", src, "--target", "cpu-ref", "--out", out,
+            result = subprocess.run([*CLI, "run", src, "--target", "native", "--out", out,
                                      "--", file, "文件内容"], capture_output=True, encoding="utf8", errors="replace")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('文件内容\n"VG"', result.stdout)
             exe = out / ("text"+demo.EXE.suffix)
             file.write_bytes(("ab\x1acd" + os.linesep + "ef").encode())
-            self.assertIn("ab\x1acd\nef\n", run(exe, "cpu-ref", file).stdout)
+            self.assertIn("ab\x1acd\nef\n", run(exe, "native", file).stdout)
             for bad in (b"bad\x00text", b"\xed\xa0\x80", b"\xf0\x90", b"\xc0\x80"):
                 file.write_bytes(bad)
-                result = run(exe, "cpu-ref", file)
+                result = run(exe, "native", file)
                 self.assertNotEqual(result.returncode, 0, bad)
                 self.assertIn("VG E0301  extern readText", result.stderr)
 
@@ -173,7 +169,7 @@ cpu void main() {
                              [3, 169, 0, 6, 151, 7, 151, 6, 169, 0, 3, 99, 3, 10, 4, 48, 42, 1, 3, 119, 14, 114, 3, 119,
                               550000, sum(text.encode())])
 
-    @each(BACKENDS)
+    @each(APPLICATIONS)
     def test_cpp_calls_vg_calls_native_and_failure_does_not_publish(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -217,7 +213,7 @@ int main() {
             self.assertIn("ops.vg:3:", log)
             self.assertIn("retained=7", log)
 
-    @each(BACKENDS)
+    @each(APPLICATIONS)
     def test_c_abi_and_prior_faults(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

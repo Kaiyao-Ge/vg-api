@@ -118,7 +118,7 @@ cpu void main() {
             expected += [math.floor(x + 0.5) - x]*2
         for x in (c_float(x).value for x in near):
             expected += [100*math.acos(x)]*2 + [100*math.asin(x)]*2
-        for target in ("vulkan", "native", "cpu-ref"):
+        for target in ("vulkan", "native"):
             found, fault = observe(source, target, {})
             self.assertIsNone(fault)
             self.assertEqual(len(found), len(expected))

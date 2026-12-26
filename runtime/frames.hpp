@@ -9,7 +9,6 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -126,7 +125,6 @@ using DispatchSize = std::variant<int, DeviceRange>;
 template <typename T> struct Array {
   ArrayView view{};
   int length() const { return view.count; }
-  int length(int k) const { return view.shape.at[k]; }
 };
 
 struct Frames {
@@ -252,10 +250,6 @@ struct Frames {
     }
     a.version.reset();
   }
-  template<class T> Array<T>& detach(Array<T>& a) const {
-    detach(a.view);
-    return a;
-  }
 
   // The variable that owns the pixels of a part.
   static const ArrayView& root(const ArrayView& a) { return a.whole ? root(*a.whole) : a; }
@@ -317,55 +311,15 @@ struct Frames {
     }
     return i.flat(n);
   }
-  template <typename U, typename T, typename I>
-  size_t offset(const Array<T>& a, const I& i, size_t field, const char* site) const {
-    const int at = element(a.view, i, site);
-    static_assert(std::is_trivially_copyable_v<U> && sizeof(U) <= sizeof(T));
-    if (field > sizeof(T) - sizeof(U))
-      throw std::out_of_range("Invalid field offset");
-    return size_t(at) * a.view.stride + field;
-  }
-  template <typename U, typename T, typename I>
-  U read(const Array<T>& a, const I& i, size_t field, const char* site = nullptr) const {
+  template <typename T> T read(const Array<T>& a, int i) const {
     check();
-    U value{};
-    readBytes(a.view, offset<U>(a, i, field, site), std::as_writable_bytes(std::span(&value, 1)));
+    T value{};
+    readBytes(a.view, size_t(element(a.view, i, nullptr)) * a.view.stride, std::as_writable_bytes(std::span(&value, 1)));
     return value;
   }
-  template <typename T> T read(const Array<T>& a, int i) const {
-    return read<T>(a, i, 0);
-  }
-  // The compiler proves that every iteration reads this element and that no
-  // other observer can see the loop until it finishes. Keep CPU evaluation order.
-  template <class T, class F>
-  void each(const Array<T>& a, int first, std::optional<int> end, bool modify, F body, const char* site = nullptr) const {
-    if (end && first >= *end)
-      return;
-    const int n = length(a), last = end.value_or(n);
-    if (first >= last)
-      return;
-    check();
-    index(first, n, site);
-    const int stop = std::min(last, n);
-    std::vector<T> window(std::min(stop - first, int(65536 / sizeof(T))));
-    while (first < stop) {
-      int count = std::min(stop - first, int(window.size()));
-      auto bytes = std::as_writable_bytes(std::span(window.data(), count));
-      size_t at = size_t(first) * sizeof(T);
-      readBytes(a.view, at, bytes);
-      for (int j = 0; j < count; ++j)
-        body(first + j, window[j]);
-      if (modify)
-        writeBytes(a.view, at, bytes);
-      first += count;
-    }
-    if (last > n)
-      index(n, n, site);  // Preserve observations made before the invalid iteration.
-  }
-  template <typename U, typename A, typename I>
-  void write(A&& a, const I& i, const U& value, size_t field = 0, const char* site = nullptr) const {
+  template <typename T> void write(auto&& a, int i, const T& value) const {
     detach(a.view);
-    writeBytes(a.view, offset<U>(a, i, field, site), std::as_bytes(std::span(&value, 1)));
+    writeBytes(a.view, size_t(element(a.view, i, nullptr)) * a.view.stride, std::as_bytes(std::span(&value, 1)));
   }
 
   template <typename T, size_t size, size_t stride>
@@ -373,13 +327,6 @@ struct Frames {
     static_assert(std::is_trivially_copyable_v<T> && sizeof(T) == size);
     static_assert(stride >= size && stride % 4 == 0);
     return {allocate(count, stride, role, use)};
-  }
-  template <typename T, size_t size, size_t stride>
-  Array<T> array(Index shape, const char* site, ArrayRole role = ArrayRole::Data,
-                 ArrayUse use = ArrayUse::Host) const {
-    auto a = array<T, size, stride>(capacity(shape, site), role, use);
-    a.view.shape = shape;
-    return a;
   }
   template <typename T> Array<T> reshape(const Array<T>& a) const {
     auto dst = share(a);
@@ -467,11 +414,10 @@ struct Frames {
            + n.show() + ")", site);
     return product(n, site);
   }
-  int mapSize(int src, int dst, const char* site) const {
+  void mapSize(int src, int dst, const char* site) const {
     if (src != dst)
       fail("VG E0202  Expected equal array lengths (" + std::to_string(src) + " vs "
            + std::to_string(dst) + ")", site);
-    return src;
   }
   void sameShape(const ArrayView& a, const ArrayView& b, const char* site) const {
     if (a.shape.at != b.shape.at)
@@ -503,18 +449,14 @@ struct Frames {
            + n.show() + ")", site);
     return n.least() ? product(n, site) : 0;
   }
-  int range(int count, std::initializer_list<int> lengths, const char* site = nullptr) const {
+  void range(int count, int length, const char* site) const {
     range(count, site);
-    for (int length : lengths)
-      if (count > length)
-        fail("VG E0202  GPU range exceeds array length (count " + std::to_string(count)
-             + ", length " + std::to_string(length) + ")", site);
-    return count;
+    if (count > length)
+      fail("VG E0202  GPU range exceeds array length (count " + std::to_string(count)
+           + ", length " + std::to_string(length) + ")", site);
   }
   void checkSize(size_t bytes) const {
     if (values.size() != bytes)
       throw std::runtime_error("CPU program and globals.bin disagree");
   }
 };
-
-void runProgram(Frames& frames);

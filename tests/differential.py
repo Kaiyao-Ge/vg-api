@@ -1,4 +1,4 @@
-"""Run with python -m tests.differential --targets cpu-ref vulkan native."""
+"""Run with python -m tests.differential --targets native vulkan."""
 import argparse
 from contextlib import redirect_stdout, redirect_stderr
 import io
@@ -11,7 +11,6 @@ import subprocess
 import tempfile
 
 import demo
-import vg
 from .gpu import STORAGE
 from .reference import evaluate
 
@@ -392,8 +391,6 @@ def generate_transfers(seed, sizes=(5, 40, 300, 1000)):
 
 def variants(target, extended):
     yield {}
-    if target == "native":
-        return
     yield {"fuse": False}
     if target == "vulkan" and extended:
         yield {"storage": "auto", "reference": True}
@@ -407,23 +404,14 @@ def observe(source, target, options):
         out, log = Path(tmp), io.StringIO()
         path = out / "case.vg"
         path.write_text(source, encoding="utf8")
-        code = None
-        if target == "native":
-            from .test_app import run
+        code, failed = None, False
+        with redirect_stdout(log), redirect_stderr(log):
             try:
-                result = run(vg.build(path, target, out / "program", []), target)
-                text, failed = result.stdout + result.stderr, result.returncode != 0
-            except ValueError as ex:
-                text, failed = str(ex), True
-        else:
-            failed = False
-            with redirect_stdout(log), redirect_stderr(log):
-                try:
-                    demo.render(source, out, device, source_path=path, target=target, **options)
-                except (subprocess.CalledProcessError, ValueError) as ex:
-                    failed = True
-                    print(ex)
-            text = log.getvalue()
+                demo.render(source, out, device, source_path=path, target=target, **options)
+            except (subprocess.CalledProcessError, ValueError) as ex:
+                failed = True
+                print(ex)
+        text = log.getvalue()
         if failed:
             found = re.search(r"(?m)^VG (E\d{4})\b", text)
             if not found:
@@ -431,10 +419,9 @@ def observe(source, target, options):
             code = found[1]
         if re.search(r"VUID-|SYNC-HAZARD|Validation Error", text):
             raise RuntimeError(text)
-        if code is None:
-            tag = {"cpu-ref": "VG cpu-ref", "native": "VG native", "vulkan": "Vulkan:"}[target]
-            if tag not in text:
-                raise RuntimeError("No execution evidence for " + target + "\n" + text)
+        # A program without GPU work never needs Vulkan.
+        if code is None and "VG native" not in text and (target == "native" or "Vulkan:" not in text):
+            raise RuntimeError("No execution evidence for " + target + "\n" + text)
         values = []
         for line in text.splitlines():
             if re.fullmatch(r"-?\d+", line):
@@ -526,7 +513,7 @@ cpu void main() {
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("--targets", nargs="+", choices=("cpu-ref", "vulkan", "native"), default=["cpu-ref"])
+    cli.add_argument("--targets", nargs="+", choices=("native", "vulkan"), default=["native"])
     cli.add_argument("--seeds", nargs="+", type=int, default=list(range(8)))
     cli.add_argument("--shapes", nargs="+", type=int, default=[], help="seeds of two and three dimensional programs")
     cli.add_argument("--values", nargs="+", type=int, default=[], help="seeds of programs that copy and filter arrays")

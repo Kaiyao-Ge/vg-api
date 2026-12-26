@@ -6,7 +6,7 @@ from .ir import F32, I32, Op
 from .streams import substitute
 
 
-def continuous(loop, fills=False):
+def continuous(loop):
     """Recognize one array traversed by a CPU loop, with no intervening observers. A fill only writes it."""
     init, test, step = loop.args
     if init.op != "let" or test.op != "<" or step.op != "assign" or len(loop.body) != 1:
@@ -41,7 +41,7 @@ def continuous(loop, fills=False):
             if index != i or a.op != "var" or a.type.element not in (I32, F32):
                 return
             loads[node] = replace(item, type=node.type)
-    if fills and not loads and stmt.op == "store" and stmt.args[1] == i:
+    if not loads and stmt.op == "store" and stmt.args[1] == i:
         array = stmt.args[0]
         if array.op == "var" and array.type.element in (I32, F32):
             loads[Op("load", array.type.element, stmt.args[:2])] = replace(item, type=array.type.element)

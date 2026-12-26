@@ -1,6 +1,5 @@
 """Build, run or test VG applications."""
 import argparse
-import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -9,10 +8,7 @@ import sys
 import tempfile
 
 import demo
-from demo import update
-from compiler.codegen import HOST, emit
-from compiler.compute import host_code
-from compiler.frontend import LIB, parse
+from compiler.frontend import parse
 from compiler.ir import I32, Op
 from compiler.native import header
 from compiler.streams import substitute
@@ -47,14 +43,14 @@ def link_library(ir, sources, folder):
     return library
 
 
-def package(ir, source, out, target, sources):
+def package(ir, source, out, sources):
     """A program is a copy of the launcher beside its code, shaders and meshes."""
     exe = source.stem + demo.EXE.suffix
-    launcher = demo.launcher(target)
+    launcher = demo.launcher(ir.target)
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         (folder / "app.o").write_bytes(demo.compile_object(ir))
-        if target == "vulkan":
+        if ir.target == "vulkan":
             demo.write_assets(ir, folder, source)
         files = {exe: launcher, **{dll.name: dll for dll in launcher.parent.glob("*.dll")}}
         files.update(("resources/" + path.name, path) for path in folder.iterdir())
@@ -67,22 +63,18 @@ def package(ir, source, out, target, sources):
 
 def build(source, target, out, native, dump_plan=False):
     source = source.resolve()
-    ir = parse(source.read_text(encoding="utf8"), source_path=source, target="cpu-ref" if target == "native" else target)
+    ir = parse(source.read_text(encoding="utf8"), source_path=source, target=target)
     if dump_plan:
         for i, batch in enumerate(ir.plan):
             op = batch.loops[0]
             site = op.site.label() if op.site else batch.function
-            size = ""
-            if ir.target == "cpu-ref":
-                from compiler.compute import dispatch_shape
-                count = dispatch_shape(ir, batch)[0]
-                size = " extent=" + count.dump()
+            size = f" extent={op.args[1].dump()}" if ir.target == "native" else ""
             print(f"kernel={i} {op.op} {op.name} {site}{size}", *(f"{a}:{m}" for a, _, m in batch.arrays))
             for decision in batch.storage_plan():
                 print(f"  {site} {decision}")
             if batch.tests:
                 sizes = {Op("global", I32, name=n): length for n, length in ir.axes.items()}
-                tests = (emit(substitute(t, sizes), HOST).replace("v_", "") for t in batch.tests)
+                tests = (substitute(t, sizes).dump() for t in batch.tests)
                 print(f"  {site} no bounds checks if", " && ".join(tests))
         if not ir.plan:
             print("host only")
@@ -92,43 +84,7 @@ def build(source, target, out, native, dump_plan=False):
     for name, fn in ir.functions.items():
         if fn.external is not None and not fn.provided and not sources:
             raise ValueError(f"extern cpu {name} has no definition. Pass its C or C++ file with --native")
-    if target != "cpu-ref":
-        return package(ir, source, out, target, sources)
-    key = hashlib.sha256(str(source).encode()).hexdigest()[:16]
-    cache = demo.BUILD.parent / "apps" / target / key
-    cache.mkdir(parents=True, exist_ok=True)
-    uses_args = any(fn.provided in ("argumentCount", "argument") for fn in ir.functions.values())
-    for module in ("system", "input", "image"):
-        path = LIB / (module + ".vg")
-        if path in ir.files:
-            sources.append(path.with_suffix(".cpp"))
-    png = LIB / "image.cpp" in sources
-    exe = source.stem + demo.EXE.suffix
-    with tempfile.TemporaryDirectory(dir=cache) as tmp:
-        product = Path(tmp)  # The next build may change the cache as soon as this one is done with it.
-        with demo.alone(demo.BUILD.parent):
-            host = host_code(ir)
-            update(cache / "app.hpp", f"""constexpr auto defaultMode = vg::Mode::Compute;
-constexpr bool usesArguments = {str(uses_args).lower()};
-struct Program : Host {{
-  vg_context& native;
-{host}
-}};
-""")
-            update(cache / "vg_native.h", header(ir))
-            demo.cmake("-S", demo.HERE / "runtime/app", "-B", cache, "-G", "Ninja",
-                       "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target,
-                       "-DVG_PNG=" + ("ON" if png else "OFF"),
-                       "-DVG_NATIVE_SOURCES=" + ";".join(p.as_posix() for p in sources))
-            demo.cmake("--build", cache, "--target", "application")
-            if os.name == "nt" and png:
-                demo.cmake("--install", cache, "--prefix", product)
-            else:
-                shutil.copy2(cache / ("application" + demo.EXE.suffix), product)
-        files = {exe: product / ("application" + demo.EXE.suffix)}
-        files.update((dll.name, dll) for dll in product.glob("*.dll"))
-        demo.publish(files, out, exe)
-    return out / exe
+    return package(ir, source, out, sources)
 
 
 def main(argv):
@@ -137,8 +93,8 @@ def main(argv):
     for command in ("run", "build"):
         cmd = commands.add_parser(command)
         cmd.add_argument("source", type=Path)
-        cmd.add_argument("--target", choices=(*TARGETS, "native"), default="vulkan",
-                         help="cpu-ref needs the VG source tree")
+        cmd.add_argument("--target", choices=TARGETS, default="vulkan",
+                         help="Where gpu functions run. A program without any runs on the CPU")
         cmd.add_argument("--dump-plan", action="store_true", help="Show dispatches, origins and array access")
         cmd.add_argument("--native", type=Path, action="append", default=[], help="Add a C or C++ source file")
         cmd.add_argument("--out", type=Path, help="Folder that this application owns")

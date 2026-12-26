@@ -11,7 +11,7 @@ import unittest
 import demo
 from .cases import each
 from .gpu import GpuTest
-from .test_app import BACKENDS, DEVICE
+from .test_app import APPLICATIONS, DEVICE
 
 
 class ModuleTest(unittest.TestCase):
@@ -98,7 +98,7 @@ class HostArrayTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             self.write_project(root)
-            for backend in BACKENDS:
+            for backend in APPLICATIONS:
                 app = build_app(root, root / backend, backend=backend)
                 for storage in ("mapped", "device", "auto") if backend == "vulkan" else ("mapped",):
                     with self.subTest(backend=backend, storage=storage):
@@ -358,7 +358,7 @@ count: 309
 
 
 class SessionTest(unittest.TestCase):
-    @each({f"{backend} {compiler}": (backend, compiler) for backend in BACKENDS for compiler in ("default", "msvc")})
+    @each({f"{backend} {compiler}": (backend, compiler) for backend in APPLICATIONS for compiler in ("default", "msvc")})
     def test_calls_after_failures(self, name, backend, compiler):
         env = None
         if compiler == "msvc" and not (env := msvc()):

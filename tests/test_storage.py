@@ -214,7 +214,10 @@ cpu void main() {
         source = """
 struct Big { FIELDS };
 Array<Big> a(2);
+Array<int> n(1);
+gpu void use() { parallel for (int i : range(1)) n[i] = 1; }
 cpu void main(){
+    use();
     a[1].last.x = 9;
     a[0] = a[1];
     print(a[0].last.x);

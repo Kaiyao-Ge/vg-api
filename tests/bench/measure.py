@@ -75,7 +75,7 @@ def measure(folder, op, n, k, delta=False):
 
 
 def iterations(target, name, k):
-    if target in ("cpu-ref", "native") and name not in ("temps", "fluid", "small"):
+    if target == "native" and name not in ("temps", "fluid", "small"):
         return 1 if name in ("matmul", "matmul2", "nbody") else 4
     return k
 

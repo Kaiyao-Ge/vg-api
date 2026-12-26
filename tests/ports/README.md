@@ -24,21 +24,21 @@ $env:VG_TEST_VULKAN = 'RTX'
 python -B -m unittest -v tests.test_ports
 ```
 
-只测试 CPU 参考目标时可不设置 `VG_TEST_VULKAN`。[离线回归](../test_ports.py)使用独立分发目录。CUDA Samples 示例输出 `7, 3, 14, 32`。micrograd 在 `x=3` 时默认计算两次平方之和，加 `cubic` 后计算立方加平方，分别输出 `18, 12` 和 `36, 33`，随后打印训练前后损失。
+只测试 CPU 目标时可不设置 `VG_TEST_VULKAN`。[离线回归](../test_ports.py)使用独立分发目录。CUDA Samples 示例输出 `7, 3, 14, 32`。micrograd 在 `x=3` 时默认计算两次平方之和，加 `cubic` 后计算立方加平方，分别输出 `18, 12` 和 `36, 33`，随后打印训练前后损失。
 
-## 三个 VG 目标和原版 micrograd
+## 两个 VG 目标和原版 micrograd
 
-以下命令需要安装 [LLVM 原生构建依赖](../../README.md#可选的-llvm-原生构建)。省去构建和测试命令中的 `native` 即可只测 CPU 参考目标和 Vulkan。已有上游源码缓存时可省去 `--fetch`。
+以下命令需要安装 [LLVM 原生构建依赖](../../README.md#可选的-llvm-原生构建)。省去构建和测试命令中的 `native` 即可只测 Vulkan。已有上游源码缓存时可省去 `--fetch`。
 
 ```powershell
 python -B tests/ports/upstream.py --fetch
-foreach ($target in 'cpu-ref','vulkan','native') {
+foreach ($target in 'vulkan','native') {
     foreach ($test in 'measure','graphs') {
         .\vg.cmd build "tests/ports/$test.vg" --native tests/ports/clock.cpp --target $target --out "build/stage15/$target/$test"
     }
 }
-python -B tests/ports/samples.py cpu-ref vulkan native
-python -B tests/ports/gradients.py cpu-ref vulkan native --rounds 31
+python -B tests/ports/samples.py vulkan native
+python -B tests/ports/gradients.py vulkan native --rounds 31
 ```
 
 [样例脚本](samples.py) 使用固定随机种子，整数和直方图逐项比较。矩阵包括 31 × 33 乘 33 × 17、32、256、512 方阵。小规模用精确二进制分数，大矩阵用一般 FP32 输入和独立 FP64 计算，要求最大绝对误差小于 0.001 且相对 L2 小于 0.00001。每次都检查完整结果，计时区间内只观察一个结果。

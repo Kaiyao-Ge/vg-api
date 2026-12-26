@@ -203,7 +203,7 @@ cpu void main() { int n = 4; Array<int> b(n); for (int i=0; i<n; ++i) b[i] = 3-i
                     self.assertEqual(observe(source.replace("USES", uses), target, {}), (expected, None))
 
     def test_plan(self):
-        for target in ("cpu-ref", "vulkan"):
+        for target in ("native", "vulkan"):
             with self.subTest(target=target):
                 row, mul, scatter, mix, sparse, advance = parse(SOURCE, target=target).plan
                 self.assertEqual(list(advance.owners.values()), ["ticks"])

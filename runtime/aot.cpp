@@ -8,6 +8,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <optional>
 
 namespace {
 // Compiled code holds a text by its characters, which end with a zero for native functions.
@@ -183,7 +184,7 @@ int vg_extent(State* s, int rank, int n0, int n1, int n2, const char* site) {
 void vg_same_shape(State* s, ArrayView* a, ArrayView* b, const char* site) { s->f.sameShape(*a, *b, site); }
 void vg_range(State* s, int n, int limit, int equal, const char* site) {
   if (equal) s->f.mapSize(n,limit,site);
-  else s->f.range(n,{limit},site);
+  else s->f.range(n,limit,site);
 }
 void vg_fit(State* s, ArrayView* v, const char* site) { s->f.fit(*v, site); }
 void vg_conflict(State* s, const char* message, const char* site) { s->f.fail(message, site); }
@@ -292,9 +293,9 @@ vg_context* vg_begin(State* s, const char* name) {
 void* vg_borrow(State* s, ArrayView* v, int fp, int read, int write) {
   if (write) s->f.detach(*v, !read && !v->length);
   if (fp)
-    s->spans.emplace_back(std::in_place_index<1>, *s->call, Array<float>{*v}, read, write, v);
+    s->spans.emplace_back(std::in_place_index<1>, *s->call, *v, read, write);
   else
-    s->spans.emplace_back(std::in_place_index<0>, *s->call, Array<int>{*v}, read, write, v);
+    s->spans.emplace_back(std::in_place_index<0>, *s->call, *v, read, write);
   return std::visit([](auto& a) -> void* { return a.data.data(); }, s->spans.back());
 }
 const char* vg_end(State* s, int status, const char* text, int stringResult) {

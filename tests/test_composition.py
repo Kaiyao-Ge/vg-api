@@ -124,7 +124,7 @@ cpu void main() { other(); }
         source = PICK.replace("dst = filter(src,", """
             Array<int> projected = map(src, twice);
             dst = filter(projected,""")
-        idle = demo.parse(source + "cpu void main() {}")
+        idle = demo.parse(source + "cpu void main() { print(data[0]); }")
         self.assertEqual(set(idle.arrays), {"data"})
         active = demo.parse(source + """
 Array<int> dst(8);

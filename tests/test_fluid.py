@@ -9,7 +9,7 @@ import unittest
 
 import demo
 from .cases import each
-from .test_app import BACKENDS, build, run
+from .test_app import APPLICATIONS, build, run
 
 FLUID = demo.EXAMPLES / "fluid"
 STROKES = [(.23,.36,120,45,.05,.65,1.4), (.76,.65,-110,-50,1.5,.08,.32),
@@ -99,7 +99,7 @@ def error(actual, expected):
 
 
 class FluidTest(unittest.TestCase):
-    @each(BACKENDS)
+    @each(APPLICATIONS)
     def test_evolution_and_replay(self, target):
         with tempfile.TemporaryDirectory() as tmp:
             samples = list(reference())

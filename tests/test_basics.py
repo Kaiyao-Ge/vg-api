@@ -894,11 +894,13 @@ cpu void main() {{ lift(); }}"""
     @each(VECTORS | {"camera": (PERSPECTIVE, [0.3, 0.4, 8.45, 8.45, 3.0, -2.0, 1.0, 1.0,
                                               1.0, 1.0, 1.0, 1.0, 0.2140411, 0.0015480, 1.0])})
     def test_vectors(self, name, source, expected):
-        """The computing targets have no vectors."""
         if name != "camera":  # The interpreter has no perspective.
             self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
-        with self.assertRaisesRegex(ValueError, "E0102"):
-            demo.parse(source, target="cpu-ref")
+        if "gpu void" in source:  # Only CPU functions have vectors on the CPU.
+            with self.assertRaisesRegex(ValueError, "E0102.*in a GPU function"):
+                demo.parse(source, target="native")
+        else:
+            self.assertEqual(mismatch((expected, None), observe(source, "native", {})), "")
         if DEVICE:
             for options in ({}, {"reference": True}):
                 with self.subTest(options=options):

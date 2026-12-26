@@ -10,7 +10,6 @@ from .ir import F32, I32, MAT4, VECTORS
 class Instruction:
     spirv: int | str  # Its number in GLSL.std.450 or the name of an instruction of SPIR-V.
     cpu: object = None  # A function that LLVM knows, or how aot.Code builds the value. Fragments alone have the others.
-    cpp: str = ""
     value: object = None  # For constant expressions.
     whole: bool = False  # Does the CPU need whole vectors? Otherwise it takes one component at a time.
 
@@ -60,32 +59,32 @@ def turn(m, v):
 
 # By name and the types of the arguments. A vector stands for its components.
 INSTRUCTIONS = {
-    ("sin", F32): Instruction(13, "llvm.sin.f32", "sin", math.sin),
-    ("cos", F32): Instruction(14, "llvm.cos.f32", "cos", math.cos),
-    ("tan", F32): Instruction(15, "tanf", "tanf", math.tan),
-    ("atan", F32): Instruction(18, "atanf", "atanf", math.atan),
-    ("atan", F32, F32): Instruction(25, "atan2f", "atan2f", angle),
-    ("exp", F32): Instruction(27, "llvm.exp.f32", "expf", math.exp),
-    ("log", F32): Instruction(28, "llvm.log.f32", "logf", math.log),
-    ("log2", F32): Instruction(30, "llvm.log2.f32", "log2f", math.log2),
-    ("pow", F32, F32): Instruction(26, "llvm.pow.f32", "powf", power),
-    ("sqrt", F32): Instruction(31, "llvm.sqrt.f32", "sqrtf", math.sqrt),
-    ("floor", F32): Instruction(8, "llvm.floor.f32", "floorf", math.floor),
-    ("abs", F32): Instruction(4, "llvm.fabs.f32", "fabsf", abs),
-    ("min", F32, F32): Instruction(37, smaller("<"), "std::min<float>", min),
-    ("max", F32, F32): Instruction(40, smaller(">"), "std::max<float>", max),
-    ("smoothstep", F32, F32, F32): Instruction(49, smoothstep, "smoothstep"),
-    ("dot", F32, F32): Instruction("Dot", lambda code, x, y: code.dot(x, y), "dot", dot, whole=True),
+    ("sin", F32): Instruction(13, "llvm.sin.f32", math.sin),
+    ("cos", F32): Instruction(14, "llvm.cos.f32", math.cos),
+    ("tan", F32): Instruction(15, "tanf", math.tan),
+    ("atan", F32): Instruction(18, "atanf", math.atan),
+    ("atan", F32, F32): Instruction(25, "atan2f", angle),
+    ("exp", F32): Instruction(27, "llvm.exp.f32", math.exp),
+    ("log", F32): Instruction(28, "llvm.log.f32", math.log),
+    ("log2", F32): Instruction(30, "llvm.log2.f32", math.log2),
+    ("pow", F32, F32): Instruction(26, "llvm.pow.f32", power),
+    ("sqrt", F32): Instruction(31, "llvm.sqrt.f32", math.sqrt),
+    ("floor", F32): Instruction(8, "llvm.floor.f32", math.floor),
+    ("abs", F32): Instruction(4, "llvm.fabs.f32", abs),
+    ("min", F32, F32): Instruction(37, smaller("<"), min),
+    ("max", F32, F32): Instruction(40, smaller(">"), max),
+    ("smoothstep", F32, F32, F32): Instruction(49, smoothstep),
+    ("dot", F32, F32): Instruction("Dot", lambda code, x, y: code.dot(x, y), dot, whole=True),
     ("reflect", F32, F32): Instruction(71, reflect, whole=True),  # About 8 % faster than the formula on Radeon.
     ("operator*", MAT4, F32): Instruction("MatrixTimesVector", lambda code, m, v: code.turn(m, v),
                                            value=turn, whole=True),
     ("dFdx", F32): Instruction("DPdx"),
     ("dFdy", F32): Instruction("DPdy"),
-    ("abs", I32): Instruction(5, magnitude, "std::abs", lambda x: c_int32(abs(x)).value),
-    ("min", I32, I32): Instruction(39, "llvm.smin.i32", "std::min<int>", min),
-    ("max", I32, I32): Instruction(42, "llvm.smax.i32", "std::max<int>", max),
-    ("transpose", MAT4): Instruction("Transpose", lambda code, m: code.transpose(m), "transpose", whole=True),
-    ("inverse", MAT4): Instruction(34, lambda code, m: code.inverse(m), "inverse", whole=True),
+    ("abs", I32): Instruction(5, magnitude, lambda x: c_int32(abs(x)).value),
+    ("min", I32, I32): Instruction(39, "llvm.smin.i32", min),
+    ("max", I32, I32): Instruction(42, "llvm.smax.i32", max),
+    ("transpose", MAT4): Instruction("Transpose", lambda code, m: code.transpose(m), whole=True),
+    ("inverse", MAT4): Instruction(34, lambda code, m: code.inverse(m), whole=True),
 }
 
 

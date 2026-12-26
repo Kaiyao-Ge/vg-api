@@ -37,6 +37,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
+          echo 'cpu void main() { print(cross(vec3(1,2,3), vec3(0,1,0)).z); }' > build/vectors.vg
+          python3 vg.py run build/vectors.vg | grep -x 1
           python3 -m tests test_aot test_build test_targets test_app test_reference test_diagnostics test_differential test_shapes
           VG_TEST_TARGETS=native python3 -m tests test_lengths
 

@@ -778,7 +778,7 @@ class ShapesTest(unittest.TestCase):
         host = demo.lower(step("dst[y,x] = src[y,min(x+1,2)];", span="2,3"))[-1]
         self.assertEqual(re.findall(r"sge i64 .*, (\d)", host), ["2", "3", "2", "3"])
         source, expected = PROGRAMS["counted forward"]
-        self.assertEqual(observe(source, "cpu-ref", {"reference": True}), (expected, None))
+        self.assertEqual(observe(source, "native", {"reference": True}), (expected, None))
 
     @each({name: (source, expected, None) for name, (source, expected) in CPU_PROGRAMS.items()} |
           {name: (source, [], code) for name, (source, code) in CPU_FAULTS.items()})
@@ -871,5 +871,5 @@ int32_t vg_ext_use(vg_context* c, const int32_t* p, int32_t h, int32_t w, const 
             path.write_text(source)
             hooks[0].write_text(native)
             hooks[1].write_text('#include "vg_native.h"\n')
-            result = run(build(root, path, "cpu-ref", "--native", hooks[0], "--native", hooks[1]), "cpu-ref")
+            result = run(build(root, path, "native", "--native", hooks[0], "--native", hooks[1]), "native")
             self.assertIn("234", result.stdout.splitlines(), result.stderr)

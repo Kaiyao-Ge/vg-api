@@ -6,7 +6,7 @@ import unittest
 import demo
 from compiler.frontend import analyze, specialize
 from .shaders import host_calls, opcodes
-from .test_app import HAS_LLVM, build, run
+from .test_app import build, run
 from .test_domains import SUM
 
 
@@ -40,7 +40,7 @@ class PlanTest(unittest.TestCase):
         path = demo.HERE / "tests/ports/measure.vg"
         ir = analyze(path.read_text(), source_path=path)
         self.assertFalse({"vg_pairs", "vg_work"} & ir.arrays.keys())
-        for target in ("cpu-ref", "vulkan"):
+        for target in ("native", "vulkan"):
             plan = specialize(ir, target)
             self.assertEqual(sum(b.function == "matrixPair" for b in plan.plan), 1)
 
@@ -56,7 +56,6 @@ class PlanTest(unittest.TestCase):
         self.assertNotIn("length", host_calls(host, "measure"))
 
 
-@unittest.skipUnless(HAS_LLVM, "requires llvmlite")
 class NativeTest(unittest.TestCase):
     def test_examples(self):
         for name, expected in (("arrays",[84]), ("chain",[129,66]), ("cuda-samples/main",[7,3,14,32,32]),

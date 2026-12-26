@@ -17,7 +17,6 @@ import time
 import zlib
 
 from compiler import codegen
-from compiler.compute import host_code
 from compiler.frontend import LIB, analyze, parse
 from compiler.native import header, module_header
 from compiler.targets import TARGETS
@@ -102,8 +101,6 @@ def publish(files, out, owner):
 
 
 def cmake(*args):
-    if not (HERE / "CMakeLists.txt").is_file():
-        raise ValueError("This VG package has no C++ sources. --target cpu-ref needs the VG source tree")
     result = subprocess.run(["cmake", *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             encoding="utf-8", errors="replace")
     if result.returncode or "warning" in result.stdout.lower():
@@ -133,20 +130,16 @@ def changed():
 @cache
 @alone(BUILD.parent)
 def build(target="vulkan"):
-    """Bring the runtime up to date. Only VG developers and the cpu-ref target need this."""
-    folder = build_dir(target)
-    folder.mkdir(parents=True, exist_ok=True)
-    if target == "cpu-ref":
-        cmake("-S", HERE, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVG_TARGET=" + target)
-        return cmake("--build", folder, "--target", "vg_runtime", "vg_cli")
+    """Bring a launcher up to date. Only VG developers need this."""
+    BUILD.mkdir(parents=True, exist_ok=True)
     stamp = changed()
     # CMake cannot reuse a folder that was configured from another source folder.
     folder = BUILD.parent / ("launcher-" + target)
     folder.mkdir(exist_ok=True)
     services = "".join(f'import "{(LIB / name).as_posix()}.vg";\n' for name in ("system", "input", "image"))
     update(folder / "vg_native.h", header(parse(services + "cpu void main() {}")))
-    cmake("-S", HERE / "runtime/app", "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DVG_AOT=ON",
-          "-DVG_TARGET=" + ("vulkan" if target == "vulkan" else "cpu-ref"))
+    cmake("-S", HERE / "runtime/app", "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+          "-DVG_TARGET=" + target)
     goals = ("application", "sample_assets") if target == "vulkan" else ("application",)
     cmake("--build", folder, "--target", *goals)
     files = [folder / "vg/courtyard.bin"] if target == "vulkan" else []
@@ -177,7 +170,6 @@ def launcher(target):
 
 
 def compile_object(ir):
-    # Whole programs for cpu-ref do without llvmlite.
     try:
         from compiler import aot
     except ModuleNotFoundError as error:
@@ -185,44 +177,6 @@ def compile_object(ir):
             raise
         raise ValueError("Install llvmlite with python -m pip install --target build/llvm llvmlite==0.48.0")
     return aot.compile_object(ir)
-
-
-@cache
-def host_commands():
-    """How to compile and link vg_host.cpp, and a mark that changes with these commands and with the runtime."""
-    mark = hashlib.sha256()
-    for path in sorted((HERE / "runtime").glob("*.*")):  # A source that is saved during the build needs another one.
-        mark.update(path.read_bytes())
-    build("cpu-ref")
-    commands = subprocess.check_output(["ninja", "-C", build_dir("cpu-ref"), "-t", "commands", "vg_host"],
-                                       encoding="locale").splitlines()[-2:]
-    mark.update("".join(commands).encode())
-    return commands, mark.digest()
-
-
-def host_executable(host, target="cpu-ref"):
-    """Every different program is built once."""
-    source = ('#include "host.hpp"\nstruct Program : Host {\n' + host +
-              '};\nvoid runProgram(Frames& frames) { runHost<Program>(frames); }\n').encode("utf-8")
-    commands, mark = host_commands()
-    folder, name = build_dir(target), "vg_" + hashlib.sha256(mark + source).hexdigest()[:24]
-    path = folder / "hosts" / (name + EXE.suffix)
-    if not path.is_file():
-        own = f"{name}_{os.getpid()}"  # Another process may build the same program.
-        objects = folder / "CMakeFiles" / (own + ".dir")
-        for new in (path.parent, objects):
-            new.mkdir(exist_ok=True)
-        (folder / (own + ".cpp")).write_bytes(source)
-        for command in commands:
-            # The folder of the checkout may contain this name too.
-            command = re.sub(r'vg_host(?=\.dir[\\/]|(\.\w+)*([\s"]|$))', own, command)
-            subprocess.run(command, shell=True, cwd=folder, check=True)
-        if not path.is_file():
-            os.replace(folder / path.name.replace(name, own), path)
-        shutil.rmtree(objects)
-        for file in folder.glob(f"*{own}*"):
-            file.unlink()
-    return path
 
 
 def save_png(path, w, h, rgba, depth=8):
@@ -295,13 +249,13 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
         raise ValueError("Multiple frames require cpu void main()")
     compute = not ir.graphics
     window = interactive and not headless and not compute
-    if target == "vulkan":
+    if ir.target == "vulkan":
         write_assets(ir, out, source_path, overrides)
-        (out / "app.o").write_bytes(compile_object(ir))
-        command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage]
-        command += (["--frames", str(frames)] if frames else []) + ["--headless"] * (not window)
-    else:
-        command = [host_executable(host_code(ir, overrides), target), device, str(frames or 1), storage]
+    elif overrides:
+        raise ValueError("Graphics overrides require Vulkan")
+    (out / "app.o").write_bytes(compile_object(ir))
+    command = [launcher(ir.target), "--raw", ".", "--device", device, "--storage", storage]
+    command += (["--frames", str(frames)] if frames else []) + ["--headless"] * (not window)
     run = subprocess.run(command, cwd=out, encoding="utf-8", errors="surrogateescape",
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     if run.returncode and "VG E0" in run.stdout:
@@ -328,8 +282,7 @@ def render(source, out, device, overrides=None, source_path=EXAMPLE, *, frames=N
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", nargs="?", type=Path, default=EXAMPLE)
-    cli.add_argument("--target", choices=TARGETS, default="vulkan",
-                     help="cpu-ref needs the VG source tree")
+    cli.add_argument("--target", choices=TARGETS, default="vulkan")
     cli.add_argument("--device", help="Device name substring (Vulkan defaults to RTX)")
     cli.add_argument("--storage", choices=("mapped", "device", "mixed", "mixed-reverse", "auto"), default="mapped",
                      help="Array storage policy for the Vulkan runtime")
@@ -366,8 +319,6 @@ def main():
             emit_module(ir, opts.out, opts.source)
         return
     overrides = {"sunAngle": opts.sun} if opts.sun is not None else {}
-    if opts.target == "cpu-ref":
-        build(opts.target)
     # Programs may run at the same time, so the output folder gets only the result.
     with tempfile.TemporaryDirectory() as tmp:
         pixels = render(source, Path(tmp), opts.device, overrides, opts.source,

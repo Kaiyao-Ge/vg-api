@@ -104,7 +104,7 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
 
     def test_plan(self):
         from .test_versions import SCATTER
-        for target in ("vulkan", "cpu-ref"):
+        for target in ("vulkan", "native"):
             with self.subTest(target=target):
                 src = SOURCE.split("Array<int> data")[0]
                 src += "cpu void main() { Array<int> a(4); shift(&a,4); guarded(&a,4); }"

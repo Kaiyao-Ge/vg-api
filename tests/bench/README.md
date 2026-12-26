@@ -28,12 +28,12 @@ python -B tests/bench/scenes.py build/hand --device AMD --scenes room flow --fra
 每个目标各构建三个程序。只测 VG 时可省去 `hand`，无需 NVRTC。只测 Vulkan 时，构建和测量均只保留 Vulkan 一项。VG 编译依赖见[项目首页](../../README.md)。Vulkan 默认选择设备名含 RTX 的设备，可用 `VG_TEST_VULKAN` 指定。手写标尺选择 NVIDIA 设备 0。计时前关闭验证层和其他 GPU 任务。
 
 ```powershell
-foreach ($t in 'vulkan','cpu-ref','native') {
+foreach ($t in 'vulkan','native') {
     python -B vg.py build tests/bench/kernels.vg --native tests/ports/clock.cpp --target $t --out "build/bench/$t/kernels"
     python -B vg.py build tests/bench/temps.vg --target $t --out "build/bench/$t/temps"
     python -B vg.py build examples/fluid/main.vg --target $t --out "build/bench/$t/fluid"
 }
-python -B tests/bench/measure.py hand build/bench/vulkan build/bench/cpu-ref build/bench/native --out build/bench/results.json
+python -B tests/bench/measure.py hand build/bench/vulkan build/bench/native --out build/bench/results.json
 python -B tests/bench/measure.py build/bench/vulkan --delta --cases small psum psum2
 ```
 

@@ -14,7 +14,7 @@ from compiler import frontend
 from compiler.targets import TARGETS
 from .cases import each
 from .test_access import CROP, STEP
-from .test_app import BACKENDS, DEVICE, build, run
+from .test_app import APPLICATIONS, DEVICE, build, run
 from .test_composition import RETURNS
 from .test_domains import BASE, FILL, SUM, ZIP
 from .test_modules import reference
@@ -32,13 +32,13 @@ ALIAS = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0
 
 class TargetTest(unittest.TestCase):
     def test_compiler_targets(self):
-        self.assertCountEqual(TARGETS, ("cpu-ref", "vulkan"))
+        self.assertCountEqual(TARGETS, ("native", "vulkan"))
         with self.assertRaisesRegex(ValueError, "supported target.*unknown"):
             frontend.parse("cpu void main() {}", target="unknown")
 
     def test_count_only_has_no_element_storage(self):
-        host = demo.lower(LENGTH_ONLY, target="cpu-ref")[-1]
-        self.assertNotRegex(host, r"v_selected = .*vg\.array")
+        host = demo.lower(LENGTH_ONLY, target="native")[-1]
+        self.assertRegex(host, r'(%\S+) = call i8\* @"vg_prefix".*\n *store i8\* \1, i8\*\* @"g\.selected"')
 
     def test_logical_program_is_independent_of_target_order(self):
         cases = [(PLATE, ("measure", "advance"))]
@@ -48,7 +48,7 @@ class TargetTest(unittest.TestCase):
             before = ir.dump()
             self.assertNotRegex(before, "vgFault|vgGroup|vgPartial|indirect|device_length|vgCount_")
             self.assertFalse(ir.plan)
-            for target in ("vulkan", "cpu-ref", "vulkan"):
+            for target in ("vulkan", "native", "vulkan"):
                 backend = frontend.specialize(ir, target)
                 self.assertEqual(ir.dump(), before)
                 self.assertTrue(backend.plan)
@@ -58,9 +58,28 @@ class TargetTest(unittest.TestCase):
                 self.assertFalse(ir.graphics)
 
     def test_only_reachable_graphics_require_a_graphics_target(self):
-        with self.assertRaisesRegex(ValueError, "cpu-ref.*display.*graphics"):
+        with self.assertRaisesRegex(ValueError, "native.*display.*graphics"):
             frontend.parse(PLATE.read_text(encoding="utf8"), source_path=PLATE,
-                           exports=["measure", "advance", "display"], target="cpu-ref")
+                           exports=["measure", "advance", "display"], target="native")
+
+    def test_only_gpu_work_needs_a_gpu(self):
+        loop = "Array<int> a(4); gpu void fill() { parallel for (int i : range(4)) a[i] = i; } cpu void main() { CALL }"
+        for source, target in ((loop.replace("CALL", ""), "native"), (loop.replace("CALL", "fill();"), "vulkan"),
+                               ("gpu float half(float x) { return x/2; } cpu void main() { print(half(3)); }", "native"),
+                               ("cpu void main() { Image<vec4> c(4,4); clear(c,vec4(1)); }", "vulkan"),
+                               ("struct V { vec4 at; }; cpu void main() { Array<V> v(3); Mesh<V> m = mesh(v); }", "vulkan"),
+                               ("cpu void main() { while (nextFrame()) print(seconds()); }", "native")):
+            with self.subTest(source):
+                self.assertEqual(frontend.parse(source).target, target)
+        module = frontend.parse("cpu int one() { return 1; }", exports=["one"])
+        self.assertEqual(module.target, "vulkan")  # Like the runtime that its project has built.
+
+    def test_vectors_of_gpu_functions_need_vulkan(self):
+        source = """Array<vec3> a(4);
+gpu void fill() { parallel for (int i : range(4)) a[i] = vec3(i); }
+cpu void main() { fill(); }"""
+        with self.assertRaisesRegex(ValueError, r"E0102.* in fill\(\)  native: main uses unsupported type vec3 in a GPU"):
+            frontend.parse(source, target="native")
 
 
 class ComputeTest(unittest.TestCase):
@@ -68,8 +87,8 @@ class ComputeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "app.vg"
             path.write_text(source, encoding="utf8")
-            out = Path(tmp) / "cpu-ref"
-            p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--target", "cpu-ref",
+            out = Path(tmp) / "native"
+            p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--target", "native",
                                 "--out", out, *flags], stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, text=True)
             if error:
@@ -77,7 +96,7 @@ class ComputeTest(unittest.TestCase):
                 self.assertRegex(p.stdout, error)
                 return
             self.assertEqual(p.returncode, 0, p.stdout)
-            self.assertIn("VG cpu-ref", p.stdout)
+            self.assertIn("VG native", p.stdout)
             self.assertNotIn("Vulkan:", p.stdout)
             self.assertEqual([int(x) for x in p.stdout.splitlines() if x.lstrip("-").isdigit()],
                              expected, p.stdout)
@@ -146,7 +165,7 @@ class ThermalComputeTest(unittest.TestCase):
             self.assertNotRegex(p.stdout + p.stderr, "VUID-|SYNC-HAZARD|Validation Error")
         return old.stdout
 
-    @each(BACKENDS)
+    @each(APPLICATIONS)
     def test_external_host(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -163,7 +182,7 @@ class ThermalComputeTest(unittest.TestCase):
                 for out in ("host", "VG 输出"):
                     self.assertEqual((root/out/(path.stem+".pgm")).read_bytes(), expected)
             log = self.simulate(target, root, 42, *self.photos)
-            self.assertIn({"cpu-ref": "frames=84", "vulkan": "dispatches=336"}[target], log)
+            self.assertIn({"native": "frames=84", "vulkan": "dispatches=336"}[target], log)
             trace = (root/"host/feedback.csv").read_text()
             lines = trace.splitlines()
             self.assertEqual((len(lines), lines[42], lines[-1]), (85, "1,42,22674,44866", "2,42,20081,42664"))
@@ -186,7 +205,7 @@ class ThermalComputeTest(unittest.TestCase):
             self.assertIn("missing.png", p.stderr)
             self.assertIn("VG E0301", p.stderr)
 
-    @each({f"{target} from {first}": (target, first) for target in BACKENDS for first in range(1, 42, 4)})
+    @each({f"{target} from {first}": (target, first) for target in APPLICATIONS for first in range(1, 42, 4)})
     @unittest.skipUnless("VG_TEST_ALL_FRAMES" in os.environ, "set VG_TEST_ALL_FRAMES")
     def test_every_frame(self, name, target, first):
         """Neither application needs instrumentation. Stopping after each frame shows its whole temperature field."""

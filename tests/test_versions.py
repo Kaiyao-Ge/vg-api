@@ -221,7 +221,7 @@ class VersionTest(unittest.TestCase):
 
     def test_storage_choice(self):
         from compiler.frontend import parse
-        for target in ("cpu-ref", "vulkan"):
+        for target in ("native", "vulkan"):
             with self.subTest(target=target):
                 shift, = parse(SHIFT,target=target).plan
                 self.assertEqual(list(shift.versions.values()),[("a",False)])
@@ -266,7 +266,7 @@ cpu void main() { reverse(); }"""
             source = borrows(functions, call)
             if "auto" not in functions:
                 self.assertEqual(evaluate(source), ([], "E0103"), name)
-            for target in ("cpu-ref", "vulkan"):
+            for target in ("native", "vulkan"):
                 for fuse in (True, False):
                     place = r"2:\d+ in again" if name == "region" else r"\d:19 in main"
                     with self.subTest(name, target=target, fuse=fuse), self.assertRaisesRegex(ValueError, "E0103.*" + place):
@@ -283,7 +283,7 @@ cpu void main() { reverse(); }"""
     def test_fluid_versions(self):
         from compiler.frontend import parse
         path = Path(__file__).resolve().parents[1] / "examples/fluid/main.vg"
-        for target in ("cpu-ref", "vulkan"):
+        for target in ("native", "vulkan"):
             with self.subTest(target=target):
                 batches = parse(path.read_text(), source_path=path, target=target).plan
                 self.assertFalse(any(b.owners for b in batches))

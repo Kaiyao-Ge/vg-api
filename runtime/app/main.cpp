@@ -1,34 +1,24 @@
 #include "aot.hpp"
+#include "loader.hpp"
 #include <charconv>
 #include <cstdio>
-#include <iostream>
-#ifdef VG_AOT
-#include "loader.hpp"
 #include <fstream>
-#ifndef _WIN32
-#include <dlfcn.h>
-#endif
-extern "C" int32_t vg_error(vg_context*, const char*);
-#else
-#include "host.hpp"
-#include "vg_native.h"
-#include "app.hpp"
-#endif
+#include <iostream>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 namespace fs = std::filesystem;
 
-#ifdef VG_PNG
+extern "C" int32_t vg_error(vg_context*, const char*);
 void savePreview(const fs::path&, uint32_t, uint32_t, std::span<const unsigned char>);
-#endif
 
-#ifdef VG_AOT
 #define LIB(name) extern "C" void name();
 #include "symbols.def"
 static fs::path resources;
@@ -64,7 +54,6 @@ static void saveRaw(uint32_t width, uint32_t height, std::span<const unsigned ch
   out.close();
   if (!out) throw std::runtime_error("Cannot write frame.rgba");
 }
-#endif
 
 // Locate the compiled resources beside the executable, independent of the caller's cwd.
 #ifdef _WIN32
@@ -82,21 +71,15 @@ int main(int argc, char** argv) try {
   auto exe = fs::read_symlink("/proc/self/exe");
   auto argument = [&](int i) { return std::string(argv[i]); };
 #endif
-#ifdef VG_AOT
   // demo.py runs the launcher itself on the files in one folder. A finished program has its own.
   const bool raw = argc > 2 && argument(1) == "--raw" && !fs::exists(exe.parent_path() / "resources");
   resources = raw ? vg::fromUtf8(argument(2)) : exe.parent_path() / "resources";
   const auto code = vg::load(resources, find);
   const bool usesArguments = *code->get<const int*>("usesArguments");
   const auto defaultMode = vg::Mode(*code->get<const int*>("defaultMode"));
-  const int first = raw ? 3 : 1;
-#else
-  const auto resources = exe.parent_path() / "resources";
-  const int first = 1;
-#endif
   vg_context context;
   vg::Options options{.device="", .storage="auto", .mode=defaultMode, .report=true};
-  for (int i = first; i < argc; ++i) {
+  for (int i = raw ? 3 : 1; i < argc; ++i) {
     auto arg = argument(i);
     auto value = [&] {
       if (++i == argc) throw std::invalid_argument("Missing value for " + arg);
@@ -126,23 +109,11 @@ int main(int argc, char** argv) try {
   context.window = options.mode == vg::Mode::Window;
   options.input = &context.input;
   if (!usesArguments && !context.window && !options.frames) options.frames = 1;
-#ifdef VG_PNG
   options.onImage = [&](auto w, auto h, auto pixels) {
     savePreview(vg::fromUtf8(context.preview.empty() ? "preview.png" : context.preview), w, h, pixels);
   };
-#endif
-#ifdef VG_AOT
   if (raw) options.onImage = saveRaw;
-#endif
-  vg::execute(resources, options, [&](Frames& frames) {
-#ifdef VG_AOT
-    vg::Program(*code, frames, context);
-#else
-    Program app{{frames}, context};
-    app.vgInit();
-    app.main();
-#endif
-  });
+  vg::execute(resources, options, [&](Frames& frames) { vg::Program(*code, frames, context); });
   return 0;
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';

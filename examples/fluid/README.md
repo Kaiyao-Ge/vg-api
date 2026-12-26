@@ -2,7 +2,7 @@
 
 本例移植了 Pavel Dobryakov 的 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3)，保留 [MIT 许可](LICENSE)。[首版](first/) 保留第一次移植时的写法，可以单独运行。[扩展版](application.vg) 用现在的语言重写了同一个求解器，加入图片障碍物、可调黏性、输入回放和状态恢复。应用逻辑和数值计算都用 VG 编写。原生库处理 PNG、字节读写和系统输入。
 
-在仓库根目录执行下列命令。依赖和其他平台说明见[项目首页](../../README.md)。窗口仅支持 Vulkan。除了窗口，Vulkan 还支持离屏绘制。计算入口 `main.vg` 可选 `vulkan`、`cpu-ref` 或 `native`。
+在仓库根目录执行下列命令。依赖和其他平台说明见[项目首页](../../README.md)。窗口仅支持 Vulkan。除了窗口，Vulkan 还支持离屏绘制。计算入口 `main.vg` 可选 `vulkan` 或 `native`。
 
 ## 运行及回放
 
@@ -29,7 +29,7 @@
 .\vg.cmd run examples/fluid/main.vg --target vulkan --out dist/vulkan/fluid-main -- --device RTX --load end.bin --frames 60 --save more.bin
 
 # 在没有 GPU 的机器上运行小规模计算。
-.\vg.cmd run examples/fluid/main.vg --target cpu-ref --out dist/cpu-ref/fluid-main -- --size 24 --dye 48 --frames 4 --save cpu.bin
+.\vg.cmd run examples/fluid/main.vg --target native --out dist/native/fluid-main -- --size 24 --dye 48 --frames 4 --save cpu.bin
 ```
 
 | 选项 | 含义 |
@@ -109,7 +109,7 @@ $env:VG_TEST_ALL_FRAMES = '1'
 python -B -m unittest -v tests.test_fluid
 ```
 
-[测试](../../tests/test_fluid.py) 使用独立 Python 双精度求解器核对 `cpu-ref` 和指定的 Vulkan 设备。速度和压力网格为 32 × 24，染料为 64 × 48。逐步核对前四步的全部场值，最大绝对误差要求小于 0.001，相对 L2 误差小于 0.0001。还验证黏性、障碍、记录、中断恢复、损坏输入和尺寸预算。设置 `VG_TEST_ALL_FRAMES` 时额外核对首版与扩展版在同一后端生成的完整存档字节。
+[测试](../../tests/test_fluid.py) 使用独立 Python 双精度求解器核对 `native` 和指定的 Vulkan 设备。速度和压力网格为 32 × 24，染料为 64 × 48。逐步核对前四步的全部场值，最大绝对误差要求小于 0.001，相对 L2 误差小于 0.0001。还验证黏性、障碍、记录、中断恢复、损坏输入和尺寸预算。设置 `VG_TEST_ALL_FRAMES` 时额外核对首版与扩展版在同一后端生成的完整存档字节。
 
 若要对照上游，准备指定版本的 `script.js` 和支持 WebGL 2 的 Chromium 浏览器。下面的可选测试在独立临时配置中加载本地页面，校验源码指纹，固定输入和步长，跳过随机初始化、GUI 和可选后处理。
 

@@ -92,34 +92,3 @@ inline void run(const Options& options, auto body) {{
 }}
 }} // namespace vg
 """
-
-
-def wrapper(name, fn):
-    lines = [f'vg::NativeCall call(vg, native, "{name}");']
-    args, outputs = ["&native"], []
-    for p, mode in zip(fn.params, fn.external):
-        arg = "v_" + p.name
-        if not mode:
-            args.append(arg + (".c_str()" if p.type == STRING else ""))
-            continue
-        buf = "buf_" + p.name
-        if mode != "read":
-            discard = f", !{arg}.view.length" if mode == "write" else ""
-            lines.append(f"vg.detach({arg}.view{discard});")
-        lines.append(f"vg::Borrow {buf}(call, {arg}, {str(mode != 'write').lower()}, "
-                     f"{str(mode != 'read').lower()});")
-        args.append(buf + ".data.data()")
-        args.extend([f"{arg}.length({k})" for k in range(p.type.rank)] if p.type.rank > 1 else
-                    [f"int32_t({buf}.data.size())"])
-        if mode != "read":
-            outputs.append(f"{buf}.commit();")
-    if fn.result != VOID:
-        lines.append(C_TYPE[fn.result] + " result{};")
-        args.append("&result")
-    lines.append(f"call.check(vg_ext_{fn.provided or name}({', '.join(args)}));")
-    if fn.result == STRING:
-        lines.append("auto value = call.copyString(result);")
-    lines.extend(outputs)
-    if fn.result != VOID:
-        lines.append("return value;" if fn.result == STRING else "return result;")
-    return "\n".join(lines)

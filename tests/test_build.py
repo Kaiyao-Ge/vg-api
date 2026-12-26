@@ -1,4 +1,4 @@
-"""Prebuilt launchers, the objects they load, and the C++ hosts of the reference target."""
+"""Prebuilt launchers, the objects they load and the folders of finished programs."""
 from contextlib import redirect_stderr
 import io
 from itertools import groupby
@@ -15,59 +15,26 @@ from unittest.mock import patch
 import demo
 import package
 from .cases import each
-from .test_app import APPLICATIONS, CLI, DEVICE, HAS_LLVM, build, run
+from .test_app import APPLICATIONS, CLI, DEVICE, build, run
 
 
-class HostBuildTest(unittest.TestCase):
-    def test_switching_programs_preserves_both_native_builds(self):
-        demo.build("cpu-ref")
-        a, b = [(demo.EXAMPLES / name).read_text(encoding="utf-8")
-                for name in ("arrays.vg", "chain.vg")]
-
-        def executable(source):
-            return demo.host_executable(demo.lower(source, target="cpu-ref")[-1])
-
-        first = executable(a)
-        stamp = first.stat().st_mtime_ns
-        second = executable(b)
-        self.assertNotEqual(first, second)
-        self.assertTrue(second.is_file())
-        self.assertEqual(executable(a), first)
-        self.assertEqual(first.stat().st_mtime_ns, stamp)
-
-    def test_unused_names_print_no_warning(self):
-        """The author of the VG program cannot change the C++ code that g++ would complain about."""
-        source = """struct P { int a; }; Array<int> a(4);
-gpu int same(int i, int unread) { int z = i; z += 1; return i; }
-gpu void run(int unread) { parallel for (int i : range(4)) { int k = 3; P p = P{i}; p.a = 3; a[i] = same(i,2); } }
-cpu int one(int unread) { int k = 2; float x = 3; return 1; }
-cpu void main() { bool b = true; b = false; string s = "s"; run(one(1)); print(a[1]); }"""
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "unused.vg"
-            path.write_text(source)
-            result = subprocess.run([sys.executable, "-B", demo.__file__, path, "--target", "cpu-ref", "--out", folder],
-                                    capture_output=True, text=True, env=os.environ | {"VG_BUILD_DIR": folder})
-        self.assertEqual((result.returncode, result.stderr), (0, ""))
-        self.assertNotIn("warning", result.stdout)
-
+class BuildTest(unittest.TestCase):
     def test_builds_take_turns(self):
-        """Two processes must never write the same launcher, application cache or output folder at once."""
+        """Two processes must never write the same launcher or output folder at once."""
         code = """
-import os, shutil, sys, time, demo, vg
+import os, shutil, sys, time, demo
 from pathlib import Path
 def step(*args):
     for pause in (0.2, 0):
         with open(sys.argv[1], "a") as log: print(os.getpid(), file=log)
         time.sleep(pause)
 demo.cmake = shutil.copy2 = os.replace = step
+os.utime = lambda *args, **times: None
 out = Path(sys.argv[1]).parent / "out"
 def publish(): demo.publish({"a": demo.__file__}, out, "app")
-def app():
-    demo.publish = lambda *args: None
-    vg.build(demo.EXAMPLES / "chain.vg", "cpu-ref", out, [])
 """
         # Each step writes two lines.
-        cases = [("demo.build('cpu-ref')", 2), ("publish()", 2), ("app()", 3)]
+        cases = [("demo.build('native')", 4 + (os.name == "nt")), ("publish()", 2)]
         for call, steps in cases:
             with self.subTest(call), tempfile.TemporaryDirectory() as folder:
                 log = Path(folder) / "log"
@@ -134,36 +101,6 @@ def app():
             demo.build.cache_clear()
 
 
-    def test_a_source_saved_during_a_build_marks_no_host(self):
-        """The commands name the host as a file. The folder of the checkout may have the same name."""
-        lines = ["c++ -c /vg_host/vg_host.cpp -o CMakeFiles/vg_host.dir/vg_host.cpp.obj",
-                 "c++ CMakeFiles/vg_host.dir/vg_host.cpp.obj -o vg_host" + demo.EXE.suffix]
-        with tempfile.TemporaryDirectory() as folder, patch.object(demo, "HERE", Path(folder)), \
-                patch.object(demo, "BUILD", Path(folder) / "build/vg"):
-            source, texts, started = Path(folder) / "runtime/main.cpp", ["new", "new"], []
-            source.parent.mkdir()
-            source.write_text("old")
-            demo.build_dir("cpu-ref").joinpath("CMakeFiles").mkdir(parents=True)
-
-            def run(command, cwd, **_):
-                started.append(command)
-                (cwd / command.split()[-1]).touch()
-
-            hosts = []
-            with patch.object(demo, "build", lambda target: source.write_text(texts.pop())), \
-                    patch.object(subprocess, "check_output", return_value="\n".join(lines)), \
-                    patch.object(subprocess, "run", run):
-                for _ in range(2):
-                    demo.host_commands.cache_clear()
-                    hosts.append(demo.host_executable(""))
-            demo.host_commands.cache_clear()
-            self.assertNotEqual(*hosts)
-            own = started[1].split()[-1].removesuffix(demo.EXE.suffix)
-            self.assertEqual(started[:2], [
-                f"c++ -c /vg_host/{own}.cpp -o CMakeFiles/{own}.dir/{own}.cpp.obj",
-                f"c++ CMakeFiles/{own}.dir/{own}.cpp.obj -o {own}{demo.EXE.suffix}"])
-
-
 class RunnerTest(unittest.TestCase):
     def test_a_dying_program_is_named(self):
         for code, text in ((0xC0000005, "0xC0000005"), (-11, "-11"), (0, None), (1, None)):
@@ -171,14 +108,14 @@ class RunnerTest(unittest.TestCase):
                 demo.explain(code)
                 self.assertEqual(log.getvalue(), f"The program ended abnormally with code {text}\n" if text else "")
         with tempfile.TemporaryDirectory() as folder, redirect_stderr(io.StringIO()) as log, \
-                patch.object(demo, "host_executable", return_value=sys.executable), \
+                patch.object(demo, "launcher", return_value=sys.executable), \
                 self.assertRaises(subprocess.CalledProcessError):
-            demo.render("cpu void main() {}", Path(folder), "--unknown", target="cpu-ref")
+            demo.render("cpu void main() {}", Path(folder), "", target="native")
         self.assertIn("ended abnormally with code 2", log.getvalue())
 
     def test_damaged_times_of_the_tests(self):
         """They are only a cache."""
-        name = "test_build.HostBuildTest.test_launcher_is_older_than_any_of_its_sources"
+        name = "test_build.BuildTest.test_launcher_is_older_than_any_of_its_sources"
         for text in ("", '{"a": 1'):
             with self.subTest(text), tempfile.TemporaryDirectory() as folder:
                 times = Path(folder) / "test-times.json"
@@ -199,7 +136,7 @@ class RunnerTest(unittest.TestCase):
             env = os.environ | {"PYTHONUTF8": "0", "PYTHONIOENCODING": "gbk"}
             for command in ([demo.HERE / "demo.py"], [demo.HERE / "vg.py", "run"]):
                 with self.subTest(command[0].name):
-                    result = subprocess.run([sys.executable, "-B", *command, app, "--target", "cpu-ref",
+                    result = subprocess.run([sys.executable, "-B", *command, app, "--target", "native",
                                              "--out", root / "out"], capture_output=True, env=env)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stdout.splitlines()[:2], ["温度".encode(), "中".encode()])
@@ -408,11 +345,6 @@ class OutputTest(unittest.TestCase):
                         package.package(bad)
                 self.assertFalse((root / "vg/lib/new").exists())
 
-    def test_a_package_has_no_reference_target(self):
-        with tempfile.TemporaryDirectory() as folder, patch.object(demo, "HERE", Path(folder)), \
-                self.assertRaisesRegex(ValueError, "cpu-ref needs the VG source tree"):
-            demo.cmake("--version")
-
 
 class ExternTest(unittest.TestCase):
     @each(APPLICATIONS)
@@ -443,36 +375,32 @@ class ExternTest(unittest.TestCase):
             self.assertIn("640", result.stdout.splitlines())
 
 
-@unittest.skipUnless(HAS_LLVM, "requires llvmlite")
 class LauncherTest(unittest.TestCase):
-    targets = [t for t in APPLICATIONS if t != "cpu-ref"]
-
     def program(self, folder, target, text):
         source = Path(folder) / f"{target} 程序.vg"
         source.write_text(text, encoding="utf8")
         return build(Path(folder), source, target)
 
-    def values(self, text, targets):
-        for target in targets:
+    def values(self, text):
+        for target in APPLICATIONS:
             with self.subTest(target=target), tempfile.TemporaryDirectory() as folder:
                 result = run(self.program(folder, target, text), target)
                 lines = [x for x in result.stdout.splitlines() if x.lstrip("-").replace(".", "", 1).isdigit()]
                 yield result, [float(x) for x in lines]
 
     def test_loops_over_whole_arrays(self):
-        for result, values in self.values(WALK, self.targets):
+        for result, values in self.values(WALK):
             self.assertEqual(values, [119992, 0, 39999, 39998, 39999])
             self.assertIn("VG E0201", result.stderr)
             self.assertIn("(index 40000, length 40000)", result.stderr)
 
-    @unittest.skipUnless("vulkan" in APPLICATIONS, "vectors need the Vulkan target")
     def test_vector_math(self):
-        for result, values in self.values(MATH, ["vulkan"]):
+        for result, values in self.values(MATH):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(values, [-3, 1, -8, 5, 1, 4.5, 3.75, .5, 2])
 
     def test_object_and_launcher_agree(self):
-        ir = demo.parse("cpu void main() { print(1); }", target="cpu-ref")
+        ir = demo.parse("cpu void main() { print(1); }", target="native")
         demo.compile_object(ir)  # Finds the bundled llvmlite.
         from compiler import aot
         with tempfile.TemporaryDirectory() as folder:
@@ -525,6 +453,23 @@ class LauncherTest(unittest.TestCase):
                                     capture_output=True, encoding="utf8", errors="replace")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("vg_ext_answer", result.stderr)
+
+    @each({"vectors": ("cpu void main() { while (nextFrame()) print(cross(vec3(1,2,3),vec3(0,1,0)).z); }", ["1"]*3),
+           "an unused gpu function": ("Array<int> a(4); gpu void fill() { parallel for (int i : range(4)) a[i] = i; }"
+                                      "cpu void main() { print(a[3] + 7); }", ["7"])})
+    def test_a_program_without_gpu_work_needs_no_vulkan(self, name, source, expected):
+        demo.launcher("native")
+        env = os.environ | {"PATH": "", "VK_DRIVER_FILES": "none", "VK_ICD_FILENAMES": "none"}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "app.vg"
+            path.write_text(source)
+            subprocess.run([*CLI, "build", path, "--out", folder + "/out"], check=True, env=env)
+            result = subprocess.run([Path(folder) / "out" / ("app" + demo.EXE.suffix), "--device", "none",
+                                     "--storage", "device", "--headless", "--frames", "3"],
+                                    capture_output=True, text=True, env=env)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertEqual(result.stdout.splitlines()[:-1], expected)
+            self.assertRegex(result.stdout, r"VG native frames=\d\n$")
 
     def test_no_build_tools_are_started(self):
         demo.launcher("native")

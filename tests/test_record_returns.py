@@ -73,7 +73,7 @@ EXPECTED = [1,3,11,2,4,20,1,5,1,20,2,4,5,7,8,11,9,4,9,21,5,11,3,1,2,2,20,19,1,19
 class RecordReturnTest(unittest.TestCase):
     def test_fields(self):
         self.assertEqual(evaluate(PROGRAM), (EXPECTED,None))
-        for target in ("cpu-ref", "vulkan"):
+        for target in ("native", "vulkan"):
             with self.subTest(target=target):
                 program = parse(PROGRAM, target=target)
                 self.assertNotIn("State", program.records)
