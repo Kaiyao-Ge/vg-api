@@ -1,0 +1,306 @@
+// The command line of VG.
+#include <pthread.h>
+
+#include <iostream>
+#include <random>
+#include <set>
+
+#include "compile.hpp"
+#include "files.hpp"
+#include "llvm.hpp"
+#include "native.hpp"
+#include "streams.hpp"
+#include "text.hpp"
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+namespace fs = std::filesystem;
+using namespace vg;
+
+#ifdef _WIN32
+constexpr string_view EXE = ".exe", LIBRARY = "native.dll";
+#else
+constexpr string_view EXE = "", LIBRARY = "native.so";
+#endif
+constexpr string_view USAGE = R"(Build and run VG programs.
+
+  vg run SOURCE [OPTION]... [-- ARGUMENT...]   Build a program and start it
+  vg build SOURCE [OPTION]...                  Build a program
+  vg module SOURCE --export FUNCTION... --out FOLDER
+                                               Make functions that a C++ program can call
+  vg emit SOURCE --out FOLDER [OPTION]...      Write what the compiler makes, for VG developers.
+                                               The source - is the standard input
+
+  --target vulkan|native   Where gpu functions run. A program without any runs on the CPU
+  --out FOLDER             Folder that this application owns
+  --native FILE            Add a C or C++ source file (run, build)
+  --dump-plan              Show dispatches, origins and array access (run, build)
+  --after PLACE            Stop there and write the program as text (emit)
+  --no-fuse                Disable loop inference, fusion and draw grouping (emit)
+  --reference              Use sequential VG definitions for integer sums and scans (emit)
+)";
+
+struct Arguments {
+  std::string command;
+  fs::path source, out;
+  Options options;
+  std::string after;
+  std::vector<fs::path> native, program;
+  bool dumpPlan = false;
+};
+
+static Arguments parse(const std::vector<std::string>& words) {
+  Arguments result;
+  auto wrong = [](const std::string& message) { throw Error(message + ". Run vg alone for help"); };
+  auto& command = result.command = words[0];
+  if (!std::set<string_view>{"run", "build", "module", "emit"}.contains(command)) wrong("Unknown command " + command);
+  for (size_t i = 1; i < words.size(); ++i) {
+    const auto& word = words[i];
+    auto option = [&](string_view name, string_view commands) {
+      return word == name && commands.find(command) != commands.npos;
+    };
+    auto value = [&] {
+      if (++i == words.size() || words[i].starts_with("--")) wrong(word + " needs a value");
+      return words[i];
+    };
+    if (option("--", "run")) {
+      while (++i < words.size()) result.program.push_back(fromUtf8(words[i]));
+    } else if (option("--target", "run build module emit")) {
+      result.options.target = value();
+      if (!among(result.options.target, "vulkan", "native")) wrong("The target is vulkan or native");
+    } else if (option("--out", "run build module emit")) {
+      result.out = fs::absolute(fromUtf8(value())).lexically_normal();
+    } else if (option("--native", "run build")) {
+      result.native.push_back(fromUtf8(value()));
+    } else if (option("--dump-plan", "run build")) {
+      result.dumpPlan = true;
+    } else if (option("--export", "module emit")) {
+      result.options.exports.push_back(value());
+      while (i + 1 < words.size() && !words[i + 1].starts_with("--")) result.options.exports.push_back(words[++i]);
+    } else if (option("--after", "emit")) {
+      result.after = value();
+      if (!placeNamed(result.after)) wrong("Unknown place " + result.after);
+    } else if (option("--no-fuse", "emit")) {
+      result.options.fuse = false;
+    } else if (option("--reference", "emit")) {
+      result.options.reference = true;
+    } else if (result.source.empty() && !word.starts_with("--")) {
+      result.source = word == "-" ? fs::path(word) : resolved(fromUtf8(word));
+    } else {
+      wrong("Unexpected " + word);
+    }
+  }
+  if (result.source.empty()) wrong("vg " + command + " needs a source file");
+  if ((command == "module" || command == "emit") && result.out.empty()) wrong("vg " + command + " needs --out");
+  if (command == "module" && result.options.exports.empty()) wrong("vg module needs --export");
+  return result;
+}
+
+// The folder with lib/. The launchers, the samples and LLVM lie beside this program.
+static const fs::path& home() {
+  static const auto found = [] {
+    auto folder = executable().parent_path();
+    while (!fs::exists(folder / "lib/prelude.vg")) {
+      if (folder == folder.parent_path()) throw Error("The folder lib/ of VG is missing");
+      folder = folder.parent_path();
+    }
+    return folder;
+  }();
+  return found;
+}
+
+static fs::path beside(string_view name) { return executable().parent_path() / name; }
+
+// The user's own compiler, for the user's own C and C++ files.
+static fs::path compiler(const char* variable, std::initializer_list<const char*> names) {
+#ifdef _WIN32
+  auto chosen = _wgetenv(fs::path(variable).c_str());
+#else
+  auto chosen = std::getenv(variable);
+#endif
+  if (chosen && *chosen) return chosen;
+  for (auto name : names)
+    if (auto found = which(name); !found.empty()) return found;
+  throw Error(join("extern cpu functions need a compiler. Set ", variable, " to one that takes GCC options"));
+}
+
+// Compile the user's extern cpu functions into one library that the launcher loads.
+static std::string linkLibrary(const Program& program, const std::vector<fs::path>& sources) {
+  struct Folder : fs::path {
+    using path::path;
+    ~Folder() {
+      std::error_code ignored;
+      fs::remove_all(*this, ignored);
+    }
+  } folder(fs::temp_directory_path() / join("vg-", std::random_device()()));
+  auto check = [](const std::vector<fs::path>& command) {
+    if (start(command)) throw Error(utf8(command[0].filename()) + " failed");
+  };
+  fs::create_directories(folder);
+  save(folder / "vg_native.h", header(program));
+  const auto cxx = [] { return compiler("CXX", {"g++", "c++", "clang++"}); };
+  std::vector<fs::path> link{cxx(), "-shared"};
+#ifdef _WIN32
+  link.insert(link.end(), {"-static", "-Wl,--export-all-symbols"});
+#endif
+  // A missing definition should stop the build, not the finished program.
+  for (auto& [name, f] : program.functions)
+    if (f.external && f.provided.empty()) link.push_back(join("-Wl,--require-defined=vg_ext_", name));
+  auto all = sources;
+  all.insert(all.begin(), home() / "runtime/extern.c");
+  for (auto& source : all) {
+    const bool c = source.extension() == ".c";
+    const auto object = folder / join(link.size(), ".o");
+    check({c ? compiler("CC", {"gcc", "cc", "clang"}) : cxx(), c ? "-std=c11" : "-std=c++20", "-O3", "-fPIC",
+           "-I", folder, "-I", home() / "runtime", "-c", source, "-o", object});
+    link.push_back(object);
+  }
+  link.insert(link.end(), {"-o", folder / LIBRARY});
+  check(link);
+  return contents(folder / LIBRARY);
+}
+
+static void dumpPlan(const Program& program) {
+  Table<Node, Node> sizes;
+  for (auto& [name, length] : program.axes) sizes[make(Global, I32, {}, name)] = length;
+  for (size_t i = 0; i < program.plan.size(); ++i) {
+    auto& batch = program.plan[i];
+    const Node op = batch.loops[0];
+    const auto site = op->site ? op->site->label() : std::string(batch.function);
+    std::cout << "kernel=" << i << " " << name(op->op) << " " << op->name << " " << site;
+    if (program.target == "native") std::cout << " extent=" << dump(op->args[1]);
+    for (auto& [array, type, mode] : batch.arrays) std::cout << " " << array << ":" << mode;
+    std::cout << "\n";
+    for (auto& decision : batch.storagePlan()) std::cout << "  " << site << " " << decision << "\n";
+    if (batch.tests.empty()) continue;
+    std::cout << "  " << site << " no bounds checks if ";
+    for (auto separator = ""; Node test : batch.tests)
+      std::cout << separator << dump(substitute(test, sizes)), separator = " && ";
+    std::cout << "\n";
+  }
+  if (program.plan.empty()) std::cout << "host only\n";
+  std::cout.flush();
+}
+
+// The compiled program and its other files.
+static std::map<std::string, std::string> compiled(Program& program, const Options& options) {
+  auto files = products(program, options);
+  files["app.o"] = objectFile(files.at("app.ll"), beside("llvm"));
+  return files;
+}
+
+static fs::path build(const Arguments& arguments) {
+  auto program = compile(contents(arguments.source), Place::Source, Place::Plan, arguments.options);
+  if (arguments.dumpPlan) dumpPlan(program);
+  for (auto& [name, f] : program.functions)
+    if (f.external && f.provided.empty() && arguments.native.empty())
+      throw Error(join("extern cpu ", name, " has no definition. Pass its C or C++ file with --native"));
+  // A program is a copy of the launcher beside its code, shaders and meshes.
+  const auto exe = utf8(arguments.source.stem()) + std::string(EXE);
+  const auto launcher = beside("launchers") / join(program.target, EXE);
+  if (!fs::exists(launcher)) throw Error(utf8(launcher) + " is missing. README.md says how to build it");
+  Files files{{exe, contents(launcher)}};
+  for (auto& entry : fs::directory_iterator(launcher.parent_path()))
+    if (entry.path().extension() == ".dll") files.emplace_back(utf8(entry.path().filename()), contents(entry.path()));
+  auto resources = compiled(program, arguments.options);
+  if (!arguments.native.empty()) resources[std::string(LIBRARY)] = linkLibrary(program, arguments.native);
+  resources.erase("app.ll");
+  for (auto& [name, data] : resources) files.emplace_back("resources/" + name, std::move(data));
+  auto out = arguments.out;
+  if (out.empty()) out = home() / "dist" / arguments.options.target / arguments.source.stem();
+  publish(files, out, exe);
+  return out / fromUtf8(exe);
+}
+
+// Everything is ready before the first file changes.
+static void emit(const Arguments& arguments) {
+  const auto input = arguments.source == "-" ? std::string{std::istreambuf_iterator<char>(std::cin), {}}
+                                             : contents(arguments.source);
+  std::map<std::string, std::string> files;
+  if (const auto& after = arguments.after; !after.empty()) {
+    files[after + ".ir"] = emit(input, Place::Source, *placeNamed(after), arguments.options);
+  } else {
+    auto program = compile(input, Place::Source, Place::Plan, arguments.options);
+    files = compiled(program, arguments.options);
+    if (program.exports.size()) {
+      auto escaped = [](const fs::path& path) {
+        std::string result;
+        for (char c : utf8(path)) result += c == '$' ? "$$" : c == ' ' ? "\\ " : c == '#' ? "\\#" : std::string(1, c);
+        return result;
+      };
+      auto& list = files["module.d"] = escaped(arguments.out / "vg_module.hpp") + ":";
+      for (auto file : std::set<string_view>(program.files.begin(), program.files.end()))
+        list += " " + escaped(fromUtf8(file));
+      list += "\n";
+    }
+    if (arguments.command == "module") files.erase("app.ll");
+  }
+  fs::create_directories(arguments.out);
+  for (auto& [name, data] : files) save(arguments.out / name, data);
+}
+
+static int run(const std::vector<std::string>& words) try {
+  Compilation compilation;
+  if (words.empty()) return std::cout << USAGE, 0;
+  auto arguments = parse(words);
+  if (arguments.source != "-") arguments.options.source = arguments.source;
+  arguments.options.library = home() / "lib";
+  arguments.options.samples = beside("samples");
+  if (arguments.command == "module" || arguments.command == "emit") return emit(arguments), 0;
+  const auto exe = build(arguments);
+  if (arguments.command == "build") return std::cout << utf8(exe) << std::endl, 0;
+  auto command = arguments.program;
+  command.insert(command.begin(), exe);
+  const auto code = start(command);
+  // A VG program ends with 0, or with 1 after an error message. Any other end left no message.
+  if (code != 0 && code != 1) {
+    std::cerr << "The program ended abnormally with code ";
+    if (code > 255) std::cerr << "0x" << std::uppercase << std::hex;
+    std::cerr << code << std::endl;
+  }
+  return int(code);
+} catch (const Error& error) {
+  std::cerr << error.what() << std::endl;
+  return 1;
+} catch (const fs::filesystem_error& error) {  // Its text has the code page of Windows.
+  std::cerr << "Cannot access " << utf8(error.path2().empty() ? error.path1() : error.path2()) << std::endl;
+  return 1;
+} catch (const std::exception& error) {
+  std::cerr << "VG compiler error: " << error.what() << std::endl;
+  return 3;
+}
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t** argv) {
+  const auto page = GetConsoleOutputCP();
+  SetConsoleOutputCP(CP_UTF8);
+#else
+int main(int argc, char** argv) {
+#endif
+  struct Work {
+    std::vector<std::string> words = {};
+    int code = 3;
+  } work;
+  for (int i = 1; i < argc; ++i) {
+    auto word = fs::path(argv[i]).u8string();
+    work.words.emplace_back(word.begin(), word.end());
+  }
+  // Expressions can be deep.
+  pthread_attr_t deep;
+  pthread_attr_init(&deep);
+  pthread_attr_setstacksize(&deep, 64 << 20);
+  pthread_t thread;
+  const bool failed = pthread_create(&thread, &deep, [](void* data) -> void* {
+    auto& work = *static_cast<Work*>(data);
+    work.code = run(work.words);
+    return nullptr;
+  }, &work);
+  if (failed) std::cerr << "VG compiler error: no memory for its stack" << std::endl;
+  else pthread_join(thread, nullptr);
+#ifdef _WIN32
+  SetConsoleOutputCP(page);
+#endif
+  return work.code;
+}
