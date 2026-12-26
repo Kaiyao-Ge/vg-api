@@ -10,12 +10,13 @@ import unittest
 from unittest.mock import patch
 
 import demo
+from .differential import launched
 from .test_app import APPLICATIONS, DEVICE, build, run
 
-SIZE = f"""
+SIZE = launched(f"""
 import "{(demo.LIB / "input.vg").as_posix()}";
 cpu void main() {{ print(windowWidth()); print(windowHeight()); print(mouseX()); }}
-"""
+""")
 WINDOW = f"""
 import "{(demo.LIB / "input.vg").as_posix()}";
 struct Corner {{ vec2 p; }};

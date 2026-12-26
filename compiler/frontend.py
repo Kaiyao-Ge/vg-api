@@ -19,7 +19,7 @@ from .layout import constant, varying
 from .shapes import axes, shape
 from .versions import Call, bind_values, borrow_error, check_borrows, check_recursion, location
 from .values import inline_calls, order_values
-from .vgtypes import CPU, FORMATS, IVEC2, REPLACED, SAMPLES, WIDTH, constructor, member, filled, surface, whole
+from .vgtypes import CPU, FORMATS, REPLACED, SAMPLES, WIDTH, constructor, member, filled, surface, whole
 
 NUMBER = re.compile(r"(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?[fF]?", re.A)
 TOKEN = re.compile(r'"(?:[^"\\\n]|\\[^\n])*"|' r'(//[^\n]*|/\*.*?\*/|\s+)|("[^\n]*)|(/\*)|[a-zA-Z_]\w*|'
@@ -608,7 +608,7 @@ class Parser:
                                (p.type.array and p.type.rank == 1 and p.type.element in (I32, F32)) for p in params)):
                     self.fail(f"Unsupported export signature for {name}", start - 1)
                 path, line, *_ = self.tokens[start - 1][1]
-                public[name] = f"{path.name}:{line}"
+                public[name] = f"{shown(path, self.folder)}:{line}"
             if self.token:
                 self.fail("A module cannot contain top-level loops")
         elif self.token == "parallel":
@@ -1323,7 +1323,7 @@ class Parser:
             value = Op("literal", STRING, name=text)
         elif NUMBER.fullmatch(token):
             kind = I32 if token.isdecimal() else F32
-            if kind == I32 and int(token) >= 2**31:
+            if kind == I32 and float(token) >= 2**31:
                 self.fail("Integer outside i32 range")
             if kind == F32 and not math.isfinite(float(token.rstrip("fF"))):
                 self.fail("Numbers must be finite")

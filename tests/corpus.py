@@ -19,7 +19,7 @@ from .differential import cases
 from .programs import follow, parse
 
 CORPUS = demo.HERE / "build/corpus"
-PROGRAMS = CORPUS / "programs"
+PROGRAMS, CASES = CORPUS / "programs", CORPUS / "cases"
 
 
 def generated():
@@ -51,12 +51,16 @@ def record(jobs, names):
 def place(name, entry):
     """Where the program is now. Files of the source tree keep their places, all others are written again."""
     path, root = entry["options"].get("source_path"), Path(entry["root"])
+
+    def kept(p):
+        return Path(p).is_relative_to(root) and not Path(p).is_relative_to(root / "build")
+
     if not path or not Path(path).is_absolute():
         return path and Path(path)
-    if Path(path).is_relative_to(root):
+    if kept(path):
         return demo.HERE / Path(path).relative_to(root)
     files = {path: entry["source"].encode("utf8")} | {p: data.encode("latin-1") for p, data in entry["files"].items()}
-    files = {Path(p): data for p, data in files.items() if not Path(p).is_relative_to(root)}
+    files = {Path(p): data for p, data in files.items() if not kept(p)}
     top = os.path.commonpath([p.parent for p in files])
     for p, data in files.items():
         new = CORPUS / "now" / name / p.relative_to(top)
@@ -84,14 +88,24 @@ def files(name):
 
 
 def answer(name):
-    return {file: data.decode() if file == "error" else hashlib.sha256(data).hexdigest()[:16]
+    return {file: data.decode() if file in ("error", "crash") else hashlib.sha256(data).hexdigest()[:16]
             for file, data in files(name).items()}
+
+
+def case(name):
+    """A program with all its files, for the compiler in C++: the name and length of each part, then its bytes."""
+    entry, options = load(name)
+    parts = {option: str(value).encode() for option, value in options.items() if option != "exports" and value is not None}
+    parts |= {"source": entry["source"].encode(), "exports": " ".join(options.get("exports", ())).encode(),
+              "end": entry["end"].encode()} | follow(entry["source"], "source", entry["end"], options)
+    (CASES / name).write_bytes(b"".join(f"{part} {len(data)}\n".encode() + data for part, data in parts.items()))
 
 
 def check(name):
     """The entries from which the compiler does not come to the same end."""
     entry, options = load(name)
-    direct, wrong = follow(entry["source"], "source", entry["end"], options), []
+    direct = follow(entry["source"], "source", entry["end"], options)
+    wrong = ["crash"] if "crash" in direct else []
     for start in ENTRIES:
         if text := direct.get(start + ".ir"):
             before = {p + ".ir" for p in PLACES[:PLACES.index(start)]}
@@ -130,13 +144,14 @@ def main():
     cmd.add_argument("names", nargs="*", help="only these tests")
     add("check", help="continue every program from its texts")
     add("answer", help="write a hash of every file of every program").add_argument("out", type=Path)
+    add("cases", help="write every program with all its files, for tests/port.cpp")
     cmd = add("compare", help="compare two answers")
     cmd.add_argument("old", type=Path)
     cmd.add_argument("new", type=Path)
     cmd = add("show", help="write the files of one program")
     cmd.add_argument("name")
     cmd.add_argument("out", type=Path)
-    for name in ("record", "check", "answer"):
+    for name in ("record", "check", "answer", "cases"):
         commands.choices[name].add_argument("-j", type=int, default=4, metavar="N", help="worker processes")
     args = cli.parse_args()
     if args.command == "record":
@@ -146,12 +161,18 @@ def main():
     if args.command == "check":
         kinds = defaultdict(list)
         for name, wrong in each(check, args.j).items():
-            kinds["differs from " + ", ".join(wrong) if wrong else "same"].append(name)
+            kinds["wrong at " + ", ".join(wrong) if wrong else "same"].append(name)
         return report(kinds)
     if args.command == "answer":
         answers = each(answer, args.j)
         args.out.write_text(json.dumps(answers, indent=0, sort_keys=True), encoding="utf8")
-        print(len(answers), "programs,", sum("error" in found for found in answers.values()), "rejected")
+        rejected, crashed = (sum(kind in found for found in answers.values()) for kind in ("error", "crash"))
+        print(len(answers), "programs,", rejected, "rejected,", crashed, "crashed")
+        return crashed > 0
+    if args.command == "cases":
+        shutil.rmtree(CASES, ignore_errors=True)
+        CASES.mkdir()
+        print(len(each(case, args.j)), "programs")
         return 0
     args.out.mkdir(parents=True, exist_ok=True)
     for file, data in files(args.name).items():

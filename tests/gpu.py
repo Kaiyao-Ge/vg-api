@@ -29,6 +29,7 @@ class GpuTest(unittest.TestCase):
     def render(self, source, out, **options):
         with redirect_stdout(io.StringIO()) as log:
             image = demo.render(source, out, self.device, **options)
+        self.assertIn("Vulkan:", log.getvalue())
         self.assertNotRegex(log.getvalue(), "VUID-|SYNC-HAZARD|Validation Error")
         return image, log.getvalue()
 

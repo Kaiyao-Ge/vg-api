@@ -7,7 +7,7 @@ import unittest
 import demo
 from compiler.frontend import LIB
 from .cases import each
-from .differential import observe
+from .differential import launched, observe
 from .gpu import GpuTest
 from .programs import analyze, parse, products
 from .reference import evaluate
@@ -75,7 +75,7 @@ Array<float> b = {mix(1,3,0.5), clamp(7,0,2), asin(1)};
 gpu float half(float x) { return x/2; }
 float c = half(half(6));
 cpu void main() { print(a); print(b[0]); print(b[1]); print(b[2]); print(c); }"""
-        self.assertEqual(self.compute(source), ["3.14159", "2", "2", "1.5708", "1.5"])
+        self.assertEqual(self.compute(launched(source)), ["3.14159", "2", "2", "1.5708", "1.5"])
         with self.assertRaisesRegex(ValueError, "E0101 .*:2:.*Invalid initializer for q: expected a const"):
             analyze("gpu float f(float x) { float y = x; return y; }\nfloat q = f(1);\ncpu void main() {}")
 
@@ -142,7 +142,7 @@ cpu void main() {
     print(one); print(two.b); print(list[0]); print(list[1]); print(list[2]); print(turn.x.x); print(back.x.y); print(v.x);
 }""".replace("TURN", "mat3{vec3(0,1,0),vec3(-1,0,0),vec3(0,0,1)}")
         self.assertEqual(evaluate(source)[0], [1.5, 6, 0.25, 2, 1, -1, 4, -1])
-        self.assertEqual(self.compute(source), ["1.5", "6", "0.25", "2", "1", "-1", "4", "-1"])
+        self.assertEqual(self.compute(launched(source)), ["1.5", "6", "0.25", "2", "1", "-1", "4", "-1"])
 
     def test_only_the_library_declares_instructions(self):
         with self.assertRaisesRegex(ValueError, "E0101  <source>:1:8  Expected cpu, got gpu"):
@@ -173,7 +173,7 @@ cpu void main() {
     vec3 v = normalize(vec3(3,4,0));
     print(v.x); print(rotateY(vec3(1,0,0),180).x); print(sqrt(4)); print(dot(v,v)); print(normalize[2]);
 }"""
-        self.assertEqual(self.compute(source), ["0.6", "-1", "100", "200", "0"])
+        self.assertEqual(self.compute(launched(source)), ["0.6", "-1", "100", "200", "0"])
 
     @each({
         "print(atan(vec3(1),vec2(2)));": (

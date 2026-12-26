@@ -50,6 +50,7 @@ def follow(program, start, end, options):
                 found["vg_native.h"], found["vg_module.hpp"] = header(program).encode(), module_header(program).encode()
             # Compiling this text would take longer than everything else.
             found["app.ll"] = aot.listing(program).encode()
-    except Exception as error:  # A crash is an answer too.
-        found["error"] = f"{type(error).__name__}: {error}".encode()
+    except Exception as error:
+        kind = "error" if isinstance(error, (OSError, ValueError)) else "crash"
+        found[kind] = f"{type(error).__name__}: {error}".encode()
     return found

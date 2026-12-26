@@ -397,6 +397,13 @@ def variants(target, extended):
         yield {"storage": STORAGE, "fuse": False}
 
 
+def launched(source):
+    """Without a launch a program for Vulkan runs on the CPU alone. This one changes nothing that the program sees."""
+    return source.replace("cpu void main() {", """Array<int> launches(1);
+gpu void launch() { parallel for (int i : range(1)) launches[i] = 1; }
+cpu void main() { launch();""")
+
+
 def observe(source, target, options):
     demo.build(target)
     device = os.environ.get("VG_TEST_VULKAN", "RTX") if target == "vulkan" else ""
@@ -419,8 +426,7 @@ def observe(source, target, options):
             code = found[1]
         if re.search(r"VUID-|SYNC-HAZARD|Validation Error", text):
             raise RuntimeError(text)
-        # A program without GPU work never needs Vulkan.
-        if code is None and "VG native" not in text and (target == "native" or "Vulkan:" not in text):
+        if code is None and ("Vulkan:" if target == "vulkan" else "VG native") not in text:
             raise RuntimeError("No execution evidence for " + target + "\n" + text)
         values = []
         for line in text.splitlines():

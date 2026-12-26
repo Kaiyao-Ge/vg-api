@@ -2,6 +2,7 @@
 import unittest
 
 from .cases import each
+from .differential import launched
 from .gpu import GpuTest
 from .programs import analyze, parse
 from .reference import evaluate
@@ -107,7 +108,7 @@ LANGUAGE = {
 
 def program(values):
     prints = "".join(f"    print({x});\n" for x in values)
-    return FUNCTIONS + f"cpu void main() {{\n    int k=1; Array<int> ints(1); Array<float> floats(1);\n{prints}}}"
+    return launched(FUNCTIONS + f"cpu void main() {{\n    int k=1; Array<int> ints(1); Array<float> floats(1);\n{prints}}}")
 
 
 class OverloadTest(GpuTest):
@@ -220,8 +221,8 @@ cpu void main() { go(); print(t); print(half(a)); }"""
                     "vec3 mat3 = vec3(1);", "Array<int> mat3(3);"):
             body = "print((tangentFrame(vec3(0,0,1))*vec3(1,2,3)).y);"
             with self.subTest(own):
-                self.assertEqual(self.compute(f"{own}\ncpu void main() {{ {body} }}"), ["2"])
-                self.assertEqual(self.compute(f"cpu void main() {{ {body} }}\n{own}"), ["2"])
+                self.assertEqual(self.compute(launched(f"{own}\ncpu void main() {{ {body} }}")), ["2"])
+                self.assertEqual(self.compute(launched(f"cpu void main() {{ {body} }}\n{own}")), ["2"])
 
     def test_the_language_has_the_name_too(self):
         source = """struct A { float x; }; gpu int max(A a) { return 1; } Array<int> a = {3,5,4};

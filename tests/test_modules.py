@@ -82,6 +82,11 @@ class ModuleTest(unittest.TestCase):
                 parse('import "../part.vg"; cpu void put(vec4 v) {} cpu void main() { ' + code + " }",
                       source_path=self.root / "app/app.vg")
 
+    def test_exports_name_other_files_by_their_place(self):
+        self.put("part.vg", "\ncpu int two() { return 2; }")
+        self.assertEqual(parse('import "../part.vg";', source_path=self.root / "app/app.vg", exports=("two",)).exports,
+                         {"two": "../part.vg:2"})
+
     def test_a_loop_of_links(self):
         """It is a RuntimeError on some systems."""
         self.put("part.vg", "")

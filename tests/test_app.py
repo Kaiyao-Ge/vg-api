@@ -10,6 +10,7 @@ import unittest
 
 import demo
 from .cases import each
+from .differential import launched
 from .test_domains import BASE, FILL
 
 DEVICE = os.environ.get("VG_TEST_VULKAN")
@@ -146,7 +147,7 @@ cpu void main() {
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             src, file = root/"length.vg", root/"long.txt"
-            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + """
+            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + launched("""
 cpu string twice(string s) { s += s; return s; }
 cpu string either(int n, string s) { if (n > 0) return s; return "é\\n"; }
 cpu void show(string s) { print(s.length()); if (s.length() > 0) print(s[s.length()-1]); }
@@ -160,7 +161,7 @@ cpu void main() {
     for (int i=0; i<text.length(); ++i) n += text[i];
     print(text.length()); print(n);
 }
-""", encoding="utf8")
+"""), encoding="utf8")
             text = "4 é\n" * 110000
             file.write_text(text, encoding="utf8")
             result = run(build(root, src, target), target, file, "文字", timeout=20)  # One look at each byte.

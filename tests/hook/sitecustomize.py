@@ -1,4 +1,5 @@
 """Write down every program that a process gives to the VG compiler. Python runs this if PYTHONPATH has its folder."""
+from contextlib import suppress
 import hashlib
 import importlib.util
 import json
@@ -32,12 +33,13 @@ def watch(frontend):
 
 
 def imports(path, source, lib, found):
-    for name in re.findall(r'^\s*import\s+"([^"\n]+)"\s*;', source, re.M):
-        child = (path.parent / name).resolve()
-        if child.parent != lib and str(child) not in found and child.is_file():
-            data = child.read_bytes()
-            found[str(child)] = data.decode("latin-1")  # A program may be wrong here too.
-            imports(child, data.decode("utf8", "replace"), lib, found)
+    for name in re.findall(r'\bimport\s+"([^"\n]+)"\s*;', source):
+        with suppress(OSError, RuntimeError, ValueError):  # A program may be wrong here too.
+            child = (path.parent / name).resolve()
+            if child.parent != lib and str(child) not in found:
+                data = child.read_bytes()
+                found[str(child)] = data.decode("latin-1")
+                imports(child, data.decode("utf8", "replace"), lib, found)
     return found
 
 

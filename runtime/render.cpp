@@ -64,8 +64,7 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   ArrayStore arrays(device.dev, jobs, plan.schedule, buffer, device.limits.maxStorageBufferRange, options.storage,
                     device.deviceOnlyTypes != 0);
   Pipelines pipelines(module, device, plan, options.report);
-  Frames frames{.values = std::as_writable_bytes(std::span(plan.globals)),
-                .batchCount = plan.schedule.batches.size()};
+  Frames frames{.values = std::as_writable_bytes(std::span(plan.globals))};
   frames.lengthWords = sizeof(vk::DispatchIndirectCommand) / sizeof(int) + 1;
   frames.workgroupSize = int(plan.workgroupSize);
   frames.maxItems = device.mostItems(0, plan.workgroupSize);

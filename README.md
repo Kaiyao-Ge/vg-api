@@ -102,7 +102,7 @@ dist\vg\vg.cmd run examples/chain.vg --target native
 
 ## 交互式二维流体
 
-[流体模拟器](examples/fluid/README.md) 用 VG 写出了 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) 的求解过程。保留了[首次移植](examples/fluid/first/)，可以对照[加入障碍物、黏性、存档和回放的版本](examples/fluid/application.vg)。两个 CPU 目标和 Vulkan 共用计算代码，窗口由 Vulkan 提供。
+[流体模拟器](examples/fluid/README.md) 用 VG 写出了 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) 的求解过程。保留了[首次移植](examples/fluid/first/)，可以对照[加入障碍物、黏性、存档和回放的版本](examples/fluid/application.vg)。CPU 目标和 Vulkan 共用计算代码，窗口由 Vulkan 提供。
 
 ![VG 流体模拟，第 270 步的五色染料](assets/fluid.png)
 

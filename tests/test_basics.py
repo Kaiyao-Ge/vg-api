@@ -12,7 +12,7 @@ from unittest.mock import patch
 import demo
 from compiler import frontend
 from .cases import each
-from .differential import check, mismatch, observe
+from .differential import check, launched, mismatch, observe
 from .programs import parse, products
 from .reference import evaluate
 from .test_app import APPLICATIONS, DEVICE
@@ -139,7 +139,7 @@ PROGRAMS = {
                [-1027, 2535, 0, 2737, -1018, 2434, 5, -4, 3, 7]),
     "smallest": (loop("b[i] = abs(-2147483647-1+min(a[i],0)*0);", "print(abs(-2147483647-1+0*a[0]) < 0);"),
                  [-2147483648]*6 + [1]),
-    "constant": ("float scale = max(1,2); int n = clamp(9,0,abs(-5)); cpu void main() { print(scale); print(n); }",
+    "constant": (launched("float scale = max(1,2); int n = clamp(9,0,abs(-5)); cpu void main() { print(scale); print(n); }"),
                  [2.0, 5]),
     "literals": (loop("float x = float(a[i])/2; b[i] = max(x,0)+clamp(x,-1,1)+(x > 1 ? 1 : 0.5)+half(3)+min(-1,x);",
                       "print(max(0.5,1)); print(sqrt(4)); print(half(1));",
@@ -187,22 +187,22 @@ cpu void main() {
     for (int k=0; k<2; ++k) print(total({1,k,3.5}));
     print(last({{1,2},P{3,4}},{5,6})); print(first({{7,8},9}));
 }""", [0, 20, 4.5, 5.5, 10.0, 729]),
-    "return without a value": ("""int seen = 0; Array<int> a = {3,0,4};
+    "return without a value": (launched("""int seen = 0; Array<int> a = {3,0,4};
 cpu void note(int n) { if (n < 0) return; while (true) { if (n == 0) return; seen += n; n -= 1; } }
 cpu void clearFrom(Array<int>& x, int at) { Array<int> old = x; for (int i=at; i<x.length(); ++i) { if (old[i] == 0) return; x[i] = 0; } }
 cpu void main() {
     note(-5); print(seen); note(a[0]); print(seen); clearFrom(&a,0); print(a[0]); print(a[2]);
     if (seen == 6) return; print(9); return;
-}""", [0, 6, 0, 4]),
-    "text": ("""cpu int sum(string s) { int n = 0; for (int i=0; i<s.length(); ++i) n += s[i]; return n; }
+}"""), [0, 6, 0, 4]),
+    "text": (launched("""cpu int sum(string s) { int n = 0; for (int i=0; i<s.length(); ++i) n += s[i]; return n; }
 cpu void main() { string s = "Az é"; print(s.length()); print(s[0]); print(s[s.length()-1]); print(sum("ab"));
-    print("".length()); print("xyz"[1]); s = s + "!"; print(s[5]); }""", [5, 65, 169, 195, 0, 121, 33]),
+    print("".length()); print("xyz"[1]); s = s + "!"; print(s[5]); }"""), [5, 65, 169, 195, 0, 121, 33]),
     "host helper": ("""gpu int square(int x) { return x*x; }
 gpu int sum(int x) { int s = 0; for (int i=1; i<=x; ++i) { if (i == 2) continue; s += square(i); } return s; }
 Array<int> b(1);
 gpu void run() { parallel for (int i : range(1)) b[i] = sum(4); }
 cpu void main() { run(); print(b[0]+sum(3)); print(square(b[0]) > 9 ? square(2) : 0); }""", [36, 4]),
-    "zero globals": ("struct S { int a; float b; }; S s; int n; cpu void main() { print(s.a+n); print(s.b); n = 4; print(n); }",
+    "zero globals": (launched("struct S { int a; float b; }; S s; int n; cpu void main() { print(s.a+n); print(s.b); n = 4; print(n); }"),
                      [0, 0.0, 4]),
     "named constants": ("""const int tile = 4; const int side = 2*tile; const float turn = radians(180);
 struct P { float x; int k; }; const P one = {turn,tile-1};
@@ -240,9 +240,9 @@ CONSTANTS = {
     "true || 1/0 > 0 ? 3 : 2": 3, "false && 1/0 > 0 ? 3 : 2": 2,
     "true ? 1.0 : pow(-2.0,2.0)": 1.0, "atan(0.0)": 0.0, "pow(0.0,1.0)": 0.0,
 }
-FOLDED = """struct S { float x; int k; };
+FOLDED = launched("""struct S { float x; int k; };
 float half = radians(180); S s = {-radians(90),7}; S z; int least = -2147483647-1; float tiny = 1e-7*0.5; float huge = 1e30*2;
-cpu void main() { print(half); print(s.x); print(s.k); print(z.x); print(least); print(tiny*1e7); print(huge/1e30); }""", [
+cpu void main() { print(half); print(s.x); print(s.k); print(z.x); print(least); print(tiny*1e7); print(huge/1e30); }"""), [
     3.1415927, -1.5707964, 7, 0.0, -2147483648, 0.5, 2.0]
 LEAST = "(-2147483647-1)"
 # A step without a value, or a call in an arm that is not chosen.
@@ -280,8 +280,8 @@ def constants(table):
 
 
 FAULTS = {
-    "text end": ('cpu void main() { string s = "abc"; print(s[s.length()]); }', "E0201"),
-    "text before": ('cpu void main() { string s = "abc"; print(s[-1]); }', "E0201"),
+    "text end": (launched('cpu void main() { string s = "abc"; print(s[s.length()]); }'), "E0201"),
+    "text before": (launched('cpu void main() { string s = "abc"; print(s[-1]); }'), "E0201"),
     "after continue": (loop("if (i < 3) continue; b[i] = a[i+1];"), "E0201"),
 }
 VECTORS = {
@@ -419,6 +419,10 @@ PROGRAMS["filtered local array"] = SELECT.replace("cpu Array<int> make() { retur
 PROGRAMS["filtered lists"] = """Array<int> a = {1,2}; Array<int> k; gpu bool odd(int x) { return x%2 == 1; }
 gpu int same(int x) { return x; } gpu void run() { k = filter(a,odd); a = map(k,same); }
 cpu void main() { print(a.length()); run(); print(a.length()); print(a[0]); }""", [2, 1, 1]
+# The filter calls a function of the library that the program calls too.
+PROGRAMS["filter with a call of its helper"] = """Array<int> a = {1,5,9,4}; Array<int> k; gpu bool large(int x) { return x > 3; }
+gpu int flag(int x) { return vgFlag(x > 3); } gpu void other() { k = map(a,flag); } gpu void run() { k = filter(a,large); }
+cpu void main() { run(); print(k.length()); print(k[0]); }""", [3, 5]
 for name, body in {
         "argument": "Array<int> b = {0,0,0}; select(a,&b);", "copy": "Array<int> c = {0,0,0}; Array<int> b = c; select(a,&b);",
         "result": "Array<int> b = make(); select(a,&b);", "field": "Kept s = {{0,0,0},1}; select(a,&s.b); Array<int> b = s.b;",
@@ -901,6 +905,7 @@ cpu void main() {{ lift(); }}"""
                 parse(source, target="native")
         else:
             self.assertEqual(mismatch((expected, None), observe(source, "native", {})), "")
+            source = launched(source)
         if DEVICE:
             for options in ({}, {"reference": True}):
                 with self.subTest(options=options):

@@ -1116,10 +1116,14 @@ cpu void main() {
                 demo.render(source.replace("SIZE", "1080,1440"), Path(tmp), self.device, source_path=path, headless=True)
             unread = source.replace("SIZE", "vec4(0)").replace("present(color)", "read(z); present(color)").replace(
                 "cpu void main", "gpu void read(Depth z) { parallel for (int i : range(1)) pixels[0,0] = vec4(z[0,0]); }\ncpu void main")
-            with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(log):
-                demo.render(unread, Path(tmp), self.device, source_path=path, headless=True)
+            tested = source.replace("SIZE", "vec4(0)").replace("target(color,z)", "target(color,in z)").replace(
+                "a[1,0].rgb", "a[1,0].rgb*z[0,0]")
+            for program in unread, tested:
+                with self.assertRaises(subprocess.CalledProcessError), redirect_stderr(log):
+                    demo.render(program, Path(tmp), self.device, source_path=path, headless=True)
         self.assertIn("VG E0102  z has four samples per pixel and color has one. Create z with a height", log.getvalue())
-        self.assertRegex(log.getvalue(), r"VG E0102  Cannot read z, which has four samples per pixel.*\n.*\n.* in main\(\)")
+        self.assertEqual(len(re.findall(
+            r"VG E0102  Cannot read z, which has four samples per pixel.*\n.*\n.* in main\(\)", log.getvalue())), 2)
 
     def test_fragments(self):
         source = """

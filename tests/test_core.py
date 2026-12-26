@@ -3,6 +3,7 @@ import subprocess
 import unittest
 
 import demo
+from .differential import launched
 from .gpu import GpuTest
 from .programs import lower, parse, products
 from .shaders import host_calls
@@ -162,8 +163,8 @@ cpu void main() { run(); }
 
 class CoreGpuTest(GpuTest):
     def test_order(self):
-        self.assertEqual(self.compute(EARLY), ["7"])
-        self.assertEqual(self.compute(LATE), ["0"])
+        self.assertEqual(self.compute(launched(EARLY)), ["7"])
+        self.assertEqual(self.compute(launched(LATE)), ["0"])
 
     def test_multi_statement_library(self):
         for fuse in (True, False):

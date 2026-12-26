@@ -28,7 +28,7 @@ python -B -m unittest -v tests.test_ports
 
 ## 两个 VG 目标和原版 micrograd
 
-以下命令需要安装 [LLVM 原生构建依赖](../../README.md#可选的-llvm-原生构建)。省去构建和测试命令中的 `native` 即可只测 Vulkan。已有上游源码缓存时可省去 `--fetch`。
+以下命令需要安装 [llvmlite](../../README.md#启动器和发布包)。省去构建和测试命令中的 `native` 即可只测 Vulkan。已有上游源码缓存时可省去 `--fetch`。
 
 ```powershell
 python -B tests/ports/upstream.py --fetch

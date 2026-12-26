@@ -1,5 +1,5 @@
 """Type rules shared by CPU expressions, vertex functions and fragment bodies."""
-from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC2, VEC3, VEC4, VECTORS, Op, Type
+from .ir import BOOL, DEPTH, F32, I32, MAT4, VEC4, VECTORS, Op, Type
 
 IVEC2 = Type("ivec2")
 WIDTH = {kind: size for size, kind in VECTORS.items()}

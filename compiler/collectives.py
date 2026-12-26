@@ -1,7 +1,7 @@
 """Lower reductions and scans to kernels communicating through ordinary arrays."""
 from dataclasses import replace
 
-from .ir import BOOL, I32, Op, Type
+from .ir import BOOL, I32, Op
 from .streams import substitute
 
 GROUP_SIZE = 128

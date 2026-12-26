@@ -2,7 +2,7 @@
 import unittest
 
 from .cases import each
-from .differential import mismatch, observe
+from .differential import launched, mismatch, observe
 from .programs import parse
 from .reference import evaluate
 from .test_app import APPLICATIONS
@@ -175,10 +175,10 @@ gpu void copy() { parallel for (int i : range(f.length())) out[i] = f[i]; }
 gpu void from(Array<int> x) { f = filter(x,keep,9); }
 cpu void main() { sel(3); copy(); print(out[1]); int m = 5; Array<int> c(m); f = c; copy(); }
 """, [2], "E0201"
-PROGRAMS["inferred from an entry without a call"] = FILTER + """Array<int> y;
+PROGRAMS["inferred from an entry without a call"] = launched(FILTER + """Array<int> y;
 gpu void later(int k) { y = map(filter(a,keep,k),next); }
 gpu void unused(Array<int> p, Array<int>& r) { Array<int> w(p.length()); w = map(p,next); r = filter(w,keep,3); }
-cpu void main() { print(y.length()); }""", [4]
+cpu void main() { print(y.length()); }"""), [4]
 
 LAUNCHES = """Array<int> a = {1,2,3,4}; Array<int> b(4); Array<int> c(4); Array<int> out(4); Array<int> two = {4,2};
 Array<int> more = {1,2,3,4,5}; Array<int> eight = {1,2,3,4,5,6,7,8}; Array<int> g(8); Array<int> big(1000);

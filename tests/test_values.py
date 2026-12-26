@@ -3,7 +3,7 @@ import subprocess
 import unittest
 
 from compiler.collectives import GROUP_SIZE
-from .differential import observe, variants
+from .differential import launched, observe, variants
 from .gpu import GpuTest
 from .programs import parse
 from .reference import evaluate
@@ -189,7 +189,8 @@ def trials(common, function, bodies):
     """One program that runs every body. Building is slower than running."""
     text = "".join(function.replace("BODY", body).replace("trial", f"trial{i}").replace("step", f"step{i}")
                    for i, body in enumerate(bodies))
-    return common + text + "cpu void main() { " + " ".join(f"trial{i}();" for i in range(len(bodies))) + " }"
+    calls = " ".join(f"trial{i}();" for i in range(len(bodies)))
+    return launched(common + text + "cpu void main() { " + calls + " }")
 
 
 STREAMS = """

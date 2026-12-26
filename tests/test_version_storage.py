@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from compiler.frontend import LIB
 from .cases import each
-from .differential import mismatch
+from .differential import launched, mismatch
 from .programs import lower, parse
 from .reference import evaluate
 from .shaders import host_calls, indirect
@@ -170,7 +170,7 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
                         self.assertIn(f" copies={copies} ", log)
 
     def test_loop_step_releases_its_values(self):
-        source = """
+        source = launched("""
 cpu void main() {
     int rounds=parseInt(argument(0));
     Array<int,2> p(256,256);
@@ -178,7 +178,7 @@ cpu void main() {
     for (int i=0; i<rounds; a=flatten(p)) { p[0,0]=i; ++i; }
     print(a[0]);
 }
-"""
+""")
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
             root = Path(folder)
             path = root / "step.vg"

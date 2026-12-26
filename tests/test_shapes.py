@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from .cases import each
-from .differential import check, generate_shapes, observe
+from .differential import check, generate_shapes, launched, observe
 from .programs import lower, parse
 from .reference import evaluate
 from .shaders import calls
@@ -281,10 +281,11 @@ cpu void main() {
     print(p[0,0]); print(p.length());
 }
 """
-POKE = GRID + """
+POKE = launched(GRID + """
 cpu void poke(Array<int,2>& p, int y, int x) { BODY print(8); }
 cpu void main() { Array<int,2> p = grid(3,4); poke(&p,ARGS); }
-"""
+""")
+CREATE = launched(GRID + "cpu void main() { grid(ARGS); }")
 STREAMS = GRID + """
 int total = 0; int top = 0; int both = 0;
 gpu int twice(int x, int k) { return x*2+k; }
@@ -576,7 +577,7 @@ PROGRAMS = {
     Array<int,2> d(2,3); pair(b,a,&d); show(d);
     product(a,a); reduce(a); print(both); print(total); print(top);"""),
                 [1, 3, 5, 21, 23, 25, 3, 1, 2, 3, 11, 12, 13, 370, 36, 12]),
-    "chosen": (CHOSEN, [0, 1, 5, 0, 1, 0, 2]),
+    "chosen": (launched(CHOSEN), [0, 1, 5, 0, 1, 0, 2]),
     "type names": (NAMES, [24, 0.5, 6, 7]),
     "rebound copy": (rebound("Array<int,2> q(2,2);", "q = p;", "print(q[0,0]);"), [5]),
     "rebound map": (rebound("Array<int,2> q(2,2);", "q = map(p,inc);", "print(q[0,0]); print(q[1,1]);"), [6, 1]),
@@ -610,7 +611,7 @@ PROGRAMS |= {
               for x in pair*2]),
     "lazy": (LAZY, [90110, 50111, 63200, 20111, 84211, 0, 100, 2, 3, 4, -5]),
     "steps": (STEPS, [4, 10009, 6, 4006, 4, 10009]),
-    "leave": (LEAVE, [743, 2, 9, 3, 97, 1, -1, 9]),
+    "leave": (launched(LEAVE), [743, 2, 9, 3, 97, 1, -1, 9]),
 }
 # Vulkan needs every axis before the launch.
 for axes in ("h", "h,2"):
@@ -659,9 +660,9 @@ FAULTS = {
     "rebound columns": (AXES.replace("DX", "5").replace("print(", "ignore(") + "cpu void ignore(int x) {}", "E0201"),
     "same column": (step("dst[y,0] = x;"), "E0203"),
     "overlap": (step("dst[y,x] = 1; dst[y,x+1] = 2;", "2,4", span="2,3"), "E0203"),
-    "zero axis": (GRID + "cpu void main() { grid(0,3); }", "E0202"),
-    "negative axis": (GRID + "cpu void main() { grid(3,-1); }", "E0202"),
-    "negative axes": (GRID + "cpu void main() { grid(-2,-3); }", "E0202"),
+    "zero axis": (CREATE.replace("ARGS", "0,3"), "E0202"),
+    "negative axis": (CREATE.replace("ARGS", "3,-1"), "E0202"),
+    "negative axes": (CREATE.replace("ARGS", "-2,-3"), "E0202"),
     "borrowed reshape": (STREAMS.replace("BODY", """Array<int,2> a = grid(2,3);
     pair(a,a,&reshape(flatten(a),2,3));"""), "E0103"),
     "filtered capacity": (FILTERED.replace("LIVE", "5").replace("SIZE", "13,10"), "E0202"),

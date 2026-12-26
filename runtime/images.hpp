@@ -313,8 +313,6 @@ struct ImagePool {
   // be the first observer instead. Preserve the initial value for MSAA loads.
   Image& readable(vk::CommandBuffer cmd, const ArrayView& v) {
     auto& t = target(v);
-    if (t.kind == Surface::Depth)
-      throw std::runtime_error("Cannot sample camera depth " + t.ref->name);
     auto& img = t.resolved;
     for (const auto& part : img.blocks(t.range(v), [&](size_t i) {
            return t.pixels[i].readable ? std::nullopt : std::optional(t.pixels[i].initial.value());

@@ -51,6 +51,12 @@ formats "b" "x"
 formats "a" "y"
 """)
 
+    def test_a_line_has_no_other_end(self):
+        """Editors and Python also end a line at a carriage return."""
+        text = write(analyze(MAIN.replace("BODY", r'print("a\r\n\"\\");')))
+        self.assertIn(r' "a\r\n\"\\" ', text)
+        self.assertEqual((write(read(text)), text.count("\r")), (text, 0))
+
     def test_equal_nodes_keep_their_places(self):
         for source in (CHECKED, CHECKED.replace("a[k] + a[k]", "a[k] + b[k]")):
             sites = [n.site.column for s in analyze(source).functions["run"].body for n in s.walk() if n.op == "valid"]

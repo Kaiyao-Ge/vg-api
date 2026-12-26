@@ -129,7 +129,6 @@ template <typename T> struct Array {
 
 struct Frames {
   std::span<std::byte> values;
-  size_t batchCount;
   Array<int> fault{};
   mutable Diagnostics diag{};
 

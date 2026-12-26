@@ -67,15 +67,19 @@ struct Launch {
     const auto most = across ? Index(device.mostItems(1, down), device.mostItems(0, across)) : Index(frames.maxItems);
     if (loop.kind == "kernel")
       frames.fit(shape, most);
-    for (const auto& arg : args) {
-      if (!arg.view.image()) continue;
-      const auto& t = images.target(arg.view);
-      if (arg.access != AccessMode::Read && t.resolved.format == colorFormat)
-        frames.fail("VG E0102  A loop cannot write " + arg.view.storage->name + ", which is stored as srgb8", nullptr);
-      if (t.kind == Surface::Depth)
+    auto readable = [&](const ArrayView& v) {
+      if (const auto& t = images.target(v); t.kind == Surface::Depth)
         frames.fail("VG E0102  Cannot read " + t.ref->name +
                     ", which has four samples per pixel. Create it with a height and a width", nullptr);
+    };
+    for (const auto& arg : args) {
+      if (!arg.view.image()) continue;
+      if (arg.access != AccessMode::Read && images.target(arg.view).resolved.format == colorFormat)
+        frames.fail("VG E0102  A loop cannot write " + arg.view.storage->name + ", which is stored as srgb8", nullptr);
+      readable(arg.view);
     }
+    for (auto i = batch.begin; i < batch.end; ++i)
+      for (const auto& name : loops[i].reads) readable(resolved(name));
     findTargets();
     arrays.prepare(args, count);
     for (const auto& binding : bindings)

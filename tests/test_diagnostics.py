@@ -144,6 +144,11 @@ class DiagnosticTest(unittest.TestCase):
             with self.subTest(source), self.assertRaisesRegex(ValueError, f"E0101  <source>:{place}  {message}"):
                 analyze(source + "\ncpu void main() {}")
 
+    def test_an_integer_of_any_length(self):
+        for number in ("2147483648", "9" * 5000):
+            with self.subTest(len(number)), self.assertRaisesRegex(ValueError, "E0101 .* Integer outside i32 range"):
+                analyze(f"cpu void main() {{ print({number}); }}")
+
     def test_only_comments_and_strings_leave_ascii(self):
         for body, column, message in (
                 ("int a变 = 1;", 6, r"Only comments and strings can contain 变 \(U\+53D8\)"),

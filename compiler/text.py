@@ -3,9 +3,9 @@
 The tables come first: `$0` types, `@0` places in the source, then `%0` nodes, with the values of their fields in
 order. The numbers count first uses. Operands and bodies come before the node that has them. Equal nodes stay apart,
 except those without operands and place. Then each field of the program has one line per entry. A value is a number,
-`true`, `false`, `none`, a string in which `"`, `\\` and the end of a line have a `\\`, a reference to a table, or one of
-these with values inside: `(sequence)`, `{set}` in the order of its written entries, `[key value]` in the order of the
-program, `Name(field value)`.
+`true`, `false`, `none`, a string in which `"`, `\\` and both ends of a line have a `\\`, a reference to a table, or one
+of these with values inside: `(sequence)`, `{set}` in the order of its written entries, `[key value]` in the order of
+the program, `Name(field value)`.
 """
 from dataclasses import fields
 from pathlib import Path
@@ -20,12 +20,13 @@ RECORDS = Function, Mesh, Batch, Access
 FIELDS = {kind: [f.name for f in fields(kind)] for kind in (*MARKS, *RECORDS)}
 LISTS = {kind: [f.name for f in fields(kind) if f.default_factory is list] for kind in RECORDS}
 ENTRIES = "typed", "logical", "plan"  # A compiler can continue from these texts.
+ENDS = {"n": "\n", "r": "\r"}
 WORDS = {"none": None, "true": True, "false": False}
 TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|\w*[(\[{]|[)\]}]|[^\s()\[\]{}"]+')
 
 
 def quoted(text):
-    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
 
 
 def key(node):
@@ -108,7 +109,7 @@ def values(tokens, known):
     """The values up to the next closing bracket or the end of the line."""
     for token in tokens:
         if token[0] == '"':
-            yield re.sub(r"\\(.)", lambda m: "\n" if m[1] == "n" else m[1], token[1:-1])
+            yield re.sub(r"\\(.)", lambda m: ENDS.get(m[1], m[1]), token[1:-1])
         elif token in known:
             yield known[token]
         elif token in ")]}":

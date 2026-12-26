@@ -15,6 +15,7 @@ from unittest.mock import patch
 import demo
 import package
 from .cases import each
+from .differential import launched
 from .programs import compile_object, parse
 from .test_app import APPLICATIONS, CLI, DEVICE, build, run
 
@@ -158,7 +159,7 @@ class RunnerTest(unittest.TestCase):
             self.assertEqual([path.read_text() for path in mine], ["mine"] * len(mine))
 
 
-WALK = """
+WALK = launched("""
 cpu void main() {
     Array<int> a(40000);
     int at = 3;
@@ -170,9 +171,9 @@ cpu void main() {
     print(a[39999]);
     for (int i = 39998; i < 40002; ++i) print(a[i]);
 }
-""".replace("a[i] % 7", "a[i] - a[i] / 7 * 7")
+""".replace("a[i] % 7", "a[i] - a[i] / 7 * 7"))
 
-MATH = """
+MATH = launched("""
 cpu void main() {
     vec3 a = vec3(1, 2, 3);
     vec3 b = cross(a, vec3(0, 1, 0));
@@ -187,14 +188,14 @@ cpu void main() {
     print(smoothstep(0.0, 2.0, 1.0) + step(1.0, 0.5));
     print(max(a, vec3(2.0)).x * min(a.x, a.z));
 }
-"""
+""")
 
 # The user's own hasWindow() is not the one in lib/system.vg, and argument() leaves the options of a program alone.
-OWN = """
+OWN = launched("""
 extern cpu int hasWindow();
 extern cpu int argument();
 cpu void main() { print(hasWindow() + argument()); }
-"""
+""")
 OWN_C = """#include "vg_native.h"
 #include <stdlib.h>
 int32_t vg_ext_hasWindow(vg_context* c, int32_t* r) { *r = 40; return 0; }
@@ -356,7 +357,7 @@ class ExternTest(unittest.TestCase):
             own, library, hooks = root / "own.vg", root / "library.vg", root / "own.c"
             own.write_text(OWN)
             library.write_text(f'import "{(demo.LIB / "input.vg").as_posix()}";\n' +
-                               "cpu void main() { print(windowWidth() + keyDown(65)); }")
+                               launched("cpu void main() { print(windowWidth() + keyDown(65)); }"))
             hooks.write_text(OWN_C)
             result = run(build(root, own, target, "--native", hooks), target, "--frames", "3")
             self.assertEqual(result.returncode, 0, result.stderr)
