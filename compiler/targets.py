@@ -6,7 +6,7 @@ from .codegen import Layout
 from .collectives import split_collectives
 from .domains import bind_lengths, bind_scalars
 from .values import forward_values
-from .ir import MAT4, VECTORS, diagnostic, limited
+from .ir import MAT4, VECTORS, diagnostic
 from .streams import substitute
 
 TARGETS = ("vulkan", "native")
@@ -98,8 +98,7 @@ def place_arrays(program):
             program.functions[name] = replace(fn, body=tuple(place(s, name if fn.entry else "") for s in fn.body))
 
 
-@limited
-def specialize(ir, target="vulkan", reference=False):
+def adapt(ir, target, reference):
     if ir.target or target not in TARGETS:
         raise ValueError(f"Expected a logical program and a supported target, got {target}")
     if not (ir.exports or needs_gpu(ir)):
@@ -158,6 +157,10 @@ def specialize(ir, target="vulkan", reference=False):
         if fn.stage == "gpu" and any(n.op in ("valid", "checked_count") for s in fn.body for n in s.walk()):
             program.functions[name] = replace(fn, body=tuple(map(locate, fn.body)))
     program.sites = tuple(sites)
-    program.finalize(reference and target == "vulkan")
+    return program
+
+
+def plan(program, reference):
+    program.finalize(reference and program.target == "vulkan")
     program.layout = Layout(program)
     return program

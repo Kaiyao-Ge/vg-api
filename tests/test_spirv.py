@@ -11,9 +11,9 @@ import tempfile
 import unittest
 
 import demo
-from compiler import codegen
 from .cases import each
 from .differential import mismatch, observe
+from .programs import lower, parse, products
 from .reference import evaluate
 from .shaders import calls, instructions, labels, names, opcodes, operand
 from .test_shapes import PROGRAMS as SHAPES
@@ -684,7 +684,7 @@ class SpirvTest(unittest.TestCase):
         self.assertEqual(mismatch((values, code), observe(source, "vulkan", {})), "")
 
     def test_prefetch(self):
-        self.assertTrue(any("vgChunk" in names(s) for s in demo.lower(PREFETCH)[1].values()))
+        self.assertTrue(any("vgChunk" in names(s) for s in lower(PREFETCH)[1].values()))
 
     def report(self, source, options):
         """The complete diagnostic, or nothing. The file name must not depend on the folder."""
@@ -710,8 +710,8 @@ class SpirvTest(unittest.TestCase):
     @each(LATER)
     def test_later_loops_read_the_record(self, name, source):
         """The loop has no check, so its launch neither writes the record nor needs a ticket."""
-        ir = demo.parse(source)
-        module = list(codegen.lower(ir)[1].values())[-1]
+        ir = parse(source)
+        module = list(products(ir)[1].values())[-1]
         self.assertEqual(opcodes(module).count("AtomicLoad"), 1)
         self.assertNotIn("vgReport", names(module))
         self.assertEqual(operand(module, "Load", 2).count("vgIntact"), 1)
@@ -731,7 +731,7 @@ class SpirvTest(unittest.TestCase):
         for headers, expected in ((never, [loop]), (before, [flag, flag, loop]), (within, [flag, loop, flag])):
             for header in headers:
                 with self.subTest(header):
-                    module, = codegen.lower(demo.parse("""struct P { int k; int j; };
+                    module, = products(parse("""struct P { int k; int j; };
 Array<int> a(4); Array<int> b(4); int g = 3;
 gpu int at(int i) { return a[i]; }
 gpu void run(int n) {
@@ -750,7 +750,7 @@ cpu void main() { g = 2; run(4); }""".replace("HEADER", header)))[1].values()
                     self.assertEqual([x for x in found if x in (flag, loop)], expected)
 
     def test_helpers_do_not_know_their_arguments(self):
-        module, = codegen.lower(demo.parse("""Array<int> a(4); Array<int> b(4);
+        module, = products(parse("""Array<int> a(4); Array<int> b(4);
 gpu int walk(int n) { int s = 0; for (int k=0; k<n; ++k) s += a[k]; for (int k=0; k<4; ++k) s += a[k]; return s; }
 gpu void run() { parallel for (int i : range(4)) b[i] = walk(a[i]); }
 cpu void main() { run(); }"""))[1].values()
@@ -761,7 +761,7 @@ cpu void main() { run(); }"""))[1].values()
 gpu int search(int i) { int k = i; while (a[k] < 99) ++k; return k; }
 gpu void run() { total = sum(map(at,search)); }
 cpu void main() { run(); }"""
-        modules = [m for m in codegen.lower(demo.parse(source))[1].values() if "vgIntact" in names(m)]
+        modules = [m for m in products(parse(source))[1].values() if "vgIntact" in names(m)]
         self.assertTrue(modules)
         for module in modules:
             self.assertIn("ControlBarrier", opcodes(module))
@@ -770,7 +770,7 @@ cpu void main() { run(); }"""
     def test_repeated_component(self):
         for target in ("v.xx", "v.xyz.zz", "v.yx.xx", "a[i].yxy"):
             with self.subTest(target), self.assertRaisesRegex(ValueError, "E0101.*Repeated component"):
-                demo.parse(f"""Array<vec3> a(2);
+                parse(f"""Array<vec3> a(2);
 gpu void run() {{ parallel for (int i : range(2)) {{ vec4 v = vec4(0.0); {target} = {target}; }} }}
 cpu void main() {{ run(); }}""")
 
@@ -779,10 +779,10 @@ cpu void main() {{ run(); }}""")
         for text, value in (("4.0/3.0", 4/3), ("-1/3.0", -1/3), ("float(2+5)/7.1-1.0", -0.014084518), ("1e40", math.inf),
                             ("300.0*9.81", 2943.00024), ("0.1+sqrt(2.0)*3.0", 4.3426404)):
             with self.subTest(text):
-                ir = demo.parse(f"""Array<float> a(2);
+                ir = parse(f"""Array<float> a(2);
 gpu void run() {{ parallel for (int i : range(2)) a[i] = {text}; }}
 cpu void main() {{ run(); }}""")
-                module, = codegen.lower(ir)[1].values()
+                module, = products(ir)[1].values()
                 self.assertIn(struct.pack("<f", value), module)
 
     def test_constant_divisors(self):
@@ -790,17 +790,17 @@ cpu void main() {{ run(); }}""")
         for text, slow in (("x/3.0", 0), ("(vec2(x)/vec2(3,7)).y", 0), ("(vec2(x)/3.0).y", 0), ("x/3e38", 1), ("x/0.0", 1),
                            ("(vec2(x)/vec2(3,3e38)).y", 1), ("x/a[i]", 1), ("float(i/3)", 0)):
             with self.subTest(text):
-                ir = demo.parse(f"""Array<float> a(2);
+                ir = parse(f"""Array<float> a(2);
 gpu void run() {{ parallel for (int i : range(2)) {{ float x = a[i]; a[i] = {text}; }} }}
 cpu void main() {{ run(); }}""")
-                module, = codegen.lower(ir)[1].values()
+                module, = products(ir)[1].values()
                 self.assertEqual(opcodes(module).count("FDiv"), slow)
 
     def test_conditional_division_stays_in_its_arm(self):
-        ir = demo.parse("""Array<int> a(2);
+        ir = parse("""Array<int> a(2);
 gpu void run() { parallel for (int i : range(2)) a[i] = i == 0 ? 0 : 1/i; }
 cpu void main() { run(); }""")
-        module, = codegen.lower(ir)[1].values()
+        module, = products(ir)[1].values()
         self.assertNotIn("Select", opcodes(module))
 
     def test_hidden_pixels(self):
@@ -810,7 +810,7 @@ cpu void main() { run(); }""")
                                     ("vec3 p = vec3(f.k); mat4 v = mat4(vec4(1),vec4(1),vec4(1),vec4(1)); "
                                      "f.emit(vec4(shadowTest(z,v,p,p) + shadowTest(m,f.k,v,p,p) + volume(m,p)));", True, 0)):
             with self.subTest(body):
-                ir = demo.parse("""struct V { vec4 at; int k; };
+                ir = parse("""struct V { vec4 at; int k; };
 Mesh<V> points = { {vec4(0),0}, {vec4(0),1}, {vec4(0),2} };
 Array<float> a(4);
 gpu vec4 place(V v) { return v.at; }
@@ -820,16 +820,16 @@ gpu void draw(Depth z, Images<float> m, Image<vec4>& c, Depth& own) {
 cpu void main() { while (nextFrame()) { Depth z(4,4); Images<float> m(2,4,4); Image<vec4> c(4,4); Depth own(4,4);
     draw(z,m,&c,&own); present(c); } }
 """.replace("BODY", body))
-                module = codegen.lower(ir)[1]["0.frag"]
+                module = products(ir)[1]["0.frag"]
                 modes = [args[1] for op, args in instructions(module) if op == "ExecutionMode"]
                 self.assertEqual((9 in modes, calls(module).count("vgReport")), (early, checks))
 
     def test_modules_are_stable_and_name_the_source(self):
         code = """import sys, demo
-from compiler import codegen
+from tests.programs import parse, products
 path = demo.EXAMPLES / "MAIN"
-ir = demo.parse(path.read_text(encoding="utf8"), source_path=path)
-sys.stdout.buffer.write(b"".join(codegen.lower(ir)[1].values()))"""
+ir = parse(path.read_text(encoding="utf8"), source_path=path)
+sys.stdout.buffer.write(b"".join(products(ir)[1].values()))"""
         for main, name in (("fluid/main.vg", b"solver.vg\0"), ("split.vg", b"split.vg\0")):
             first, second = (subprocess.check_output([sys.executable, "-B", "-c", code.replace("MAIN", main)],
                                                      cwd=demo.HERE, env=dict(os.environ, PYTHONHASHSEED=seed))

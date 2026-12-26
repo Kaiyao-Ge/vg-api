@@ -4,7 +4,7 @@ import re
 import tempfile
 import unittest
 
-from compiler.frontend import parse
+from .programs import parse
 from .reference import evaluate
 from .test_app import APPLICATIONS, build, run
 

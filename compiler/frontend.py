@@ -10,9 +10,9 @@ import re
 
 from .ir import (BOOL, COLOR, DEPTH, F32, I32, MAT4, NUMERIC, STRING, VEC2, VEC3, VEC4, VOID, Function, Mesh, Site, Op,
                  Program, Type, branches, diagnostic, endings, ends, limited, resource_name, temporary, updates)
-from .streams import STREAM_OPS, ZERO, element, overwritten, rename, single, stream, substitute
-from .targets import specialize
-from .logical import lower
+from .logical import check_program, share
+from .streams import STREAM_OPS, ZERO, element, lower_streams, overwritten, rename, single, stream, substitute
+from .targets import adapt, plan
 from .collectives import definition
 from .instructions import instruction
 from .layout import constant, varying
@@ -41,18 +41,36 @@ PRIVATE = {"vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne"}
 TRUE, FALSE = (Op("literal", BOOL, name=name) for name in ("true", "false"))
 
 
+PLACES = ("source", "tokens", "parse", "typed", "access", "streams", "logical", "target", "plan")
+
+
 @limited
-def analyze(source, *, reference=False, **options):
-    return lower(typed(source, **options), reference)
+def compile(program, start, end, *, source_path=None, exports=(), library=None, fuse=True, target="vulkan",
+            reference=False):
+    """Bring a program from one place to a later one. From `typed` on it needs no parser. A step can change its input."""
+    steps = (lambda: Parser(program, library, source_path),
+             lambda: program.parse(exports),
+             lambda: program.bind(fuse),
+             lambda: check_program(program, reference),
+             lambda: lower_streams(program),
+             lambda: share(program),
+             lambda: adapt(program, target, reference),
+             lambda: plan(program, reference))
+    for step in steps[PLACES.index(start):PLACES.index(end)]:
+        program = step()
+    return program
 
 
-def typed(source, *, source_path=None, exports=(), library=None, fuse=True):
-    """The program with every name bound. All later passes work on it alone."""
-    return Parser(source, library, source_path).program(fuse, exports)
+def analyze(source, **options):
+    return compile(source, "source", "logical", **options)
 
 
-def parse(source, *, target="vulkan", reference=False, **options):
-    return specialize(analyze(source, reference=reference, **options), target, reference)
+def parse(source, **options):
+    return compile(source, "source", "plan", **options)
+
+
+def specialize(program, target="vulkan", reference=False):
+    return compile(program, "logical", "plan", target=target, reference=reference)
 
 
 @lru_cache(32)
@@ -461,7 +479,7 @@ class Parser:
             sizes.append(Op("builtin_var", name=surface(kind, form)))
         return Op("allocate", kind, tuple(sizes), name, site=first)
 
-    def program(self, fuse, exports):
+    def parse(self, exports):
         # Collect signatures before checking bodies so CPU code can call later definitions.
         setup = []
         while self.token and self.token != "parallel":
@@ -626,18 +644,25 @@ class Parser:
         if setup and not public and "main" in functions:
             functions["main"] = replace(functions["main"], body=(*setup, *functions["main"].body))
             setup = []
+        self.public, self.startup = public, (*self.clears, *setup)
+        return self
+
+    def bind(self, fuse):
+        functions = self.functions
         check_recursion(self)
         check_borrows(self, functions)
         inline_calls(functions, self.state)
         # Sequence arguments while a CPU record is still one operand.
         order_values(functions, self.temporary, self.state)
         bind_values(self, functions)
-        library = self.expansions(functions)
+        return self.program(fuse, self.expansions(functions))
+
+    def program(self, fuse, library):
         records = {name: fields for name, fields in self.records.items() if name not in self.state}
-        return Program(self.arrays, self.values, functions, records, self.meshes, merge=fuse, exports=public,
+        return Program(self.arrays, self.values, self.functions, records, self.meshes, merge=fuse, exports=self.public,
                        files=self.files, shapes=self.shapes, formats=self.formats, names=self.names,
                        declarations=self.declarations, reserved=self.reserved, library=library,
-                       startup=(*self.clears, *setup))
+                       startup=self.startup)
 
     def expansions(self, functions):
         """The library functions that later passes need, each expanded once with placeholders for its arguments."""

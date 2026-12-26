@@ -2,10 +2,10 @@
 import subprocess
 import unittest
 
-import demo
 from compiler.collectives import GROUP_SIZE
 from .differential import observe, variants
 from .gpu import GpuTest
+from .programs import parse
 from .reference import evaluate
 from .test_app import APPLICATIONS
 
@@ -242,14 +242,14 @@ class ValueTest(unittest.TestCase):
                         self.assertEqual(observe(source, target, options), expected)
 
     def test_order_in_definitions(self):
-        trace = demo.parse(ORDER.replace("CALL", "show(total,change());")).dump().split("definitions")[1]
+        trace = parse(ORDER.replace("CALL", "show(total,change());")).dump().split("definitions")[1]
         self.assertIn("total#1 ->", trace)
         self.assertLess(trace.index("total#1 ->"), trace.index("-> total#2"))
         self.assertRegex(trace, r"parallel .*x#1.*y#1.* -> out#1")
 
     def test_conditional_dependencies_join(self):
         code = ORDER.replace("CALL", "show(total, a[0]==3 ? 2 : change()); print(total);")
-        trace = demo.parse(code).dump().split("definitions")[1]
+        trace = parse(code).dump().split("definitions")[1]
         self.assertRegex(trace, r"join total#1 or total#2 -> total#3")
         self.assertIn("print total#3", trace)
 
@@ -257,10 +257,10 @@ class ValueTest(unittest.TestCase):
         invalid = COMPOSE.replace("chosen = pick(data); total = measure(chosen);",
                                   "parallel for(int i : range(8)){chosen[i]=measure(data);}")
         with self.assertRaisesRegex(ValueError, "entry|region"):
-            demo.parse(invalid)
+            parse(invalid)
 
     def test_typed_argument_is_bound_before_refilter(self):
-        trace = demo.parse(REGION).dump().split("definitions")[1]
+        trace = parse(REGION).dump().split("definitions")[1]
         self.assertLess(trace.index("items.length#1 ->"), trace.index("items.length#2"))
 
 

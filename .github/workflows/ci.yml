@@ -26,7 +26,7 @@ jobs:
             test_instances.InstanceTest test_reductions.ReductionTest \
             test_filter.FilterTest test_scan.ScanTest \
             test_demo.TypedTest test_demo.MapTest \
-            test_demo.LoopInferenceTest test_demo.StreamGraphTest
+            test_demo.LoopInferenceTest test_demo.StreamGraphTest test_text
           # The first micrograd draft is rejected on purpose.
           for file in $(grep -rl "^cpu void main()" examples | grep -v micrograd/first); do
             python3 demo.py "$file" --dump-ir > /dev/null

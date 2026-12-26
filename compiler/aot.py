@@ -37,6 +37,7 @@ SURFACE = {name: k for k, name in enumerate(
 ACCESS = {"size": 0, "read": 1, "write": 2, "read_write": 3}
 ROLE = {"Data": 0, "Control": 1, "Diagnostic": 2}
 USE = {"Host": 0, "Gpu": 1, "Shared": 2, "Overwrite": 3}
+OPTIONS = {"opt": 2, "reloc": "pic", "codemodel": "small"}
 SYMBOLS = Path(__file__).resolve().parents[1] / "runtime/symbols.def"
 
 
@@ -1107,30 +1108,37 @@ def check_symbols(data):
             raise ValueError("The VG runtime does not provide " + name)
 
 
-def host_module(program):
-    """The CPU functions before LLVM optimizes them."""
-    module = ir.Module()
-    Code(program, module).host()
-    return module
-
-
-@limited
-def compile_object(program):
+def machine():
     llvm.initialize_native_target()
     llvm.initialize_native_asmprinter()
     triple = "x86_64-w64-windows-gnu" if os.name == "nt" else llvm.get_default_triple()
-    cpu = llvm.Target.from_triple(triple).create_target_machine(codemodel="small", reloc="pic")
-    module = host_module(program)
+    return llvm.Target.from_triple(triple).create_target_machine(**OPTIONS)
+
+
+@limited
+def assembly(program):
+    """The LLVM text of a program. With OPTIONS it determines the object file."""
+    cpu, module = machine(), ir.Module()
     module.triple = cpu.triple
     module.data_layout = str(cpu.target_data)
+    Code(program, module).host()
     uses_args = any(fn.provided in ("argumentCount", "argument") for fn in program.functions.values())
     mode = (1 if program.interactive else 2) if program.graphics else 0
     version = int(re.search(r"VG_ABI (\d+)", SYMBOLS.read_text())[1])
     for name, value in (("vg_abi", version), ("usesArguments", int(uses_args)), ("defaultMode", mode)):
         constant(module, name, i32(value), private=False)
-    compiled = llvm.parse_assembly(str(module))
+    return str(module)
+
+
+def listing(program):
+    options = " ".join(f"{name}={value}" for name, value in OPTIONS.items())
+    return f"; {options}\n{assembly(program)}"
+
+
+def compile_object(program):
+    cpu, compiled = machine(), llvm.parse_assembly(assembly(program))
     compiled.verify()
-    with llvm.create_pass_builder(cpu, llvm.create_pipeline_tuning_options(speed_level=2)) as pb:
+    with llvm.create_pass_builder(cpu, llvm.create_pipeline_tuning_options(speed_level=OPTIONS["opt"])) as pb:
         pb.getModulePassManager().run(compiled, pb)
     data = cpu.emit_object(compiled)
     check_symbols(data)

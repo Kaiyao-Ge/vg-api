@@ -13,6 +13,7 @@ import demo
 from .cases import each
 from .differential import observe
 from .gpu import RESOLVES, GpuTest
+from .programs import parse
 
 LIBRARY = f'import "{(demo.LIB / "graphics.vg").as_posix()}";\n'
 # LEFT covers the pixels with x < 0 in clip space. A 1 x 4 target then has two covered pixels.
@@ -323,9 +324,9 @@ class DrawsTest(GpuTest):
     def test_rejected(self):
         for name, (body, message) in REJECTED.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "E0101.*" + message):
-                demo.parse(draws(body, "draw();", ANY))
+                parse(draws(body, "draw();", ANY))
         with self.assertRaisesRegex(ValueError, "E0101.*mipmaps expects an image"):
-            demo.parse(draws(draw("left", "middle", "a", "emit(vec3(1))"), "z = mipmaps(z);"))
+            parse(draws(draw("left", "middle", "a", "emit(vec3(1))"), "z = mipmaps(z);"))
 
     def test_faces(self):
         """Drawing into a layer gives what drawing into an image and copying it gives, without the copy."""

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import demo
 from .gpu import GpuTest
+from .programs import parse
 
 
 SCREEN = """
@@ -68,7 +69,7 @@ cpu void update(Array<int>& x, Array<int> y) {
 gpu void change(Array<int>& t) { parallel for (int i : range(t.length())) { t[i] += 1; } }
 cpu void main() { update(&a,a); change(&a); print(a[1]); }
 """
-        dump = demo.parse(src).dump()
+        dump = parse(src).dump()
         for edge in ("value a#0 -> y#1", "a#0 -> a#1", "print y#1", "a#1 -> a#2", "print a#2"):
             self.assertIn(edge, dump)
 
@@ -80,7 +81,7 @@ cpu void main() { update(&a,a); change(&a); print(a[1]); }
             paint(screen,&pic,&test,vec3(0));
             present(pic);
         """)
-        program = demo.parse(src)
+        program = parse(src)
         self.assertEqual(program.batches()[0].resources,
                          {"m.vertices": "read", "dst": "read_write", "z": "read_write"})
         dump = program.dump()
@@ -97,7 +98,7 @@ parallel for (auto f : rasterize(screen, project, depthOnly(shadow))) { f.emit()
 parallel for (auto f : rasterize(screen, project, target(pic,z))) { f.emit(readColor(shadow)); }
 """
         with self.assertRaisesRegex(ValueError, r"No readColor takes \(Depth\)"):
-            demo.parse(src)
+            parse(src)
 
     def test_types_and_initialization(self):
         for bad, pattern in [
@@ -109,7 +110,7 @@ parallel for (auto f : rasterize(screen, project, target(pic,z))) { f.emit(readC
             ("Array<int> a(-1);", "length"),
         ]:
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, pattern):
-                demo.parse(main(bad))
+                parse(main(bad))
 
 
 class LifetimeGpuTest(GpuTest):
@@ -380,7 +381,7 @@ gpu void writeBoth(Array<int>& a, Array<int>& b) {
 cpu void main() { writeBoth(&data, &data); }
 """
         with self.assertRaisesRegex(ValueError, "E0103.*overlapping writable"):
-            demo.parse(source)
+            parse(source)
 
     def test_persistent_image_across_frames(self):
         src = SCREEN + """

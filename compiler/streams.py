@@ -495,6 +495,7 @@ def lower_streams(program):
         steps = [replace(s, args=(s.args[0], replace(s.args[1], op="counted"))) if s.op == "let" and s.args[0] in counts
                  else s for s in steps]
         program.entering[name] = tuple(s for s in steps if s.op == "fits" or s.args[0] in used)
-    for array in removed:
+    for array in sorted(removed, key=lambda a: a.name):
         program.eliminated[array.name] = program.arrays.pop(array.name)
     program.count_only = {n.name for n in counts}
+    return program

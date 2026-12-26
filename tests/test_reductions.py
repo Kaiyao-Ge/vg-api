@@ -5,6 +5,7 @@ import unittest
 import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
+from .programs import parse, products
 from .reference import evaluate
 from .shaders import opcodes
 
@@ -16,10 +17,10 @@ class ReductionTest(unittest.TestCase):
     source = (demo.EXAMPLES / "reduce.vg").read_text(encoding="utf-8")
 
     def test_map_reduce(self):
-        program = demo.parse(self.source)
+        program = parse(self.source)
         self.assertNotIn("terms", program.arrays)
         self.assertEqual(len(program.batches()), 6)
-        self.assertEqual(len(demo.parse(self.source, fuse=False).batches()), 7)
+        self.assertEqual(len(parse(self.source, fuse=False).batches()), 7)
         first, second, _, _, dot, _ = program.functions["stats"].body
         self.assertEqual((first.op, first.name, dot.name), ("reduce", "sum", "sum"))
         product = dot.body[-1].args[-1]
@@ -28,7 +29,7 @@ class ReductionTest(unittest.TestCase):
         self.assertEqual(program.effects(first), {"a": "read", "b": "read", partial: "write"})
         self.assertEqual(program.effects(second), {partial: "read", "total": "write"})
         self.assertIn("reduce sum", program.dump())
-        plan, shaders, _, _, host = demo.codegen.lower(program)
+        plan, shaders, _, _, host = products(program)
         self.assertEqual(len(shaders), 6)
         self.assertNotIn("g.terms", host)
         self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
@@ -36,11 +37,11 @@ class ReductionTest(unittest.TestCase):
 
     def test_single_group_and_observed_map(self):
         small = self.source.replace("4099", "17").replace("4098", "16")
-        program = demo.parse(small)
+        program = parse(small)
         self.assertEqual(len(program.batches()), 3)
         self.assertEqual(program.effects(program.functions["stats"].body[0]),
                          {"a": "read", "b": "read", "total": "write"})
-        observed = demo.parse(small.replace("print(total);", "print(terms[16]); print(total);"))
+        observed = parse(small.replace("print(total);", "print(terms[16]); print(total);"))
         self.assertIn("terms", observed.arrays)
         self.assertEqual(observed.effects(observed.functions["stats"].body[0])["terms"], "write")
 
@@ -54,7 +55,7 @@ class ReductionTest(unittest.TestCase):
             ("total = sum(terms)", "terms = sum(a)", "Array|scalar|sum"),
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, message):
-                demo.parse(self.source.replace(before, after))
+                parse(self.source.replace(before, after))
 
 
 class ReductionGpuTest(GpuTest):
@@ -178,7 +179,7 @@ cpu void main() {
 }
 """
         source = source.replace("(N)", f"({GROUP_SIZE + 1})")
-        program = demo.parse(source)
+        program = parse(source)
         self.assertNotIn("b", program.arrays)
         self.assertEqual(program.effects(program.functions["run"].body[2])["peak"], "read")
         expected = ["7", str(2 * GROUP_SIZE + 1), "4"]
@@ -267,5 +268,5 @@ cpu void main() {
 }
 """
         source = source.replace("(N)", f"({GROUP_SIZE + 3})")
-        self.assertNotIn("temp", demo.parse(source).arrays)
+        self.assertNotIn("temp", parse(source).arrays)
         self.assertEqual(self.compute(source, arrays=3, dispatches=2, waits=1), ["42"])

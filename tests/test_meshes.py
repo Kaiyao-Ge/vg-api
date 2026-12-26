@@ -5,10 +5,10 @@ import re
 import subprocess
 import unittest
 
-import demo
 from .cases import each
 from .differential import mismatch, observe
 from .gpu import STORAGE, GpuTest
+from .programs import parse
 from .reference import evaluate
 
 POINTS = """
@@ -122,7 +122,7 @@ class MeshTest(GpuTest):
             if "keep" in body:
                 extra += "cpu void keep(Mesh<Point> a) { move(&a, 1); }\n"
             with self.subTest(body), self.assertRaisesRegex(ValueError, error):
-                demo.parse(POINTS.replace("cpu void main", extra + "cpu void main").replace("BODY", body))
+                parse(POINTS.replace("cpu void main", extra + "cpu void main").replace("BODY", body))
 
     def test_copies_only_after_a_change(self):
         """Neither making, passing nor saving a mesh copies its vertices."""

@@ -453,7 +453,7 @@ class Program:
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
     formats: dict[str, str] = field(default_factory=dict)  # The Surface of each global image.
     axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> axis at entry.
-    layout: object = None  # See codegen.Layout.
+    layout: object = field(default=None, compare=False)  # Follows from the rest, see codegen.Layout.
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)

@@ -5,6 +5,7 @@ import unittest
 import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
+from .programs import parse, products
 from .shaders import host_calls, indirect, operand
 
 
@@ -18,7 +19,7 @@ class FilterTest(unittest.TestCase):
     def test_scatter_writes_mapped_values_and_final_count(self):
         for source in (SOURCE, INLINE):
             with self.subTest(inline=source == INLINE):
-                program = demo.parse(source)
+                program = parse(source)
                 self.assertEqual(len(program.batches()), 4)
                 self.assertEqual(len(program.arrays), 4)
                 self.assertNotIn("visible", program.arrays)
@@ -32,12 +33,12 @@ class FilterTest(unittest.TestCase):
                 self.assertEqual(program.effects(scatter)[count.name], "write")
                 self.assertEqual(program.effects(scatter)["objects"], "read")
                 self.assertEqual(program.effects(scatter)["transformed"], "write")
-                host = demo.codegen.lower(program)[-1]
+                host = products(program)[-1]
                 self.assertNotIn("access", host_calls(host, "run"))
                 self.assertEqual(indirect(host, "run"), 0)
 
     def test_unfused_device_length(self):
-        program = demo.parse(SOURCE, fuse=False)
+        program = parse(SOURCE, fuse=False)
         self.assertEqual(program.arrays["visible"][1], 130)
         self.assertEqual(program.arrays["transformed"][1], 130)
         local, offsets, add, scatter, consume = program.functions["run"].body
@@ -47,7 +48,7 @@ class FilterTest(unittest.TestCase):
         self.assertEqual(program.effects(scatter)[src.name], "write")
         self.assertEqual(program.effects(consume), {
             "visible": "read", "transformed": "write", src.name: "read", dst.name: "write"})
-        _, shaders, _, _, host = demo.codegen.lower(program)
+        _, shaders, _, _, host = products(program)
         self.assertNotIn("access", host_calls(host, "run"))
         self.assertEqual(indirect(host, "run"), 1)
         shader = shaders["4.comp"]
@@ -57,10 +58,10 @@ class FilterTest(unittest.TestCase):
 
     def test_length_observer_needs_only_the_count(self):
         source = SOURCE.replace("    run();", "    run(); print(visible.length());")
-        ir = demo.parse(source)
+        ir = parse(source)
         self.assertIn("visible", ir.count_only)
         self.assertEqual(len(set(ir.packets("run").values())), 2)
-        self.assertNotIn("visible", demo.parse(source, fuse=False).count_only)
+        self.assertNotIn("visible", parse(source, fuse=False).count_only)
 
     def test_observers_and_non_pointwise_helpers_keep_separate_map(self):
         for source in (
@@ -71,7 +72,7 @@ class FilterTest(unittest.TestCase):
                   .replace("    transformed =", "    other = map(visible, transform); transformed ="),
         ):
             with self.subTest(source=source):
-                program = demo.parse(source)
+                program = parse(source)
                 self.assertIn("visible", program.arrays)
                 self.assertEqual(program.functions["run"].body[-1].args[1].op, "indirect")
 
@@ -83,7 +84,7 @@ class FilterTest(unittest.TestCase):
             ("transformed = map(visible, transform);", "visible = filter(visible, isVisible);", "in.place"),
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
-                demo.parse(SOURCE.replace(before, after))
+                parse(SOURCE.replace(before, after))
 
 
 class FilterGpuTest(GpuTest):

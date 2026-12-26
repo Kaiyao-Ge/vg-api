@@ -9,7 +9,7 @@ from threading import Thread
 import unittest
 
 import demo
-from compiler.frontend import analyze, specialize
+from .programs import analyze, compile_object, parse, products, specialize
 
 STEP = """gpu void step(Array<int> src, Array<int>& dst, int delta) {
     parallel for (int i : range(src.length())) {
@@ -70,9 +70,9 @@ class DiagnosticTest(unittest.TestCase):
             for form in NESTED:
                 for place, levels in zip(PLACES, (199, 198)):
                     try:
-                        ir = demo.parse(place % nested(form, levels))
-                        demo.codegen.assets(ir)
-                        demo.compile_object(ir)
+                        ir = parse(place % nested(form, levels))
+                        products(ir)
+                        compile_object(ir)
                     except Exception as error:
                         failed.append((form, place, repr(error)))
 
@@ -122,16 +122,16 @@ class DiagnosticTest(unittest.TestCase):
                               (chain + PLACES[1] % "k = f999(k);", r"\d+:\d+ in f\d+")):
             with self.subTest(place), self.assertRaisesRegex(
                     ValueError, rf"E0101  <source>:{place}\(\)  This expression is too long"):
-                demo.parse(source)
+                parse(source)
 
     def test_expressions_around_the_limit(self):
         """Where it lies depends on the system."""
         for count in (700, 800, 1000, 1500, 2500):
             with self.subTest(count):
                 try:
-                    ir = demo.parse(PLACES[1] % ("k = " + "k + "*count + "1;"))
-                    demo.codegen.assets(ir)
-                    demo.compile_object(ir)
+                    ir = parse(PLACES[1] % ("k = " + "k + "*count + "1;"))
+                    products(ir)
+                    compile_object(ir)
                 except ValueError as error:
                     self.assertRegex(str(error), r"^VG E0101  <source>:2:1 in f\(\)  This expression is too long")
 

@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 import demo
+from .programs import lower
 from .test_app import APPLICATIONS, build, run
 
 
@@ -16,11 +17,11 @@ gpu void hist(){parallel for (int i:range(4)) bins[0]+=1;}
 cpu void main(){hist();print(bins[0]);}"""
         for target in ("native","vulkan"):
             with self.assertRaisesRegex(ValueError, "E0103.*read-only"):
-                demo.lower(first.read_text(encoding="utf8"),target=target)
+                lower(first.read_text(encoding="utf8"),target=target)
             borrowed = first.read_text().replace("leaf(Tape t", "leaf(Tape& t").replace("leaf(t,", "leaf(&t,")
-            demo.lower(borrowed, target=target)
+            lower(borrowed, target=target)
             with self.assertRaisesRegex(ValueError,"E0203"):
-                demo.lower(conflict,target=target)
+                lower(conflict,target=target)
 
     def test_standalone_examples(self):
         with tempfile.TemporaryDirectory() as tmp:

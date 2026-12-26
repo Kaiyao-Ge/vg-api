@@ -2,14 +2,12 @@
 from .access import check_access, check_derivatives, check_draws
 from .collectives import definition, integer_sum
 from .domains import infer_lengths, inline_scalars
-from .ir import limited
-from .streams import expanded, lower_streams
+from .streams import expanded
 from .versions import share_values
 
 
-@limited
-def lower(program, reference=False):
-    """Everything between the parser and the targets. It changes the typed program that it is given."""
+def check_program(program, reference):
+    """Keep what the program reaches, infer its lengths and find the checks that it needs."""
     functions = program.functions
     # Keep main and self-contained kernels (their assignments can size
     # global arrays). Expanded regions need only the caller's scratch.
@@ -34,7 +32,11 @@ def lower(program, reference=False):
     program.arrays = {n: info for n, info in program.arrays.items() if n in used}
     inline_scalars(program)
     check_access(program, reference)
-    lower_streams(program)
+    return program
+
+
+def share(program):
+    """Give the values that several launches use one version, after the last change of the loops."""
     # The sequential sum and scan have the place of the first loop that can use them.
     first = {}
     for loop in (s for fn in program.functions.values() for s in fn.body if integer_sum(s)):

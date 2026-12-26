@@ -159,7 +159,7 @@ def infer_lengths(program, reached, used):
                                           or bounds(name, src.name) - {arrays[k[1]][1]}):
                         live.add(k)
 
-    for function, a in flow.own | assigned:
+    for function, a in sorted(flow.own | assigned, key=lambda k: (k[0] is not None, k[0] or "", k[1])):
         if variable(function, a):
             live.add((function, a))
         if function is None or program.functions[function].entry:

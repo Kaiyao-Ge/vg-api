@@ -33,10 +33,6 @@ if (HERE / "build/llvm/llvmlite").is_dir():
     sys.path.insert(0, str(HERE / "build/llvm"))
 
 
-def lower(source, overrides=None, *, fuse=True, reference=False, target="vulkan"):
-    return codegen.lower(parse(source, fuse=fuse, reference=reference, target=target), overrides)
-
-
 def build_dir(target):
     return BUILD if target == "vulkan" else BUILD.parent / ("vg-" + target)
 

@@ -1,9 +1,9 @@
 """Functions with one name: which one a call means, and what happens if none or two fit."""
 import unittest
 
-import demo
 from .cases import each
 from .gpu import GpuTest
+from .programs import analyze, parse
 from .reference import evaluate
 
 FUNCTIONS = """struct A { float x; };
@@ -131,7 +131,7 @@ class OverloadTest(GpuTest):
         """The types alone choose. If that is a function of the CPU, GPU code cannot use the name."""
         source = f"{functions} cpu void main() {{ {body} }}"
         with self.assertRaisesRegex(ValueError, f"E0101  <source>:1:.* in g.*  {name} requires the CPU"):
-            demo.parse(source)
+            parse(source)
         self.assertEqual(evaluate(source), ([], "E0101"))
 
     def test_other_types_reach_the_library(self):
@@ -190,7 +190,7 @@ cpu void main() { go(); print(t); print(half(a)); }"""
     @each({call: (error,) for call, error in ERRORS.items()})
     def test_error(self, call, error):
         with self.assertRaisesRegex(ValueError, "E0101  <source>:.*" + error):
-            demo.analyze(program([call]))
+            analyze(program([call]))
 
     def test_operators(self):
         """x+3x-x/2 is 3.5x, and here x is the square of i with its derivative."""
@@ -212,7 +212,7 @@ cpu void main() { go(); print(t); print(half(a)); }"""
         "gpu A operator%(A a, A b) { return a; }": (1, r"Expected \(, got %")})
     def test_operator_error(self, source, line, message):
         with self.assertRaisesRegex(ValueError, f"E0101  <source>:{line}:.*" + message):
-            demo.analyze("struct A { float x; }; " + source)
+            analyze("struct A { float x; }; " + source)
 
     def test_records_of_the_library(self):
         """A program may give their names to anything of its own."""
@@ -245,7 +245,7 @@ cpu void main() { print(largest(a)); print(max(A{1})); }"""
                             for name, kind in (("one", "Array<int>"), ("two", "Array<vec2>"), ("two", "Array<int>"),
                                                ("sum", "Array<int>")))
         with self.assertRaisesRegex(ValueError, message):
-            demo.analyze(functions + f"cpu void main() {{ Array<float> a(4); Array<int> b(4); {call} }}")
+            analyze(functions + f"cpu void main() {{ Array<float> a(4); Array<int> b(4); {call} }}")
 
     @each(LANGUAGE)
     def test_the_language_comes_last(self, name, use):
@@ -253,7 +253,7 @@ cpu void main() { print(largest(a)); print(max(A{1})); }"""
         for own in ("gpu int {}() {{ return 3; }}", "gpu int {}(Own x) {{ return 3; }}",
                     "gpu void {}(Array<vec3>& x) {{ parallel for (int i : range(x.length())) x[i] = vec3(1); }}"):
             with self.subTest(own):
-                demo.analyze(USES.format(own.format(name), **{"gpu": "r = a;", "cpu": "", "draw": "tri,put"} | use))
+                analyze(USES.format(own.format(name), **{"gpu": "r = a;", "cpu": "", "draw": "tri,put"} | use))
 
     def test_duplicates(self):
         first = "gpu int f(int x) { return x; }\n"
@@ -261,7 +261,7 @@ cpu void main() { print(largest(a)); print(max(A{1})); }"""
                        "extern cpu int f(float x);", "int f = 1;", "struct f { int x; };"):
             for source in (first + second, second + first):
                 with self.subTest(source), self.assertRaisesRegex(ValueError, "E0101 .*Duplicate declaration f"):
-                    demo.analyze(source + "cpu void main() { print(f(1)); }")
+                    analyze(source + "cpu void main() { print(f(1)); }")
 
 
 if __name__ == "__main__":

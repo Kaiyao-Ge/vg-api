@@ -2,9 +2,9 @@
 import subprocess
 import unittest
 
-import demo
 from .differential import observe
 from .gpu import GpuTest
+from .programs import parse, products
 from .test_app import APPLICATIONS
 
 
@@ -81,7 +81,7 @@ class AccessTest(unittest.TestCase):
     print(n); print(size(local));""") + """
 cpu int size(Array<int> x) { return x.length(); }
 """
-        host = demo.codegen.lower(demo.parse(program))[-1]
+        host = products(parse(program))[-1]
         self.assertNotIn("vg_snapshot", host)
         self.assertNotIn("vg_word", host)
 
@@ -91,20 +91,20 @@ cpu int size(Array<int> x) { return x.length(); }
                               ("a[-1] = i;", "bounds"),
                               ("b[i] = a[8];", "bounds")):
             with self.subTest(body=body), self.assertRaisesRegex(ValueError, message):
-                demo.parse(ACCESS.replace("BODY", body))
+                parse(ACCESS.replace("BODY", body))
 
     def test_repeated_index_is_the_same_lane(self):
-        program = demo.parse(ACCESS.replace("BODY", "b[i] = a[i + 7 - i];"))
+        program = parse(ACCESS.replace("BODY", "b[i] = a[i + 7 - i];"))
         self.assertIsNone(program.fault)
         with self.assertRaisesRegex(ValueError, "conflict"):
-            demo.parse(ACCESS.replace("BODY", "b[i - i] = i;"))
+            parse(ACCESS.replace("BODY", "b[i - i] = i;"))
 
     def test_explicit_upper_bound_needs_no_fault_buffer(self):
         body = "if (i + 1 < a.length()) b[i] = a[i + 1];"
-        self.assertIsNone(demo.parse(ACCESS.replace("BODY", body)).fault)
+        self.assertIsNone(parse(ACCESS.replace("BODY", body)).fault)
         # The same condition does not protect the false branch.
         other = "b[i] = i + 1 < a.length() ? 0 : a[i + 1];"
-        self.assertIsNotNone(demo.parse(ACCESS.replace("BODY", other)).fault)
+        self.assertIsNotNone(parse(ACCESS.replace("BODY", other)).fault)
 
     def test_filter_alias_or_insufficient_space(self):
         for dst, code in (("data", None), ("small", "E0202")):
@@ -115,7 +115,7 @@ cpu int size(Array<int> x) { return x.length(); }
 
     def test_cannot_launch_from_one_element(self):
         with self.assertRaisesRegex(ValueError, "entry|region"):
-            demo.parse(PICK + """
+            parse(PICK + """
 gpu void other() { parallel for (int i : range(8)) { pick(data, &data, 0); } }
 cpu void main() { other(); }
 """)
@@ -124,9 +124,9 @@ cpu void main() { other(); }
         source = PICK.replace("dst = filter(src,", """
             Array<int> projected = map(src, twice);
             dst = filter(projected,""")
-        idle = demo.parse(source + "cpu void main() { print(data[0]); }")
+        idle = parse(source + "cpu void main() { print(data[0]); }")
         self.assertEqual(set(idle.arrays), {"data"})
-        active = demo.parse(source + """
+        active = parse(source + """
 Array<int> dst(8);
 gpu void run() { pick(data, &dst, 3); }
 cpu void main() { run(); print(dst[0]); }
@@ -146,7 +146,7 @@ gpu void first() {
             self.compute(code)
         self.assertIn("out of bounds", error.exception.stdout)
         safe = code.replace("selected[0]", "selected.length() > 0 ? selected[0] : -1")
-        self.assertIsNone(demo.parse(safe).fault)
+        self.assertIsNone(parse(safe).fault)
         self.assertEqual(self.compute(safe, reads=1), ["-1"])
 
     def test_guard_and_indirect_index(self):
@@ -208,9 +208,9 @@ gpu void replaceItems(int old) {
     parallel for (int i : range(1)) { answers[i] = old; }
 }
 """
-        ir = demo.parse(code)
+        ir = parse(code)
         self.assertIn("selected", ir.eliminated)
-        self.assertIn("vg_snapshot", demo.codegen.lower(ir)[-1])
+        self.assertIn("vg_snapshot", products(ir)[-1])
         self.assertEqual(self.compute(code, reads=2), ["1", "0"])
 
     def test_forwarded_length_can_launch_a_range(self):

@@ -7,6 +7,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .programs import parse, products
 from .shaders import host_calls
 
 
@@ -56,17 +57,17 @@ cpu void main() {
 
 class InstanceTest(unittest.TestCase):
     def test_usage_includes_instances_and_their_length(self):
-        ir = demo.parse(SCENE)
+        ir = parse(SCENE)
         self.assertEqual(ir.effects(ir.functions["draw"].body[0])["items"], "read")
         self.assertNotIn("chosen", ir.arrays)
         self.assertRegex(ir.dump(), r"coverage .*tiles#1.*tiles.length#1")
-        host = demo.codegen.lower(ir)[-1]
+        host = products(ir)[-1]
         for name in ("prepare", "draw", "post"):
             self.assertNotIn("access", host_calls(host, name))
 
     def test_formal_can_have_the_same_name_as_a_dynamic_global(self):
         src = SCENE.replace("items", "tiles")
-        ir = demo.parse(src)
+        ir = parse(src)
         fn = ir.functions["draw"]
         own = next(p.name for p in fn.params if p.name.startswith("tiles"))
         self.assertNotEqual(own, "tiles")
@@ -75,10 +76,10 @@ class InstanceTest(unittest.TestCase):
     def test_instance_is_a_vertex_input(self):
         bad = SCENE.replace("rgb.emit(rgb)", "rgb.emit(instance(items).rgb)")
         with self.assertRaisesRegex(ValueError, "vertex"):
-            demo.parse(bad)
+            parse(bad)
         bad = SCENE.replace("instances(mesh, items", "instances(mesh, limit")
         with self.assertRaisesRegex(ValueError, "Array"):
-            demo.parse(bad)
+            parse(bad)
 
 
 class InstanceGpuTest(GpuTest):

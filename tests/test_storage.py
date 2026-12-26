@@ -6,6 +6,7 @@ import unittest
 import demo
 from .cases import alone, each
 from .gpu import GpuTest
+from .programs import lower
 from .shaders import host_calls
 
 
@@ -70,14 +71,14 @@ cpu void main(){
 class StorageTest(unittest.TestCase):
     def test_index_call_occurs_once(self):
         for update in ("a[nextIndex()] += 1;", "++a[nextIndex()];", "a[nextIndex()]--;"):
-            host = demo.lower(INDEX.replace("UPDATE", update))[-1]
+            host = lower(INDEX.replace("UPDATE", update))[-1]
             self.assertEqual(host_calls(host, "main").count("fn.nextIndex"), 1)
 
     def test_field_updates_do_not_escape(self):
-        self.assertNotIn("edit", host_calls(demo.lower(FIELD)[-1], "main"))
+        self.assertNotIn("edit", host_calls(lower(FIELD)[-1], "main"))
 
     def test_deferred_index_is_observed_once(self):
-        self.assertEqual(host_calls(demo.lower(DEFERRED)[-1], "main").count("word"), 1)
+        self.assertEqual(host_calls(lower(DEFERRED)[-1], "main").count("word"), 1)
 
     def test_member_store_uses_vg_width(self):
         # The math call and the field write must both preserve VG's float width.
@@ -87,7 +88,7 @@ Array<Pair> a(1);
 cpu void main() { a[0].n=17; a[0].x=sqrt(4.0); print(a[0].n); }
 """
         # One axis with its index and two unused ones, the offset, the size, the value, and 1 for a write.
-        stores = re.findall(r"i32 1, i32 0, i32 0, i32 0, i32 (\d+), i32 (\d+), i8\* [^,]*, i32 1,", demo.lower(source)[-1])
+        stores = re.findall(r"i32 1, i32 0, i32 0, i32 0, i32 (\d+), i32 (\d+), i8\* [^,]*, i32 1,", lower(source)[-1])
         self.assertEqual(stores, [("4", "4"), ("0", "4")])
 
 

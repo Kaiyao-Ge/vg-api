@@ -4,9 +4,9 @@ import re
 import tempfile
 import unittest
 
-import demo
 from .cases import each
 from .differential import check, generate_shapes, observe
+from .programs import lower, parse
 from .reference import evaluate
 from .shaders import calls
 from .test_app import APPLICATIONS, build, run
@@ -753,7 +753,7 @@ class ShapesTest(unittest.TestCase):
                                       ("int i, int j : range(2)", 37, "range expects one length for each"),
                                       ("int i : range(2.5)", 32, "range expects an integer value")):
             with self.subTest(loop), self.assertRaisesRegex(ValueError, f"E0101 .*:2:{column} in run.*{message}"):
-                demo.parse(f"gpu void run() {{\nparallel for ({loop}) int k = 0;\n}}\ncpu void main() {{ run(); }}")
+                parse(f"gpu void run() {{\nparallel for ({loop}) int k = 0;\n}}\ncpu void main() {{ run(); }}")
 
     def test_reference_keeps_proven_checks(self):
         for body, *expected in (("dst[y,x] = 1;", 0, 1), ("if (x > 0) dst[y,x] = dst[y,x-1];", 0, 2),
@@ -773,9 +773,9 @@ class ShapesTest(unittest.TestCase):
             with self.subTest(body):
                 source = step(body, span="dst.length(0),dst.length(1)")
                 checks = [calls(module).count("vgReport") for reference in (False, True)
-                          for module in demo.lower(source, reference=reference)[1].values()]
+                          for module in lower(source, reference=reference)[1].values()]
                 self.assertEqual(checks, expected)
-        host = demo.lower(step("dst[y,x] = src[y,min(x+1,2)];", span="2,3"))[-1]
+        host = lower(step("dst[y,x] = src[y,min(x+1,2)];", span="2,3"))[-1]
         self.assertEqual(re.findall(r"sge i64 .*, (\d)", host), ["2", "3", "2", "3"])
         source, expected = PROGRAMS["counted forward"]
         self.assertEqual(observe(source, "native", {"reference": True}), (expected, None))
@@ -798,7 +798,7 @@ class ShapesTest(unittest.TestCase):
     def test_device_length_axis(self):
         source = rebound("Array<int,2> q(4,2);", "parallel for (int y, int x : range(kept.length(),2)) q[y,x] = 1;")
         with self.assertRaisesRegex(ValueError, "E0102.*lengths known before the launch"):
-            demo.parse(source, target="vulkan")
+            parse(source, target="vulkan")
 
     def test_maths(self):
         self.compare("maths", SAME.replace("BODY", MATHS).replace("Array<int>", "Array<float>"))

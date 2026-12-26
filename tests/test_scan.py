@@ -6,6 +6,7 @@ import unittest
 import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
+from .programs import parse, products
 from .shaders import opcodes
 
 
@@ -15,7 +16,7 @@ COMPACT = (demo.EXAMPLES / "compact.vg").read_text(encoding="utf-8")
 
 class ScanTest(unittest.TestCase):
     def test_stages(self):
-        program = demo.parse(SCAN)
+        program = parse(SCAN)
         local, offsets, add = program.functions["run"].body
         self.assertEqual([s.op for s in (local, offsets, add)], ["scan", "scan", "parallel"])
         scratch, = program.arrays.keys() - {"values", "prefix"}
@@ -25,20 +26,20 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(program.effects(offsets), {"prefix": "read", scratch: "write"})
         self.assertEqual(program.effects(add), {"prefix": "read_write", scratch: "read"})
         self.assertIn("scan", program.dump())
-        plan, shaders, *_ = demo.codegen.lower(program)
+        plan, shaders, *_ = products(program)
         self.assertEqual(plan, ["arrays 2", "kernel run", "kernel run", "kernel run"])
         self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
 
     def test_compaction(self):
-        raw = demo.parse(COMPACT, fuse=False)
-        program = demo.parse(COMPACT)
+        raw = parse(COMPACT, fuse=False)
+        program = parse(COMPACT)
         self.assertEqual(len(raw.batches()), 5)
         self.assertEqual(len(program.batches()), 4)
         self.assertNotIn("flags", program.arrays)
         scatter = program.functions["compact"].body[-1]
         self.assertEqual(program.effects(scatter), {"values": "read", "prefix": "read",
                                                     "result": "write", program.fault.name: "read_write"})
-        observed = demo.parse(COMPACT.replace("print(count);", "print(flags[0]); print(count);"))
+        observed = parse(COMPACT.replace("print(count);", "print(flags[0]); print(count);"))
         self.assertIn("flags", observed.arrays)
         self.assertEqual(len(observed.batches()), 4)
 
@@ -51,7 +52,7 @@ class ScanTest(unittest.TestCase):
             ("Array<int> values", "Array<float> values", "i32"),
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
-                demo.parse(SCAN.replace(before, after))
+                parse(SCAN.replace(before, after))
 
 
 class ScanGpuTest(GpuTest):
@@ -186,5 +187,5 @@ cpu void main() {
     print(prefix[LAST]);
 }
 """.replace("SIZE", str(GROUP_SIZE + 1)).replace("LAST", str(GROUP_SIZE))
-        self.assertNotIn("temp", demo.parse(code).arrays)
+        self.assertNotIn("temp", parse(code).arrays)
         self.assertEqual(self.compute(code, dispatches=3, waits=1, arrays=4), ["42"])

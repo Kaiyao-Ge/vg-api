@@ -181,10 +181,3 @@ def assets(program, overrides=None):
     meshes = {n: mesh_data(program.meshes[n], abi) for n in used_meshes(program)}
     data, _ = globals_data(program, abi, overrides)
     return plan, shaders, meshes, bytes(data).ljust(layout.size, b"\0")
-
-
-def lower(program, overrides=None):
-    """All output of a program: what only the GPU needs, then its CPU functions."""
-    from .aot import host_module
-    files = assets(program, overrides) if program.target == "vulkan" else ([], {}, {}, b"")
-    return *files, str(host_module(program))

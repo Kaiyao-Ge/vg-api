@@ -3,8 +3,8 @@ from itertools import accumulate
 import subprocess
 import unittest
 
-import demo
 from .gpu import GpuTest
+from .programs import parse, products
 from .shaders import host_calls, opcodes
 
 
@@ -76,8 +76,8 @@ gpu void run() {
 cpu void main() { run(); print(result[0]); }
 """
         for suffix in ("", "print(selected.length());"):
-            ir = demo.parse(src.replace("print(result[0]);", "print(result[0]);" + suffix))
-            demo.codegen.lower(ir)
+            ir = parse(src.replace("print(result[0]);", "print(result[0]);" + suffix))
+            products(ir)
             self.assertIn((None, "selected"), ir.lengths)
 
     def test_projection_can_feed_a_collective_without_an_array(self):
@@ -87,26 +87,26 @@ int total = 0;
 gpu void run() { projected = map(selected, twice); total = sum(projected); }
 cpu void main() { choose(8); run(); print(total); }
 """
-        self.assertNotIn("projected", demo.parse(src).arrays)
-        self.assertIn("projected", demo.parse(src, fuse=False).arrays)
+        self.assertNotIn("projected", parse(src).arrays)
+        self.assertIn("projected", parse(src, fuse=False).arrays)
         observed = src.replace("print(total);", "print(projected[0]); print(total);")
-        self.assertIn("projected", demo.parse(observed).arrays)
+        self.assertIn("projected", parse(observed).arrays)
 
     def test_implementation_selection_preserves_source(self):
         for source, name in ((SUM, "measure"), (ZIP, "run")):
-            a, b = [demo.parse(source, reference=r) for r in (False, True)]
+            a, b = [parse(source, reference=r) for r in (False, True)]
             self.assertEqual(a.source, b.source)
             self.assertEqual(a.dump().split("definitions")[1].split("\nbatch")[0],
                              b.dump().split("definitions")[1].split("\nbatch")[0])
             for ir, expected in ((a, True), (b, False)):
-                _, shaders, _, _, host = demo.codegen.lower(ir)
+                _, shaders, _, _, host = products(ir)
                 self.assertEqual(any("ControlBarrier" in opcodes(s) for s in shaders.values()), expected)
                 self.assertNotIn("access", host_calls(host, name))
 
     def test_empty_max(self):
         with self.assertRaisesRegex(ValueError, "max|fixed-length"):
-            demo.parse(BASE + "int peak = 1; gpu void score() { peak = max(selected); } "
-                       "cpu void main() { choose(0); score(); }")
+            parse(BASE + "int peak = 1; gpu void score() { peak = max(selected); } "
+                  "cpu void main() { choose(0); score(); }")
 
 
 class DomainGpuTest(GpuTest):
@@ -123,7 +123,7 @@ cpu void main() {
     for (int j = 0; j < selected.length(); ++j) print(selected[j]);
 }
 """.replace("FILL", FILL)
-        self.assertIn("subset", demo.parse(src).arrays)
+        self.assertIn("subset", parse(src).arrays)
         self.assertEqual(list(map(int, self.compute(src))), list(range(126, 0, -2)))
 
     def test_inline_collectives_with_local_and_global_inputs(self):
@@ -180,7 +180,7 @@ cpu void main() {
         count = BASE + """
 cpu void main() { FILL choose(65); print(selected.length()); choose(0); print(selected.length()); }
 """.replace("FILL", FILL)
-        self.assertIn("selected", demo.parse(count).count_only)
+        self.assertIn("selected", parse(count).count_only)
         self.assertEqual(self.compute(count, reads=2), ["65", "0"])
         self.assertEqual(self.compute(count, fuse=False, reads=2), ["65", "0"])
 
@@ -192,7 +192,7 @@ gpu void run(Array<int>& out) {
 }
 cpu void main() { choose(0); run(&small); }
 """
-        self.assertIn("selected", demo.parse(src).count_only)
+        self.assertIn("selected", parse(src).count_only)
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.compute(src)
         self.assertIn("E0201  GPU array index out of bounds", error.exception.stdout)

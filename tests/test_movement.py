@@ -6,6 +6,7 @@ import demo
 from .cases import each
 from .differential import check, generate_transfers, mismatch, observe
 from .gpu import GpuTest
+from .programs import compile_object, lower, parse
 
 
 PAINT = """
@@ -39,8 +40,8 @@ class HostLoopTest(unittest.TestCase):
         for body in ("if(i<2) s+=a[i];", "s+=a[1023-i];", "s+=a[i]+a[0];",
                      "s+=a[i]; i+=1;", "s+=a[i]; paint();", "s=int(nextFrame())+a[i];"):
             source = PAINT.replace("BODY", SUM.replace("s+=a[i];", "{" + body + "}"))
-            self.assertNotIn("vg_each", demo.lower(source)[-1])
-        self.assertIn("vg_each", demo.lower(PAINT.replace("BODY", SUM))[-1])
+            self.assertNotIn("vg_each", lower(source)[-1])
+        self.assertIn("vg_each", lower(PAINT.replace("BODY", SUM))[-1])
 
 
     def test_fill_in_runs(self):
@@ -48,7 +49,7 @@ class HostLoopTest(unittest.TestCase):
         for step, runs in (("a[i] = 2*i", True), ("a[i] = a[8-i]", False), ("a[8-i] = i", False), ("a[0] = i", False),
                            ("g[0,i] = i", False)):
             with self.subTest(step):
-                code = demo.compile_object(demo.parse(source.replace("STEP", step), target="native"))
+                code = compile_object(parse(source.replace("STEP", step), target="native"))
                 self.assertEqual(b"vg_each" in code, runs)
 
 

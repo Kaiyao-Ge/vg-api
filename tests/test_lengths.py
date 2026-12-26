@@ -1,9 +1,9 @@
 """Where the length of an array comes from: its declaration, its value or the last selection written to it."""
 import unittest
 
-from compiler.frontend import parse
 from .cases import each
 from .differential import mismatch, observe
+from .programs import parse
 from .reference import evaluate
 from .test_app import APPLICATIONS
 from .test_domains import SPLIT, ZIP

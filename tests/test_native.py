@@ -1,8 +1,7 @@
 import unittest
 
-from compiler.frontend import parse
 from compiler.ir import inspect
-from compiler.native import module_header
+from .programs import module_header, parse
 
 
 class NativeTest(unittest.TestCase):

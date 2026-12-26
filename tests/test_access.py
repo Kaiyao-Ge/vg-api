@@ -2,8 +2,8 @@
 import subprocess
 import unittest
 
-import demo
 from .gpu import GpuTest
+from .programs import lower, parse
 from .reference import evaluate
 
 
@@ -57,10 +57,10 @@ class AccessTest(unittest.TestCase):
     def test_conditional_extent(self):
         for fuse in (True, False):
             for index in ("i", "i+0"):
-                demo.lower(CROP.replace("dst[i]", f"dst[{index}]"), fuse=fuse)
+                lower(CROP.replace("dst[i]", f"dst[{index}]"), fuse=fuse)
             for target in ("vulkan", "native"):  # Before any emitter runs.
                 with self.assertRaisesRegex(ValueError, "exceeds dst"):
-                    demo.parse(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse, target=target)
+                    parse(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse, target=target)
 
     def test_snapshot_of_cross_lane_reads(self):
         for expr in ("data[3-i]", "data[data.length()-1-i]", "data[0]", "i>0 ? data[i-1] : 0",
@@ -71,7 +71,7 @@ gpu void update() {{ parallel for (int i:range(4)) {{ data[i]={expr}; }} }}
 cpu void main() {{ update(); }}
 """
             with self.subTest(expr=expr):
-                self.assertIn("version data", demo.parse(code).dump())
+                self.assertIn("version data", parse(code).dump())
 
     def test_single_active_lane(self):
         code = """
@@ -79,11 +79,11 @@ Array<int> a(4);
 gpu void update() { parallel for (int i:range(4)) { if (i<1) a[i]=a[i+1]; } }
 cpu void main() { update(); }
 """
-        demo.parse(code)
-        demo.parse(code.replace("i<1", "i<2"))
+        parse(code)
+        parse(code.replace("i<1", "i<2"))
         mirror = code.replace("if (i<1) a[i]=a[i+1]", "a[i]=a[3-i]")
-        demo.parse(mirror.replace("range(4)", "range(2)"))
-        demo.parse(mirror.replace("range(4)", "range(3)"))
+        parse(mirror.replace("range(4)", "range(2)"))
+        parse(mirror.replace("range(4)", "range(3)"))
 
 
 class AccessGpuTest(GpuTest):
@@ -153,7 +153,7 @@ Array<int> a(2);
 gpu void set(int n) {parallel for (int i:range(n)) {a[0]=i;}}
 cpu void main(){set(1); print(a[0]);}
 """
-        self.assertIn("vg_conflict", demo.lower(code)[-1])
+        self.assertIn("vg_conflict", lower(code)[-1])
         self.assertEqual(self.run_program(code)[0], [0])
         with self.assertRaises(subprocess.CalledProcessError) as error:
             self.run_program(code.replace("set(1)", "set(2)"))

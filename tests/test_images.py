@@ -10,10 +10,10 @@ import tempfile
 import zlib
 
 import demo
-from compiler.codegen import lower
 from .cases import each
 from .differential import observe
 from .gpu import GpuTest
+from .programs import parse, products
 from .reference import evaluate
 from .shaders import instructions
 
@@ -658,9 +658,9 @@ class ImagesTest(GpuTest):
     def test_rejected(self):
         for name, (source, message) in REJECTED.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, message):
-                demo.parse(source)
+                parse(source)
         with self.assertRaisesRegex(ValueError, "E0102.*requires graphics"):
-            demo.parse(PROGRAMS["in place"][0], target="native")  # The native target shares this check.
+            parse(PROGRAMS["in place"][0], target="native")  # The native target shares this check.
 
     def test_dispatch_check_of_a_layer(self):
         """The launch checks this load, so the load has to stay."""
@@ -674,7 +674,7 @@ class ImagesTest(GpuTest):
         for side, checks in (("m[1].length(0)", 0), ("a[0].length(1)", 0), ("a[1].length(0)", 1), ("m[k].length(1)", 1),
                              ("m[clamp(k,0,1)].length(1)", 0)):
             with self.subTest(side):
-                inside, before = (demo.parse(sides(body, 0), target="vulkan").plan
+                inside, before = (parse(sides(body, 0), target="vulkan").plan
                                   for body in (ONE + side + ";", f"parallel for (int i : range({side})) w[0] = 1;"))
                 self.assertEqual(sum(n.op == "valid" for n in inside[0].loops[0].walk()), checks)
                 self.assertEqual(len(before), 1 + checks)
@@ -795,9 +795,9 @@ cpu void main() { Images<float> m(6,4,4); clear(m,2); Image<float> a(4,4); clear
         self.assertEqual(evaluate(source), expected)
         self.assertEqual(observe(source, "vulkan", {}), expected)
         with self.assertRaisesRegex(ValueError, "E0101.*Expected the name of an array or image"):
-            demo.parse(source.replace("sample(a);", "sample(m[1]);"))
+            parse(source.replace("sample(a);", "sample(m[1]);"))
         with self.assertRaisesRegex(ValueError, "E0101.*no lists of depth images, use Images<float>"):
-            demo.parse("cpu void main() { Images<Depth> z(4,8,8); }")
+            parse("cpu void main() { Images<Depth> z(4,8,8); }")
 
     def test_limits(self):
         # Both counts fit an int. No device has an image axis this long.
@@ -825,7 +825,7 @@ gpu float pick(Images<float> m, int y) { return m[1][y,0]; }
 gpu void run(Image<float>& a, Images<float> m, int h, int w) { BODY }
 cpu void main() { Image<float> a(4,4); Images<float> m(2,4,4); run(&a,m,4,4); }""".replace("BODY", text)
             with self.subTest(text):
-                shaders = lower(demo.parse(source, target="vulkan"))[1].values()  # Also without index checks.
+                shaders = products(parse(source, target="vulkan"))[1].values()  # Also without index checks.
                 self.assertEqual({args[2:] for code in shaders for op, args in instructions(code)
                                   if op == "ExecutionMode"}, {expected})
 

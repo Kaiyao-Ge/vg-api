@@ -466,6 +466,8 @@ python demo.py loops.vg --dump-ir --no-fuse
 
 比较两份输出中的 `definitions` 和 `batch`。前者解释每次读取依赖哪次写入，后者列出实际提交的批次。`loops.vg` 默认把两个循环合并为一次派发，省去中间数组。关闭融合后保留两个循环，结果同为 `129`。
 
+`python vg.py emit 源文件 --out 目录` 写出全部编译产物。加 `--after typed` 等位置时，编译停在那里，把程序写成[文本](compiler/text.py)。`typed.ir`、`logical.ir` 和 `plan.ir` 可以代替源文件，从那里继续编译。
+
 Vulkan 的计算着色器每组运行 128 个线程，沿最后一维连续取迭代。`range(h,w)` 循环用到图像时，每组改为 16×8 的一块像素，因为图像在显存中按块存放。`h` 的上限因此是设备第二维的组数乘 8，常见为 524280，超出报告 `E0202`。[编译器](compiler/collectives.py) 用同一个 `GROUP_SIZE` 生成着色器和 `plan.txt` 的首行。升级运行时后，旧计划缺少这一行，需重新构建应用或模块。
 
 当内层循环从零逐项遍历只读记录数组、上界为该数组的长度，且每次迭代多次读取同一条不超过 32 字节的记录时，编译器可一次预取 8 条记录，按原顺序计算，末尾不足 8 条的部分沿用原循环。
@@ -529,6 +531,15 @@ Windows 上运行完整测试需要名称包含 `RTX` 的 Vulkan 设备、Khrono
 ```powershell
 .\vg.cmd test
 # 也可以继续使用 .\run.cmd --test
+```
+
+[语料工具](tests/corpus.py) 记下全部测试交给编译器的程序，再检查从各处文本继续编译的结果是否相同，或比较两个编译器的输出。文件在 `build/corpus/`。
+
+```sh
+python -m tests.corpus record
+python -m tests.corpus check
+python -m tests.corpus answer new.json
+python -m tests.corpus compare old.json new.json
 ```
 
 测试分给多个进程，`python -m tests -j 4` 指定进程数，`python -m tests test_shapes.ShapesTest` 只运行指定的模块、类或方法。各项用时记在 `build/test-times.json`，下次先运行最慢的。测试开始时会更新启动器。GPU 测试会编译、验证着色器并在设备上执行。

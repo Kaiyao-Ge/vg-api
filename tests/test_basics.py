@@ -11,9 +11,9 @@ from unittest.mock import patch
 
 import demo
 from compiler import frontend
-from compiler.codegen import lower
 from .cases import each
 from .differential import check, mismatch, observe
+from .programs import parse, products
 from .reference import evaluate
 from .test_app import APPLICATIONS, DEVICE
 
@@ -811,7 +811,7 @@ class BasicsTest(unittest.TestCase):
         for name in ("print", "clear", "present", "target", "depthOnly", "seconds", "nextFrame", "vec2"):
             for stage in ("cpu", "gpu"):
                 with self.subTest(name, stage=stage), self.assertRaisesRegex(ValueError, f"E0101.*{name}"):
-                    demo.parse(f"{stage} int {name}(int x) {{ return x; }} cpu void main() {{ print(1); }}")
+                    parse(f"{stage} int {name}(int x) {{ return x; }} cpu void main() {{ print(1); }}")
 
     def test_library_calls_its_own(self):
         """A function or record of the program never changes what a library function does."""
@@ -828,7 +828,7 @@ gpu void run() { USES } cpu void main() { run(); }"""
             text = source.replace("USES", " ".join(use for k, use in uses.items() if k != name))
             for kind in kinds if name != "filter" else kinds[:4]:
                 with self.subTest(name, kind=kind):
-                    own, other = (lower(demo.parse(text.replace("OWN", kind.replace("NAME", new)), target="vulkan"))
+                    own, other = (products(parse(text.replace("OWN", kind.replace("NAME", new)), target="vulkan"))
                                   for new in (name, "other"))
                     self.assertEqual(own, other)
 
@@ -852,14 +852,14 @@ gpu void run() { USES } cpu void main() { run(); }"""
         for kind, texts in NOT_CONSTANT.items():
             for text in texts:
                 with self.subTest(text), self.assertRaisesRegex(ValueError, "E0101.*Invalid initializer for g"):
-                    demo.parse(f"cpu int f() {{ return 77; }} {kind} g = {text}; cpu void main() {{ }}")
+                    parse(f"cpu int f() {{ return 77; }} {kind} g = {text}; cpu void main() {{ }}")
 
     def test_mesh_rows_are_packed_like_globals(self):
         source = f"""struct R {{ float w; vec3 v; mat4 m; int k; }};
 R one = {ROW}; Mesh<R> rows = {{ {ROW}, {ROW}, {ROW} }};
 gpu void lift() {{ parallel for (auto r : rows.vertices) r.w += one.w; }}
 cpu void main() {{ lift(); }}"""
-        _, _, meshes, values, _ = lower(demo.parse(source, target="vulkan"))
+        _, _, meshes, values, _ = products(parse(source, target="vulkan"))
         self.assertEqual(meshes["rows"].data, bytes(values)*3)
 
     @each(FAULTS)
@@ -873,7 +873,7 @@ cpu void main() {{ lift(); }}"""
         """No copy can give a function in a stream the old value of what it reads itself."""
         for name, body in LATE.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "E0103(?s:.*)before its last call of of"):
-                demo.parse(CALLED.replace("BODY", body))
+                parse(CALLED.replace("BODY", body))
 
     def test_library_constants_stay_inside(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -881,15 +881,15 @@ cpu void main() {{ lift(); }}"""
             with open(lib / "prelude.vg", "a", encoding="utf8") as file:
                 file.write("const int four = 4;\nconst int eight = 2*four;\ngpu int octuple(int x) { return x*eight; }\n")
             with patch.multiple(frontend, LIB=lib, PRELUDE=lib / "prelude.vg"):
-                program = frontend.parse("const int four = 5; int k = octuple(four); cpu void main() { int eight = k; print(eight); }")
+                program = parse("const int four = 5; int k = octuple(four); cpu void main() { int eight = k; print(eight); }")
                 self.assertEqual(program.values["k"].name, "40")
                 with self.assertRaisesRegex(ValueError, "Unknown variable eight"):
-                    frontend.parse("cpu void main() { print(eight); }")
+                    parse("cpu void main() { print(eight); }")
 
     def test_rejected(self):
         for name, (source, message) in REJECTED.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "E0101.*(?s:.*)" + message):
-                demo.parse(source)
+                parse(source)
 
     @each(VECTORS | {"camera": (PERSPECTIVE, [0.3, 0.4, 8.45, 8.45, 3.0, -2.0, 1.0, 1.0,
                                               1.0, 1.0, 1.0, 1.0, 0.2140411, 0.0015480, 1.0])})
@@ -898,7 +898,7 @@ cpu void main() {{ lift(); }}"""
             self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
         if "gpu void" in source:  # Only CPU functions have vectors on the CPU.
             with self.assertRaisesRegex(ValueError, "E0102.*in a GPU function"):
-                demo.parse(source, target="native")
+                parse(source, target="native")
         else:
             self.assertEqual(mismatch((expected, None), observe(source, "native", {})), "")
         if DEVICE:
@@ -910,7 +910,7 @@ cpu void main() {{ lift(); }}"""
         """Up to 128 bytes travel as push constants, on every device. Storage class 9 and 12."""
         for name, size, storage in (("full block", 128, 9), ("one word more", 132, 12), ("wide block", 264, 12)):
             with self.subTest(name):
-                _, shaders, _, values, _ = lower(demo.parse(VECTORS[name][0], target="vulkan"))
+                _, shaders, _, values, _ = products(parse(VECTORS[name][0], target="vulkan"))
                 words = memoryview(shaders["0.comp"]).cast("I")
                 args = next(words[i+1] for i in range(len(words)) if bytes(words[i+2:i+4]) == b"Args\0\0\0\0")
                 variable = next(i for i, word in enumerate(words) if word == 4 << 16 | 59 and words[i+2] == args)

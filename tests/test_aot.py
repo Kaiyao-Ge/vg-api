@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 import demo
-from compiler.frontend import analyze, specialize
+from .programs import analyze, parse, products, specialize
 from .shaders import host_calls, opcodes
 from .test_app import build, run
 from .test_domains import SUM
@@ -29,12 +29,12 @@ cpu void main() {
 
 class PlanTest(unittest.TestCase):
     def test_nested_loop_proves_only_its_own_range(self):
-        self.assertFalse(demo.parse(INNER, target="vulkan").sites)
+        self.assertFalse(parse(INNER, target="vulkan").sites)
         for old, new in (("j<x.length()", "j<n"), ("j<x.length()", "j<out.length()"),
                          ("++j", "--j"), ("j=0", "j=-1"), ("x[j]", "x[j+1]"),
                          ("s += x[j]*x[j];", "{ j=-1; s += x[j]; }")):
             with self.subTest(new=new):
-                self.assertTrue(demo.parse(INNER.replace(old, new), target="vulkan").sites)
+                self.assertTrue(parse(INNER.replace(old, new), target="vulkan").sites)
 
     def test_matrix_sizes_are_values(self):
         path = demo.HERE / "tests/ports/measure.vg"
@@ -45,11 +45,11 @@ class PlanTest(unittest.TestCase):
             self.assertEqual(sum(b.function == "matrixPair" for b in plan.plan), 1)
 
     def test_device_count_and_parallel_integer_sum(self):
-        ir = demo.parse(SUM, target="vulkan")
+        ir = parse(SUM, target="vulkan")
         reductions = [i for i, b in enumerate(ir.plan)
                       if b.loops[0].op == "reduce" and b.loops[0].name == "sum"]
         self.assertEqual(len(reductions), 2)
-        _, shaders, _, _, host = demo.codegen.lower(ir)
+        _, shaders, _, _, host = products(ir)
         for i in reductions:
             self.assertIn("ControlBarrier", opcodes(shaders[f"{i}.comp"]))
         self.assertIn("domain", host_calls(host, "measure"))

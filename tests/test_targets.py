@@ -3,7 +3,6 @@ from functools import cache
 import hashlib
 import os
 from pathlib import Path
-import pickle
 import struct
 import subprocess
 import sys
@@ -11,10 +10,9 @@ import tempfile
 import unittest
 
 import demo
-from compiler import frontend
-from compiler.logical import lower
 from compiler.targets import TARGETS
 from .cases import each
+from .programs import analyze, lower, parse, specialize
 from .test_access import CROP, STEP
 from .test_app import APPLICATIONS, DEVICE, build, run
 from .test_composition import RETURNS
@@ -36,22 +34,22 @@ class TargetTest(unittest.TestCase):
     def test_compiler_targets(self):
         self.assertCountEqual(TARGETS, ("native", "vulkan"))
         with self.assertRaisesRegex(ValueError, "supported target.*unknown"):
-            frontend.parse("cpu void main() {}", target="unknown")
+            parse("cpu void main() {}", target="unknown")
 
     def test_count_only_has_no_element_storage(self):
-        host = demo.lower(LENGTH_ONLY, target="native")[-1]
+        host = lower(LENGTH_ONLY, target="native")[-1]
         self.assertRegex(host, r'(%\S+) = call i8\* @"vg_prefix".*\n *store i8\* \1, i8\*\* @"g\.selected"')
 
     def test_logical_program_is_independent_of_target_order(self):
         cases = [(PLATE, ("measure", "advance"))]
         cases.extend((demo.EXAMPLES / (n + ".vg"), ()) for n in ("filter", "scan", "reduce"))
         for path, entries in cases:
-            ir = frontend.analyze(path.read_text(encoding="utf8"), source_path=path, exports=entries)
+            ir = analyze(path.read_text(encoding="utf8"), source_path=path, exports=entries)
             before = ir.dump()
             self.assertNotRegex(before, "vgFault|vgGroup|vgPartial|indirect|device_length|vgCount_")
             self.assertFalse(ir.plan)
             for target in ("vulkan", "native", "vulkan"):
-                backend = frontend.specialize(ir, target)
+                backend = specialize(ir, target)
                 self.assertEqual(ir.dump(), before)
                 self.assertTrue(backend.plan)
                 if target != "vulkan":
@@ -59,22 +57,10 @@ class TargetTest(unittest.TestCase):
             if entries:
                 self.assertFalse(ir.graphics)
 
-    def test_typed_program_needs_no_parser(self):
-        cases = [(path, ()) for pattern in ("*.vg", "*/main.vg") for path in demo.EXAMPLES.glob(pattern)]
-        for path, entries in (*cases, (PLATE, ("measure", "advance"))):
-            source = path.read_text(encoding="utf8")
-            if not entries and "void main()" not in source:
-                continue
-            for fuse in (True, False):
-                with self.subTest(path.stem, fuse=fuse):
-                    options = {"source_path": path, "exports": entries, "fuse": fuse}
-                    stored = pickle.dumps(frontend.typed(source, **options))
-                    self.assertEqual(lower(pickle.loads(stored)).dump(), frontend.analyze(source, **options).dump())
-
     def test_only_reachable_graphics_require_a_graphics_target(self):
         with self.assertRaisesRegex(ValueError, "native.*display.*graphics"):
-            frontend.parse(PLATE.read_text(encoding="utf8"), source_path=PLATE,
-                           exports=["measure", "advance", "display"], target="native")
+            parse(PLATE.read_text(encoding="utf8"), source_path=PLATE,
+                  exports=["measure", "advance", "display"], target="native")
 
     def test_only_gpu_work_needs_a_gpu(self):
         loop = "Array<int> a(4); gpu void fill() { parallel for (int i : range(4)) a[i] = i; } cpu void main() { CALL }"
@@ -84,8 +70,8 @@ class TargetTest(unittest.TestCase):
                                ("struct V { vec4 at; }; cpu void main() { Array<V> v(3); Mesh<V> m = mesh(v); }", "vulkan"),
                                ("cpu void main() { while (nextFrame()) print(seconds()); }", "native")):
             with self.subTest(source):
-                self.assertEqual(frontend.parse(source).target, target)
-        module = frontend.parse("cpu int one() { return 1; }", exports=["one"])
+                self.assertEqual(parse(source).target, target)
+        module = parse("cpu int one() { return 1; }", exports=["one"])
         self.assertEqual(module.target, "vulkan")  # Like the runtime that its project has built.
 
     def test_vectors_of_gpu_functions_need_vulkan(self):
@@ -93,7 +79,7 @@ class TargetTest(unittest.TestCase):
 gpu void fill() { parallel for (int i : range(4)) a[i] = vec3(i); }
 cpu void main() { fill(); }"""
         with self.assertRaisesRegex(ValueError, r"E0102.* in fill\(\)  native: main uses unsupported type vec3 in a GPU"):
-            frontend.parse(source, target="native")
+            parse(source, target="native")
 
 
 class ComputeTest(unittest.TestCase):

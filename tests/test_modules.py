@@ -14,6 +14,7 @@ import demo
 from compiler import frontend
 from .cases import each
 from .gpu import GpuTest
+from .programs import compile_object, parse
 from .test_app import APPLICATIONS, DEVICE
 
 
@@ -24,7 +25,7 @@ class ModuleTest(unittest.TestCase):
         self.root = Path(d.name)
 
     def load(self, code, *entries):
-        return demo.parse(code, source_path=self.root / "app.vg", exports=entries)
+        return parse(code, source_path=self.root / "app.vg", exports=entries)
 
     def put(self, file, code):
         path = self.root / file
@@ -68,9 +69,9 @@ class ModuleTest(unittest.TestCase):
             lib = Path(shutil.copytree(frontend.LIB, self.root.resolve() / folder / "vg-copy/lib"))
             with patch.multiple(frontend, LIB=lib, PRELUDE=lib / "prelude.vg"):
                 path = self.root / folder / "app/app.vg"
-                objects.append(demo.compile_object(demo.parse(source, source_path=path)))
+                objects.append(compile_object(parse(source, source_path=path)))
                 with self.assertRaisesRegex(ValueError, r"(?s)^VG E0101  app.vg:1:.*\n  inside vg/lib/math.vg:\d+:"):
-                    demo.parse("cpu void main() { print(normalize(true)); }", source_path=path)
+                    parse("cpu void main() { print(normalize(true)); }", source_path=path)
         self.assertIn(b"../part.vg:2:23 in put()", objects[0])
         self.assertEqual(*objects)
 
@@ -78,8 +79,8 @@ class ModuleTest(unittest.TestCase):
         self.put("part.vg", "int r = 1;\ncpu void put(int k) {}")
         for code, message in (("put(vec2(1));", r"put\(i32\) at ../part.vg:2"), ("int r = 1;", "see ../part.vg:1")):
             with self.subTest(code), self.assertRaisesRegex(ValueError, message):
-                demo.parse('import "../part.vg"; cpu void put(vec4 v) {} cpu void main() { ' + code + " }",
-                           source_path=self.root / "app/app.vg")
+                parse('import "../part.vg"; cpu void put(vec4 v) {} cpu void main() { ' + code + " }",
+                      source_path=self.root / "app/app.vg")
 
     def test_a_loop_of_links(self):
         """It is a RuntimeError on some systems."""

@@ -5,6 +5,7 @@ import re
 import tempfile
 
 from .differential import observe
+from .programs import parse
 from .reference import evaluate
 
 SHIFT = """
@@ -220,7 +221,6 @@ class VersionTest(unittest.TestCase):
                     self.assertIn("values.vg:",bad.stderr)
 
     def test_storage_choice(self):
-        from compiler.frontend import parse
         for target in ("native", "vulkan"):
             with self.subTest(target=target):
                 shift, = parse(SHIFT,target=target).plan
@@ -249,7 +249,6 @@ cpu void main() { reverse(); }"""
                 self.assertEqual(list(scatter.owners.values()),["b"])
 
     def test_analyze(self):
-        from compiler.frontend import parse
         with self.assertRaisesRegex(ValueError, "E0103"):
             parse(REGION.replace("Array<int> src, Array<int>& dst", "auto src, auto dst")
                   .replace("twice(arg,&arg)", "twice(arg,arg)"))
@@ -261,7 +260,6 @@ cpu void main() { reverse(); }"""
                 parse(source)
 
     def test_borrows(self):
-        from compiler.frontend import parse
         for name, (functions, call) in CONFLICTS.items():
             source = borrows(functions, call)
             if "auto" not in functions:
@@ -281,7 +279,6 @@ cpu void main() { reverse(); }"""
                     parse(source, target="vulkan", fuse=fuse)
 
     def test_fluid_versions(self):
-        from compiler.frontend import parse
         path = Path(__file__).resolve().parents[1] / "examples/fluid/main.vg"
         for target in ("native", "vulkan"):
             with self.subTest(target=target):

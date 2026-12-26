@@ -9,6 +9,7 @@ from compiler.frontend import LIB
 from .cases import each
 from .differential import observe
 from .gpu import GpuTest
+from .programs import analyze, parse, products
 from .reference import evaluate
 from .shaders import instructions
 
@@ -76,7 +77,7 @@ float c = half(half(6));
 cpu void main() { print(a); print(b[0]); print(b[1]); print(b[2]); print(c); }"""
         self.assertEqual(self.compute(source), ["3.14159", "2", "2", "1.5708", "1.5"])
         with self.assertRaisesRegex(ValueError, "E0101 .*:2:.*Invalid initializer for q: expected a const"):
-            demo.analyze("gpu float f(float x) { float y = x; return y; }\nfloat q = f(1);\ncpu void main() {}")
+            analyze("gpu float f(float x) { float y = x; return y; }\nfloat q = f(1);\ncpu void main() {}")
 
     def test_rounding_keeps_the_range(self):
         """mod and fract often choose the entry of a table, round and log2 a level."""
@@ -145,7 +146,7 @@ cpu void main() {
 
     def test_only_the_library_declares_instructions(self):
         with self.assertRaisesRegex(ValueError, "E0101  <source>:1:8  Expected cpu, got gpu"):
-            demo.analyze("extern gpu float sin(float x);\ncpu void main() {}")
+            analyze("extern gpu float sin(float x);\ncpu void main() {}")
 
     def test_a_program_can_have_functions_with_the_same_names(self):
         self.assertGreater(len(FUNCTIONS), 40)
@@ -158,7 +159,7 @@ cpu void main() {
             extra = "\nstruct Mine { float x; };\n" + "\n".join(
                 f"gpu int {name}(Mine x) {{ return 1; }}" for name in sorted(FUNCTIONS - used))
             with self.subTest(path):
-                first, second = (demo.codegen.assets(demo.parse(s, source_path=path))[1]
+                first, second = (products(parse(s, source_path=path))[1]
                                  for s in (source, source + extra))
                 self.assertEqual(first.keys(), second.keys())
                 self.assertTrue(all(code(first[k]) == code(second[k]) for k in first))
@@ -198,7 +199,7 @@ cpu void main() { run();
         "a[i] = 0;", call if place == 3 else "")
         line = {0: 4, 1: 5, 3: 8}[place]
         with self.assertRaisesRegex(ValueError, rf"(?s)^VG E0101  <source>:{line}:\d+ in .*" + message):
-            demo.analyze(source)
+            analyze(source)
 
     def test_derivatives(self):
         source = """struct P { vec2 p; };

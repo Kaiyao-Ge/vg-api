@@ -4,6 +4,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .programs import lower, parse, products
 from .shaders import host_calls
 
 FIXED = """
@@ -48,13 +49,13 @@ class CoreTest(unittest.TestCase):
                     source = base + other
                     if "wrapper" in other:
                         source = source.replace("fill(&a);", "wrapper(); fill(&a);")
-                    ir = demo.parse(source, fuse=fuse)
-                    self.assertEqual(ir.functions["fill"], demo.parse(base, fuse=fuse).functions["fill"])
-                    self.assertNotIn("vg_domain", demo.codegen.lower(ir)[-1])
+                    ir = parse(source, fuse=fuse)
+                    self.assertEqual(ir.functions["fill"], parse(base, fuse=fuse).functions["fill"])
+                    self.assertNotIn("vg_domain", products(ir)[-1])
 
     def test_returned_value_keeps_the_definition_read_inside_print(self):
         for fuse in (False, True):
-            early, late = [demo.parse(s, fuse=fuse).dump().split("definitions")[-1]
+            early, late = [parse(s, fuse=fuse).dump().split("definitions")[-1]
                            for s in (EARLY, LATE)]
             self.assertNotEqual(early, late)
             self.assertRegex(early, r"let a#1 -> saved#1")
@@ -71,13 +72,13 @@ gpu auto norm(auto a) { return sum(map(a, a, times)); }
 gpu void run() { total = norm(x); }
 cpu void main() { run(); print(total); }
 """
-        own, library = (demo.parse(text).dump() for text in (src, src.replace("norm(x)", "dot(x, x)")))
+        own, library = (parse(text).dump() for text in (src, src.replace("norm(x)", "dot(x, x)")))
         self.assertEqual(own.replace("times", "vgProduct"), library)
 
     def test_one_final_plan(self):
-        program = demo.parse((demo.EXAMPLES / "lanterns.vg").read_text(encoding="utf-8"))
+        program = parse((demo.EXAMPLES / "lanterns.vg").read_text(encoding="utf-8"))
         plan = program.batches()
-        demo.codegen.lower(program)
+        products(program)
         self.assertIs(plan, program.batches())
 
     def test_no_fusion_preserves_the_loop_locals(self):
@@ -88,13 +89,13 @@ gpu void run() {
 }
 cpu void main() { run(); }
 """
-        ir = demo.parse(src)
+        ir = parse(src)
         self.assertEqual([s.op for s in ir.functions["run"].body[0].body], ["let", "store"])
-        self.assertEqual(ir.source["run"], demo.parse(src, fuse=False).source["run"])
+        self.assertEqual(ir.source["run"], parse(src, fuse=False).source["run"])
         self.assertIn("let", ir.dump())
 
     def test_length_stays_logical_until_backend(self):
-        ir = demo.parse(OTHER + "cpu void main() { choose(); }")
+        ir = parse(OTHER + "cpu void main() { choose(); }")
         self.assertIn((None, "selected"), ir.lengths)
         self.assertFalse(any(n.op == "indirect" for f in ir.source.values()
                              for s in f.body for n in s.walk()))
@@ -104,7 +105,7 @@ cpu void main() { run(); }
         entry = "cpu void main() { choose(); score(); print(selected.length()); }"
         gpu = OTHER + "int total = 0; gpu void score() { total = sum(other); }"
         for src in (entry + gpu, gpu + entry):
-            host = demo.lower(src)[-1]
+            host = lower(src)[-1]
             self.assertIn("length", host_calls(host, "main"))
 
     def test_capacity_does_not_prove_loop_coverage(self):
@@ -116,7 +117,7 @@ gpu void run() {
 cpu void main() { choose(); run(); print(b[3]); }
 """
         for fuse in (True, False):
-            loop, = demo.parse(src, fuse=fuse).functions["run"].body
+            loop, = parse(src, fuse=fuse).functions["run"].body
             self.assertEqual(loop.args[1].op, "indirect")
 
     def test_conditional_return_can_carry_a_device_length(self):
@@ -130,7 +131,7 @@ gpu void run(Array<int>& a) {
 cpu void main() { choose(); Array<int> items=get(1); run(&items); }
 """.replace("BODY", body)
             for fuse in (True, False):
-                loop, = demo.parse(code, fuse=fuse).functions["run"].body
+                loop, = parse(code, fuse=fuse).functions["run"].body
                 self.assertEqual(loop.args[1].op, "indirect")
 
     def test_publish_requires_a_library_owned_result(self):
@@ -139,7 +140,7 @@ gpu void run() { vgCompact(other, other, other); }
 cpu void main() { choose(); run(); }
 """
         with self.assertRaisesRegex(ValueError, "publish|private|reserved"):
-            demo.parse(code)
+            parse(code)
 
     def test_stream_projection_must_not_lose_a_second_input(self):
         src = OTHER + """
@@ -149,10 +150,10 @@ gpu void run() { b = map(other, filter(other, keep), add); }
 cpu void main() { run(); }
 """
         with self.assertRaisesRegex(ValueError, "single input"):
-            demo.parse(src)
+            parse(src)
 
     def test_expanded_regions_have_private_temporaries(self):
-        ir = demo.parse(MULTI)
+        ir = parse(MULTI)
         self.assertEqual(len(ir.source["run"].body), 4)
         self.assertEqual(len(ir.functions["run"].body), 3)
         self.assertNotIn("integral", ir.functions)

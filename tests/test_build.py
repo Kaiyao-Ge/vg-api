@@ -15,6 +15,7 @@ from unittest.mock import patch
 import demo
 import package
 from .cases import each
+from .programs import compile_object, parse
 from .test_app import APPLICATIONS, CLI, DEVICE, build, run
 
 
@@ -400,8 +401,8 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(values, [-3, 1, -8, 5, 1, 4.5, 3.75, .5, 2])
 
     def test_object_and_launcher_agree(self):
-        ir = demo.parse("cpu void main() { print(1); }", target="native")
-        demo.compile_object(ir)  # Finds the bundled llvmlite.
+        ir = parse("cpu void main() { print(1); }", target="native")
+        compile_object(ir)  # Finds the bundled llvmlite.
         from compiler import aot
         with tempfile.TemporaryDirectory() as folder:
             exe = self.program(folder, "native", "cpu void main() { print(1); }")
@@ -409,13 +410,13 @@ class LauncherTest(unittest.TestCase):
             newer.write_text(aot.SYMBOLS.read_text().replace("VG_ABI ", "VG_ABI 9"))
             code = exe.parent / "resources/app.o"
             with patch.object(aot, "SYMBOLS", newer):
-                code.write_bytes(demo.compile_object(ir))
+                code.write_bytes(compile_object(ir))
             self.assertIn("different VG versions", run(exe, "native").stderr)
             newer.write_text(aot.SYMBOLS.read_text().replace("VG(vg_print_i32)", ""))
             with patch.object(aot, "SYMBOLS", newer), \
                     self.assertRaisesRegex(ValueError, "does not provide vg_print_i32"):
-                demo.compile_object(ir)
-            code.write_bytes(demo.compile_object(ir).replace(b"vg_print_i32", b"vg_print_old"))
+                compile_object(ir)
+            code.write_bytes(compile_object(ir).replace(b"vg_print_i32", b"vg_print_old"))
             self.assertIn("different VG versions", run(exe, "native").stderr)
             code.unlink()
             self.assertIn("Cannot read the application code", run(exe, "native").stderr)

@@ -6,9 +6,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from compiler.frontend import LIB, parse
+from compiler.frontend import LIB
 from .cases import each
 from .differential import mismatch
+from .programs import lower, parse
 from .reference import evaluate
 from .shaders import host_calls, indirect
 from .test_app import APPLICATIONS, DEVICE, build, run
@@ -85,7 +86,6 @@ CALLS = {"covered": ("trial(4,6); whole(); show(grid);", 0),
 
 class VersionStorageTest(unittest.TestCase):
     def test_device_extent_stays_on_device(self):
-        from demo import lower
         source = """
 Array<int> data(5);
 Array<int> kept;

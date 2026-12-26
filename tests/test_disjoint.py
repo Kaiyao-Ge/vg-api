@@ -4,9 +4,9 @@ import random
 import sys
 import unittest
 
-import demo
 from .cases import each
 from .differential import check
+from .programs import parse
 from .reference import evaluate
 from .test_app import APPLICATIONS
 
@@ -77,7 +77,7 @@ def program(loops):
 
 def in_place(source):
     """Does the compiler let every loop store directly, without a copy and without a check for a second writer?"""
-    return not any(b.versions or b.owners for b in demo.parse(source, target="vulkan").plan)
+    return not any(b.versions or b.owners for b in parse(source, target="vulkan").plan)
 
 
 def generate(r):

@@ -4,10 +4,11 @@ import re
 import tempfile
 import unittest
 
-from compiler.frontend import LIB, parse
+from compiler.frontend import LIB
 from compiler.host import array_uses
 from .cases import each
 from .differential import check, observe
+from .programs import parse
 from .reference import evaluate
 from .test_app import APPLICATIONS, build, run
 
