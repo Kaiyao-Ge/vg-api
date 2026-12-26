@@ -1,0 +1,73 @@
+# 内部结构
+
+本页面向想要阅读或修改 VG 源码的人。
+
+## 从源码到程序
+
+```text
+main.vg ──► 编译器 build/vg/vg ──┬─► app.o        CPU 代码，由 LLVM 生成
+  lib/*.vg                       ├─► *.spv        每个计算和绘制的 SPIR-V 模块
+                                 ├─► plan.txt     派发顺序、资源读写和版本
+                                 └─► globals.bin、meshes.bin
+                                          │
+预先编译的启动器（含运行时）──────────────┴─► 可执行文件 + resources/
+```
+
+- **编译器**（`compiler/`）是 C++20 程序，没有第三方的解析器或着色器编译器。CPU 代码以 LLVM 文本形式交给 LLVM 动态库，GPU 代码直接写成 SPIR-V。
+- **运行时**（`runtime/`）预先编译进启动器。它装载 `app.o`，执行派发计划，管理显存、数据版本、同步、窗口和错误。
+- **标准库**（`lib/`）主要用 VG 编写，随用户程序一起编译。图像文件、窗口输入和文件读写由少量 C++ 实现。
+
+`vg build` 不调用 C++ 编译器。它复制一份启动器，把产物放进旁边的 `resources/`。
+
+## 编译的步骤
+
+`vg emit 源文件 --out 文件夹 --after 位置` 在每一步之后写出程序的文本：
+
+| 位置 | 这一步完成后 | 主要文件 |
+|---|---|---|
+| `typed` | 名称、重载和类型已经确定，泛型函数已经展开 | `lexer`、`parser`、`calls`、`vgtypes` |
+| `access` | 数组形参的读写范围、长度、容量和下标检查已经确定 | `flow`、`borrows`、`access` |
+| `streams` | 相邻的 `map`、`filter` 和循环已经合并 | `streams`、`collectives` |
+| `logical` | 与目标无关的程序已经完成。所有目标从这里分开 | `domains`、`disjoint`、`versions`、`logical` |
+| `target` | 按目标决定存储和标量的传递方式 | `targets`、`forward`、`host`、`shapes` |
+| `plan` | 派发和绘制的顺序、并行版本、写冲突检查和绑定的版本已经确定 | `plan`、`codegen` |
+
+文本先列出类型、源码位置和节点，然后是程序的各个部分。节点末尾的 `@` 编号指向源码位置。`plan` 开头的每一行是一个批次。
+
+最后 `aot` 写出 CPU 代码，`spirv` 写出着色器。
+
+中间表示（`ir.hpp`）只描述带类型的计算，不含目标语言、资源槽位和设备句柄。计算和图形使用同一种循环表示，绘制只是执行域不同。
+
+## 设计原则
+
+- 编译器只认识通用的规则。`map`、`filter`、`sum`、`max` 和 `scan` 由编译器生成并行代码。`scatterAdd`、`exclusive`、实例绘制、相机和阴影是标准库里的 VG 函数。
+- 数组是值。复制、就地更新、换用新存储和同步都是编译器与运行时的决定，不影响结果。
+- 能证明的检查在编译时去掉，不能证明的留到运行时。编译器从不假设程序没有越界。
+- 错误在结果可见之前报告。
+
+## 运行时
+
+| 文件 | 内容 |
+|---|---|
+| `device`、`queue`、`frames` | Vulkan 设备、提交、时间线信号、每帧的资源 |
+| `arrays` | 数组的分配、复用、版本和 CPU 访问 |
+| `images`、`pipelines`、`launch`、`render` | 图像、管线、派发和绘制 |
+| `schedule`、`plan` | 读取 `plan.txt`，执行其中的步骤 |
+| `diagnostics` | 收集 GPU 上的错误并定位到源码 |
+| `window`、`presenter` | Windows 和 X11 窗口、显示、离屏输出 |
+| `loader`、`aot` | 装载 `app.o`，提供生成代码调用的函数 |
+| `session`、`native` | C++ 模块接口、`extern cpu` 函数的接口 |
+
+`native` 目标的启动器不链接 Vulkan。
+
+## 目录
+
+| 目录 | 内容 |
+|---|---|
+| `compiler/`、`runtime/`、`lib/` | 编译器、运行时、标准库 |
+| `CMakeLists.txt` | 构建 VG，并为 C++ 工程提供 `vg_add_module` |
+| `docs/` | 本文档 |
+| `examples/` | [示例](../examples/README.md)，分为计算、图形和模拟三组 |
+| `tests/` | 测试、参考实现，以及 `bench/` 和 `ports/` 中的对照程序 |
+| `assets/` | 示例用的图片和文档的截图 |
+| `build/` | 构建结果，不进入版本控制 |

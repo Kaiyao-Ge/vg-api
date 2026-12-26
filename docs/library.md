@@ -1,0 +1,388 @@
+# 库参考
+
+本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对写出 `import` 的文件：
+
+```cpp
+import "../lib/image.vg";
+```
+
+签名中 `F` 表示 `float` 或任意一种浮点向量，`V` 表示浮点向量，`T` 表示元素或像素类型。对向量，数值函数逐分量计算，可以混用一种向量和 `float`。需要 `float` 的位置可以写整数。除非另外说明，函数在 CPU 和 GPU 代码中都能使用。
+
+不满足“要求”的输入没有确定的结果，运行时也不会报错。例外是数组下标和长度，它们总是被检查。
+
+## 数值
+
+### sin, cos, tan
+
+`F sin(F x)`、`F cos(F x)`、`F tan(F x)`。三角函数，角度以弧度计。
+
+### asin, acos
+
+`F asin(F x)`、`F acos(F x)`。反正弦和反余弦。要求 `x` 在 −1 到 1 之间。
+
+### atan
+
+`F atan(F x)`。反正切。
+
+`F atan(F y, F x)`。点 `(x, y)` 的方位角，从 −π 到 π。要求两者不同时为零。
+
+### exp, log, log2
+
+`F exp(F x)`、`F log(F x)`、`F log2(F x)`。指数、自然对数、以 2 为底的对数。对数要求 `x > 0`。
+
+### pow
+
+`F pow(F x, F y)`。`x` 的 `y` 次方。要求 `x > 0`，或 `x` 为 0 且 `y > 0`。整数次方可以直接写乘法。
+
+### sqrt
+
+`F sqrt(F x)`。平方根。要求 `x` 不小于 0。
+
+### abs, sign
+
+`F abs(F x)`、`int abs(int x)`、`F sign(F x)`。绝对值。符号，结果为 −1、0 或 1。
+
+### floor, ceil, round, fract
+
+`F floor(F x)`、`F ceil(F x)`、`F round(F x)`、`F fract(F x)`。向下取整、向上取整、最近的整数（一半时向上）、小数部分 `x - floor(x)`。`fract` 的结果总小于 1。
+
+### mod
+
+`F mod(F x, F y)`。`x - y*floor(x/y)`，结果的符号与 `y` 相同。要求 `y` 不为 0。整数用 `%`，它的符号与被除数相同。
+
+### min, max, clamp
+
+`F min(F a, F b)`、`F max(F a, F b)`、`F clamp(F x, F low, F high)`。较小值、较大值、截断到 `low` 至 `high`。整数也可以使用。`clamp` 要求 `low` 不大于 `high`。
+
+对整个数组写 `max(a)`，见[数组](#sum-max-dot)。
+
+### mix
+
+`F mix(F a, F b, F t)`。`a + (b - a)*t`。`t` 不必在 0 到 1 之间。
+
+### step, smoothstep
+
+`F step(F edge, F x)`。`x < edge` 时为 0，否则为 1。
+
+`F smoothstep(F low, F high, F x)`。从 `low` 到 `high` 由 0 平滑升到 1。要求 `low < high`。
+
+### radians
+
+`F radians(F degrees)`。角度转弧度。
+
+### int, float
+
+`int(x)`、`float(x)`。转换类型。浮点转整数向零截断。`bool` 转换为 0 或 1。`int` 到 `float` 会自动转换。
+
+### dFdx, dFdy, fwidth
+
+`F dFdx(F x)`、`F dFdy(F x)`、`F fwidth(F x)`。片元与右侧、下方相邻片元的差，以及两者绝对值之和。只能用于片元。常用来画宽度固定的线。
+
+## 向量和矩阵
+
+### vec2, vec3, vec4
+
+由分量或较短的向量构造，例如 `vec4(p, 1)`。一个数会复制到全部分量。分量写作 `v.x`、`v.rgb`、`v.zyx`。
+
+### mat4
+
+由四列 `vec4` 构造。`m.x` 至 `m.w` 是各列。`m*v` 变换向量。乘积 `(a*b)*v` 先用 `b` 再用 `a`。
+
+### mat3
+
+`struct mat3 { vec3 x; vec3 y; vec3 z; }`，三个字段是各列，写作 `mat3{x, y, z}`。支持 `mat3*vec3`、`mat3*mat3` 和 `transpose`。
+
+### dot
+
+`float dot(V a, V b)`。内积。两个数组的内积见[数组](#sum-max-dot)。
+
+### length, distance, normalize
+
+`float length(V v)`、`float distance(V a, V b)`、`V normalize(V v)`。长度、距离、同方向的单位向量。`normalize` 要求 `v` 不为零。数组的长度写作 `a.length()`。
+
+### cross
+
+`vec3 cross(vec3 a, vec3 b)`。叉积，右手系。
+
+### reflect, refract
+
+`V reflect(V v, V n)`。方向 `v` 在法线为 `n` 的表面上反射后的方向。
+
+`V refract(V v, V n, float eta)`。折射后的方向，`eta` 是入射一侧与另一侧的折射率之比。全反射时为零向量。
+
+`n` 应为单位向量，`refract` 的 `v` 也应为单位向量。
+
+### transpose, inverse
+
+`mat4 transpose(mat4 m)`、`mat4 inverse(mat4 m)`。转置和逆矩阵。求逆要求矩阵可逆。
+
+### tangentFrame
+
+`mat3 tangentFrame(vec3 normal)`。第三列为 `normal` 的旋转矩阵，用于在表面周围取方向。要求单位向量。
+
+### rotateY
+
+`vec3 rotateY(vec3 p, float degrees)`。绕 Y 轴旋转，角度以度计。
+
+## 数组
+
+除 `length`、`reshape` 和 `flatten` 外，本节的函数写在 GPU 入口或返回数组、标量的 `gpu` 函数中。`map`、`filter`、`scan` 的结果可以返回，也可以赋给数组。
+
+`map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
+
+### length
+
+`int a.length()`、`int a.length(k)`。元素总数、第 `k` 维的长度，`k` 是写出的数字。用于数组和图像。
+
+### map
+
+`map(a, f, k...)`。第 `i` 项为 `f(a[i], k...)`。
+
+`map(a, b, f, k...)`。第 `i` 项为 `f(a[i], b[i], k...)`。两个数组的形状不同时报告 `E0202`。
+
+```cpp
+gpu float weigh(float x, float w, float bias) { return w*x + bias; }
+gpu float total(Array<float> x, Array<float> w) { return sum(map(x, w, weigh, 0.5)); }
+
+cpu void main() {
+    Array<float> x = {1, 2, 3};
+    Array<float> w = {4, 5, 6};
+    print(total(x, w));
+}
+```
+
+```text
+33.5
+```
+
+### filter
+
+`filter(a, p, k...)`。按原顺序保留满足 `p(a[i], k...)` 的元素。结果的长度由 GPU 得出，见[有效长度](compute.md#有效长度)。
+
+### scan
+
+`scan(a)`。前缀和，第 `i` 项是第 0 至 `i` 项之和。用于一维的 `int` 或 `float` 数组。
+
+### exclusive
+
+`void exclusive(a, &b)`。不含当前项的前缀和，`b[0]` 为 0。只用于整数。`b` 比 `a` 长时，多出的元素不变。
+
+### sum, max, dot
+
+`T sum(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`max` 不接受 `filter` 的结果那样长度可变的输入。
+
+浮点求和的次序由实现决定，因此不同设备的结果可能相差几个末位。
+
+### scatterAdd
+
+`void scatterAdd(keys, values, &bins)`。对每个 `i` 执行 `bins[keys[i]] += values[i]`，合并重复的键。三者都是一维整数数组，`values` 也可以是一个整数。键越界报告 `E0201`。
+
+```cpp
+gpu void count(Array<int> keys, Array<int>& bins) { scatterAdd(keys, 1, &bins); }
+
+cpu void main() {
+    Array<int> keys = {2, 0, 2, 2};
+    Array<int> bins(3);
+    count(keys, &bins);
+    print(bins[2]);
+}
+```
+
+```text
+3
+```
+
+### reshape, flatten
+
+`reshape(a, h, w)`、`reshape(a, d, h, w)`、`flatten(p)`。把一维数组转换为二维或三维，以及反向转换，元素的次序不变。大小不符时报告 `E0202`。只用于 CPU 代码。
+
+## 图像
+
+### sample, tile
+
+`T sample(a, vec2 uv)`、`T tile(a, vec2 uv)`。在四个相邻像素之间插值。`uv` 从左上角的 `(0,0)` 到右下角的 `(1,1)`，先横后纵。`sample` 在图外取边缘的像素，`tile` 把图像向四周重复。
+
+加第三个实参 `float level` 指定级别。不写时，片元按相邻片元的 `uv` 之差选择级别，其他代码使用级别 0。用于循环、顶点和片元。
+
+片元中不写级别的采样不要放在条件分支里，那里的级别不确定。深度图像只能用 `sample`，结果是最近的像素。
+
+### cube
+
+`T cube(m, vec3 direction)`。`m` 是六层正方形图像，依次为 +X、−X、+Y、−Y、+Z、−Z 面。返回从中心沿 `direction` 看到的颜色。可以加第三个实参指定级别。
+
+### mipmaps, level, levels
+
+`a = mipmaps(a);` 返回带全部较小级别的图像，每级的长宽各减半。`a.levels()` 是级别数，`a.level(k)` 是第 `k` 级，可以像图像变量一样读写。只用于 CPU 代码。
+
+### clear
+
+`void clear(a, value)`。把全部像素设为 `value`。用于图像和深度图像，只用于 CPU 代码。
+
+### volume
+
+`T volume(layers, vec3 p)`。把 `Images` 的各层当作立体的切片，在三个方向插值。三个坐标都从 0 到 1，第 `k` 层的中心在 `(k + 0.5)/n`。只读级别 0。只用于 GPU 代码。
+
+### copy
+
+`void copy(z, &a)`。把深度图像存入同样大小的 `Image<float, f32>`，例如阴影图的一层 `&shadows[k]`。
+
+### linear
+
+`F linear(F c)`。把按屏幕值（sRGB）选择的颜色换算成线性值。要求各分量在 0 到 1 之间。
+
+## 绘制
+
+### mesh, load
+
+`mesh(vertices)`、`mesh(vertices, indices)`。由 `Array<V>` 和可选的 `Array<int>` 建立网格。索引越界报告 `E0201`。只用于 CPU 代码。
+
+`Mesh<V> m = load("file.bin");` 从文件读取全局网格。
+
+### rasterize
+
+`rasterize(mesh, project, destination)`。网格覆盖的片元，用在 `parallel for (auto f : ...)` 中。`project` 接收一个顶点，返回裁剪空间的 `vec4`。
+
+### instances
+
+`instances(mesh, items, project, payload, destination)`。为数组 `items` 的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回交给片元的结构体。
+
+在 `destination` 之前加一个实参 `view` 时，`project(vertex, item, view)` 多收到这个值。
+
+### coverage, instance
+
+`coverage(positions, values, destination)`。`rasterize` 和 `instances` 的基础。两路输入是同一个网格的两个 `map`。`instance(items)` 在这样的 `map` 中取当前实例的那一项。
+
+### front, back
+
+`front(mesh)`、`back(mesh)`。只画正面或背面，写在网格的位置。正面的顶点在屏幕上按逆时针排列。
+
+### target, smooth, depthOnly
+
+`target(a, b, ..., z)`。绘制的目标：若干张图像，最后可以有一个深度图像。`in z` 表示只比较深度。`smooth(a)` 表示每个像素取四个样本。`depthOnly(z)` 与 `target(z)` 相同。全部写法见[绘制](graphics.md#绘制)。
+
+### emit, over, add, discard
+
+`f.emit(value)` 替换像素，`f.over(vec4)` 按预乘 alpha 覆盖，`f.add(vec3)` 相加，`discard` 去掉这个片元。`f.pixel` 是像素中心的坐标。
+
+### ortho, perspective
+
+`mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float near, float far)`。正交投影，`halfSize` 是画面宽和高的一半。
+
+`mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float near, float far)`。透视投影，`fovY` 是完整的竖直视角，以弧度计，`aspect` 是宽除以高。
+
+两者都包含观察变换，坐标为右手系。深度在 `near` 处为 0，在 `far` 处为 1。
+
+### cubeFace
+
+`mat4 cubeFace(vec3 eye, int face, float near, float far)`。从 `eye` 透过立方体第 `face` 面看出去的矩阵。画入 `m[face]` 的点 `p` 由 `cube(m, p - eye)` 取回。绘制时使用 `back(mesh)`，因为立方体的面左右相反。
+
+### shadowTest
+
+`float shadowTest(Depth shadow, mat4 view, vec3 p, vec3 normal)`。位置 `p` 受光的比例，从 0 到 1，取阴影图中 5×5 个像素的平均。`view` 是绘制阴影图时的矩阵。阴影图以外的位置为 1。
+
+`float shadowTest(Images<float> shadows, int k, mat4 view, vec3 p, vec3 normal)`。阴影图是第 `k` 层。
+
+两者只用于 GPU 代码。
+
+## 帧和输出
+
+本节的函数只用于 CPU 代码。
+
+### nextFrame
+
+`bool nextFrame()`。结束上一帧，开始新的一帧。关闭窗口或达到帧数后返回假。
+
+### seconds, deltaTime
+
+`float seconds()`、`float deltaTime()`。第一帧以来的秒数、与上一帧相隔的秒数，第一帧都为 0。离屏时每帧固定前进 1/60 秒。
+
+### present
+
+`void present(a)`。显示图像，每帧至多一次。离屏时它是输出的画面。
+
+### print
+
+`void print(x)`。打印一个整数、浮点数或字符串，然后换行。
+
+<a id="system"></a>
+## system.vg
+
+只用于 CPU 代码。读写失败时程序以 `E0301` 结束。
+
+### argumentCount, argument
+
+`int argumentCount()`、`string argument(int i)`。命令行参数，从 0 开始，不含程序名。使用它们的程序自己处理 `--frames` 和 `--size`。
+
+### parseInt, intString
+
+`int parseInt(string text)`、`string intString(int value)`。整数与字符串的转换。
+
+### startsWith
+
+`int startsWith(string text, string prefix)`。`text` 以 `prefix` 开头时返回 1。
+
+### fail
+
+`void fail(string message)`。以错误结束程序。
+
+### platform, hasWindow
+
+`string platform()` 返回 `"windows"` 或 `"linux"`。`int hasWindow()` 在有窗口时返回 1。
+
+### fileStem, joinPath, makeDirectory
+
+`string fileStem(string path)` 返回不含扩展名的文件名。`string joinPath(string folder, string file)` 拼接路径。`void makeDirectory(string path)` 建立文件夹和它的上级。
+
+### readText, writeText, appendText
+
+`string readText(string path)`、`void writeText(string path, string text)`、`void appendText(string path, string text)`。读写 UTF-8 文本文件。
+
+### loadFloats, floatCount, readFloats, writeFloats, appendFloats
+
+`Array<float> loadFloats(string path, int limit)`。读取整个文件，超过 `limit` 个数时程序报错结束。
+
+`int floatCount(string path)`、`void readFloats(string path, a)`、`void writeFloats(string path, a)`、`void appendFloats(string path, a)`。数的个数、读满数组 `a`、写出、追加。
+
+文件是小端 32 位浮点数，没有文件头。
+
+<a id="image"></a>
+## image.vg
+
+只用于 CPU 代码。`readImage` 和 `writePng` 需要 Vulkan，其余函数在两个目标上都能使用。
+
+### readImage, writePng
+
+`Image<vec4> readImage(string path)`、`void writePng(string path, Image<vec4> a)`。读写 PNG。文件保存 sRGB 颜色，图像保存线性颜色，两者自动转换。写出时超出 0 至 1 的部分截断。
+
+### previewPath
+
+`void previewPath(string path)`。离屏运行时最后一帧的文件名，默认 `preview.png`。
+
+### pngSize, readPng, storePng
+
+`void pngSize(string path, shape)`、`void readPng(string path, int w, int h, rgba)`、`void storePng(string path, int w, int h, rgba)`。以 0 至 255 的整数数组读写 PNG。`shape` 有两项，依次为宽和高。`rgba` 每个像素四项。
+
+### writePgm
+
+`void writePgm(string path, int w, int h, pixels)`。写出 16 位灰度图。
+
+<a id="input"></a>
+## input.vg
+
+输入在 `nextFrame()` 时采集一次，一帧之内不变。没有窗口时，按键和按钮都为 0。
+
+### keyDown
+
+`int keyDown(int code)`。按键按下时返回 1。两次采集之间按下又松开的键也算按下一次。`code` 是 Windows 虚拟键码，在 Linux 上相同：方向键左、上、右、下为 37 至 40，空格为 32，字母为大写字母的 ASCII 码。
+
+### mouseDown
+
+`int mouseDown(int button)`。鼠标按钮，1 为左键，2 为右键。
+
+### mouseX, mouseY
+
+`int mouseX()`、`int mouseY()`。指针在最近一次显示的图像中的像素坐标，图像以外为 −1。
+
+### windowWidth, windowHeight
+
+`int windowWidth()`、`int windowHeight()`。窗口内容区的像素数。没有窗口时为 1440 和 1080，或 `--size` 指定的值。

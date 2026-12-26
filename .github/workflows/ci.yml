@@ -99,7 +99,7 @@ jobs:
           VG_TEST_VULKAN: llvmpipe
           VG_TEST_STORAGE: mapped
         run: |
-          VG_OLD_LAYER=1 python3 -m tests test_basics test_draws test_images test_meshes \
+          VG_OLD_LAYER=1 python3 -m tests test_basics test_docs test_draws test_images test_meshes \
             test_scenes test_window \
             test_views.ViewGpuTest.test_{images_are_independent,reorder_and_observe,exposure_history} \
             test_views.ViewGpuTest.test_fragment_indices_obey_the_same_bounds \

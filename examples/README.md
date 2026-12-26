@@ -1,0 +1,82 @@
+# 示例
+
+示例分为三组。`compute/` 只做计算，大多在两个目标上都能运行。`graphics/` 以绘制为主。`simulation/` 同时使用两者：先计算，再把结果画出来。先读[教程](../docs/tutorial.md)会更容易理解它们。
+
+在仓库根目录运行。没有显卡时，计算程序可以加 `--target native`：
+
+```powershell
+.\vg run examples/compute/filter.vg --target native
+.\vg run examples/graphics/live.vg
+```
+
+图形程序打开窗口，按 Esc 退出。要保存画面而不打开窗口：
+
+```powershell
+.\vg run examples/graphics/live.vg -- --headless --frames 60
+```
+
+最后一帧写入 `preview.png`。
+
+## compute：计算
+
+| 程序 | 内容 | 输出 |
+|---|---|---|
+| [arrays.vg](compute/arrays.vg) | 第一个程序：GPU 把数组乘以 2 | 84 |
+| [chain.vg](compute/chain.vg) | CPU 和 GPU 轮流修改同一组数组 | 129、66 |
+| [loops.vg](compute/loops.vg) | 编译器把两个循环合并成一次派发 | 129 |
+| [graph.vg](compute/graph.vg) | 四个循环共用输入和中间结果 | 32 |
+| [reduce.vg](compute/reduce.vg) | 整个数组的和、最大值与内积 | 12299、3、8202 |
+| [scan.vg](compute/scan.vg) | 前缀和 | 1、2080、2145、8515 |
+| [filter.vg](compute/filter.vg) | 筛选，后续循环只处理留下的元素 | 87、259 |
+| [compact.vg](compute/compact.vg) | 用前缀和手写筛选 | 5、7、3、7、1、9 |
+| [cuda-samples](compute/cuda-samples/main.vg) | NVIDIA CUDA Samples 中的求和、直方图与矩阵乘 | 7、3、14、32 |
+| [micrograd](compute/micrograd/main.vg) | 自动微分和一个小型神经网络，在 CPU 上训练 | 见程序 |
+
+## graphics：图形
+
+| 程序 | 内容 |
+|---|---|
+| [sail.vg](graphics/sail.vg) | 最小的绘制：顶点写在源码中的帆船 |
+| [courtyard.vg](graphics/courtyard.vg) | 从文件读取网格，绘制阴影和画面，没有 `main` |
+| [live.vg](graphics/live.vg) | 同一座庭院，太阳和相机移动 |
+| [split.vg](graphics/split.vg) | 保存白天的画面，再修改网格画出夜晚 |
+| [floor.vg](graphics/floor.vg) | 读取照片作贴图，用计算循环柔化远处 |
+| [lanterns.vg](graphics/lanterns.vg) | GPU 筛选可见的灯笼，按结果绘制实例 |
+| [views.vg](graphics/views.vg) | 两台相机，各自保留历史和曝光 |
+| [soft-shadows.vg](graphics/soft-shadows.vg) | 圆形光源的软阴影（PCSS） |
+| [reflections.vg](graphics/reflections.vg) | 屏幕空间反射，用最近表面的多级图像加速 |
+| [gbuffer.vg](graphics/gbuffer.vg) | 多层图像、级联阴影与体积雾 |
+| [room](graphics/room/main.vg) | 八种带法线贴图的材质、576 个物体、96 盏灯、多重采样 |
+| [deferred](graphics/deferred/main.vg) | 夜晚的城市：延迟渲染、环境光遮蔽、泛光 |
+| [sparks](graphics/sparks/main.vg) | 烟雾按次序混合、火花叠加、文字 |
+
+| | | |
+|:---:|:---:|:---:|
+| ![sail](../assets/sail.png) sail | ![lanterns](../assets/lanterns.png) lanterns | ![views](../assets/views.png) views |
+
+[scene.vg](graphics/scene.vg) 是几个画面程序共用的形状和公式，不能单独运行。
+
+## simulation：计算与绘制
+
+| 程序 | 内容 |
+|---|---|
+| [heat.vg](simulation/heat.vg) | 二维热扩散，两个移动热源 |
+| [feedback.vg](simulation/feedback.vg) | CPU 每帧读取一行温度，据此调节热源 |
+| [flow](simulation/flow/main.vg) | 水面波动，带动一百万个光点 |
+| [fluid](simulation/fluid/README.md) | 可以用鼠标搅动的二维流体，支持障碍、录制与存档 |
+| [thermal](simulation/thermal/main.vg) | 热量在照片中扩散。同一份计算有三个入口：命令行 `main.vg`、窗口 `viewer.vg`、C++ 工程 `main.cpp` |
+
+| | | |
+|:---:|:---:|:---:|
+| ![heat](../assets/heat.png) heat | ![feedback](../assets/feedback.png) feedback | ![thermal](../assets/thermal.png) thermal |
+
+```powershell
+.\vg run examples/simulation/fluid/viewer.vg
+.\vg run examples/simulation/thermal/viewer.vg -- assets/coffee.png
+cmake -S examples/simulation/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/thermal
+```
+
+## 来源与许可
+
+`cuda-samples`、`micrograd` 和 `fluid` 改写自其他开源项目，各文件夹中的 `LICENSE` 是原项目的许可。

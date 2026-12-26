@@ -1,0 +1,52 @@
+"""Write the documentation as pages with a search field into build/docs. The argument is the path of Doxygen."""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+from urllib.parse import unquote
+
+HERE = Path(__file__).resolve().parents[2]
+SITE = HERE / "build/docs"
+
+
+def main():
+    shutil.rmtree(SITE, ignore_errors=True)
+    SITE.mkdir(parents=True)
+    subprocess.run([sys.argv[1], "docs/site/Doxyfile"], cwd=HERE, check=True)
+    # Doxygen leaves links to a place in another page, to programs and to pictures as they are in the Markdown files.
+    pages, texts = {HERE / "docs/index.md": "index.html"}, {}
+    for page in SITE.glob("*.html"):
+        texts[page.name] = text = page.read_text(encoding="utf8")
+        if program := re.search(r"<title>VG: (\S+\.vg)", text):
+            pages[HERE / program[1]] = page.name
+    for source in re.findall(r"\S+\.md", (HERE / "docs/site/Doxyfile").read_text(encoding="utf8")):
+        # The name of a page is the path, with an underscore before each capital letter.
+        page = "md_" + re.sub("[A-Z]", lambda c: "_" + c[0].lower(), source[:-3]).replace("/", "_2") + ".html"
+        pages.setdefault(HERE / source, page)
+    for source, page in pages.items():
+        if source.suffix != ".md":
+            continue
+
+        def link(match):
+            target, _, place = unquote(match[1]).partition("#")
+            if ":" in target or (SITE / (target or page)).exists():
+                return match[0]
+            target = (source.parent / target).resolve()
+            if target not in pages:  # Not in these pages, so only its name remains.
+                return match[2]
+            return f'<a href="{pages[target]}{"#" * bool(place)}{place}">{match[2]}</a>'
+
+        def picture(match):
+            file = (source.parent / match[1]).resolve()
+            shutil.copy(file, SITE)
+            return f'<img src="{file.name}"'
+
+        text = re.sub(r'<a (?:class="el" )?href="([^"]*)">(.*?)</a>', link, texts[page])
+        text = re.sub(r'<img src="(\.\.?/[^"]*)"', picture, text)
+        (SITE / page).write_text(text, encoding="utf8", newline="\n")
+    print(SITE / "index.html")
+
+
+if __name__ == "__main__":
+    main()

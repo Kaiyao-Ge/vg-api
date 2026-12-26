@@ -1,0 +1,62 @@
+"""The documentation: its links, its programs, and that it knows every function of the library."""
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+
+from . import tools
+from .cases import each
+from .test_app import DEVICE
+
+PAGES = [tools.HERE / "README.md", *(path for folder in ("docs", "examples", "tests")
+                                     for path in sorted((tools.HERE / folder).rglob("*.md")))]
+FENCED = re.compile(r"^```.*?^```$", re.S | re.M)
+# A program, and the prints that a text block right after it shows.
+PROGRAMS = {f"{path.stem} {k}": (program[1], program[2]) for path in PAGES for k, program in enumerate(
+    re.finditer(r"^```cpp\n(.*?)^```$(?:\s*^```text\n(.*?)^```$)?", path.read_text(encoding="utf8"), re.S | re.M), 1)
+    if "cpu void main()" in program[1] and "extern cpu" not in program[1]}
+
+
+def anchors(path):
+    """What a link into this page may name: the headings as GitHub writes them, and the anchors of its own."""
+    text = FENCED.sub("", path.read_text(encoding="utf8"))
+    titles = re.findall(r"^#+ (.+)$", text, re.M)
+    return {re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-") for title in titles} | \
+        set(re.findall(r'<a id="([^"]+)"', text))
+
+
+class DocsTest(unittest.TestCase):
+    def test_links(self):
+        for path in PAGES:
+            for link in re.findall(r"\]\(([^)\s]+)\)", FENCED.sub("", path.read_text(encoding="utf8"))):
+                file, _, anchor = link.partition("#")
+                if "://" in link:
+                    continue
+                with self.subTest(page=path.name, link=link):
+                    target = path.parent / file if file else path
+                    self.assertTrue(target.exists())
+                    if anchor:
+                        self.assertIn(anchor, anchors(target))
+
+    def test_library_reference_is_complete(self):
+        titles = re.findall(r"^### (.+)$", (tools.HERE / "docs/library.md").read_text(encoding="utf8"), re.M)
+        documented = {name for title in titles for name in title.split(", ")}
+        source = "".join(path.read_text(encoding="utf8") for path in tools.LIB.glob("*.vg"))
+        declared = set(re.findall(r"^(?:extern )?[cg]pu [\w<>]+ (\w+)\(|^struct (\w+)", source, re.M))
+        self.assertFalse({a or b for a, b in declared if not a.startswith("vg")} - documented)
+
+    @each(PROGRAMS)
+    def test_program(self, entry, source, prints):
+        graphics = "present(" in source
+        if graphics and not DEVICE:
+            self.skipTest("Set VG_TEST_VULKAN to a device")
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "demo.vg")
+            file.write_text(source, encoding="utf8")
+            options = ["--", "--device", DEVICE, "--headless", "--frames", "2"] if graphics else ["--target", "native"]
+            run = subprocess.run([tools.VG, "run", file, "--out", Path(folder, "out"), *options], cwd=folder,
+                                 capture_output=True, encoding="utf8", timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            if prints:
+                self.assertEqual(run.stdout.splitlines()[:-1], prints.splitlines())
