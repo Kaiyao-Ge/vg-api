@@ -1,0 +1,261 @@
+#include "disjoint.hpp"
+
+#include <map>
+#include <numeric>
+#include <ranges>
+
+#include "access.hpp"
+#include "shapes.hpp"
+#include "streams.hpp"
+
+namespace vg {
+namespace {
+// The form of all integers here is a sum of products. Factors are numbers.
+using Factors = std::vector<int>;
+using Products = Sum<Factors>;
+using Maybe = std::optional<Products>;
+using Loops = std::vector<CountedRange>;
+
+const Products ONE{{{}, 1}};
+
+// These give equal results for equal operands.
+bool pure(Code op) {
+  return among(op, Add, Sub, Mul, Div, Mod, BitAnd, BitOr, BitXor, Not, BitNot, ShiftLeft, ShiftRight, Less, LessEqual,
+               Greater, GreaterEqual, Equal, NotEqual, Neg, Index, Select, Load, Length, Axis, Member, Cast,
+               Construct, Builtin);
+}
+
+// Without the checks of indices. Loads of one element are equal, and all of them give zero if it does not exist.
+Node bare(Node node) {
+  if (node->op == Sequence) {
+    Table<Node, Node> lets;
+    for (Node let : node->body) lets[let->args[0]] = let->args[1];
+    return bare(substitute(node->args[0], lets));
+  }
+  if (node->op == Select && node->args[0]->op == Valid) return bare(node->args[1]);
+  return rebuilt(node, bare);
+}
+
+// Visit every node with the counted loops that run it. Their limits only hold inside the body.
+void enclosed(Node node, const Loops& loops, auto& visit) {
+  visit(node, loops);
+  for (Node x : node->args) enclosed(x, loops, visit);
+  auto inner = loops;
+  if (node->op == For)
+    if (auto range = countedRange(node)) inner.push_back(*range);
+  for (Node x : node->body) enclosed(x, inner, visit);
+}
+
+Maybe times(const Maybe& a, const Maybe& b) {
+  if (!a || !b) return {};
+  Maybe total = Products{};
+  for (auto& [x, j] : *a)
+    for (auto& [y, k] : *b) {
+      Factors both = x;
+      both.insert(both.end(), y.begin(), y.end());
+      std::ranges::sort(both);
+      total = combine<Factors>(total, Products{{both, j}}, k);
+    }
+  return total;
+}
+
+Factors without(Factors factors, int x) {
+  factors.erase(std::ranges::find(factors, x));
+  return factors;
+}
+
+// What is known about the factors.
+struct Limits {
+  std::map<int, int64_t> least = {};
+  std::map<int, Products> most = {};
+
+  // 0 <= start <= x < n, so n is above start. A limit only contains factors that were there before.
+  void counted(int x, const Maybe& n, int64_t start = 0) {
+    if (!n) return;
+    for (auto& [t, _] : *n)
+      if (std::ranges::any_of(t, [&](int y) { return y >= x; })) return;
+    auto last = combine<Factors>(n, ONE, -1);
+    if (!last) return;
+    least[x] = start, most[x] = *last;
+    if (n->size() == 1 && n->front().second == 1 && n->front().first.size() == 1) {
+      int64_t& known = least[n->front().first[0]];
+      known = std::max(known, start + 1);
+    }
+  }
+
+  bool known(const Factors& t) const {
+    return std::ranges::all_of(t, [&](int x) { return least.contains(x); });
+  }
+
+  // Certainly above zero? Replace what is subtracted by its limits, the innermost first.
+  bool positive(Maybe form) const {
+    if (!form) return false;
+    auto limited = [&](int x) { return most.contains(x); };
+    while (true) {
+      auto part = std::ranges::find_if(*form, [&](auto& x) {
+        return x.second < 0 && known(x.first) && std::ranges::any_of(x.first, limited);
+      });
+      if (part == form->end()) break;
+      auto [t, k] = *part;
+      const int x = *std::ranges::find_if(t | std::views::reverse, limited);
+      form->erase(part);
+      form = combine<Factors>(form, times(Products{{without(t, x), k}}, most.at(x)), 1);
+      if (!form) return false;
+    }
+    int64_t sum = 0;
+    for (auto& [t, k] : *form) {
+      if (!t.empty() && (k < 0 || !known(t))) return false;
+      int64_t product = k;
+      for (int x : t)
+        if (__builtin_mul_overflow(product, least.at(x), &product)) return false;
+      if (__builtin_add_overflow(sum, product, &sum)) return false;
+    }
+    return sum > 0;
+  }
+
+  // Equations that follow from form == 0. If w*a + b is zero and b is between -w and w, both a and b are zero.
+  std::vector<Products> split(const Products& form) const {
+    if (positive(form) || positive(combine<Factors>(Products{}, form, -1))) return {ONE};
+    Table<Products, int> strides;
+    for (auto& [t, k] : form)
+      for (int x : t)
+        if (auto& row = strides[x]; !coefficient(row, without(t, x))) row.push_back({without(t, x), k});
+    auto equals = [](const Products& a, const Products& b) {
+      auto difference = combine<Factors>(a, b, -1);
+      return difference && difference->empty();
+    };
+    for (auto& [_, stride] : strides)
+      for (int sign : {1, -1}) {
+        auto w = combine<Factors>(Products{}, stride, sign), opposite = combine<Factors>(Products{}, stride, -sign);
+        if (!w || !opposite) continue;
+        Products a;
+        for (auto& [x, s] : strides)
+          if (equals(s, *w)) a.push_back({{x}, 1});
+          else if (equals(s, *opposite)) a.push_back({{x}, -1});
+        auto b = combine<Factors>(form, times(w, a), -1);
+        if (!b || std::ranges::any_of(*b, [&](auto& part) {
+              return std::ranges::any_of(part.first, [&](int x) { return coefficient(a, {x}); });
+            }))
+          continue;
+        if (!positive(combine(w, b, -1)) || !positive(combine(w, b, 1))) continue;
+        std::vector<Products> result{a};
+        if (!b->empty())
+          for (auto& rest : split(*b)) result.push_back(rest);
+        return result;
+      }
+    return {form};
+  }
+};
+
+// Can all these sums be zero in integers, but not all differences?
+bool solvable(const std::vector<Products>& rows, const std::vector<Products>& differences) {
+  std::vector<std::pair<Factors, Products>> solved;
+  auto remainder = [&](Maybe row) {
+    for (auto& [pivot, known] : solved)
+      if (auto k = row ? coefficient(*row, pivot) : 0)
+        row = combine<Factors>(combine<Factors>(Products{}, row, coefficient(known, pivot)), known, -k);
+    return row;
+  };
+  for (auto& next : rows) {
+    auto row = remainder(next);
+    if (!row) return true;  // Too large to tell.
+    int64_t step = 0, rest = 0;
+    for (auto& [t, k] : *row)
+      if (t.empty()) rest = k;
+      else step = std::gcd(step, k);
+    if (step ? rest % step != 0 : rest != 0) return false;
+    if (!step) continue;
+    for (auto& [_, k] : *row) k /= step;
+    solved.push_back({std::ranges::find_if(*row, [](auto& x) { return !x.first.empty(); })->first, *row});
+  }
+  return std::ranges::any_of(differences, [&](auto& next) {
+    auto row = remainder(next);
+    return !row || !row->empty();
+  });
+}
+
+// A value that both iterations share, or that one of them has for itself.
+struct Factor {
+  Node term;
+  int side;
+
+  bool operator==(const Factor& other) const { return side == other.side && same(term, other.term); }
+};
+}
+
+bool disjoint(Node loop, Node array, const Set<Node>& steady, bool loads) {
+  loop = bare(loop);
+  auto lanes = axes(loop->args[0]), counts = axes(loop->args[1]);
+  auto linear = linearForms(loop, {}, steady);
+  std::vector<std::pair<Node, Loops>> places;
+  auto visit = [&](Node n, const Loops& loops) {
+    if (is(n, Load, Store, Merge) && same(n->args[0], array)) places.push_back({n, loops});
+  };
+  for (Node s : loop->body) enclosed(s, {}, visit);
+
+  // Is this value the same for all iterations?
+  auto common = [&](auto& common, Node x) -> bool {
+    x = linear.resolve(x);
+    if (x->args.empty()) return is(x, Literal, Global) || (x->op == Var && !linear.lets.has(x) && !has(lanes, x));
+    return pure(x->op) && (x->op != Load || steady.has(x->args[0])) &&
+           std::ranges::all_of(x->args, [&](Node a) { return common(common, a); });
+  };
+
+  // Compare the indices.
+  auto meet = [&](const auto& a, const auto& b) {
+    Table<int, Factor> numbers;
+    Limits limits;
+    auto factor = [&](Node term, int side) {
+      Factor key{term, common(common, term) ? -1 : side};
+      numbers.add(key, int(numbers.size()));
+      const int i = numbers.at(key);
+      if (is(term, Length, Axis)) limits.least.emplace(i, 0);
+      return i;
+    };
+    auto number = [&](auto& number, Node x, int side) -> Maybe {
+      auto form = linear(x);
+      if (!form) return {};
+      Maybe total = Products{};
+      for (auto& [t, k] : *form) {
+        Maybe part = ONE;
+        if (t && t->op == Mul) {
+          part = number(number, t->args[0], side);
+          part = times(part, number(number, t->args[1], side));
+        } else if (t) {
+          part = Products{{{factor(t, side)}, 1}};
+        }
+        total = combine(total, part, k);
+      }
+      return total;
+    };
+
+    std::vector<Maybe> indices[2];
+    for (int side : {0, 1}) {
+      auto& [node, loops] = side ? b : a;
+      auto counted = [&](Node i, Node n, int64_t start) {
+        auto limit = number(number, n, side);
+        limits.counted(factor(i, side), limit, start);
+      };
+      for (size_t k = 0; k < std::min(lanes.size(), counts.size()); ++k) counted(lanes[k], counts[k], 0);
+      for (auto& [i, n, start] : loops) counted(i, n, start);
+      for (Node x : axes(node->args[1])) indices[side].push_back(number(number, x, side));
+    }
+    std::vector<Products> rows, differences;
+    for (size_t k = 0; k < std::min(indices[0].size(), indices[1].size()); ++k)
+      if (auto form = combine(indices[0][k], indices[1][k], -1))
+        for (auto& row : limits.split(*form)) rows.push_back(row);
+    for (Node i : lanes) {
+      const int first = factor(i, 0), second = factor(i, 1);
+      differences.push_back({{{first}, 1}, {{second}, -1}});
+    }
+    return solvable(rows, differences);
+  };
+
+  for (auto& a : places) {
+    if (a.first->op == Load) continue;
+    for (auto& b : places)
+      if ((loads || b.first->op != Load) && meet(a, b)) return false;
+  }
+  return true;
+}
+}

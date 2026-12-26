@@ -1,0 +1,92 @@
+#include "plan.hpp"
+
+#include "access.hpp"
+#include "collectives.hpp"
+#include "shapes.hpp"
+#include "versions.hpp"
+
+namespace vg {
+void finalize(Program& program, bool sequential) {
+  std::vector<Batch> batches;
+  for (auto& [name, fn] : program.functions) {
+    if (!fn.entry()) continue;
+    Nodes previous;
+    for (Node loop : fn.body) {
+      auto targets = loop->op == Coverage ? loop->args.skip(3) : Nodes();
+      // Draws that share samples are one pass by definition.
+      if (targets.empty() || !same(targets, previous) || (!program.merge && targets[0]->op != Smooth))
+        batches.emplace_back().function = name;
+      previous = targets;
+      auto& batch = batches.back();
+      batch.loops.push_back(loop);
+      if (auto images = colors(loop); !images.empty() && name.empty()) batch.output = images[0]->name;
+    }
+  }
+  std::vector<Table<Type>> scopes;
+  for (auto& batch : batches) {
+    // Capture values by copy, but resolve array identities at the call site.
+    auto& params = program.functions.at(batch.function).params;
+    auto& scope = scopes.emplace_back();
+    for (auto& [name, array] : program.arrays) scope[name] = array.first;
+    for (Node p : params)
+      if (p->type->array()) scope[p->name] = p->type;
+    for (auto& [_, packet] : program.packets(batch.function)) scope[packet->name] = packet->type;
+    for (auto& [name, to] : program.levels) scope[name] = to->type;
+    for (Node& loop : batch.loops) {
+      auto access = inspect(loop, program.functions);
+      if (loop->op == Parallel) checkParallel(program, loop, access, batch.function);
+      if (is(loop, Parallel, Scan)) std::tie(loop, access) = versionLoop(program, batch, loop, access, scope);
+      if (sequential && integerSum(loop)) {
+        loop = serial(program, loop);
+        access = inspect(loop, program.functions);
+      }
+      Table<Node> sources;
+      for (auto& [name, version] : batch.versions) sources[name] = var(scope.at(version.first), version.first);
+      for (auto& [name, a] : batch.owners) sources[name] = var(scope.at(a), a);
+      loop = flatten(program, loop, params, sources);
+      batch.accesses.push_back(access);
+    }
+  }
+  Node fault = program.fault;  // Now every check is known.
+  for (auto& [_, fn] : program.functions)
+    if (fn.stage == "gpu" && !fn.entry()) {
+      auto flat = each(fn.body, [&](Node s) { return flatten(program, s); });
+      auto body = stopLoops(make(Block, {}, {}, flat), fault)->body;
+      fn.body = {body.begin(), body.end()};
+    }
+  for (size_t i = 0; i < batches.size(); ++i) {
+    auto& batch = batches[i];
+    auto& scope = scopes[i];
+    Table<string_view> uses;
+    Set<Node> params;
+    for (Node p : program.functions.at(batch.function).params)
+      if (!p->type->resource()) params.add(p);
+    Set<> drawn;
+    for (size_t j = 0; j < batch.loops.size(); ++j) {
+      Node& loop = batch.loops[j];
+      loop = stopLoops(loop, fault, params);
+      if (fault && program.effects(loop).has(fault->name)) {
+        scope[fault->name] = fault->type;
+        merge(batch.accesses[j].uses, fault->name, "read");
+      }
+      for (auto& [resource, mode] : batch.accesses[j].uses) merge(uses, resource, mode);
+      for (Node n : attachments(loop)) drawn.add(n->name);
+    }
+    for (auto& [resource, mode] : uses) {
+      auto kind = scope.find(resource);
+      if (mode == "size" && kind && (*kind)->image()) continue;  // The size of an image reaches the shader as integers.
+      if (kind && !drawn.has(resource)) batch.arrays.push_back({resource, *kind, mode});
+      else if (kind || resource.ends_with(".vertices")) batch.resources[resource] = mode;
+    }
+  }
+  for (size_t i = 0, all = batches.size(); i < all; ++i) {
+    auto [loop, tests] = unchecked(batches[i].loops[0]);
+    if (tests.empty()) continue;
+    batches[i].fast = int(batches.size());
+    auto fast = batches[i];
+    fast.loops = {loop}, fast.fast = {}, fast.tests = tests;
+    batches.push_back(fast);
+  }
+  program.plan = batches;
+}
+}

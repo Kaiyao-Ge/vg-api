@@ -1,0 +1,1173 @@
+#include "aot.hpp"
+
+#include <array>
+#include <functional>
+
+#include "../runtime/symbols.def"
+#include "access.hpp"
+#include "collectives.hpp"
+#include "host.hpp"
+#include "instructions.hpp"
+#include "llvmtext.hpp"
+#include "native.hpp"
+#include "shapes.hpp"
+
+namespace vg {
+using namespace llvm;
+namespace {
+#ifdef _WIN32
+constexpr string_view TRIPLE = "x86_64-w64-windows-gnu", MANGLING = "w";
+#else
+constexpr string_view TRIPLE = "x86_64-unknown-linux-gnu", MANGLING = "e";
+#endif
+constexpr string_view DATA = "-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+const Val zero = {WHOLE, "0"}, one = {WHOLE, "1"}, nothing = {POINTER, "null"};
+using Vals = std::vector<Val>;
+
+// Values of the enumerations in frames.hpp.
+constexpr string_view SURFACE[]{"Color", "Depth", "Half", "Float", "Unorm8", "Srgb8", "Depth32"},
+    ACCESS[]{"size", "read", "write", "read_write"}, ROLE[]{"Data", "Control", "Diagnostic"},
+    USE[]{"Host", "Gpu", "Shared", "Overwrite"};
+Val code(std::span<const string_view> names, string_view name) {
+  return whole(std::ranges::find(names, name) - names.begin());
+}
+
+bool reads(string_view mode) { return among(mode, "read", "read_write"); }
+
+// The compiler's own variables never meet the names of a program.
+string_view slotName(Node node) { return node->op == BuiltinVar ? text("@", node->name) : node->name; }
+
+// A subscript or an extent in the C ABI: its rank, then always three axes.
+Vals packed(const Vals& axes) {
+  Vals result{whole(axes.size())};
+  result.insert(result.end(), axes.begin(), axes.end());
+  result.resize(4, zero);
+  return result;
+}
+Vals operator+(Vals a, const Vals& b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+
+// Vectors and matrices are arrays of floats. LLVM finds the SIMD instructions.
+bool isVector(Kind kind) { return among(kind, "[2 x float]", "[3 x float]", "[4 x float]", "[4 x [4 x float]]"); }
+
+// The names of the scalars that a kernel reads from outside.
+std::vector<string_view> captures(const Program& program, const Function& fn, Node loop) {
+  Set<> inside, scalars;
+  for (auto& [_, helper] : helpers(program, loop->body))
+    for (Node n : walk(helper.body))
+      if (n->op == Global) inside.add(n->name);
+  for (Node n : walk(loop->body))
+    if (is(n, Var, Global)) inside.add(n->name);
+  for (auto& [name, _] : program.values) scalars.add(name);
+  for (Node p : fn.params)
+    if (!p->type->array()) scalars.add(p->name);
+  for (auto& [name, _] : program.axes) scalars.add(name);
+  std::vector<string_view> result;
+  for (auto name : scalars)
+    if (inside.has(name)) result.push_back(name);
+  return result;
+}
+
+struct Generator {
+  const Program& p;
+  const Launches& launches;
+  llvm::Module& module;
+  std::map<std::pair<bool, std::string>, Val>& strings;
+  Table<Val> globals = {};
+  Table<Kind, Type> types = {};
+
+  // The current function.
+  bool kernel = false, stable = false;  // Can the length of an array change during the kernel?
+  Table<Val> slots = {}, lengths = {};
+  Table<std::array<Val, 3>> slices = {};  // The elements, live length and capacity of each array of a kernel.
+  Val ctx = {}, mark = {}, lane = {};
+  Builder entry = {}, b = {};
+  const Region *breaks = nullptr, *continues = nullptr;
+  Vals marks = {};
+  std::pair<Val, Region*> returning = {};
+
+  void prepareTypes() {
+    types.rows = {{I32, WHOLE}, {F32, REAL}, {BOOL, I1}, {VOID, NONE}, {STRING, POINTER}, {I64, WIDE}};
+    for (Type kind : {VEC2, VEC3, VEC4}) types[kind] = array(REAL, width(kind));
+    types[MAT4] = array(types.at(VEC4), 4);
+    for (auto& [name, fields] : p.records) {
+      // Explicit padding after every field gives memory the shared layout.
+      auto& layout = launches.types.at(vg::type(name));
+      std::string members;
+      for (size_t i = 0; i < fields.size(); ++i) {
+        const Type kind = fields.rows[i].second;
+        const int end = i + 1 < fields.size() ? layout.offsets[i + 1] : layout.size;
+        const int gap = end - layout.offsets[i] - launches.types.at(kind).size;
+        members += join(i ? ", " : "", types.at(kind), ", ", array("i8", gap));
+      }
+      types[vg::type(name)] = text("{", members, "}");
+    }
+  }
+
+  Kind type(Type kind) {
+    if (kind->name == "@index") return array(WHOLE, 3);
+    return kind->resource() ? POINTER : types.at(kind);
+  }
+
+  // The position of a member. Vectors take their first letter.
+  int field(Type kind, string_view name) {
+    if (kind == MAT4) return name[0] - '0';
+    return width(kind) ? components(name.substr(0, 1))[0] : 2 * int(p.records.at(kind->name).index(name));
+  }
+
+  Val string(string_view value) {
+    auto& known = strings[{false, std::string(value)}];
+    if (known.ref.empty())
+      known = part(module.variable(join("str.", strings.size() - 1), "internal constant", bytes(value)), {0, 0});
+    return known;
+  }
+
+  // A literal like the texts of runtime/aot.cpp, with its length in front of the characters.
+  Val literalText(string_view value) {
+    auto& known = strings[{true, std::string(value)}];
+    if (known.ref.empty()) {
+      const Val size = whole(value.size()), chars = bytes(value);
+      const Val parts{text("{i32, ", chars.kind, "}"), text("{", show(size), ", ", show(chars), "}")};
+      known = part(module.variable(join("text.", strings.size() - 1), "internal constant", parts), {0, 1, 0});
+    }
+    return known;
+  }
+
+  Val origin(Node node) { return node->site ? string(node->site->show()) : nothing; }
+
+  void start(Symbol& fn, bool inKernel = false) {
+    kernel = inKernel, slots = globals, slices = {}, ctx = fn.args[0];
+    entry = {&fn, &fn.block("entry")}, b = {&fn, &fn.block("body")};
+  }
+  void finish() {
+    if (!b.block->done) b.last("ret void");
+    entry.branch(b.fn->blocks[1]);
+  }
+
+  Val call(string_view name, Kind kind, const Vals& args) {
+    auto known = module.known.find(name);
+    if (known != module.known.end()) return b.call(*known->second, args);
+    std::vector<Kind> kinds;
+    for (auto& a : args) kinds.push_back(a.kind);
+    return b.call(module.function(name, kind, kinds), args);
+  }
+  Val rt(string_view name, Kind kind, const Vals& args = {}) { return call(join("vg_", name), kind, Vals{ctx} + args); }
+
+  Val local(string_view name, Val value, Type kind = nullptr) {
+    if (kind == STRING) value = rt("text", POINTER, {value});
+    const Val to = slots[name] = entry.local(value.kind);
+    b.store(value, to);
+    return to;
+  }
+  Val get(string_view name) { return b.load(slots.at(name)); }
+
+  Val address(Node node) {
+    if (node->op != Member) return slots.at(slotName(node));
+    Node object = node->args[0];
+    return b.step(address(object), {zero, whole(field(object->type, node->name))});
+  }
+
+  Vals exprs(Nodes nodes) {
+    Vals result;
+    for (Node n : nodes) result.push_back(expr(n));
+    return result;
+  }
+
+  Vals index(Node node) {
+    if (node->op == Range) return packed(exprs(node->args));
+    const Val value = expr(node);
+    if (node->type->name != "@index") return packed({value});
+    Vals axes;
+    for (int k = 0; k < node->type->rank; ++k) axes.push_back(b.extract(value, k));
+    return packed(axes);
+  }
+
+  Val length(Node array) {
+    if (!kernel) return rt("length", WHOLE, {expr(array)});
+    if (auto known = lengths.find(array->name)) return *known;
+    auto& [_, live, capacity] = slices.at(array->name);
+    auto& at = stable ? entry : b;
+    const Val size = at.choose(at.compare('u', Equal, live, nothing), [&] { return capacity; },
+                               [&] { return at.load(at.cast("bitcast", live, "i32*")); });
+    if (stable) lengths[array->name] = size;
+    return size;
+  }
+
+  Val access(Node node) {
+    Node a = node->args[0], value = node->args.size() > 2 ? node->args[2] : Node();
+    Type kind = a->type->element;
+    if (kernel) {
+      Vals path{expr(node->args[1])};
+      if (!node->name.empty()) path.push_back(whole(field(kind, node->name)));
+      const Val to = b.step(b.cast("bitcast", slices.at(a->name)[0], pointer(type(kind))), path);
+      if (!value) return b.load(to);
+      b.store(expr(value), to);
+      return {};
+    }
+    const Vals at = index(node->args[1]);
+    int offset = 0;
+    for (auto name : split(node->name, '.')) {
+      const int k = field(kind, name);
+      if (width(kind)) offset += 4 * k, kind = F32;
+      else if (kind == MAT4) offset += 16 * k, kind = VEC4;
+      else offset += launches.types.at(kind).offsets[k / 2], kind = p.records.at(kind->name).at(name);
+    }
+    const Val cell = entry.local(type(kind));
+    if (value) b.store(expr(value), cell);
+    const Val array = expr(a), raw = b.cast("bitcast", cell, POINTER), site = origin(node);
+    const Val size = whole(launches.types.at(kind).size);
+    rt("access", NONE, Vals{array} + at + Vals{whole(offset), size, raw, whole(bool(value)), site});
+    return value ? Val() : b.load(cell);
+  }
+
+  Val valid(Node node) {
+    if (is(node, Reserve, Owned)) {
+      const Val at = expr(node->args[1]), base = b.cast("bitcast", slices.at(node->args[0]->name)[0], "i32*"),
+                slot = b.step(base, {at}), me = b.op("add", lane, one), old = b.load(slot);
+      if (node->op == Owned) return b.compare('s', Equal, old, me);
+      b.when(b.compare('s', Equal, old, zero), [&] { b.store(me, slot); });
+      return old;
+    }
+    Vals at, size;
+    Val good = truth(true);
+    if (node->op == Valid) {
+      at = index(node->args[0]), size = index(node->args[1]);
+      for (int k = 1; k <= node->args[0]->type->rank && k < 4; ++k)
+        good = b.op("and", good, b.compare('u', Less, at[k], size[k]));
+    } else {
+      const Val old = expr(node->args[0]);
+      at = index(node->args[1]);
+      const Val me = b.op("add", lane, one), free = b.compare('s', Equal, old, zero);
+      good = b.op("or", free, b.compare('s', Equal, old, me));
+      size = {b.op("sub", old, one)};
+    }
+    b.when(b.opposite(good), [&] {
+      rt(node->op == Valid ? "bounds" : "collision", NONE, at + size + Vals{whole(integer(node)), lane});
+    }, true);
+    return good;
+  }
+
+  Val cast(Val value, Kind kind) {
+    if (value.kind == kind) return value;
+    if (value.kind == I1) return b.cast(kind == REAL ? "uitofp" : "zext", value, kind);
+    return b.cast(kind == REAL ? "sitofp" : "fptosi", value, kind);
+  }
+
+  Val expr(Node node) {
+    const auto op = node->op;
+    const auto name = node->name;
+    const Nodes a = node->args;
+    const Kind kind = type(node->type);
+    auto number = [&] { return whole(int64_t(parsed(name))); };
+    switch (op) {
+      case Slot: return node->type->array() ? rt("slot", POINTER) : null(kind);
+      case Literal:
+        if (kind == POINTER) return literalText(name);
+        if (kind == REAL) return real(parsed(name));
+        return kind == I1 ? truth(name == "true") : whole(integer(node), kind);
+      case Var: case Global: case BuiltinVar: case Partials: case MeshRef: {
+        const Val value = get(slotName(node));
+        return node->type == STRING ? call("vg_chars", POINTER, {value}) : value;
+      }
+      case Member: return memberOf(node);
+      case Allocate: {
+        if (node->type->image()) return image(node);
+        const int rank = node->type->rank;
+        const Vals shape = exprs(a.first(rank));
+        auto use = int(a.size()) > rank ? a[rank]->name.substr(a[rank]->name.find("::") + 2) : "Host";
+        return allocate(node->type, shape, origin(node), "Data", use);
+      }
+      case Counted: {
+        const Val slot = rt("slot", POINTER);
+        return rt("prefix", POINTER, {slot, expr(a[0])});
+      }
+      case Clear: return rt("clear", NONE, {expr(a[0]), color(a[1])});
+      case Layer: case Level: return rtAt(join("image_", vg::name(op)), POINTER, exprs(a), node);
+      case Levels: return call("vg_image_levels", WHOLE, exprs(a.first(1)));
+      case Apart: return rt("apart", NONE, exprs(a));
+      case Distinct: return rtAt("distinct", NONE, exprs(a), node);
+      case Mipmaps: return rt("mipmaps", POINTER, {expr(a[0])});
+      case Present: return rtAt("present", NONE, {expr(a[0])}, node);
+      case Snapshot: {
+        const Vals at = a.size() > 1 ? index(a[1]) : packed({});
+        return rtAt("snapshot", POINTER, Vals{expr(a[0])} + at, node);
+      }
+      case Packet: return rt("domain", POINTER, {expr(a[0])});
+      case Grow: return rt("grow", POINTER, {expr(a[0])});
+      case Fits: return rtAt("range", NONE, exprs(a) + Vals{whole(name == "equal")}, node);
+      case Pack: return rt("pack", POINTER, {b.cast("bitcast", expr(a[0]), WHOLE)});
+      case Word: return b.cast("bitcast", rt("word", WHOLE, {expr(a[0])}), kind);
+      case Index: {
+        Val value = null(kind);
+        for (int k = 0; k < int(a.size()); ++k) value = b.insert(value, expr(a[k]), k);
+        return value;
+      }
+      case Axis: return call("vg_axis", WHOLE, {expr(a[0]), number()});
+      case Length: return length(a[0]);
+      case Capacity: return call("vg_capacity", WHOLE, {expr(a[0])});
+      case Load: case Store: return access(node);
+      case Share: return rt("share", POINTER, {expr(a[0])});
+      case Unshare: return call("vg_unshare", NONE, {expr(a[0])});
+      case Reshape: {
+        const Vals all = exprs(a);
+        return rtAt("reshape", POINTER, Vals{all[0]} + packed({all.begin() + 1, all.end()}), node);
+      }
+      case Build: {
+        Vals all = exprs(a);
+        all.resize(2, nothing);
+        return rtAt("mesh", POINTER, all, node);
+      }
+      case Valid: case Claim: case Reserve: case Owned: return valid(node);
+      case Sequence:
+        for (Node s : node->body) statement(s);
+        return expr(a[0]);
+      case Select: {
+        const Val test = expr(a[0]);
+        return b.choose(test, [&] { return expr(a[1]); }, [&] { return expr(a[2]); });
+      }
+      case Call: return invoke(node);
+      default: break;
+    }
+    if (node->type == I64 || std::ranges::any_of(a, [](Node x) { return x->type == I64; })) return wide(node);
+    if (!p.records.has(node->type->name) &&
+        (isVector(kind) || std::ranges::any_of(a, [&](Node x) { return isVector(type(x->type)); })))
+      return vector(node);
+    return scalar(node, kind, exprs(a));
+  }
+  Val rtAt(string_view name, Kind kind, Vals args, Node node) {
+    args.push_back(origin(node));
+    return rt(name, kind, args);
+  }
+
+  Val memberOf(Node node) {
+    if (!kernel) {
+      // Transfer one field instead of the whole element.
+      Node base = node;
+      std::string path;
+      while (base->op == Member && (!width(base->args[0]->type) || base->name.size() == 1))
+        path = join(base->name, path.empty() ? "" : ".", path), base = base->args[0];
+      if (!path.empty() && base->op == Load) return access(replace(base, {.name = path}));
+    }
+    const Type from = node->args[0]->type;
+    const Val value = expr(node->args[0]);
+    if (!width(from) || node->name.size() == 1) return b.extract(value, field(from, node->name));
+    Vals lanes;
+    for (int i : components(node->name)) lanes.push_back(b.extract(value, i));
+    return joined(type(node->type), lanes);
+  }
+
+  // One operation without vectors, also for one component of them.
+  Val scalar(Node node, Kind kind, const Vals& args) {
+    const auto op = node->op;
+    const auto name = node->name;
+    if (op == Builtin) {
+      if (auto entry = instruction(node)) return apply(*entry, kind, args);
+      if (name == "nextFrame") return b.compare('s', NotEqual, rt("next", WHOLE), zero);
+      if (name == "textLength") return b.load(b.step(b.cast("bitcast", args[0], "i32*"), {whole(-1)}));
+      if (name == "textAt") return rtAt("text_at", WHOLE, args, node);
+      return rt("clock", REAL, {whole(name == "deltaTime")});
+    }
+    if (op == Construct && p.records.has(node->type->name)) {
+      Val value = null(kind);
+      for (size_t j = 0; j < args.size(); ++j) value = b.insert(value, args[j], 2 * int(j));
+      return value;
+    }
+    const bool real = !args.empty() && args[0].kind == REAL;
+    switch (op) {
+      case Cast: case Construct: return cast(args[0], kind);
+      case Neg: return b.negative(args[0]);
+      case Not: case BitNot: return b.opposite(args[0]);
+      case Add:
+        if (node->args[0]->type == STRING) return rt("concat", POINTER, args);
+        return b.op(real ? "fadd" : "add", args[0], args[1]);
+      case Sub: return b.op(real ? "fsub" : "sub", args[0], args[1]);
+      case Mul: return b.op(real ? "fmul" : "mul", args[0], args[1]);
+      case Div: return b.op(real ? "fdiv" : "sdiv", args[0], args[1]);
+      case Mod: return b.op("srem", args[0], args[1]);
+      case BitAnd: return b.op("and", args[0], args[1]);
+      case BitOr: return b.op("or", args[0], args[1]);
+      case BitXor: return b.op("xor", args[0], args[1]);
+      case ShiftLeft: return b.op("shl", args[0], args[1]);
+      case ShiftRight: return b.op("ashr", args[0], args[1]);
+      case Equal: case NotEqual: case Less: case LessEqual: case Greater: case GreaterEqual:
+        if (node->args[0]->type == STRING) return b.compare('s', op, call("strcmp", WHOLE, args), zero);
+        return b.compare(!real ? 's' : op == NotEqual ? 'u' : 'o', op, args[0], args[1]);
+      default: fail("E0102", join("Unsupported native operation ", vg::name(op)), node->site);
+    }
+  }
+
+  // The functions that LLVM does not know.
+  Val apply(const Instruction& entry, Kind kind, const Vals& x) {
+    if (!entry.cpu.empty()) return call(entry.cpu, kind, x);
+    auto better = [&](Code relation, Val a, Val c) { return b.select(b.compare('o', relation, c, a), c, a); };
+    if (entry.name == "min") return better(Less, x[0], x[1]);
+    if (entry.name == "max") return better(Greater, x[0], x[1]);
+    if (entry.name == "abs") {
+      const Val test = b.compare('s', Less, x[0], zero);
+      return b.select(test, b.negative(x[0]), x[0]);
+    }
+    if (entry.name == "smoothstep") {
+      const Val over = b.op("fsub", x[2], x[0]), range = b.op("fsub", x[1], x[0]);
+      const Val t = better(Less, better(Greater, b.op("fdiv", over, range), real(0)), real(1));
+      const Val square = b.op("fmul", t, t);
+      return b.op("fmul", square, b.op("fsub", real(3), b.op("fmul", real(2), t)));
+    }
+    if (entry.name == "reflect") {
+      const Val twice = b.op("fmul", real(2), dot(x[1], x[0]));
+      return lanes(kind, [&](const Vals& row) { return b.op("fsub", row[0], b.op("fmul", twice, row[1])); }, x);
+    }
+    if (entry.name == "dot") return dot(x[0], x[1]);
+    if (entry.name == "operator*") return turn(x[0], x[1]);
+    if (entry.name == "transpose") return transpose(x[0]);
+    if (entry.name == "inverse") return inverse(x[0]);
+    throw std::runtime_error(join("No LLVM for ", entry.name));
+  }
+
+  Val allocate(Type kind, const Vals& shape, Val site = nothing, string_view role = "Data", string_view use = "Host") {
+    auto& layout = launches.types.at(kind->element);
+    const Val size = whole(layout.align(layout.size));
+    return rt("alloc", POINTER, packed(shape) + Vals{size, site, code(ROLE, role), code(USE, use)});
+  }
+
+  // Images. A program holds handles, as for arrays.
+  Val image(Node node) {
+    const int rank = node->type->rank;
+    const Vals shape = exprs(node->args.first(rank));
+    const Val result = sized(node->type, node->name, shape, node->args[rank]->name, origin(node));
+    for (Node value : node->args.skip(rank + 1)) rt("clear", NONE, {result, color(value)});
+    return result;
+  }
+  Val sized(Type kind, string_view name, const Vals& shape, string_view form, Val site = nothing) {
+    return rt("image", POINTER, Vals{string(name), code(SURFACE, form.substr(9))} + packed(shape) +
+                                    Vals{whole(std::max(width(kind->element), 1)), site});
+  }
+
+  Val color(Node node) {
+    const Val value = expr(node);
+    Vals lanes = value.kind == REAL ? Vals{value} : parts(value);
+    lanes.resize(4, real(0));
+    return spill(joined(types.at(VEC4), lanes));
+  }
+  Val spill(Val value) {
+    const Val cell = entry.local(value.kind);
+    b.store(value, cell);
+    return b.cast("bitcast", cell, POINTER);
+  }
+
+  Val joined(Kind kind, const Vals& parts) {
+    Val value = null(kind);
+    for (size_t k = 0; k < parts.size(); ++k) value = b.insert(value, parts[k], int(k));
+    return value;
+  }
+  Vals parts(Val value) {
+    Vals result;
+    for (int k = 0; k < count(value.kind); ++k) result.push_back(b.extract(value, k));
+    return result;
+  }
+
+  Val lanes(Kind kind, auto scalar, const Vals& args) {
+    std::vector<Vals> columns;
+    for (auto& x : args) columns.push_back(isVector(x.kind) ? parts(x) : Vals(count(kind), x));
+    Vals result;
+    for (int k = 0; k < count(kind); ++k) {
+      Vals row;
+      for (auto& column : columns) row.push_back(column[k]);
+      result.push_back(scalar(row));
+    }
+    return joined(kind, result);
+  }
+
+  Val dot(Val x, Val y) {
+    const Vals left = parts(x), right = parts(y);
+    Vals products;
+    for (size_t k = 0; k < left.size(); ++k) products.push_back(b.op("fmul", left[k], right[k]));
+    Val total = products[0];
+    for (size_t k = 1; k < products.size(); ++k) total = b.op("fadd", total, products[k]);
+    return total;
+  }
+
+  Val transpose(Val matrix) {
+    std::vector<Vals> columns;
+    for (auto& column : parts(matrix)) columns.push_back(parts(column));
+    Vals rows;
+    for (int k = 0; k < 4; ++k)
+      rows.push_back(joined(inner(matrix.kind), {columns[0][k], columns[1][k], columns[2][k], columns[3][k]}));
+    return joined(matrix.kind, rows);
+  }
+
+  Val turn(Val matrix, Val v) {
+    Vals result;
+    for (auto& row : parts(transpose(matrix))) result.push_back(dot(row, v));
+    return joined(v.kind, result);
+  }
+
+  Val vector(Node node) {
+    const Kind kind = type(node->type);
+    const Vals args = exprs(node->args);
+    if (node->type == MAT4 && node->op == Construct) return joined(kind, args);
+    if (node->op == Construct) {
+      Vals values;
+      for (auto& x : args) values = values + (isVector(x.kind) ? parts(x) : Vals{cast(x, REAL)});
+      return joined(kind, values.size() > 1 ? values : Vals(count(kind), values[0]));
+    }
+    auto entry = node->op == Builtin ? instruction(node) : nullptr;
+    if (entry && entry->whole) return apply(*entry, kind, args);
+    // Every other operation works on each component as on scalars.
+    return lanes(kind, [&](const Vals& row) { return scalar(node, REAL, row); }, args);
+  }
+
+  // The adjugate divided by the determinant. LLVM shares the repeated products.
+  Val inverse(Val matrix) {
+    std::vector<Vals> m;
+    for (auto& column : parts(matrix)) m.push_back(parts(column));
+    auto without = [](std::vector<int> all, int x) { return std::erase(all, x), all; };
+    auto minor = [&](auto& minor, const std::vector<int>& rows, const std::vector<int>& columns) -> Val {
+      Val total;
+      for (size_t k = 0; k < columns.size(); ++k) {
+        Val term = m[columns[k]][rows[0]];
+        if (rows.size() > 1)
+          term = b.op("fmul", term, minor(minor, {rows.begin() + 1, rows.end()}, without(columns, columns[k])));
+        total = k ? b.op(k % 2 ? "fsub" : "fadd", total, term) : term;
+      }
+      return total;
+    };
+    const std::vector<int> all{0, 1, 2, 3};
+    const Val scale = b.op("fdiv", real(1), minor(minor, all, all));
+    Vals columns;
+    for (int c : all) {
+      Vals column;
+      for (int r : all) {
+        const Val value = minor(minor, without(all, c), without(all, r));
+        column.push_back(b.op("fmul", scale, (r + c) % 2 ? b.negative(value) : value));
+      }
+      columns.push_back(joined(inner(matrix.kind), column));
+    }
+    return joined(matrix.kind, columns);
+  }
+
+  // 64-bit integers only occur in the tests before a launch.
+  Val wide(Node node) {
+    Vals args;
+    for (Node a : node->args) {
+      const Val value = expr(a);
+      args.push_back(value.kind == WHOLE ? b.cast("sext", value, WIDE) : value);
+    }
+    if (node->op == Cast) return args[0];
+    if (is(node, Add, Sub, Mul))
+      return b.op(node->op == Add ? "add" : node->op == Sub ? "sub" : "mul", args[0], args[1]);
+    return b.compare('s', node->op, args[0], args[1]);
+  }
+
+  Val external(string_view name, const Function& fn, const Vals& args) {
+    Vals native{rt("begin", POINTER, {string(name)})};
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+      const Type kind = fn.params[i]->type;
+      auto mode = (*fn.external)[i];
+      if (mode.empty()) {
+        native.push_back(args[i]);
+        continue;
+      }
+      const Val real = whole(kind->element == F32), in = whole(mode != "write"), out = whole(mode != "read");
+      native.push_back(rt("borrow", POINTER, {args[i], real, in, out}));
+      if (kind->rank == 1) native.push_back(rt("length", WHOLE, {args[i]}));
+      else for (int k = 0; k < kind->rank; ++k) native.push_back(call("vg_axis", WHOLE, {args[i], whole(k)}));
+    }
+    Val to;
+    if (fn.result != VOID) {
+      to = entry.local(type(fn.result));
+      b.store(null(inner(to.kind)), to);
+      native.push_back(to);
+    }
+    const bool text = fn.result == STRING;
+    const Val status = call(symbol(name, fn), WHOLE, native);
+    const Val result = rt("end", POINTER, {status, text ? b.load(to) : nothing, whole(text)});
+    return fn.result == VOID ? Val() : text ? result : b.load(to);
+  }
+
+  Val invoke(Node node) {
+    auto fn = p.functions.find(node->name);
+    Vals args;
+    for (size_t i = 0; i < node->args.size(); ++i) {
+      Node a = node->args[i];
+      args.push_back(fn && !a->type->resource() && fn->writable.has(fn->params[i]->name) ? address(a) : expr(a));
+    }
+    if (node->name == "print") {
+      Type kind = node->args[0]->type;
+      if (kind == BOOL) kind = I32, args = {cast(args[0], WHOLE)};
+      return rt(join("print_", kind->name), NONE, args);
+    }
+    if (kernel) {
+      // GPU helpers are inlined so their captured globals share the kernel ABI.
+      auto outer = std::pair(slots, returning);
+      returning.first = entry.local(type(fn->result)), returning.second = &b.fn->block();
+      for (size_t i = 0; i < args.size(); ++i) local(fn->params[i]->name, args[i]);
+      statements(fn->body);
+      auto [to, end] = returning;
+      b.block = end;
+      std::tie(slots, returning) = std::move(outer);
+      return b.load(to);
+    }
+    if (node->site) rt("enter", NONE, {string(node->site->label())});
+    const Val result = fn->external ? external(node->name, *fn, args) : b.call(function(node->name), Vals{ctx} + args);
+    if (node->site) rt("leave", NONE);
+    return result;
+  }
+  Symbol& function(string_view name) { return *module.known.at(text("fn.", name)); }
+
+  bool creates(Nodes body) {
+    return holds(body) || (!kernel && std::ranges::any_of(walk(body), [](Node n) { return n->type == STRING; }));
+  }
+  // Does this code create handles of arrays or images?
+  bool holds(Nodes body) {
+    return !kernel && std::ranges::any_of(walk(body), [](Node n) {
+      return is(n, Allocate, Counted, Share, Reshape, Slot, Pack, Snapshot, Packet, Build, Mipmaps, Layer, Level) ||
+             (n->op == vg::Call && n->type->resource());
+    });
+  }
+
+  // Nothing after a return, break or continue is reachable.
+  void statements(Nodes body) {
+    for (Node s : body) {
+      statement(s);
+      if (b.block->done) break;
+    }
+  }
+
+  // Locals declared inside an iteration die before the next iteration.
+  void scope(Nodes body) {
+    auto saved = slots;
+    const bool scoped = creates(body);
+    if (scoped) marks.push_back(rt("mark", WHOLE));
+    statements(body);
+    if (scoped) {
+      const Val mark = marks.back();
+      marks.pop_back();
+      if (!b.block->done) rt("release", NONE, {mark, nothing});
+    }
+    slots = std::move(saved);
+  }
+
+  // Handles made here end before the branch, so a write after it finds unshared storage.
+  Val condition(Node test) {
+    if (!creates({test})) return expr(test);
+    const Val mark = rt("mark", WHOLE), result = expr(test);
+    rt("release", NONE, {mark, nothing});
+    return result;
+  }
+
+  void loop(auto test, auto body) {
+    auto &check = b.fn->block(), &work = b.fn->block(), &done = b.fn->block();
+    auto outer = std::tuple(breaks, continues, std::exchange(marks, {}));
+    breaks = &done, continues = &check;
+    b.branch(check);
+    b.block = &check;
+    const Val more = test();
+    b.branch(more, work, done);
+    b.block = &work;
+    body();
+    if (!b.block->done) b.branch(check);
+    b.block = &done;
+    std::tie(breaks, continues, marks) = std::move(outer);
+  }
+
+  void statement(Node s) {
+    if (s->op == For && !kernel)
+      if (auto span = continuous(s)) return window(s, *span);
+    if (!is(s, Let, Assign, Store, Call, Sequence, Present, Clear) || !holds({s})) return step(s);
+    // Temporaries end with their statement, so the next write finds unshared storage.
+    const Val mark = rt("mark", WHOLE);
+    step(s);
+    if (s->op != Let || s->args[0]->type != STRING)
+      rt("release", NONE, {mark, s->op == Let && s->args[0]->type->resource() ? get(s->args[0]->name) : nothing});
+  }
+
+  // Visit a run of elements at once. The runtime checks and writes back whole windows. A fill reads nothing.
+  void window(Node s, const Traversal& span) {
+    const Vals limit = span.end->op == Length ? Vals{zero, zero} : Vals{one, expr(span.end)};
+    auto nodes = walk(s->body[0]);
+    auto found = std::ranges::find_if(nodes, [](Node n) { return n->op == Load; });
+    Node access = found == nodes.end() ? s->body[0] : *found;
+    const Vals range{expr(span.array), expr(span.start)};
+    rtAt("each", NONE, range + limit + Vals{whole(access->op == Store ? 2 : span.write)}, access);
+    const Val first = entry.local(WHOLE), size = entry.local(WHOLE), k = entry.local(WHOLE),
+              item = entry.local(POINTER);
+    auto outer = slots;
+    slots[span.index->name] = entry.local(WHOLE);
+    loop([&] {
+      b.store(rt("window", POINTER, {first, size}), item);
+      return b.compare('u', NotEqual, b.load(item), nothing);
+    }, [&] {
+      b.store(zero, k);
+      loop([&] {
+        const Val at = b.load(k);
+        return b.compare('s', Less, at, b.load(size));
+      }, [&] {
+        const Val at = b.load(k);
+        b.store(b.op("add", b.load(first), at), slots.at(span.index->name));
+        const Val data = b.cast("bitcast", b.load(item), pointer(type(span.array->type->element)));
+        slots["@vgItem"] = b.step(data, {at});
+        step(span.body);
+        b.store(b.op("add", at, one), k);
+      });
+    });
+    slots = std::move(outer);
+  }
+
+  void step(Node s) {
+    const Nodes args = s->args;
+    switch (s->op) {
+      case Let: return void(local(slotName(args[0]), expr(args[1]), args[0]->type));
+      case Assign: {
+        if (args[0]->type == STRING) return void(call("vg_assign", NONE, {get(args[0]->name), expr(args[1])}));
+        if (args[0]->type->resource()) return void(rtAt("rebind", NONE, exprs(args), s));
+        const Val value = expr(args[1]);
+        return b.store(value, address(args[0]));
+      }
+      case vg::Block: return scope(s->body);
+      case Sequence:
+        for (Node inner : s->body) statement(inner);
+        return step(args[0]);
+      case If: {
+        bool left = true;
+        auto [yes, no] = branches(s);
+        auto arm = [&](Nodes body) { return [&, body] { scope(body), left &= b.block->done; }; };
+        b.either(condition(args[0]), arm(yes), arm(no));
+        if (left) b.last("unreachable");
+        return;
+      }
+      case Break: case Continue:
+        if (!marks.empty()) rt("release", NONE, {marks[0], nothing});
+        return b.branch(*(s->op == Break ? breaks : continues));
+      case For: case While: {
+        const bool counted = s->op == For;
+        if (counted) statement(args[0]);
+        return loop([&] { return condition(args[counted]); }, [&] {
+          if (counted) scope(stepFirst(s->body, args[2]));
+          else scope(s->body);
+          if (counted && !b.block->done) scope({args[2]});
+        });
+      }
+      case Return: {
+        if (args.empty()) {
+          rt("release", NONE, {mark, nothing});
+          return b.last("ret void");
+        }
+        const Val value = expr(args[0]);
+        if (kernel) {
+          b.store(value, returning.first);
+          return b.branch(*returning.second);
+        }
+        rt("release", NONE, {mark, value.kind == POINTER ? value : nothing});
+        return b.give(value);
+      }
+      case Publish: {
+        const Val n = expr(args.back());
+        for (Node a : args.drop(1)) b.store(n, b.cast("bitcast", slices.at(a->name)[1], "i32*"));
+        return;
+      }
+      case Merge: {
+        const Val base = b.cast("bitcast", slices.at(args[0]->name)[0], "i32*"),
+                  to = b.step(base, {expr(args[1])}), old = b.load(to);
+        return b.store(b.op("add", old, expr(args[2])), to);
+      }
+      default: expr(s);
+    }
+  }
+
+  void globalVariable(string_view name, Type kind) {
+    globals[name] = module.variable(join("g.", name), "internal global", null(type(kind)));
+  }
+  Val capacity(string_view name) { return call("vg_capacity", WHOLE, {get(name)}); }
+
+  void host() {
+    const bool vulkan = p.target == "vulkan";
+    const Uses use = vulkan ? arrayUses(p) : [](auto, auto) -> string_view { return "Host"; };
+    Table<std::pair<Type, int64_t>> shared;  // A call allocates the others.
+    for (auto& [name, array] : p.arrays)
+      if (!array.second.node) shared[name] = {array.first, array.second.number.value_or(0)};
+    for (auto& [name, array] : shared) globalVariable(name, array.first);
+    for (auto& [name, value] : p.values) globalVariable(name, value->type);
+    const auto meshes = usedMeshes(p);
+    for (auto name : meshes) globalVariable(name, vg::type("Mesh"));
+    std::vector<string_view> functions;
+    for (auto& [name, fn] : p.functions) {
+      if ((!fn.entry() && fn.stage != "cpu") || fn.external) continue;
+      functions.push_back(name);
+      std::vector<Kind> params{POINTER};
+      for (Node q : fn.params)
+        params.push_back(fn.writable.has(q->name) && !q->type->resource() ? pointer(type(q->type)) : type(q->type));
+      module.function(text("fn.", name), type(fn.result), params, p.exports.has(name) ? "external" : "internal");
+    }
+    for (auto name : functions) define(name, p.functions.at(name), use);
+
+    start(module.function("vg_entry", NONE, {POINTER}));
+    if (vulkan) {
+      rt("check_size", NONE, {whole(launches.size)});
+      for (auto& [name, place] : launches.globals)
+        rt("load", NONE, {whole(place.at), whole(place.size), b.cast("bitcast", globals.at(name), POINTER)});
+      for (auto name : meshes) b.store(rt("lookup", POINTER, {string(name)}), globals.at(name));
+    } else {
+      for (auto& [name, value] : p.values) b.store(expr(value), globals.at(name));
+    }
+    const auto controls = controlArrays(p);
+    for (auto& [name, array] : shared) {
+      auto& [kind, n] = array;
+      Vals shape;
+      if (auto sides = p.shapes.find(name))
+        for (int64_t side : *sides) shape.push_back(whole(side));
+      else shape = {whole(n)};
+      Val handle;
+      if (kind->image()) {
+        handle = sized(kind, name, shape, p.formats.at(name));
+      } else if (p.countOnly.has(name)) {
+        const Val slot = rt("slot", POINTER);
+        handle = rt("prefix", POINTER, {slot, whole(n)});
+      } else {
+        auto role = p.fault && name == p.fault->name ? "Diagnostic" : controls.has(name) ? "Control" : "Data";
+        handle = allocate(kind, shape, nothing, role, use({}, name));
+      }
+      b.store(handle, globals.at(name));
+    }
+    if (!p.sites.empty()) {
+      std::string rows;
+      for (auto site : p.sites) rows += join(rows.empty() ? "" : ", ", show(string(site)));
+      const Val all{array(POINTER, p.sites.size()), text("[", rows, "]")};
+      const Val table = module.variable("sites", "internal constant", all);
+      rt("sites", NONE, {part(table, {0, 0}), whole(p.sites.size())});
+    }
+    if (p.fault) rt("fault", NONE, {get(p.fault->name)});
+    for (Node s : p.startup) statement(s);
+    if (p.exports.empty()) {
+      const bool main = std::ranges::find(functions, "main") != functions.end();
+      if (!main) rt("next", WHOLE);
+      b.call(function(main ? "main" : ""), {ctx});
+    }
+    finish();
+  }
+
+  void define(string_view name, const Function& fn, const Uses& use) {
+    const bool vulkan = p.target == "vulkan", marked = !fn.entry() || vulkan || p.exports.has(name);
+    auto& to = function(name);
+    start(to);
+    if (marked) mark = rt("mark", WHOLE);
+    for (size_t i = 0; i < fn.params.size(); ++i) {
+      Node q = fn.params[i];
+      if (fn.writable.has(q->name) && !q->type->resource()) slots[q->name] = to.args[i + 1];
+      else local(q->name, to.args[i + 1], q->type);
+    }
+    if (auto before = p.entering.find(name))
+      for (Node s : *before) statement(s);
+    if (fn.entry() && vulkan) {
+      launchAll(name);
+    } else if (fn.entry()) {
+      for (size_t i = 0; i < p.plan.size(); ++i)
+        if (p.plan[i].function == name) dispatch(int(i), p.plan[i], fn);
+    } else {
+      if (name == "main" && graphics(p) && !interactive(p)) rt("next", WHOLE);
+      if (vulkan) statements(each(fn.body, [&](Node s) { return localUses(s, name, use); }));
+      else statements(fn.body);
+    }
+    if (!b.block->done && marked) rt("release", NONE, {mark, nothing});
+    finish();
+  }
+
+  void conflicts(const Access& access, Val n, Val site) {
+    for (auto& [names, conflict] : access.conflicts) {
+      const Val x = get(names.first), alias = b.compare('u', Equal, x, get(names.second));
+      b.when(b.op("and", alias, b.compare('s', GreaterEqual, n, whole(conflict.minimum))), [&] {
+        const Val message = string(join("VG E0203  ", conflict.message));
+        rt("conflict", NONE, {message, conflict.site ? string(conflict.site->show()) : site});
+      });
+    }
+  }
+
+  // Give the launch its own outputs before any of them is written.
+  void prepare(const Batch& batch, Val n, const Table<Val>& known) {
+    auto& access = batch.accesses[0];
+    Node count = batch.loops[0]->args[1];
+    std::vector<std::tuple<string_view, Type, string_view>> given;
+    for (auto& a : batch.arrays)
+      if (auto name = std::get<0>(a); !batch.versions.has(name) && !batch.owners.has(name)) given.push_back(a);
+    for (auto& [key, kind, mode] : given) {
+      if (!writes(mode)) continue;
+      Val extent = whole(-1);
+      if (mode == "write" && access.writesEach.has(key) && is(count, Length, Literal, Range)) {
+        extent = n;
+        // Another parameter may read the old contents through the same handle.
+        for (auto& [other, t, use] : given)
+          if (t == kind && reads(use)) {
+            const Val x = get(key), same = b.compare('u', Equal, x, get(other));
+            extent = b.select(same, whole(-1), extent);
+          }
+      }
+      rt("edit", NONE, {get(key), extent});
+    }
+    for (auto& [key, version] : batch.versions) {
+      auto& [previous, preserve] = version;
+      Val keep = truth(preserve.value_or(true));
+      if (!preserve) {
+        std::vector<std::pair<Val, Val>> sides;
+        if (count->op != Range) {
+          auto length = known.find(key);
+          sides.push_back({n, length ? *length : capacity(previous)});
+        } else {
+          for (int k = 0; k < int(count->args.size()); ++k) {
+            const Val side = expr(count->args[k]);
+            sides.push_back({side, call("vg_axis", WHOLE, {get(previous), whole(k)})});
+          }
+        }
+        for (size_t k = 0; k < sides.size(); ++k) {
+          const Val differs = b.compare('s', NotEqual, sides[k].first, sides[k].second);
+          keep = k ? b.op("or", keep, differs) : differs;
+        }
+      }
+      const Val from = get(previous);
+      local(key, rt("successor", POINTER, {from, b.cast("zext", keep, WHOLE)}));
+    }
+    for (auto& [key, name] : batch.owners) {
+      Val size = capacity(name);
+      if (auto sparse = batch.sparseKeys.find(key)) {
+        const Val keys = capacity(*sparse), few = b.compare('u', LessEqual, keys, b.op("lshr", size, one));
+        size = b.select(few, b.op("add", keys, keys), size);
+      }
+      local(key, allocate(INTEGERS, {size}, nothing, "Data", "Gpu"));
+    }
+    for (auto& [key, mode] : batch.resources)
+      if (key.ends_with(".vertices") && writes(mode)) rt("edit", NONE, {get(resource(key)), whole(-1)});
+  }
+  // The mesh that a resource belongs to, or the resource itself.
+  static string_view resource(string_view key) {
+    return key.ends_with(".vertices") ? key.substr(0, key.size() - string_view(".vertices").size()) : key;
+  }
+
+  void commit(const Batch& batch) {
+    for (auto& [key, version] : batch.versions) {
+      const Val to = get(version.first);
+      rt("rebind", NONE, {to, get(key), nothing});
+    }
+  }
+
+  // Vulkan: the runtime gets the number of a shader, its arrays, its images and its push constants.
+  void launchAll(string_view name) {
+    for (auto& [key, length] : launches.hidden.at(name)) local(key, expr(length));
+    for (auto& [key, place] : launches.entries.at(name))
+      rt("store", NONE, {whole(place.at), whole(place.size), spill(get(key))});
+    for (size_t i = 0; i < p.plan.size(); ++i)
+      if (auto& batch = p.plan[i]; batch.function == name && batch.tests.empty())
+        levels(batch, [&] { launch(int(i), batch, launches.tickets[i]); });
+  }
+
+  // Climb until one block remains, or descend adding the carries of each level.
+  void levels(const Batch& batch, const std::function<void()>& launch) {
+    Node loop = batch.loops[0], count = loop->args[1];
+    auto level = count->args.empty() ? nullptr : p.levels.find(count->args[0]->name);
+    if (!level) return launch();
+    auto nodes = walk(loop->body);
+    Node store = *std::ranges::find_if(nodes, [](Node n) { return n->op == Store; });
+    const bool climb = loop->op == Scan;
+    Node upper = store->args[0], lower = climb ? store->args[2]->args[0] : upper;
+    if (climb) rt("levels", NONE, {expr(*level)});
+    else upper = store->args[2]->args[1]->args[0];
+    this->loop([&] {
+      return b.compare('s', NotEqual, climb ? rt("climb", WHOLE, {whole(GROUP_SIZE)}) : rt("descend", WHOLE), zero);
+    }, [&] {
+      const Val mark = rt("mark", WHOLE);
+      local(upper->name, rt("level", POINTER, {zero}));
+      local(lower->name, rt("level", POINTER, {one}));
+      launch();
+      if (!climb) rt("drop_level", NONE);
+      rt("release", NONE, {mark, nothing});
+    });
+  }
+
+  // Check one launch. The length may only be known on the device.
+  std::pair<Val, Vals> countOf(const Batch& batch, Node loop, Val site) {
+    Node count = loop->args[1];
+    auto [limits, most] = launchSize(p, batch, loop);
+    auto fixed = [&](string_view name) { return call("vg_fixed", WHOLE, {get(name)}); };
+    Val n = zero;
+    Vals command{nothing, nothing};
+    if (count->op == DeviceLength) {
+      n = capacity(count->name);
+    } else if (count->op == Indirect) {
+      command = exprs(count->args);
+      if (!count->name.empty()) rt("fit", NONE, {get(count->name), site});
+    } else if (complete(loop)) {
+      n = count->op == Length ? fixed(count->args[0]->name) : expr(count);
+      for (Node length : loop->args.skip(2)) match(count, length, n, fixed(length->args[0]->name), site);
+    } else {
+      n = rt("extent", WHOLE, index(count) + Vals{site});
+    }
+    if (count->op != Range)
+      for (auto& [name, whole] : limits) rt("range", NONE, {n, whole ? fixed(name) : capacity(name), zero, site});
+    if (most) n = b.select(b.compare('s', Less, n, whole(*most)), n, whole(*most));
+    return {n, command};
+  }
+
+  void match(Node count, Node other, Val n, Val size, Val site) {
+    if (!other->args.empty() && other->args[0]->type->rank > 1)
+      rt("same_shape", NONE, {expr(count->args[0]), expr(other->args[0]), site});
+    else rt("range", NONE, {n, size, one, site});
+  }
+
+  void launch(int number, const Batch& batch, std::optional<int> ticket) {
+    Val n = zero;
+    Vals command{nothing, nothing};
+    Table<const Site*> cubes;
+    for (size_t i = 0; i < batch.loops.size(); ++i) {
+      Node loop = batch.loops[i];
+      const Val site = origin(loop);
+      if (is(loop, Parallel, Reduce, Scan)) std::tie(n, command) = countOf(batch, loop, site);
+      conflicts(batch.accesses[i], n, nothing);
+      for (auto& [key, place] : batch.accesses[i].cubes) cubes[key] = place;
+    }
+    Node loop = batch.loops[0], count = loop->args[1];
+    if (ticket) {
+      const Vals place = count->op == Range ? index(count) : packed({zero});
+      rt("store", NONE, {whole(*ticket), whole(4), spill(rt("ticket", WHOLE, place))});
+    }
+
+    auto submit = [&] {
+      prepare(batch, n, {});
+      // Bind only the active prefix of the shared scratch array.
+      if (loop->op == Reduce && loop->body.back()->args[0]->op == Partials) {
+        Node scratch = loop->body.back()->args[0];
+        const Val all = b.load(globals.at(scratch->name));  // The local name still holds the prefix of the last launch.
+        local(scratch->name, rt("partials", POINTER, {expr(scratch->args[0]), all, n, whole(GROUP_SIZE)}));
+      }
+      for (auto& [key, _, mode] : batch.arrays) {
+        rt("bind", NONE, {get(key), code(ACCESS, mode), whole(batch.accesses[0].writesEach.has(key))});
+        if (auto place = cubes.find(key)) rt("cube", NONE, {string((*place)->show())});
+      }
+      for (Node target : drawnTargets(batch)) rt("edit", NONE, {expr(target), whole(-1)});
+      for (auto& [key, _] : batch.resources) rt("bind_name", NONE, {string(key), get(resource(key))});
+      Val shader = whole(number);
+      if (batch.fast) {
+        Val safe = truth(true);
+        for (Node test : p.plan[*batch.fast].tests) safe = b.op("and", safe, expr(test));
+        shader = b.select(safe, whole(*batch.fast), shader);
+      }
+      rt("launch", NONE, Vals{shader, n} + command + Vals{string(batch.function)});
+      commit(batch);
+    };
+    if (loop->op == Reduce && count->args[0]->op == Partials)
+      b.when(b.compare('s', Greater, capacity(count->args[0]->name), one), submit);
+    else submit();
+  }
+
+  void dispatch(int number, const Batch& batch, const Function& fn) {
+    Node loop = unfold(batch.loops.at(0)), count = loop->args[1];
+    auto& access = batch.accesses.at(0);
+    const Val site = origin(loop);
+    // Equal lengths already cover every array that the index addresses.
+    const bool direct = loop->op == Parallel && loop->name != "map";
+    Node out = !direct && loop->op != Reduce ? loop->body.back()->args[0] : Node();
+    std::vector<string_view> covered;
+    if (direct && loop->args.size() == 2) covered = dispatchArrays(p, batch, loop);
+    for (auto& [name, length] : hiddenAxes(p, {loop})) local(name, expr(length));
+    const Val n = rt("extent", WHOLE, index(count) + Vals{site});
+    Table<Val> known;
+    for (auto key : covered) {
+      const Val length = known[key] = rt("length", WHOLE, {get(batch.origin(key))});
+      rt("range", NONE, {n, length, zero, site});
+    }
+    const bool temporaries = !batch.versions.empty() || !batch.owners.empty();
+    const Val mark = temporaries ? rt("mark", WHOLE) : Val();
+    prepare(batch, n, known);
+    for (Node size : loop->args.skip(2)) match(count, size, n, expr(size), site);
+    if (out) rt("range", NONE, {n, capacity(out->name), zero, site});
+
+    conflicts(access, n, site);
+    Vals outputs;
+    for (auto& [key, _, mode] : batch.arrays)
+      if (writes(mode) && !p.countOnly.has(key)) outputs.push_back(get(key));
+    for (size_t j = 0; j < outputs.size(); ++j)
+      for (size_t i = 0; i < j; ++i)
+        b.when(b.compare('u', Equal, outputs[j], outputs[i]), [&] {
+          rt("conflict", NONE, {string("VG E0203  Array arguments have overlapping outputs"), site});
+        });
+
+    const auto scalars = captures(p, fn, loop);
+    Vals actuals{ctx, n};
+    for (auto& [key, _, mode] : batch.arrays) {
+      const Val handle = get(key);
+      actuals.push_back(mode == "size" || p.countOnly.has(key) ? nothing : call("vg_address", POINTER, {handle, zero}));
+      actuals.push_back(call("vg_address", POINTER, {handle, one}));
+      actuals.push_back(call("vg_capacity", WHOLE, {handle}));
+    }
+    for (auto name : scalars) actuals.push_back(get(name));
+    // The kernel has a state of its own, but shares the types and strings of the module.
+    b.call(Generator(*this).body(number, loop, batch.arrays, scalars, actuals), actuals);
+    if (out) rt("publish", NONE, {get(out->name), n});
+    commit(batch);
+    if (temporaries) rt("release", NONE, {mark, nothing});
+  }
+
+  Symbol& body(int number, Node loop, const auto& arrays, const std::vector<string_view>& scalars,
+               const Vals& actuals) {
+    std::vector<Kind> kinds;
+    for (auto& v : actuals) kinds.push_back(v.kind);
+    auto& fn = module.function(join("kernel", number), NONE, kinds, "internal");
+    start(fn, true);
+    // Only publish can change a live extent within a dispatch.
+    stable = std::ranges::none_of(walk(loop), [](Node n) { return n->op == Publish; });
+    lengths = {};
+    const Val* arg = &fn.args[1];
+    const Val n = *arg++;
+    for (auto& [name, _, mode] : arrays) slices[name] = {arg[0], arg[1], arg[2]}, arg += 3;
+    for (auto name : scalars) local(name, *arg++);
+
+    const Val cursor = local(slotName(loop->args[0]), zero);
+    const bool reduce = is(loop, Reduce, Scan);
+    Node last = loop->body.empty() ? Node() : loop->body.back(), term = reduce ? last->args[2] : Node();
+    Val total, output;
+    if (reduce) {
+      const Kind kind = type(term->type);
+      total = entry.local(kind);
+      b.store(null(kind), total);
+      output = b.cast("bitcast", slices.at(last->args[0]->name)[0], pointer(kind));
+    }
+    this->loop([&] { return b.compare('u', Less, b.load(cursor), n); }, [&] {
+      lane = b.load(cursor);
+      if (reduce) {
+        for (Node s : loop->body.drop(1)) statement(s);
+        Val value = expr(term);
+        const Val previous = b.load(total);
+        if (loop->name == "max") {
+          const Val first = b.compare('s', Equal, lane, zero),
+                    greater = b.compare(value.kind == REAL ? 'o' : 's', Greater, value, previous);
+          value = b.select(b.op("or", first, greater), value, previous);
+        } else {
+          value = b.op(value.kind == REAL ? "fadd" : "add", value, previous);
+        }
+        b.store(value, total);
+        if (loop->op == Scan) b.store(value, b.step(output, {lane}));
+      } else {
+        scope(loop->body);
+      }
+      b.store(b.op("add", lane, one), cursor);
+    });
+    if (loop->op == Reduce) b.store(b.load(total), output);
+    finish();
+    return fn;
+  }
+};
+}
+
+std::string listing(const Program& program, const Launches& layout) {
+  llvm::Module module;
+  std::map<std::pair<bool, std::string>, Val> strings;
+  Generator code{program, layout, module, strings};
+  code.prepareTypes();
+  code.host();
+  const bool arguments = std::ranges::any_of(program.functions, [](auto& fn) {
+    return among(fn.second.provided, "argumentCount", "argument");
+  });
+  module.variable("vg_abi", "constant", whole(VG_ABI));
+  module.variable("usesArguments", "constant", whole(arguments));
+  module.variable("defaultMode", "constant", whole(!graphics(program) ? 0 : interactive(program) ? 1 : 2));
+  return join("; opt=2 reloc=pic codemodel=small\n", module.show(TRIPLE, join("e-m:", MANGLING, DATA)));
+}
+}
