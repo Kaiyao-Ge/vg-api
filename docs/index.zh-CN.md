@@ -25,7 +25,7 @@ cpu void main() {
 
 ## 开始
 
-- [安装](install.zh-CN.md)：准备工具，编译 VG，检查安装。
+- [安装](install.zh-CN.md)：下载或编译 VG，检查安装。
 - [教程](tutorial.zh-CN.md)：从第一个数组到由 GPU 更新和绘制的粒子，九节，八个完整程序。
 - [编译过程](process.zh-CN.md)：用四个程序说明编译器怎样安排存储、派发、绘制和等待。
 - [示例](../examples/README.zh-CN.md)：按计算、图形和模拟分组。

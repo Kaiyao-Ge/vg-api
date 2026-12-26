@@ -4,7 +4,7 @@
 
 本例移植了 Pavel Dobryakov 的 [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3)，保留其 [MIT 许可](./LICENSE)，并加入图片障碍物、可调黏性、输入回放和状态恢复。应用逻辑和数值计算都用 VG 编写。
 
-[viewer.vg](viewer.vg) 打开窗口，也可以离屏绘制，需要 Vulkan。[main.vg](main.vg) 只计算和存档，可选 `vulkan` 或 `native`。下列命令在仓库根目录执行。
+[viewer.vg](viewer.vg) 打开窗口，也可以离屏绘制，需要 Vulkan。[main.vg](main.vg) 只计算和存档，可选 `vulkan` 或 `native`。下列命令在下载的 `vg` 文件夹或仓库根目录中执行。
 
 ## 运行与回放
 

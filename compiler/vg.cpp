@@ -56,6 +56,7 @@ constexpr string_view USAGE = R"(Build and run VG programs.
   vg emit SOURCE --out FOLDER [OPTION]...      Write what the compiler makes, for VG developers.
                                                Replaces files with the same names.
                                                The source - is the standard input
+  vg --version                                 Show the version
 
   --target vulkan|native   Where gpu functions run. A program without any runs on the CPU
   --out FOLDER             Folder that this application or module owns
@@ -224,7 +225,7 @@ static fs::path build(const Arguments& arguments) {
   // A program is a copy of the launcher beside its code, shaders and meshes.
   const auto exe = utf8(arguments.source.stem()) + std::string(EXE);
   const auto launcher = beside("launchers") / join(program.target, EXE);
-  if (!fs::exists(launcher)) throw Error(utf8(launcher) + " is missing. README.md says how to build it");
+  if (!fs::exists(launcher)) throw Error(utf8(launcher) + " is missing. docs/install.md says how to build it");
   Files files{{exe, contents(launcher)}};
   for (auto& entry : fs::directory_iterator(launcher.parent_path()))
     if (entry.path().extension() == ".dll") files.emplace_back(utf8(entry.path().filename()), contents(entry.path()));
@@ -285,6 +286,7 @@ static int64_t play(const std::vector<fs::path>& command) {
 static int run(const std::vector<std::string>& words) try {
   Compilation compilation;
   if (words.empty()) return say(std::cout, std::string(USAGE)), 0;
+  if (words == std::vector<std::string>{"--version"}) return say(std::cout, "VG " VG_VERSION), 0;
   auto arguments = parse(words);
   if (arguments.source != "-") arguments.options.source = arguments.source;
   arguments.options.library = home() / "lib";

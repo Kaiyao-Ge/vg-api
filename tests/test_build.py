@@ -405,9 +405,12 @@ class OutputTest(unittest.TestCase):
                 execute(["cmake", "--install", tools.HERE / "build/cmake", "--prefix", folder, *part],
                         stdout=subprocess.DEVNULL, check=True)
             root = Path(folder) / "vg"
-            command = [root / ("vg" + tools.EXE), "run", root / "examples/compute/chain.vg", "--target", "native"]
-            result = execute(command, cwd=root, env=os.environ | {"PATH": ""}, capture_output=True, text=True)
+            packaged = partial(execute, cwd=root, env=os.environ | {"PATH": ""}, capture_output=True, text=True)
+            program = root / ("vg" + tools.EXE)
+            result = packaged([program, "run", root / "examples/compute/chain.vg", "--target", "native"])
             self.assertEqual(result.stdout.splitlines()[:2], ["129", "66"], result.stderr)
+            version = re.search(r"^project\(vg VERSION (\S+)", (tools.HERE / "CMakeLists.txt").read_text(), re.M)[1]
+            self.assertEqual(packaged([program, "--version"]).stdout, f"VG {version}\n")
 
     def test_builds_take_turns(self):
         """Several builds with their own temporary folders write one folder. Its files must all come from one build."""
@@ -436,7 +439,7 @@ class OutputTest(unittest.TestCase):
             with tools.library():
                 result = vg("build", root / "app.vg", "native", root / "out")
             self.assertEqual(result.returncode, 1)
-            self.assertRegex(result.stderr, "native.* is missing. README.md says how to build it")
+            self.assertRegex(result.stderr, "native.* is missing. docs/install.md says how to build it")
             self.assertFalse((root / "out").exists())
 
 

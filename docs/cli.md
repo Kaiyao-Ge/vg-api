@@ -10,6 +10,7 @@
 | `vg build SOURCE [OPTION]...` | Compiles to a standalone program and prints the path of the executable file |
 | `vg module SOURCE --export FUNCTION... --out FOLDER` | Generates a module that a C++ program can call, see [Calling C and C++, and being called](interop.md) |
 | `vg emit SOURCE --out FOLDER [OPTION]...` | Writes everything that the compiler produces, for inspection and testing |
+| `vg --version` | Prints the version |
 
 ## Compiler options
 

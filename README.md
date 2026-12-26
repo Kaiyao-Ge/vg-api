@@ -118,17 +118,7 @@ These are comparisons with hand-written programs on an RTX 5070. The ratio is th
 
 ## Getting started
 
-You need CMake 3.25 or later, Ninja, GCC 13 or later (MinGW-w64 on Windows), libpng, and Python 3.10 or later, which is used to obtain LLVM. The `vulkan` target also needs GLM and the Vulkan SDK for Vulkan 1.3 or later, and on Linux the X11 headers. Without the Vulkan SDK, only the `native` target is built. [Installation](docs/install.md) describes how to install these on each system.
-
-The commands below are for Windows. On Linux, replace `python` with `python3` and `.\vg` with `./vg`.
-
-```powershell
-python -m pip install --target build/llvm llvmlite==0.48.0
-cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/cmake --target install
-```
-
-Run the examples:
+Download the archive for Windows or Linux from the [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) page, unpack it, open a terminal in the folder `vg` and run the examples. On Linux, replace `.\vg` with `./vg`:
 
 ```powershell
 .\vg run examples/compute/arrays.vg
@@ -136,9 +126,9 @@ Run the examples:
 .\vg run examples/simulation/fluid/viewer.vg
 ```
 
-The first one prints `84`. The other two open a window. If only the `native` target was built, add `--target native` to the first command. The other two do not run without the `vulkan` target.
+The first one prints `84`. The other two open a window. All three use the GPU. If the computer has no GPU that supports Vulkan 1.3, run the first one with `--target native`. [Installation](docs/install.md) lists the libraries that each system needs and describes how to compile VG from source.
 
-Once VG is built, you need only the `vg` command to write and run VG programs. Programs that call C or C++ functions also need the corresponding compiler. The folder that `.\vg build` produces can be copied to another computer with the same operating system and run there. On Linux, that computer also needs libpng.
+You need only the `vg` command to write and run VG programs. Programs that call C or C++ functions also need the corresponding compiler. The folder that `.\vg build` produces can be copied to another computer with the same operating system and run there. On Linux, that computer also needs libpng.
 
 | Target | Where `gpu` functions run | Requires |
 |---|---|---|
@@ -180,4 +170,5 @@ VG is released under the [MIT License](LICENSE). The following parts come from o
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) is adapted from micrograd by Andrej Karpathy.
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) is ported from WebGL Fluid Simulation by Pavel Dobryakov.
 - The build uses the LLVM that comes with llvmlite. Its license is installed with the package.
+- The Windows download from Releases also contains libpng, zlib, Vulkan-Hpp and the MinGW-w64 runtime, and the Linux download also contains Vulkan-Hpp. Their licenses are in the folder `licenses/` of the package.
 - `assets/coffee.png` is a photograph by Rachel Michetti, taken from [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html) and released under CC0.

@@ -71,3 +71,14 @@ cmake --build build/cmake --target docs
 ## 持续集成
 
 GitHub Actions 对 `main` 的推送和合并请求构建并测试 VG。它使用 Ubuntu 24.04，先在没有 Vulkan 的环境中测试编译器和 `native`，再用 llvmpipe 在 CPU 上运行 GPU 测试。Windows 和独立显卡上的测试需要在本机运行。
+
+## 发布
+
+版本号写在 `CMakeLists.txt` 的 `project` 一行，发布说明写在 `.github/release.md`。两者提交到 `main` 之后，先在 GitHub 的 Actions 页面手动运行 Release。它生成 Windows 和 Linux 的压缩包，并在没有构建工具的环境中试运行。成功后推送名称为 `v` 加版本号的标签：
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions 重新生成压缩包，并创建 Release 草稿。GitHub 的 Windows 机器没有显卡，所以发布之前要在有显卡的 Windows 电脑上解压草稿中的压缩包，执行[检查安装](install.zh-CN.md#检查安装)中的三条命令。然后在 Releases 页面发布。

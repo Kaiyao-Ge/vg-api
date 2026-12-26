@@ -92,7 +92,7 @@ cmake --build build
 .\build\app.exe
 ```
 
-结果为 `12`。`VG_ROOT` 是已经[编译好](install.zh-CN.md)的 VG 仓库。加 `-DVG_TARGET=native` 在 CPU 上运行同一个模块。宿主程序可以用 GCC 或 MSVC 编译。
+结果为 `12`。`VG_ROOT` 是已经[编译好](install.zh-CN.md#从源码编译)的 VG 仓库。下载的版本不能代替它，因为其中没有 CMake 文件和运行时的 C++ 源码。加 `-DVG_TARGET=native` 在 CPU 上运行同一个模块。宿主程序可以用 GCC 或 MSVC 编译。
 
 ### 参数和返回值
 

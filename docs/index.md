@@ -25,7 +25,7 @@ cpu void main() {
 
 ## Getting started
 
-- [Installation](install.md): prepare the tools, build VG, check the installation.
+- [Installation](install.md): download or compile VG, check the installation.
 - [Tutorial](tutorial.md): from the first array to particles that the GPU updates and draws, in nine sections with eight complete programs.
 - [How programs are compiled](process.md): four programs that show how the compiler arranges storage, dispatches, draws and waits.
 - [Examples](../examples/README.md): grouped into compute, graphics and simulation.

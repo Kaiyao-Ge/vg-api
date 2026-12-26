@@ -1,0 +1,119 @@
+name: Release
+
+# A tag such as v0.1.0 makes a draft of a release with both packages. A manual run only makes the packages.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build VG
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build libpng-dev libglm-dev libvulkan-dev libx11-dev
+          python3 -m pip install --target build/llvm llvmlite==0.48.0
+          cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cmake --target install
+
+      - name: Make the package
+        run: |
+          cmake --install build/cmake --prefix dist
+          cmake --install build/cmake --prefix dist --component package
+          mkdir -p dist/vg/licenses/vulkan
+          cp /usr/share/doc/libvulkan-dev/copyright /usr/share/common-licenses/Apache-2.0 dist/vg/licenses/vulkan
+          tar -C dist -czf vg-linux-x64.tar.gz vg
+
+      - name: Try the package on a system without build tools
+        run: |
+          docker run --rm -v "$PWD:/packages:ro" ubuntu:24.04 sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends libpng16-16t64
+            cd /tmp
+            tar xzf /packages/vg-linux-x64.tar.gz
+            cd vg
+            ./vg run examples/compute/arrays.vg --target native | grep -x 84
+            apt-get install -y --no-install-recommends libvulkan1 mesa-vulkan-drivers
+            ./vg run examples/compute/arrays.vg -- --device llvmpipe | grep -x 84
+            ./vg run examples/graphics/lanterns.vg -- --device llvmpipe --headless --frames 1
+            test -s preview.png'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: vg-linux-x64.tar.gz
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          pacboy: gcc:p cmake:p ninja:p libpng:p glm:p vulkan-headers:p vulkan-loader:p
+
+      # The Python of MSYS2 does not accept the packages for Windows.
+      - name: Get LLVM
+        run: python -m pip install --target build/llvm llvmlite==0.48.0
+
+      - name: Build VG
+        shell: msys2 {0}
+        run: |
+          cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cmake --target install
+
+      - name: Make the package
+        shell: msys2 {0}
+        run: |
+          cmake --install build/cmake --prefix dist
+          cmake --install build/cmake --prefix dist --component package
+          mkdir dist/vg/licenses
+          cp -r /ucrt64/share/licenses/{crt,libpng,libwinpthread,vulkan-headers,vulkan-loader,zlib} dist/vg/licenses
+          cd dist
+          cmake -E tar cf ../vg-windows-x64.zip --format=zip vg
+
+      - name: Try the package without MSYS2
+        run: |
+          Expand-Archive vg-windows-x64.zip $env:RUNNER_TEMP
+          Set-Location $env:RUNNER_TEMP/vg
+          $env:PATH = "$env:SystemRoot\System32"
+          if ((.\vg run examples/compute/arrays.vg --target native) -notcontains '84') { throw 'arrays.vg failed' }
+          .\vg build examples/graphics/lanterns.vg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: vg-windows-x64.zip
+
+  draft:
+    if: github.event_name == 'push'
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Make the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          grep -F "project(vg VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
+          gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag \
+            --title "VG ${GITHUB_REF_NAME#v}" --notes-file .github/release.md \
+            vg-windows-x64.zip vg-linux-x64.tar.gz

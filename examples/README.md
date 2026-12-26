@@ -4,7 +4,7 @@
 
 The examples are in three groups. `compute/` only computes, and most of its programs run on both targets. `graphics/` mainly draws. `simulation/` uses both: it computes first and then draws the result. Read the [tutorial](../docs/tutorial.md) first. [How programs are compiled](../docs/process.md) explains four examples step by step: `pressure`, `lanterns`, `room` and `descent`.
 
-Run the examples in the root of the repository. You can add `--target native` to a compute program to run it on the CPU:
+Run the examples in the downloaded folder `vg` or in the root of the repository. You can add `--target native` to a compute program to run it on the CPU:
 
 ```powershell
 .\vg run examples/compute/filter.vg --target native
@@ -85,6 +85,8 @@ The last frame is written to `preview.png` in the current folder. `sail`, `court
 cmake -S examples/simulation/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/thermal
 ```
+
+The last two commands build a C++ project. They work only in a repository in which VG was compiled from source.
 
 ## Sources and licenses
 

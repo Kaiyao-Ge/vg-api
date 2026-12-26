@@ -2,9 +2,40 @@
 
 [中文](install.zh-CN.md)
 
-VG supports Windows and Linux (including WSL) on x86-64 processors. At present you have to compile it from source once. After that, writing and running VG programs requires only the `vg` command. Using the GPU also requires a driver.
+VG supports Windows and Linux (including WSL) on x86-64 processors. You can download a compiled version or compile VG from source. A C++ project that [uses VG modules](interop.md) needs VG compiled from source. After the installation, writing and running VG programs requires only the `vg` command. Using the GPU also requires a driver that supports Vulkan 1.3.
 
-## Required tools
+## Download
+
+Download the file for your system from the [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) page, unpack it and open a terminal in the folder `vg`.
+
+| File | System | Also required |
+|---|---|---|
+| `vg-windows-x64.zip` | Windows | The [Microsoft Visual C++ runtime](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), because LLVM depends on it. Most Windows installations already have it |
+| `vg-linux-x64.tar.gz` | Ubuntu 24.04, or a system with glibc 2.38 and GCC 13.2 libraries or later | libpng 1.6. Using the GPU also requires the Vulkan loader, and opening a window also requires libX11 |
+
+Install these libraries on Ubuntu 24.04:
+
+```sh
+sudo apt-get install libpng16-16t64 libvulkan1 libx11-6
+```
+
+The programs are not signed, so Windows may show a security warning when you start them for the first time.
+
+## Checking the installation
+
+On Linux, write `./vg` instead of `.\vg`:
+
+```powershell
+.\vg run examples/compute/arrays.vg --target native
+.\vg run examples/compute/arrays.vg
+.\vg run examples/graphics/live.vg
+```
+
+The first two commands print `84`. The first uses the CPU and the second uses the GPU. The third opens a window and shows a courtyard with changing light and shadow. Press Esc to exit.
+
+## Compiling from source
+
+You need these tools:
 
 | Tool | Version | Purpose |
 |---|---|---|
@@ -25,9 +56,7 @@ sudo apt-get install cmake ninja-build g++ libpng-dev python3-pip \
   libvulkan-dev libglm-dev libx11-dev
 ```
 
-On Windows, install the [Vulkan SDK](https://vulkan.lunarg.com/), then a MinGW-w64 that includes libpng, for example the UCRT64 environment of MSYS2. Running the compiler also requires the Microsoft Visual C++ runtime (`VCRUNTIME140.dll` and `VCRUNTIME140_1.dll`), because LLVM depends on it. Most Windows installations already have it.
-
-## Compiling
+On Windows, install the [Vulkan SDK](https://vulkan.lunarg.com/), then a MinGW-w64 that includes libpng, for example the UCRT64 environment of MSYS2.
 
 Run these commands in the root of the repository. On Linux, write `python3` instead of `python`:
 
@@ -37,26 +66,16 @@ cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-The first command downloads llvmlite to `build/llvm/`. VG uses only the LLVM dynamic library in it, not its Python code. The result of the build is in `build/vg/`. `vg.cmd` and `vg` in the root of the repository start it.
+The first command downloads llvmlite to `build/llvm/`. VG uses only the LLVM dynamic library in it, not its Python code. The result of the build is in `build/vg/`. `vg.cmd` and `vg` in the root of the repository start it. Run the commands of [Checking the installation](#checking-the-installation) in the root as well. If you compiled only the `native` target, run only the first of them. The other two need `vulkan`.
 
-## Checking the installation
-
-```powershell
-.\vg run examples/compute/arrays.vg --target native
-.\vg run examples/compute/arrays.vg
-.\vg run examples/graphics/live.vg
-```
-
-The first two commands print `84`. The first uses the CPU and the second uses the GPU. The third opens a window and shows a courtyard with changing light and shadow. Press Esc to exit. If you compiled only the `native` target, run only the first command. The other two need `vulkan`.
-
-## Packaging
+### Packaging
 
 ```powershell
 cmake --install build/cmake --prefix dist
 cmake --install build/cmake --prefix dist --component package
 ```
 
-`dist/vg/` contains the compiler, the runtime, the standard library, the examples and the documentation. You can copy it to other machines and use it there. Such a machine needs a driver to use the GPU. Windows also needs the Visual C++ runtime described above, and Linux also needs libpng.
+`dist/vg/` contains the compiler, the runtime, the standard library, the examples and the documentation. You can copy it to other machines and use it there. Such a machine needs the same libraries as for the downloaded version. On Linux, its glibc and GCC libraries must also be at least as new as those of the machine that compiled VG.
 
 ## Common problems
 

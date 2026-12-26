@@ -118,17 +118,7 @@ cpu void main() {
 
 ## 开始使用
 
-需要 CMake 3.25、Ninja、GCC 13 或更新的版本（Windows 上为 MinGW-w64）、libpng，以及用来取得 LLVM 的 Python 3.10。编译 `vulkan` 目标还需要 GLM 和 Vulkan SDK 1.3，Linux 上另需 X11 头文件。没有 Vulkan SDK 时只编译 `native` 目标。[安装说明](docs/install.zh-CN.md)列出了各系统的安装方法。
-
-下面的命令在 Windows 上使用。Linux 上把 `python` 换成 `python3`，把 `.\vg` 换成 `./vg`。
-
-```powershell
-python -m pip install --target build/llvm llvmlite==0.48.0
-cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/cmake --target install
-```
-
-运行示例：
+在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面下载 Windows 或 Linux 的压缩包，解压后在 `vg` 文件夹中打开终端，运行示例。Linux 上把 `.\vg` 换成 `./vg`：
 
 ```powershell
 .\vg run examples/compute/arrays.vg
@@ -136,9 +126,9 @@ cmake --build build/cmake --target install
 .\vg run examples/simulation/fluid/viewer.vg
 ```
 
-第一条打印 `84`，后两条打开窗口。如果只编译了 `native` 目标，执行第一条时加 `--target native`，后两条无法运行。
+第一条打印 `84`，后两条打开窗口。这三条都使用显卡。电脑上没有支持 Vulkan 1.3 的显卡时，执行第一条并加上 `--target native`。[安装说明](docs/install.zh-CN.md)列出了各系统需要的运行库，以及从源码编译的方法。
 
-编译好 VG 之后，编写和运行 VG 程序只需要 `vg` 命令，调用 C 或 C++ 函数时还需要相应的编译器。`.\vg build` 生成的文件夹可以复制到使用相同操作系统的电脑上运行，Linux 上还需要 libpng。
+编写和运行 VG 程序只需要 `vg` 命令，调用 C 或 C++ 函数时还需要相应的编译器。`.\vg build` 生成的文件夹可以复制到使用相同操作系统的电脑上运行，Linux 上还需要 libpng。
 
 | 目标 | `gpu` 函数在哪里运行 | 需要 |
 |---|---|---|
@@ -180,4 +170,5 @@ VG 按 [MIT 许可证](LICENSE)发布。下列内容来自他人，保留各自�
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) 改写自 Andrej Karpathy 的 micrograd。
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) 移植自 Pavel Dobryakov 的 WebGL Fluid Simulation。
 - 构建时使用 llvmlite 附带的 LLVM，它的许可随发布包一起安装。
+- 从 Releases 下载的 Windows 版还包含 libpng、zlib、Vulkan-Hpp 和 MinGW-w64 运行库，Linux 版还包含 Vulkan-Hpp。它们的许可在包内的 `licenses/` 中。
 - `assets/coffee.png` 是 Rachel Michetti 拍摄的照片，取自 [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html)，以 CC0 发布。

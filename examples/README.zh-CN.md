@@ -4,7 +4,7 @@
 
 示例分为三组。`compute/` 只做计算，大多在两个目标上都能运行。`graphics/` 以绘制为主。`simulation/` 同时使用两者：先计算，再把结果画出来。建议先读[教程](../docs/tutorial.zh-CN.md)。`pressure`、`lanterns`、`room` 和 `descent` 四个示例在[编译过程](../docs/process.zh-CN.md)中有逐步的说明。
 
-在仓库根目录运行。计算程序可以加 `--target native` 在 CPU 上运行：
+在下载的 `vg` 文件夹或仓库根目录中运行。计算程序可以加 `--target native` 在 CPU 上运行：
 
 ```powershell
 .\vg run examples/compute/filter.vg --target native
@@ -85,6 +85,8 @@
 cmake -S examples/simulation/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/thermal
 ```
+
+后两条命令构建 C++ 工程，只能在从源码编译的 VG 仓库中执行。
 
 ## 来源与许可
 

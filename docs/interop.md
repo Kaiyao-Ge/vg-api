@@ -92,7 +92,7 @@ cmake --build build
 .\build\app.exe
 ```
 
-The result is `12`. `VG_ROOT` is a VG repository that is already [built](install.md). Add `-DVG_TARGET=native` to run the same module on the CPU. You can compile the host program with GCC or MSVC.
+The result is `12`. `VG_ROOT` is a VG repository that is already [built](install.md#compiling-from-source). The downloaded version cannot replace it, because it does not contain the CMake files and the C++ sources of the runtime. Add `-DVG_TARGET=native` to run the same module on the CPU. You can compile the host program with GCC or MSVC.
 
 ### Parameters and return values
 

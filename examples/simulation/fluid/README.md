@@ -4,7 +4,7 @@
 
 This example is ported from [WebGL Fluid Simulation](https://github.com/PavelDoGreat/WebGL-Fluid-Simulation/tree/a2d292931f19d9b3b9f564e23e6c32729d2121c3) by Pavel Dobryakov and keeps its [MIT license](./LICENSE). It adds obstacles from a picture, adjustable viscosity, input replay and restoring a saved state. The application logic and the numerical computation are both written in VG.
 
-[viewer.vg](viewer.vg) opens a window and can also draw headless. It needs Vulkan. [main.vg](main.vg) only computes and writes checkpoints, with either `vulkan` or `native`. Run the commands below in the root of the repository.
+[viewer.vg](viewer.vg) opens a window and can also draw headless. It needs Vulkan. [main.vg](main.vg) only computes and writes checkpoints, with either `vulkan` or `native`. Run the commands below in the downloaded folder `vg` or in the root of the repository.
 
 ## Running and replaying
 

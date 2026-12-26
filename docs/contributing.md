@@ -71,3 +71,14 @@ Each `diff` block in `docs/process.md` contains the two versions of one example.
 ## Continuous integration
 
 GitHub Actions builds and tests VG for pushes to `main` and for pull requests. It uses Ubuntu 24.04. First it tests the compiler and `native` in an environment without Vulkan, then it runs the GPU tests on the CPU with llvmpipe. Tests on Windows and on discrete GPUs have to be run on your own machine.
+
+## Releases
+
+The version is in the `project` line of `CMakeLists.txt`, and the release notes are in `.github/release.md`. After both are committed to `main`, first run Release by hand on the Actions page of GitHub. It makes the archives for Windows and Linux and tries them in an environment without build tools. If it succeeds, push a tag whose name is `v` followed by the version:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions makes the archives again and creates a draft of the release. The Windows machines of GitHub have no GPU. Before publishing, therefore unpack the archive of the draft on a Windows computer with a GPU and run the three commands of [Checking the installation](install.md#checking-the-installation). Then publish the draft on the Releases page.

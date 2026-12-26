@@ -4,7 +4,7 @@
 
 This tutorial starts with one array. At the end, a single program moves 20,000 points and draws them. You can save each program as a `.vg` file and run it. The programs of the first six sections also run on the CPU with `--target native`, without a GPU.
 
-First build `vg` as described in [Installation](install.md). The text below assumes that the program is saved as `demo.vg` and that you run these commands in the root folder of the repository:
+First install `vg` as described in [Installation](install.md). The text below assumes that the program is saved as `demo.vg` and that you run these commands in the downloaded folder `vg`, or in the root of the repository if you compiled VG from source:
 
 ```powershell
 .\vg run demo.vg

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(vg LANGUAGES CXX)
+project(vg VERSION 0.1.0 LANGUAGES CXX)
 set(VG_TARGET "vulkan" CACHE STRING "Where the gpu functions of a C++ project run (vulkan or native)")
 
 function(vg_options target)
@@ -73,6 +73,7 @@ add_library(compiler STATIC ${sources})
 target_compile_definitions(compiler PUBLIC _GLIBCXX_ASSERTIONS)
 target_link_libraries(compiler PUBLIC ${CMAKE_DL_LIBS})
 add_executable(vg compiler/vg.cpp)
+target_compile_definitions(vg PRIVATE VG_VERSION="${PROJECT_VERSION}")
 target_link_libraries(vg PRIVATE compiler)
 vg_options(compiler)
 vg_options(vg)
@@ -115,7 +116,7 @@ if(WIN32)
   # their transitive DLLs, leaving the system loader and drivers to Windows.
   install(TARGETS ${runtimes}
     RUNTIME_DEPENDENCIES
-      PRE_INCLUDE_REGEXES "^([Ll]ib)?[Pp][Nn][Gg]" "^([Ll]ib)?[Zz](lib|[0-9.])"
+      PRE_INCLUDE_REGEXES "^([Ll]ib)?[Pp][Nn][Gg]" "^([Ll]ib)?[Zz](lib|[-0-9.])"
       PRE_EXCLUDE_REGEXES ".*"
       DIRECTORIES "${bin}"
     RUNTIME DESTINATION vg/launchers)
