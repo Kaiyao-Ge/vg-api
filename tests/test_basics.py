@@ -922,11 +922,11 @@ gpu int octuple(int x) { return x*eight; }
 
     @unittest.skipUnless(DEVICE, "Set VG_TEST_VULKAN to test drawing")
     def test_draw(self):
-        path = tools.EXAMPLES / "views.vg"
+        path = tools.example("views.vg")
         cases = {"tint": (DRAWN, *[bytes((255, 0, 255, 255))]*2),
                  "halves": (HALVES, bytes((255, 0, 0, 255)), bytes((0, 0, 255, 255)))}
         for (name, (text, left, right)), options in product(cases.items(), ({}, {"reference": True})):
-            source = 'import "../lib/graphics.vg";\n' + text
+            source = 'import "../../lib/graphics.vg";\n' + text
             with (self.subTest(name, options=options), tempfile.TemporaryDirectory() as tmp,
                     redirect_stdout(io.StringIO())):
                 image = tools.render(source, Path(tmp), DEVICE, source_path=path, **options)

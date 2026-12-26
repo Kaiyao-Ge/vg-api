@@ -492,7 +492,7 @@ def cases(seeds, shapes=(), values=(), transfers=()):
     from .test_reference import CAPACITY, EXPLICIT, INFERRED
     from .test_values import ORDER
     for name in ("arrays", "chain", "graph", "loops", "scan", "reduce"):
-        yield name, (tools.EXAMPLES / (name + ".vg")).read_text(encoding="utf8")
+        yield name, tools.example(name + ".vg").read_text(encoding="utf8")
     yield "stencil", HEAT
     yield "lengths", SUM
     yield "zip", ZIP

@@ -1,5 +1,4 @@
 import "../../lib/system.vg";
-import "../../examples/cuda-samples/first/matrixMul.vg";
 extern cpu int tick(float observed);
 
 gpu void ramp(Array<float>& a, int m) {
@@ -50,6 +49,17 @@ gpu int paramSum(Array<int> a) { return sum(a); }
 gpu void prefix() { fixedScan=scan(fixedInput); }
 gpu void keys(Array<int>& a, int m) {
     parallel for (int i : range(a.length())) a[i]=i-i/m*m;
+}
+
+// Row-major a[m,k], b[k,n], c[m,n] in arrays with one dimension.
+gpu void matrixMul(Array<float> a, Array<float> b, Array<float>& c, int k, int n) {
+    parallel for (int i : range(c.length())) {
+        int row = i/n;
+        int col = i-row*n;
+        float value = 0.0;
+        for (int j=0; j<k; ++j) value += a[row*k+j]*b[j*n+col];
+        c[i] = value;
+    }
 }
 
 gpu void histogram(Array<int> a, Array<int>& bins) {

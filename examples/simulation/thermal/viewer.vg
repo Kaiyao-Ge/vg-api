@@ -1,0 +1,12 @@
+// The same simulation in a window. The left button moves the burner, up and down change its power.
+import "simulation.vg";
+
+cpu void beginOutput(string out) {
+    previewPath(joinPath(out,"preview.png"));
+}
+
+cpu void afterFrame(string out, Array<int> field, ThermalFrame f) {
+    display(field,f.width,f.x,f.y,f.radius);
+}
+
+cpu void main() { runSimulation(); }

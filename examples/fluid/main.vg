@@ -1,4 +1,0 @@
-import "application.vg";
-
-cpu void displayFluid(Fluid f) {}
-cpu void main() { runFluid(); }

@@ -16,7 +16,7 @@ def fixtures():
     rng = np.random.default_rng(151)
     for size in (63, 64, 65, 4096, 1048576):
         x = rng.integers(-13, 14, size, dtype=np.int32)
-        yield f"sum-{size}", ("sum", "partial"), x, None, [sum(map(int,x))]
+        yield f"sum-{size}", ("sum",), x, None, [sum(map(int,x))]
     for m,k,n in ((31,33,17), (32,32,32), (256,256,256), (512,512,512)):
         def values(shape):
             if m <= 32:
@@ -24,9 +24,9 @@ def fixtures():
             return rng.uniform(-1,1,shape).astype(np.float32)
         a, b = values((m,k)), values((k,n))
         ref = a.astype(np.float64) @ b.astype(np.float64)
-        yield f"mat-{m}x{k}x{n}", ("matrix", "pair"), a, b, ref.ravel()
+        yield f"mat-{m}x{k}x{n}", ("matrix",), a, b, ref.ravel()
     keys = np.arange(255,-1,-1)
-    yield "unique", ("unique", "hist"), keys, None, np.ones(256)
+    yield "unique", ("hist",), keys, None, np.ones(256)
     random = rng.integers(0,256,65536)
     for name, x in (("one",np.full(65536,9)), ("skew",np.where(np.arange(65536)%10,7,random)),
                     ("uniform",random)):
@@ -52,7 +52,7 @@ def measure(args):
                     if y is not None:
                         ops = ("naive","matrix") if x.shape[0]%32==0 else ("naive",)
                     else:
-                        ops = ("hist",) if name=="unique" else operations[:1]
+                        ops = operations[:1]
                 for op in ops:
                     reps = args.rounds if name not in ("unique","sum-63","sum-64","sum-65","mat-31x33x17") else 0
                     cmd = [exe,*opts,op,path,str(reps),*shape]
@@ -73,7 +73,7 @@ def measure(args):
                         np.testing.assert_array_equal(got,ref,err_msg=str(cmd))
                     elif not (peak < .001 and relative < .00001):
                         raise AssertionError((cmd,peak,relative))
-                    if op in ("hist","unique"):
+                    if op=="hist":
                         assert got.sum()==x.size
                     times = [int(z) for z in log.stdout.splitlines() if re.fullmatch("[0-9]+",z)]
                     assert len(times)==reps, log.stdout

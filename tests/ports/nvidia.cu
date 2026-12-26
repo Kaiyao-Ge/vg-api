@@ -1,4 +1,4 @@
-// Timing adapter for unmodified NVIDIA sample kernels. See examples/cuda-samples/LICENSE.
+// Timing adapter for unmodified NVIDIA sample kernels. See examples/compute/cuda-samples/LICENSE.
 #include "originals.cuh"
 #include <algorithm>
 #include <chrono>

@@ -1,4 +1,0 @@
-// NVIDIA reduction, first VG version. See ../LICENSE.
-gpu int total(Array<int> x) {
-    return sum(x);
-}

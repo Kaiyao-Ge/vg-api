@@ -93,7 +93,7 @@ class InstanceGpuTest(GpuTest):
             return pixels
 
     def test_lanterns_real_frame_matches_without_fusion(self):
-        path = tools.EXAMPLES / "lanterns.vg"
+        path = tools.example("lanterns.vg")
         src = path.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp:
             def render(fuse, frames=1):
@@ -108,7 +108,7 @@ class InstanceGpuTest(GpuTest):
             self.assertTrue(first != render(True, 4))
 
     def test_lantern_exposure_and_empty_frame(self):
-        path = tools.EXAMPLES / "lanterns.vg"
+        path = tools.example("lanterns.vg")
         scene = path.read_text(encoding="utf-8")
 
         def frame(source, cutoff, *, reference=False, fuse=True, frames=1, check=False):

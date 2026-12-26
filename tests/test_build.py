@@ -405,7 +405,7 @@ class OutputTest(unittest.TestCase):
                 execute(["cmake", "--install", tools.HERE / "build/cmake", "--prefix", folder, *part],
                         stdout=subprocess.DEVNULL, check=True)
             root = Path(folder) / "vg"
-            command = [root / ("vg" + tools.EXE), "run", root / "examples/chain.vg", "--target", "native"]
+            command = [root / ("vg" + tools.EXE), "run", root / "examples/compute/chain.vg", "--target", "native"]
             result = execute(command, cwd=root, env=os.environ | {"PATH": ""}, capture_output=True, text=True)
             self.assertEqual(result.stdout.splitlines()[:2], ["129", "66"], result.stderr)
 
@@ -565,7 +565,7 @@ class LauncherTest(unittest.TestCase):
     def test_no_build_tools_are_started(self):
         with tempfile.TemporaryDirectory() as folder:
             env = dict(os.environ, PATH="")
-            command = [tools.VG, "run", tools.EXAMPLES / "chain.vg", "--target", "native", "--out", folder]
+            command = [tools.VG, "run", tools.example("chain.vg"), "--target", "native", "--out", folder]
             result = execute(command, capture_output=True, encoding="utf8", env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("129", result.stdout.splitlines())

@@ -40,8 +40,8 @@ def launches(plan):
 
 
 class TypedTest(unittest.TestCase):
-    arrays = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
-    chain = (tools.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
+    arrays = tools.example("arrays.vg").read_text(encoding="utf-8")
+    chain = tools.example("chain.vg").read_text(encoding="utf-8")
 
     def test_typed_ir(self):
         program = parse(self.chain, fuse=False)
@@ -170,7 +170,7 @@ parallel for (auto f : coverage(map(points, project), map(points, identity), tar
 
 
 class LoopInferenceTest(unittest.TestCase):
-    source = (tools.EXAMPLES / "loops.vg").read_text(encoding="utf-8")
+    source = tools.example("loops.vg").read_text(encoding="utf-8")
     split = source.replace("    parallel for (int j", "}\ngpu void finish() {\n    parallel for (int j")
     split = split.replace("run();", "run(); finish();")
     inplace = source.replace("    parallel for (int j",
@@ -257,7 +257,7 @@ class LoopInferenceTest(unittest.TestCase):
 
 
 class StreamGraphTest(unittest.TestCase):
-    graph = (tools.EXAMPLES / "graph.vg").read_text(encoding="utf-8")
+    graph = tools.example("graph.vg").read_text(encoding="utf-8")
     join = """
 Array<float> a(65);
 Array<float> b(65);
@@ -358,8 +358,8 @@ cpu void main() { run(); }
 
 
 class GraphicsIRTest(GpuTest):
-    live = (tools.EXAMPLES / "live.vg").read_text(encoding="utf-8")
-    sail = (tools.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
+    live = tools.example("live.vg").read_text(encoding="utf-8")
+    sail = tools.example("sail.vg").read_text(encoding="utf-8")
 
     def test_coverage_ir(self):
         program = parse(self.live)
@@ -512,7 +512,7 @@ parallel for (auto f : draw(scene.vertices, target(pic,z))) { f.emit(vec3(f)); }
                 parse(self.live.replace(before, after))
 
     def test_split_dependencies(self):
-        program = parse((tools.EXAMPLES / "split.vg").read_text(encoding="utf-8"))
+        program = parse(tools.example("split.vg").read_text(encoding="utf-8"))
         shadow, day, edit, final = program.plan
         self.assertEqual(shadow.resources["occlusion"], "read_write")
         self.assertIn(("occlusion", DEPTH, "read"), day.arrays)
@@ -555,8 +555,8 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(red()); }
 
 
 class DemoTest(GpuTest):
-    source = (tools.EXAMPLES / "courtyard.vg").read_text(encoding="utf-8")
-    live = (tools.EXAMPLES / "live.vg").read_text(encoding="utf-8")
+    source = tools.example("courtyard.vg").read_text(encoding="utf-8")
+    live = tools.example("live.vg").read_text(encoding="utf-8")
 
     def test_mesh_compute_with_array_gpu(self):
         code = """
@@ -589,11 +589,11 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
                 products(change)
 
     def test_arrays_gpu(self):
-        source = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
+        source = tools.example("arrays.vg").read_text(encoding="utf-8")
         self.assertEqual(self.compute(source, dispatches=1, waits=1), ["84"])
 
     def test_chain_gpu(self):
-        source = (tools.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
+        source = tools.example("chain.vg").read_text(encoding="utf-8")
         for fuse, count in [(False, 3), (True, 2)]:
             with self.subTest(fuse=fuse):
                 self.assertEqual(self.compute(source, dispatches=count, waits=2, arrays=2, fuse=fuse),
@@ -822,7 +822,7 @@ cpu void main() {
         self.assertEqual(self.compute(code), ["7", "62", "0"])
 
     def test_array_errors(self):
-        source = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
+        source = tools.example("arrays.vg").read_text(encoding="utf-8")
         for change, error in [
             ("Array<float> a(0);", "length"),
             ("Array<Unknown> a(1024);", "Unknown"),
@@ -966,7 +966,7 @@ gpu void paint() {
             products(EYE + DRAW.replace("pic,z", "pic,pic"))
 
     def test_two_inputs(self):
-        split = (tools.EXAMPLES / "split.vg").read_text(encoding="utf-8")
+        split = tools.example("split.vg").read_text(encoding="utf-8")
         self.assertEqual(launches(products(split).plan),
                          ["arrays 1", "images 2 0", "depth scene occlusion", "color scene day z",
                           "compute scene", "color scene split z"])
@@ -1089,7 +1089,7 @@ parallel for (auto f : rasterize(large, farEye, target(pic,z))) {
             self.assertEqual(depths[center:center+4], frame[center:center+4])
 
     def test_sail_gpu(self):
-        sail = tools.EXAMPLES / "sail.vg"
+        sail = tools.example("sail.vg")
         code = sail.read_text(encoding="utf-8")
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

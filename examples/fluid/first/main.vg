@@ -1,4 +1,0 @@
-import "scene.vg";
-
-cpu void showFirst(Array<Ink> dye, int w) {}
-cpu void main() { runFirst(); }

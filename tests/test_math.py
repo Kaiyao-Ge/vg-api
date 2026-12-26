@@ -150,7 +150,7 @@ cpu void main() {
 
     def test_a_program_can_have_functions_with_the_same_names(self):
         self.assertGreater(len(FUNCTIONS), 40)
-        for path in sorted([*tools.EXAMPLES.glob("*.vg"), *tools.EXAMPLES.glob("*/main.vg")]):
+        for path in sorted(tools.EXAMPLES.rglob("*.vg")):
             source = path.read_text(encoding="utf8")
             if "void main()" not in source:
                 continue

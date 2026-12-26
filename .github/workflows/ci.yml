@@ -34,8 +34,7 @@ jobs:
             test_filter.FilterTest test_scan.ScanTest \
             test_demo.TypedTest test_demo.MapTest \
             test_demo.LoopInferenceTest test_demo.StreamGraphTest
-          # The first micrograd draft is rejected on purpose.
-          for file in $(grep -rl "^cpu void main()" examples | grep -v micrograd/first); do
+          for file in $(grep -rl "^cpu void main()" examples); do
             ./vg emit "$file" --after plan --out build/plan
             ./vg emit "$file" --after plan --no-fuse --out build/plan
           done
@@ -58,7 +57,7 @@ jobs:
           VK_LAYER_VALIDATE_SYNC: "1"
           VG_TEST_STORAGE: mapped
         run: |
-          ./vg run examples/arrays.vg -- --device llvmpipe | grep -x 84
+          ./vg run examples/compute/arrays.vg -- --device llvmpipe | grep -x 84
           VG_TEST_VULKAN=llvmpipe python3 -m tests \
             test_version_storage.VulkanStorageTest \
             test_record_prefetch \
@@ -73,17 +72,17 @@ jobs:
             test_math.MathTest.test_only_the_library_declares_instructions \
             test_math.MathTest.test_a_program_can_have_functions_with_the_same_names \
             test_math.MathTest.test_the_library_keeps_its_own_functions
-          ./vg run examples/lanterns.vg -- --device llvmpipe --headless --frames 1
+          ./vg run examples/graphics/lanterns.vg -- --device llvmpipe --headless --frames 1
           test -s preview.png
-          ./vg run examples/feedback.vg -- --storage auto --device llvmpipe --headless --frames 3
+          ./vg run examples/simulation/feedback.vg -- --storage auto --device llvmpipe --headless --frames 3
           mv preview.png build/auto.png
-          ./vg run examples/feedback.vg -- --storage mapped --device llvmpipe --headless --frames 3
+          ./vg run examples/simulation/feedback.vg -- --storage mapped --device llvmpipe --headless --frames 3
           cmp build/auto.png preview.png
-          cmake -S examples/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S examples/simulation/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/thermal --target thermal
           build/thermal/thermal assets/heat.png --device llvmpipe --headless --frames 2 --out build/result
           test -s build/result/heat.pgm && test -s build/result/preview.png
-          ./vg run examples/thermal/viewer.vg -- assets/heat.png --device llvmpipe --headless --frames 2 --out build/viewer
+          ./vg run examples/simulation/thermal/viewer.vg -- assets/heat.png --device llvmpipe --headless --frames 2 --out build/viewer
           cmp build/result/heat.pgm build/viewer/heat.pgm
           cmp build/result/preview.png build/viewer/preview.png
           VG_TEST_VULKAN=llvmpipe python3 -m tests test_targets.ThermalComputeTest test_fluid test_differential

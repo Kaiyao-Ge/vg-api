@@ -5,7 +5,7 @@ import sys
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
-WORK = ROOT / "build/stage15"
+WORK = ROOT / "build/ports"
 UP = WORK / "upstream"
 CUDA = "https://raw.githubusercontent.com/NVIDIA/cuda-samples/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878/"
 MG = "https://raw.githubusercontent.com/karpathy/micrograd/7bc720e951fe422b8f8814aa5aa1b64121d26b4c/"

@@ -1,0 +1,2 @@
+// The sum of an array. See LICENSE.
+gpu int total(Array<int> x) { return sum(x); }

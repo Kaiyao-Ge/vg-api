@@ -1,0 +1,5 @@
+// The fluid without a window, for the GPU or the CPU. See README.md for the options.
+import "application.vg";
+
+cpu void displayFluid(Fluid f) {}
+cpu void main() { runFluid(); }

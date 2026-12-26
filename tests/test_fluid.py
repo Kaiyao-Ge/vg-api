@@ -1,7 +1,6 @@
 """The oracle uses Python doubles, (x,y) coordinates and fresh fields at each stage."""
 from array import array
 import math
-import os
 from pathlib import Path
 import struct
 import tempfile
@@ -11,7 +10,7 @@ from . import tools
 from .cases import each
 from .test_app import APPLICATIONS, build, run
 
-FLUID = tools.EXAMPLES / "fluid"
+FLUID = tools.example("fluid")
 STROKES = [(.23,.36,120,45,.05,.65,1.4), (.76,.65,-110,-50,1.5,.08,.32),
            (.57,.23,-28,100,1.2,.6,.02)]
 
@@ -106,8 +105,6 @@ class FluidTest(unittest.TestCase):
             viscous = list(reference(12,24,2,8))[-1]
             root = Path(tmp)/target
             exe = build(root, FLUID/"main.vg", target)
-            first = (build(root/"original", FLUID/"first/main.vg", target)
-                     if os.environ.get("VG_TEST_ALL_FRAMES") else None)
             state, record, resumed = (root/name for name in ("state","record","resumed"))
 
             def simulate(*args, fail=None):
@@ -128,10 +125,6 @@ class FluidTest(unittest.TestCase):
             for i,ref in enumerate(samples,1):
                 simulate("--size","24","--dye","48","--frames",str(i),"--save",state)
                 compare(ref)
-                if first:
-                    r = run(first,target,"24","48",str(i),resumed)
-                    self.assertEqual(r.returncode,0,r.stderr)
-                    self.assertEqual(state.read_bytes(),resumed.read_bytes())
             simulate("--size","12","--dye","24","--viscosity","8","--frames","2","--save",state)
             compare(viscous)
             mask = root/"mask.png"

@@ -1027,7 +1027,7 @@ cpu void main() {
     def test_images_made_from_colors(self):
         """They follow the rules of other images. A copy keeps the four samples, so it can be drawn into again."""
         source = """
-import "../lib/graphics.vg";
+import "../../lib/graphics.vg";
 struct Corner { vec2 p; };
 Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
 Mesh<Corner> edge = { {vec2(-1,-1)}, {vec2(0.0003472,-1)}, {vec2(-1,1)},
@@ -1059,7 +1059,7 @@ cpu Image<vec4> current() { return color; }
 cpu Image<vec4> render(Image<vec4> old) { Image<vec4> next(vec4(0)); invert(old, &next); return next; }
 cpu void main() { BODY present(color); }
 """
-        path = tools.EXAMPLES / "views.vg"
+        path = tools.example("views.vg")
         for body, expected, copies in (
                 ("Image<vec4> old(2,2); draw(&color,1.0); old = color; draw(&color,0.0); see(old); see(color);",
                  [1, 0], 1),
@@ -1096,7 +1096,7 @@ cpu void main() { BODY present(color); }
     def test_draws(self):
         # The sampler follows the images that the fragment loop fetches.
         source = """
-import "../lib/graphics.vg";
+import "../../lib/graphics.vg";
 struct Corner { vec2 p; };
 Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
 Image<vec4> pixels(2,2);
@@ -1112,7 +1112,7 @@ cpu void main() {
     fill(); draw(&color,&z,tint,pixels); present(color);
 }
 """
-        path = tools.EXAMPLES / "views.vg"
+        path = tools.example("views.vg")
         with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log:
             image = tools.render(source.replace("SIZE", "vec4(0)"), Path(tmp), self.device, source_path=path)
             self.assertEqual(list(image[:4]), [255, 0, 0, 255])
@@ -1258,7 +1258,7 @@ cpu void main() {{
             path = Path(tmp)
             (path/"assets").mkdir()
             tools.save_png(path/"assets"/"coffee.png", 64, 64, bytes([255, 0, 0, 255]*64 + [0, 255, 0, 255]*64)*32)
-            self.run_app(tools.EXAMPLES/"floor.vg", path)
+            self.run_app(tools.example("floor.vg"), path)
             pixels = self.pixels(path/"preview.png")
         at = lambda y, x: list(pixels[4*(1440*y+x):][:4])
         self.assertEqual(at(10, 700), [196, 206, 221, 255])

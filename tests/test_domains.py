@@ -1,4 +1,4 @@
-"""Stage 4: logical extents, library regions and interchangeable GPU collectives."""
+"""Logical extents, library regions and interchangeable GPU collectives."""
 from itertools import accumulate
 import subprocess
 import unittest

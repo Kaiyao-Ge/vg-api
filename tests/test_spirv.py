@@ -815,7 +815,7 @@ cpu void main() { while (nextFrame()) { Depth z(4,4); Images<float> m(2,4,4); Im
 
     def test_modules_are_stable_and_name_the_source(self):
         for main, name in (("fluid/main.vg", b"solver.vg\0"), ("split.vg", b"split.vg\0")):
-            first, second = (products(tools.EXAMPLES / main).shaders for _ in range(2))
+            first, second = (products(tools.example(main)).shaders for _ in range(2))
             self.assertEqual(first, second)
             self.assertIn(name, b"".join(first.values()))
 

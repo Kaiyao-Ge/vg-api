@@ -7,7 +7,7 @@ from .test_access import STEP
 from .test_domains import SUM, ZIP
 from .test_values import ORDER
 
-EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples/compute"
 EXPLICIT = (ZIP.replace("selected;", "selected(130);").replace("right;", "right(130);")
             .replace("choose(65);", "print(selected.length()); print(right.length()); choose(65);"))
 INFERRED = """Array<int> x(4);

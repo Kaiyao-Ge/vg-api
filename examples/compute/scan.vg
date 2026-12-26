@@ -1,0 +1,16 @@
+// Prefix sums: prefix[i] is the sum of values[0] to values[i].
+Array<int> values(130);
+Array<int> prefix(130);
+
+gpu void run() {
+    prefix = scan(values);
+}
+
+cpu void main() {
+    for (int i = 0; i < values.length(); ++i) values[i] = i + 1;
+    run();
+    print(prefix[0]);
+    print(prefix[63]);
+    print(prefix[64]);
+    print(prefix[129]);
+}

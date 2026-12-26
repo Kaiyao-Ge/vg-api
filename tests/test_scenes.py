@@ -36,7 +36,7 @@ def reference(path):
 
 class SceneTest(GpuTest):
     def scene(self, name):
-        path, counts = tools.EXAMPLES / name / "main.vg", []
+        path, counts = tools.example(f"{name}/main.vg"), []
         limit = (SOFTWARE_LIMITS if "llvmpipe" in self.device else LIMITS)[name]
         for frames in FRAMES:
             image, _, stats = self.execute(path.read_text(encoding="utf8"), "auto", source_path=path, frames=frames)
@@ -68,7 +68,7 @@ class PictureTest(GpuTest):
     """Pictures without a hand-written program are compared with the geometry."""
     @patch.dict(os.environ, RESOLVES)
     def example(self, name, changes, frames=1):
-        path = tools.EXAMPLES / name
+        path = tools.example(name)
         source = path.read_text(encoding="utf8")
         for old, new in changes.items():
             self.assertIn(old, source)

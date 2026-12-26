@@ -1,4 +1,5 @@
 """Stable filtering and GPU-directed work sizes."""
+import re
 import subprocess
 import unittest
 
@@ -8,7 +9,8 @@ from .programs import parse, products
 from .shaders import GROUP_SIZE, host_calls, indirect, operand
 
 
-SOURCE = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf-8")
+# Without the prints, so that nothing waits for the GPU.
+SOURCE = re.sub(r"    print\(.*\n", "", tools.example("filter.vg").read_text(encoding="utf-8"))
 INLINE = SOURCE.replace("Array<Object> visible;", "").replace(
     "visible = filter(objects, isVisible);\n    transformed = map(visible, transform);",
     "transformed = map(filter(objects, isVisible), transform);")

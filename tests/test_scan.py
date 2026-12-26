@@ -9,8 +9,8 @@ from .programs import parse, products
 from .shaders import GROUP_SIZE, opcodes
 
 
-SCAN = (tools.EXAMPLES / "scan.vg").read_text(encoding="utf-8")
-COMPACT = (tools.EXAMPLES / "compact.vg").read_text(encoding="utf-8")
+SCAN = tools.example("scan.vg").read_text(encoding="utf-8")
+COMPACT = tools.example("compact.vg").read_text(encoding="utf-8")
 
 
 class ScanTest(unittest.TestCase):

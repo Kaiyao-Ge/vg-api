@@ -39,7 +39,7 @@ def temperatures(frames, feedback=None):
 
 class HeatTest(GpuTest):
     def test_feedback(self):
-        path = tools.EXAMPLES / "feedback.vg"
+        path = tools.example("feedback.vg")
         source = path.read_text(encoding="utf8")
         options = dict(source_path=path, frames=6)
         trace = []
@@ -61,7 +61,7 @@ class HeatTest(GpuTest):
         self.assertEqual(values[2*len(trace):], expected)
 
     def test_moving_sources(self):
-        path = tools.EXAMPLES / "heat.vg"
+        path = tools.example("heat.vg")
         source = path.read_text(encoding="utf-8")
         frames = 3
 

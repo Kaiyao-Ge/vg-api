@@ -7,6 +7,7 @@ from .cases import each
 from .differential import check, generate_transfers, mismatch, observe
 from .gpu import GpuTest
 from .programs import products
+from .test_filter import SOURCE as FILTER
 
 
 PAINT = """
@@ -232,19 +233,17 @@ cpu void main() {
         self.assertEqual(observe(source.replace("LAST", "40001"), "vulkan", {}), ([1, 3, 60000, 119994, 1, 1], "E0201"))
 
     def test_filter_length_and_values(self):
-        src = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf8")
         for cached in (False, True):
             loop = SUM.replace("a[", "transformed[").replace("a.length()", "transformed.length()")
             if cached:
                 loop = "int n=transformed.length();" + loop.replace("transformed.length()", "n")
-            values, stats = self.run_program(src.replace("    run();", "    run();" + loop))
+            values, stats = self.run_program(FILTER.replace("    run();", "    run();" + loop))
             self.assertEqual(values, [11267])
             self.assertEqual((stats["control_downloads"], stats["downloads"], stats["download_bytes"]),
                              (1, 1, 348))
 
     def test_new_length_and_empty_iteration(self):
-        src = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf8")
-        code = src.replace("    run();", """
+        code = FILTER.replace("    run();", """
     for (int j=0; j<3; ++j) {
         limit=float(j);
         run();

@@ -1,0 +1,8 @@
+// c = a*b. The arrays carry their shapes. See LICENSE.
+gpu void matrixMul(Array<float,2> a, Array<float,2> b, Array<float,2>& c) {
+    parallel for (int row, int col : range(c.length(0), c.length(1))) {
+        float value = 0;
+        for (int k=0; k<a.length(1); ++k) value += a[row,k]*b[k,col];
+        c[row,col] = value;
+    }
+}

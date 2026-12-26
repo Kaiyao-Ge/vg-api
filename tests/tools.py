@@ -16,6 +16,11 @@ EXE = ".exe" if os.name == "nt" else ""
 VG = TOOLS / f"vg{EXE}"
 
 
+def example(name):
+    """An example, whatever group it is in."""
+    return next(EXAMPLES.glob("*/" + name))
+
+
 def cmake(source, folder, target, *options, env=None):
     """Build this target of a project."""
     commands = [["--build", folder, "--target", target]]

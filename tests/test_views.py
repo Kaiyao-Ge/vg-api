@@ -13,7 +13,7 @@ from .gpu import GpuTest
 class ViewGpuTest(GpuTest):
     def render(self, *, a=0, b=0, frames=1, fuse=True, reference=False, change=None, reads=0,
                storage="mapped", transfers=None):
-        path = tools.EXAMPLES / "views.vg"
+        path = tools.example("views.vg")
         code = path.read_text(encoding="utf-8")
         code = code.replace("leftCutoff = 0", f"leftCutoff = {a}").replace("rightCutoff = 0", f"rightCutoff = {b}")
         if change:

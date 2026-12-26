@@ -105,13 +105,13 @@ def run(args, root):
         vel, pressure, dye = [array("f", base64.b64decode(s)) for s in data]
         original = [[v for i,v in enumerate(vel) if i%4<2], pressure[::4],
                     [v for i,v in enumerate(dye) if i%4<3]]
-        subprocess.run([*command,"24","48",str(n),snapshot], stdout=subprocess.DEVNULL, check=True)
+        subprocess.run([*command,"--size","24","--dye","48","--frames",str(n),"--save",snapshot], stdout=subprocess.DEVNULL, check=True)
         vg = fields(snapshot)
         for field, a, b, ref in zip(("velocity","pressure","dye"), vg, original, oracle):
             print(n, field, "VG vs WebGL", error(a,b), "VG vs Python", error(a,ref))
     times = []
     for k in range(10):
-        log = subprocess.check_output([*command,"96","384","108"], text=True)
+        log = subprocess.check_output([*command,"--frames","108"], text=True)
         if k:
             times.append(int(re.search(r"program_us=(\d+)",log)[1])/108000)
     for name, group in [("WebGL",result["ms"]),("VG",times)]:
@@ -122,7 +122,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upstream", type=Path)
     parser.add_argument("browser", type=Path)
-    parser.add_argument("exe", type=Path, help="Vulkan executable built from examples/fluid/first/main.vg")
+    parser.add_argument("exe", type=Path, help="Vulkan executable built from examples/simulation/fluid/main.vg")
     parser.add_argument("--device",default="RTX")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         run(parser.parse_args(), Path(tmp).resolve())

@@ -1,4 +1,4 @@
-"""Stage 17. Each case also runs in the independent source interpreter."""
+"""Copies of arrays keep their values. Each case also runs in the independent source interpreter."""
 import unittest
 from pathlib import Path
 import re
@@ -279,7 +279,7 @@ cpu void main() { reverse(); }"""
                     parse(source, target="vulkan", fuse=fuse)
 
     def test_fluid_versions(self):
-        path = Path(__file__).resolve().parents[1] / "examples/fluid/main.vg"
+        path = Path(__file__).resolve().parents[1] / "examples/simulation/fluid/main.vg"
         for target in ("native", "vulkan"):
             with self.subTest(target=target):
                 batches = parse(path.read_text(), source_path=path, target=target).plan

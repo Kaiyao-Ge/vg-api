@@ -232,7 +232,7 @@ cpu void main() {
         self.assertEqual(self.frame(src)[0][:4], RED)
 
     def test_sail_survives_interleaved_targets_and_unmerged_passes(self):
-        source = (tools.EXAMPLES / "sail.vg").read_text(encoding="utf-8")
+        source = tools.example("sail.vg").read_text(encoding="utf-8")
         reference, _ = self.frame(source)
         source = source.replace("Image<vec4> picture(vec4(0));\nDepth z(1);\n", "")
         source = source.replace("parallel for (auto v : boat.vertices)", """
@@ -261,7 +261,7 @@ cpu void main() {
             self.assertIn("passes=3" if fuse else "passes=5", log)
 
     def test_typed_split_preserves_day_and_restarts_depth(self):
-        src = (tools.EXAMPLES / "split.vg").read_text(encoding="utf-8")
+        src = tools.example("split.vg").read_text(encoding="utf-8")
         reference, _ = self.frame(src)
         fresh = src.replace("clear(z, 1);", "Depth fresh(1);").replace(
             "evening(day, &split, &z);", "evening(day, &split, &fresh);")

@@ -1,4 +1,4 @@
-"""Small executable model of the scalar/array part of spec.md.
+"""Small executable model of the scalar/array part of docs/spec.md.
 
 Only for finite, well-typed test programs. Deliberately independent of the
 compiler, generated code and the VG prelude. No fusion, storage plan or GPU.

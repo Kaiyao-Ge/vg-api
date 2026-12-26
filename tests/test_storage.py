@@ -141,7 +141,7 @@ cpu void main() {
 
 class PlacementGpuTest(GpuTest):
     def test_arrays_and_partial_write(self):
-        source = (tools.EXAMPLES / "arrays.vg").read_text(encoding="utf-8")
+        source = tools.example("arrays.vg").read_text(encoding="utf-8")
         for n in (1024, 65536):
             values, stats = self.run_program(source.replace("1024", str(n)))
             self.assertEqual(values, [84])
@@ -176,7 +176,7 @@ class PlacementGpuTest(GpuTest):
         self.assertIn("GPU array index out of bounds", error.exception.stdout)
 
     def test_chain_placements(self):
-        source = (tools.EXAMPLES / "chain.vg").read_text(encoding="utf-8")
+        source = tools.example("chain.vg").read_text(encoding="utf-8")
         # Both arrays are used by both processors. Swap only their placements.
         for policy, mapped, calls, size in (("mapped", 2, 0, 0), ("device", 0, 2, 264),
                                              ("mixed", 1, 1, 4), ("mixed-reverse", 1, 1, 260)):

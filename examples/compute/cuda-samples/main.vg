@@ -1,0 +1,20 @@
+// Three kernels of the CUDA Samples: reduction, histogram and matrix multiplication.
+import "reduction.vg";
+import "matrixMul.vg";
+import "histogram256.vg";
+
+cpu void main() {
+    Array<int> keys = {2,1,2,2};
+    print(total(keys));  // 7
+
+    Array<int> bins(256);
+    histogram(keys, &bins);
+    print(bins[2]);      // 3
+
+    Array<float> a = {1,2,3,4,5,6};
+    Array<float> b = {1,2,3};
+    Array<float,2> c(2,1);
+    matrixMul(reshape(a,2,3), reshape(b,3,1), &c);
+    print(c[0,0]);       // 14
+    print(c[1,0]);       // 32
+}

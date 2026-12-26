@@ -1,8 +1,0 @@
-import "scene.vg";
-import "display.vg";
-import "../../../lib/image.vg";
-
-cpu void main() {
-    previewPath("first.png");
-    runFirst();
-}

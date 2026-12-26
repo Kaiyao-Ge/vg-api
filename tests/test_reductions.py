@@ -13,7 +13,7 @@ BOUNDARIES = (1, GROUP_SIZE - 1, GROUP_SIZE, GROUP_SIZE + 1)
 
 
 class ReductionTest(unittest.TestCase):
-    source = (tools.EXAMPLES / "reduce.vg").read_text(encoding="utf-8")
+    source = tools.example("reduce.vg").read_text(encoding="utf-8")
 
     def test_map_reduce(self):
         program = parse(self.source)

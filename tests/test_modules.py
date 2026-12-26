@@ -760,7 +760,7 @@ class ThermalTest(GpuTest):
     def test_multi_image_host(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            app = build_app(tools.EXAMPLES / "thermal", root / "build", "thermal")
+            app = build_app(tools.example("thermal"), root / "build", "thermal")
             inputs = {}
             for w,h in ((7,3), (1,1), (97,65), (2,31)):
                 path = root / f"{w}x{h}.png"
@@ -789,7 +789,7 @@ class ThermalTest(GpuTest):
                 previous = image
 
             from .test_app import build, run
-            viewer = build(root, tools.EXAMPLES/"thermal/viewer.vg", "vulkan")
+            viewer = build(root, tools.example("thermal/viewer.vg"), "vulkan")
             out = root / "viewer"
             p = run(viewer, "vulkan", "--headless", "--frames", "5", "--out", out, *inputs)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
@@ -807,5 +807,5 @@ cpu void main() {
     a[0,0]=40; diffuse(a,&b);
     for (int i=0; i<4; ++i) print(b[i/2,i-i/2*2]);
 }"""
-        values, _ = self.run_program(src, source_path=tools.EXAMPLES / "thermal" / "other.vg")
+        values, _ = self.run_program(src, source_path=tools.example("thermal") / "other.vg")
         self.assertEqual(values, [20,5,5,0])

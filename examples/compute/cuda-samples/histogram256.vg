@@ -1,0 +1,5 @@
+// How often each key occurs. scatterAdd merges the keys that repeat. See LICENSE.
+gpu void histogram(Array<int> keys, Array<int>& bins) {
+    parallel for (int i : range(bins.length())) bins[i] = 0;
+    scatterAdd(keys, 1, &bins);
+}

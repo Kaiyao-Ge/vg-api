@@ -1,5 +1,5 @@
-import "../../examples/micrograd/nn.vg";
-import "../../examples/cuda-samples/kernels.vg";
+import "../../examples/compute/micrograd/nn.vg";
+import "../../examples/compute/cuda-samples/histogram256.vg";
 extern cpu int tick(float observed);
 
 // Extension exercise: a unary edge is sufficient. No edit to backward.

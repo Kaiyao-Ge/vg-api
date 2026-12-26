@@ -37,13 +37,16 @@ class PlanTest(unittest.TestCase):
             with self.subTest(new=new):
                 self.assertTrue(parse(INNER.replace(old, new), target="vulkan").sites)
 
-    def test_matrix_sizes_are_values(self):
-        path = tools.HERE / "tests/ports/measure.vg"
-        source = path.read_text()
-        self.assertFalse({"vg_pairs", "vg_work"} & analyze(source, source_path=path).arrays.keys())
+    def test_sizes_in_an_entry_are_values(self):
+        source = """gpu void pairs(Array<int>& a, int n) {
+    int half = (n+1)/2;
+    int work = a.length()/n*half;
+    parallel for (int i : range(work)) a[i] = i/half;
+}
+cpu void main() { Array<int> a(6); pairs(&a,3); print(a[3]); }"""
+        self.assertFalse({"vg_half", "vg_work"} & analyze(source).arrays.keys())
         for target in ("native", "vulkan"):
-            plan = parse(source, source_path=path, target=target).plan
-            self.assertEqual(sum(b.function == "matrixPair" for b in plan), 1)
+            self.assertEqual(sum(b.function == "pairs" for b in parse(source, target=target).plan), 1)
 
     def test_device_count_and_parallel_integer_sum(self):
         ir = parse(SUM)
@@ -59,10 +62,10 @@ class PlanTest(unittest.TestCase):
 
 class NativeTest(unittest.TestCase):
     def test_examples(self):
-        for name, expected in (("arrays",[84]), ("chain",[129,66]), ("cuda-samples/main",[7,3,14,32,32]),
+        for name, expected in (("arrays",[84]), ("chain",[129,66]), ("cuda-samples/main",[7,3,14,32]),
                                ("micrograd/main",[36,33,.9033203125,.6265289])):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
-                exe = build(Path(folder), tools.EXAMPLES/(name+".vg"), "native")
+                exe = build(Path(folder), tools.example(name + ".vg"), "native")
                 self.assertEqual([p.name for p in (exe.parent/"resources").iterdir()], ["app.o"])
                 result = run(exe, "native", *["cubic"]*(name == "micrograd/main"))
                 self.assertEqual(result.returncode, 0, result.stderr)

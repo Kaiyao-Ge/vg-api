@@ -19,13 +19,12 @@ from .test_domains import BASE, FILL, SUM, ZIP
 from .test_modules import reference
 from .test_values import ORDER, REGION
 
-PLATE = tools.EXAMPLES / "thermal/plate.vg"
+PLATE = tools.example("thermal/plate.vg")
 DIGEST = "adce39497309f841dac98ce60a4210c4fbb2583cb2a18abd00cc52fbbb3366d0"  # Of the feedback and the last pictures.
 LENGTH_ONLY = BASE + "cpu void main() {" + FILL + """
     choose(65); print(selected.length()); choose(0); print(selected.length());
 }"""
-FILTERED = (tools.EXAMPLES / "filter.vg").read_text(encoding="utf8").replace(
-    "    run();", "    run(); print(transformed.length()); print(transformed[86]);")
+FILTERED = tools.example("filter.vg").read_text(encoding="utf8")
 ALIAS = STEP.replace("step(data, &other)", "step(data, &data)").replace("other[0]", "data[3]")
 
 
@@ -40,7 +39,7 @@ class TargetTest(unittest.TestCase):
 
     def test_logical_program_is_independent_of_the_target(self):
         cases = [(PLATE, ("measure", "advance"))]
-        cases.extend((tools.EXAMPLES / (n + ".vg"), ()) for n in ("filter", "scan", "reduce"))
+        cases.extend((tools.example(n + ".vg"), ()) for n in ("filter", "scan", "reduce"))
         for path, entries in cases:
             logical, native = (text(path, place, exports=entries, target="native") for place in ("logical", "plan"))
             self.assertEqual(text(path, "logical", exports=entries), logical)
@@ -94,7 +93,7 @@ cpu void main(){
     @each({"arrays": [84], "chain": [129, 66], "graph": [32], "scan": [1, 2080, 2145, 8515],
            "reduce": [12299, 3, 8202]})
     def test_fixed_arrays_and_compound_updates(self, example, *values):
-        source = (tools.EXAMPLES / (example + ".vg")).read_text(encoding="utf8")
+        source = tools.example(example + ".vg").read_text(encoding="utf8")
         self.assertEqual(observe(source, "native", {}), (list(values), None))
 
     @each({"lengths": (LENGTH_ONLY, [65, 0]), "snapshots": (ORDER.replace("CALL", "show(total, change());"), [307]),

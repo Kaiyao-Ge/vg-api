@@ -20,7 +20,7 @@ OUT = ROOT / "build" / "scenes"
 
 
 def compile_scene(name):
-    path, folder = tools.EXAMPLES / name / "main.vg", OUT / name
+    path, folder = tools.example(f"{name}/main.vg"), OUT / name
     folder.mkdir(parents=True, exist_ok=True)
     subprocess.run([tools.VG, "emit", path, "--out", folder], check=True)
 
