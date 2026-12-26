@@ -7,8 +7,8 @@
 #include <vulkan/vulkan_xlib.h>
 #endif
 
-// Keep the offscreen renderer usable without a desktop.
-// Xlib has a type named Window.
+// Only open() needs a desktop, so rendering without a window works without one.
+// The name is AppWindow because Xlib has a type named Window.
 struct AppWindow {
 #ifdef _WIN32
   static constexpr const char* extension = "VK_KHR_win32_surface";
@@ -41,7 +41,7 @@ struct AppWindow {
     return instance.createWin32SurfaceKHRUnique({.hinstance = module, .hwnd = handle});
   }
 
-  // Return false once the user closes the window. Wait while nothing of it shows.
+  // Returns false once the user closes the window or presses Escape. Blocks while it is minimized or not shown.
   bool poll() {
     pressed = {};
     if (!IsWindowVisible(handle))
@@ -141,7 +141,7 @@ struct AppWindow {
     return result;
   }
 
-  // Return false once the user closes the window. Wait while nothing of it shows.
+  // Returns false once the user closes the window or presses Escape. Blocks while it is minimized or not shown.
   bool poll() {
     pressed = {};
     clicked = 0;
@@ -214,7 +214,7 @@ struct AppWindow {
 #endif
 };
 
-// Keep the shape of the image and centre it.
+// Returns the largest centered area of the window that keeps the aspect ratio of the image.
 inline vk::Rect2D fit(vk::Extent2D image, vk::Extent2D window) {
   const double scale = std::min(double(window.width) / image.width, double(window.height) / image.height);
   auto side = [&](uint32_t n) { return std::max(1u, uint32_t(std::lround(n * scale))); };
@@ -252,7 +252,8 @@ struct Swapchain {
     acquired = dev.createSemaphoreUnique({});
   }
 
-  // Follow the window. A window without an area cannot show anything and keeps its last size.
+  // Creates the swapchain, or recreates it if the window size has changed or stale is true. If the window has no area,
+  // returns false and keeps the last swapchain and extent.
   bool resize(bool stale = false) {
     const auto caps = gpu.getSurfaceCapabilitiesKHR(surface);
     if (!caps.currentExtent.width || !caps.currentExtent.height)
@@ -283,7 +284,8 @@ struct Swapchain {
     return true;
   }
 
-  // The window can change between the start of a frame and its presentation.
+  // Acquires the next swapchain image. The window can change after the start of a frame, so this checks its size again.
+  // Returns false if the window has no area.
   bool acquire() {
     for (bool stale = false; resize(stale); stale = true)
       try {

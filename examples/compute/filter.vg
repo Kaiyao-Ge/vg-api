@@ -1,4 +1,4 @@
-// Selects on the GPU. The later loops run only for the elements that remain.
+// Filters an array on the GPU. The later loops run only for the elements that remain.
 struct Object { int id; float depth; };
 Array<Object> objects(130);
 Array<Object> visible;

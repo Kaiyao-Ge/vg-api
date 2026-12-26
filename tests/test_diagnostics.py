@@ -35,7 +35,7 @@ cpu void main() {
     }
 }
 """
-# A statement in four parts, of which the second and the last but one repeat. # is the number of the repetition.
+# A statement in five parts, of which the second and the fourth repeat. # is the number of the repetition.
 # Then the column where the 201st level begins.
 NESTED = {
     "conversions": ("k = ", "int(", "k", ")", ";", 805),

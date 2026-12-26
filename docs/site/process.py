@@ -9,6 +9,7 @@ HERE = Path(__file__).resolve().parents[2]
 PAGE = HERE / "docs/process.md"
 VG = HERE / "build/vg" / ("vg.exe" if (HERE / "build/vg/vg.exe").exists() else "vg")
 KERNEL = re.compile(r"kernel=\d+ (\w+) (\w*) (?:(\S+?):(\d+):\d+(?: in \w+\(\))?|\w+) ?(.*)")
+CHECKED = "运行时检查下标"
 TITLES = {"compact": "筛选", "scan": "扫描", "sum": "求和", "max": "最大值", "scalar": "更新标量"}
 
 
@@ -68,21 +69,22 @@ def steps(text, batches, draws):
         own = [(name.removeprefix("vg_"), use) for name, use in uses
                if use != "size" and not re.match(r"vg[A-Z]|vg_ranks$", name)]
         reads = [name for name, use in own if "read" in use]
-        checked = ["运行时检查下标"] * (["vgFault", "read_write"] in uses)
+        checked = [CHECKED] * (["vgFault", "read_write"] in uses)
         if kind == "coverage":
             written = re.findall(r"rw:(\w+)", images)
             result.append(((file, line), "渲染通道", [f"写 {names(written)}", f"读 {names(reads)}", *checked], 0))
             result += [(next(draws), "绘制", [], 1) for _ in range(int(count))]
             continue
         copies = [name[7:] for name, _ in uses if name.startswith("vgNext_")]
-        if "no bounds checks if" in part:  # Another version of a loop above.
-            next(step for step in result if step[0] == (file, line))[2].append("长度足够时使用不检查下标的版本")
+        if "no bounds checks if" in part:  # The variant without bounds checks of a loop listed above.
+            notes = next(step for step in result if step[0] == (file, line))[2]
+            notes[notes.index(CHECKED)] = "启动前比较长度，足够时跳过逐项检查"
         elif line and (not result or result[-1][0] != (file, line)):
             writes = [name for name, use in own if "write" in use] + copies
             result.append(((file, line), TITLES.get(detail, "循环"), [f"读 {names(reads)}"] * bool(reads) +
                            [f"写 {names(writes)}"] * bool(writes) + checked +
                            [f"{name} 的新值写入另一份存储" for name in copies], 1))
-        else:  # The launches of one collective operation. The last one that writes a variable has the result.
+        else:  # A further launch of a collective operation. The last one that writes a variable writes the result.
             place, title, notes, launches = result.pop()
             writes = [name for name, use in own if "write" in use]
             notes = [note for note in notes if not (writes and note.startswith("写 "))]
@@ -109,8 +111,7 @@ def version(program, source, shown):
                      + "".join(f"<br>{escape(note)}" for note in notes) + "</li>")
     rows += f'<li class="pass">源码的其余部分还有 {hidden} 步，其中一些只在开始时执行</li>' * bool(hidden)
     return (f'<div class="columns"><pre class="source">{code}</pre><ol>{rows}</ol></div>'
-            f"<details><summary>编译器的原始输出</summary><p>以 <code>vg</code> 开头的名称是编译器加入的数组。</p>"
-            f"<pre>{escape(text)}</pre></details>")
+            f"<details><summary>编译器的原始输出</summary><pre>{escape(text)}</pre></details>")
 
 
 def interactive():

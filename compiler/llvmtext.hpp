@@ -68,7 +68,7 @@ struct Symbol {
   std::deque<Region> blocks = {};
   int values = 0;  // Every parameter, result, instruction and block without a name has a number.
   std::map<std::string, int> names = {};
-  bool weights = false;  // Does a branch say which side is likely?
+  bool weights = false;  // True if a branch has weights for its two sides.
 
   Val address() const { return {kind, vg::text("@\"", name, "\"")}; }
   Val value(Kind kind) { return {kind, vg::text("%\".", ++values, "\"")}; }

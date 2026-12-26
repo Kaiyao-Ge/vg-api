@@ -5,7 +5,7 @@
 
 using Clock = std::chrono::steady_clock;
 
-// The frame loop, and the way out of an image: to the window, or to a buffer that the CPU reads at the end.
+// The frame loop and the output of images: to the window, or to a buffer that the CPU reads at the end.
 struct Presenter {
   const vg::Options& options;
   Device& device;

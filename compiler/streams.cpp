@@ -84,7 +84,7 @@ namespace {
 using Steps = std::vector<Node>;  // Several stream operations of one launch, or one statement.
 using Arrays = Table<Array>;
 
-// Beyond the element inputs we only allow immutable value snapshots.
+// Returns true if the expression reads only its element inputs and global values, and writes nothing.
 bool pointwise(Node expr, const Program& program) {
   auto uses = program.effects(expr);
   return std::ranges::all_of(uses, [&](auto& use) { return program.values.has(use.first) && use.second == "read"; });
@@ -293,7 +293,8 @@ std::vector<size_t> groups(Nodes operations, const Arrays& arrays, const Set<>& 
       continue;
     }
     if (std::ranges::any_of(parts, [&](Node a) { return !arrays.has(a->name); })) {
-      // Unknown aliases permit only the adjacent, same-object tail.
+      // An array here may alias another one. Fuse the step only with the map directly before it, and only if its single
+      // input is the result of that map and it writes to the same array.
       if (prev && prev->op == Map && only(to)) ends[i - 1] = i;
       barrier = here + 1;
       continue;

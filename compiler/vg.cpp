@@ -25,7 +25,8 @@ int _dowildcard = 0;  // "*.txt" stays an argument, as on Linux.
 namespace fs = std::filesystem;
 using namespace vg;
 
-// The console shows UTF-8 while this lives. Only then, because the user's compiler needs the page of the user.
+// Sets the console to UTF-8 and restores the old code page at the end of its lifetime, because the user's compiler
+// needs the code page of the user.
 struct Utf8 {
 #ifdef _WIN32
   UINT before = GetConsoleOutputCP();
@@ -262,14 +263,14 @@ static void emit(const Arguments& arguments) {
     Files all{{"app.o", std::move(files.at("app.o"))}};
     files.erase("app.o"), files.erase("app.ll");
     std::ranges::move(files, std::back_inserter(all));
-    return publish(all, arguments.out, "vg module");  // A host can also load another one.
+    return publish(all, arguments.out, "vg module");  // The same owner for all, so one module can replace another.
   }
   fs::create_directories(arguments.out);
   for (auto& [name, data] : files) save(arguments.out / name, data);
 }
 
 #ifdef _WIN32
-// Ctrl+C ends the program. This one goes on, to give the console its page back.
+// Ctrl+C ends the VG program. This process continues, so that it can restore the code page of the console.
 static ::BOOL WINAPI survive(DWORD event) { return event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT; }
 #endif
 
@@ -294,8 +295,8 @@ static int run(const std::vector<std::string>& words) try {
   auto command = arguments.program;
   command.insert(command.begin(), exe);
   const auto code = play(command);
-  // A VG program ends with 0, or with 1 after an error message. The user ended it with Ctrl+C on Windows if the code is
-  // 0xC000013A. Any other end left no message.
+  // A VG program returns 0, or 1 after an error message. On Windows, 0xC000013A means that the user pressed Ctrl+C.
+  // With any other code the program has printed no message, so print one here.
   if (code != 0 && code != 1 && code != 0xC000013A) {
     std::ostringstream text;
     text << "The program ended abnormally with code ";
@@ -307,7 +308,7 @@ static int run(const std::vector<std::string>& words) try {
 } catch (const Error& error) {
   say(std::cerr, error.what());
   return 1;
-} catch (const fs::filesystem_error& error) {  // Its text has the code page of Windows.
+} catch (const fs::filesystem_error& error) {  // Do not print what(), because it uses the code page of Windows.
   say(std::cerr, "Cannot access " + utf8(error.path2().empty() ? error.path1() : error.path2()));
   return 1;
 } catch (const std::exception& error) {
@@ -328,7 +329,7 @@ int main(int argc, char** argv) {
     auto word = fs::path(argv[i]).u8string();
     work.words.emplace_back(word.begin(), word.end());
   }
-  // Expressions can be deep.
+  // Run in a thread with a large stack, because the passes recurse over expressions.
   pthread_attr_t deep;
   pthread_attr_init(&deep);
   pthread_attr_setstacksize(&deep, 64 << 20);

@@ -14,12 +14,12 @@ def text(source, place, **options):
 
 
 def analyze(source, **options):
-    """The program as every target gets it."""
+    """Returns the program after the pass `logical`. It is the input of every target."""
     return Program(text(source, "logical", **options))
 
 
 def parse(source, **options):
-    """The program with its batches, as the products show it."""
+    """Returns the program after the pass `plan`, with its batches."""
     return Program(text(source, "plan", **options))
 
 

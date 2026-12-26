@@ -418,7 +418,7 @@ cpu void fill(Array<int>& a, Array<float>& x, Array<float>& y) {
     for (int i=0; i<a.length(); ++i) { a[i] = i-300*(i/300)-400; x[i] = 0.5*a[i]; y[i] = i/4096-1; }
 }
 """
-# Global arrays fix the number of passes, parameters choose it for each call.
+# The number of passes is fixed for global arrays. For parameters it depends on the length at each call.
 REDUCE = FILL + """
 int isum = 0; int imax = 0; int idot = 0;
 float fsum = 0.0; float fmax = 0.0; float fdot = 0.0;
@@ -449,7 +449,7 @@ cpu void main() {""" + "".join(f"""
     fill(&a{n},&x{n},&y{n});
     prefix{n}(); show(s{n},t{n});
     prefix(a{n},x{n},&s{n},&t{n}); show(s{n},t{n});""" for n in LENGTHS) + "\n}\n"
-# Lengths known only to the device, including zero, and one passed on as a loop count.
+# Lengths that only the GPU stores, including zero. One of them is used as a loop count.
 FILTER = """
 Array<int> data(300); Array<int> kept; Array<int> mapped; Array<int> prefix; Array<int> only;
 Array<float> real(300); Array<float> some;
@@ -509,7 +509,7 @@ cpu void main() {
 }
 """
 PREFETCH = FOLD.replace("CALLS", "sized(1); sized(7); sized(8); sized(9); sized(17);")
-# Only a filter yields an empty array. Its length lives on the device, which rules out the prefetch.
+# Only a filter yields an empty array. Its length is stored on the GPU, so the loop cannot use the prefetch.
 EMPTY = """
 struct Pair { int x; float y; };
 Array<Pair> all(17); Array<Pair> kept;
@@ -555,7 +555,7 @@ MESH_EXPECTED = [
     -1, -3, 0.5, 0, 4, 2, 2, 13, -5, 1.5, 1, 10, 5, 8, 5, 5, -2.5, 2, 16, 50**0.5, 14,
     0, 0, 3.5, 3, -4, -2, -2, 2, 2, 4.5, 4, -10, -5, -8, 24, 4, -5.5, 5, -16, 32**0.5, -14]
 
-# A subscript runs once, and user names never meet the writer's own.
+# A subscript is evaluated once, and names of the program do not collide with names of the SPIR-V writer.
 NAMES = """
 struct u32 { float a; float b; };
 Array<u32> pairs(2); Array<vec2> v(8); Array<vec4> w(2); Array<int> k(2);
@@ -577,7 +577,7 @@ cpu void main() {
 }
 """
 
-# None takes the values of the reference interpreter, which has no vectors.
+# None means that the reference interpreter computes the expected values.
 PROGRAMS = {
     "integers": (INTEGERS, None), "floats": (FLOATS, None), "components": components(), "geometry": GEOMETRY,
     "swizzles": SWIZZLES, "records": (RECORDS, RECORDS_EXPECTED), "helpers": (HELPERS, None),
@@ -587,7 +587,7 @@ PROGRAMS = {
     "names": (NAMES, [5, 6, 0, 2, 4, 1, 3, 6, 3, 11]),
 }
 
-# Exactly one lane fails, so the report does not depend on the schedule.
+# Exactly one iteration fails, so the report does not depend on the schedule.
 FAULT = """
 Array<int> a(5); Array<int> key(5); Array<int,2> board(3,4); Array<vec3> points(5);
 int total = 0;
@@ -635,7 +635,8 @@ FAULTS = {
                       "at index [1, 0] with iteration"),
     "device count": (fault(calls="key[0] = -7; add(); again(total);"), "E0202", "GPU range out of bounds (count -1"),
 }
-# One lane or the first vertex fails. What it leaves behind must not reach the limit, which only protects the device.
+# One iteration or the first vertex fails and leaves a step of 0. The later loop must stop because of the failure.
+# The limit of 100000 only protects the device.
 WALK = "for (int k=0; k<9 && n[i]<100000; k += step[i]) n[i] += 1;"
 ROUNDS = "{ int rounds = min(int(1.0/float(step[i])),100000); for (int k=0; k<rounds; ++k) n[i] += 1; }"
 TWO = """
@@ -693,12 +694,12 @@ class SpirvTest(unittest.TestCase):
         default, reference = (self.report(source, options) for options in ({}, {"reference": True}))
         self.assertIn(text, default)
         self.assertEqual(default[:8], f"VG {code}")
-        # Either lane of a conflict may report the other. The words stay the same.
+        # Either iteration of a conflict may report the other, so compare the words without their order.
         self.assertEqual(sorted(default.split()), sorted(reference.split()))
 
     @each(LATER)
     def test_later_loops_read_the_record(self, name, source):
-        """The loop has no check, so its launch neither writes the record nor needs a ticket."""
+        """The later loop has no check. It reads the error record but does not write it. Its launch needs no ticket."""
         made = products(source)
         module = made.shaders["0.frag" if name == "vertex to fragment" else "1.comp"]
         self.assertEqual(opcodes(module).count("AtomicLoad"), 1)
@@ -708,7 +709,8 @@ class SpirvTest(unittest.TestCase):
             self.assertEqual(made.host.count('call i32 @"vg_ticket"'), 1)
 
     def test_loops_test_for_a_failure(self):
-        """Not at all if they count between values from the host, before the loop if they count, else in every round."""
+        """A counting loop between values from the CPU has no test, any other counting loop one test before it. All
+        other loops test in every iteration."""
         never = ("int k=0; k<n; ++k", "int k=n; k>=0; k-=2", "int k=0; s<9 && k<=4; k+=3", "int k=0; t>k; ++k",
                  "int k=0; k<a.length(); ++k", "int k=g; k<t*g; ++k", "int k=0; k<m && k<n; ++k")
         before = ("int k=0; k<m; ++k", "int k=m; k>=0; k-=2", "int k=a[i]; k<4; ++k", "int k=at(i+n); k<4; ++k",
@@ -764,7 +766,7 @@ gpu void run() {{ parallel for (int i : range(2)) {{ vec4 v = vec4(0.0); {target
 cpu void main() {{ run(); }}""")
 
     def test_constant_expressions(self):
-        """Every step is rounded once. A driver may not reach the nearest float."""
+        """The compiler rounds every step to the nearest float. The arithmetic of a driver may be less exact."""
         for text, value in (("4.0/3.0", 4/3), ("-1/3.0", -1/3), ("float(2+5)/7.1-1.0", -0.014084518), ("1e40", math.inf),
                             ("300.0*9.81", 2943.00024), ("0.1+sqrt(2.0)*3.0", 4.3426404)):
             with self.subTest(text):
@@ -775,7 +777,7 @@ cpu void main() {{ run(); }}""")
                 self.assertIn(struct.pack("<f", value), module)
 
     def test_constant_divisors(self):
-        """They become factors, except where a device could flush the factor to zero."""
+        """A division by a constant becomes a multiplication, unless a device could flush the reciprocal to zero."""
         for text, slow in (("x/3.0", 0), ("(vec2(x)/vec2(3,7)).y", 0), ("(vec2(x)/3.0).y", 0), ("x/3e38", 1), ("x/0.0", 1),
                            ("(vec2(x)/vec2(3,3e38)).y", 1), ("x/a[i]", 1), ("float(i/3)", 0)):
             with self.subTest(text):
@@ -793,7 +795,7 @@ cpu void main() { run(); }""")
         self.assertNotIn("Select", opcodes(module))
 
     def test_hidden_pixels(self):
-        """Without discard the depth test comes first. An image is never empty, so limits need no check."""
+        """Without discard the depth test runs first. An image is never empty, so clamped indices need no check."""
         for body, early, checks in (("f.emit(vec4(a[f.k]));", True, 1), ("if (f.k > 1) discard; f.emit(vec4(1));", False, 0),
                                     ("int x = clamp(f.k,0,z.length(1)-1); f.emit(vec4(z[0,x]));", True, 0),
                                     ("vec3 p = vec3(f.k); mat4 v = mat4(vec4(1),vec4(1),vec4(1),vec4(1)); "

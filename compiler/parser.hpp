@@ -12,13 +12,14 @@ struct Signature {
   int start;  // The first token of the body.
 };
 
-// The value of a call, or without one the steps of the GPU region that it stands for.
+// The result of a call: a value, or, if `value` is empty, the steps that the call expands to in a GPU entry.
 struct Called {
   Node value = {};
   std::vector<Node> steps = {};
 };
 
-// A function in a stream argument, with what changes before its last call.
+// A function that a stream argument of a GPU region calls, and what the region writes before the last such call.
+// checkBorrows reports an error if the function reads any of it.
 struct Reading {
   string_view caller, reader;
   Table<bool> written;
@@ -27,7 +28,7 @@ struct Reading {
 
 Type numeric(string_view name);  // Numbers and vectors.
 bool isSampling(string_view name);
-// Write one number between the loops of a GPU function.
+// The step that writes one number between the loops of a GPU function.
 Node scalarStep(Node to, Node value);
 
 std::string typesOf(Nodes nodes);
@@ -37,22 +38,22 @@ struct Parser {
   string_view root;
   Set<> files;
   int pos = 0;
-  int depth = 0, total = 0;  // What encloses this place in its function, and with its callers, see NESTING.
+  int depth = 0, total = 0;  // The nesting depth in this function, and with all callers. See NESTING and CALLED.
   string_view function, stage = "cpu", format, looping;
   const Type automatic = type("auto"), sampled = type("sampled");
   Type result = VOID;
-  bool constant = true;           // Outside functions every expression is one.
+  bool constant = true;           // True outside functions, where every expression must be constant.
   bool trial = false;
-  int regionCall = -1;            // Where a call stands alone in a GPU entry.
-  const Site* entry = nullptr;    // The call of the program that led into the library.
-  std::vector<string_view> context, callers;  // The second are the calls that asked for the function being parsed.
+  int regionCall = -1;            // The token of the last call that is a whole statement of a GPU entry.
+  const Site* entry = nullptr;    // Inside the library: the call in the program that led there. Otherwise null.
+  std::vector<string_view> context, callers;  // `callers`: the calls that instantiated the function being parsed.
   Table<Node> vars;
   Node fragment;
   Set<> readonly, expanding;
   std::vector<Type> outputs;
-  Uses* uses = newUses();         // Those of the body being parsed.
+  Uses* uses = newUses();         // The uses of the body being parsed.
 
-  Table<const Site*> entries;     // That call for each function that exists because of it.
+  Table<const Site*> entries;     // Copy of a library function -> the value of `entry` for its body.
   Table<std::optional<string_view>> copies;
   Table<std::pair<string_view, Table<Node>>> origins;  // The source of a copy, and the functions among its arguments.
   Table<Function> functions;
@@ -67,8 +68,8 @@ struct Parser {
   Table<string_view> places;      // The line of each global name.
   Table<string_view> names;       // What messages call a temporary, or a function that needed another name here.
   Table<Node> values;
-  Table<Node> globals, shared;    // Until the first function these are the constants, of the program and the library.
-  Records records, state;         // The second are those that contain arrays.
+  Table<Node> globals, shared;    // Constants of the program and the library. `globals` later gets arrays and values.
+  Records records, state;         // `state`: the records that contain arrays.
   Table<Mesh> meshes;
   Table<Signature> signatures;
   std::vector<string_view> work;
@@ -76,7 +77,7 @@ struct Parser {
   Table<Uses*> bodyUses;          // The uses of each function body.
   Table<std::vector<string_view>> externals;
   std::vector<Reading> reads;
-  Table<bool> launches;           // See launched.
+  Table<bool> launches;           // The known results of launched().
   Set<> exports;
   std::vector<Node> startup;
 

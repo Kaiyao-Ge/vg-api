@@ -13,11 +13,11 @@
 #include "values.hpp"
 
 namespace vg {
-constexpr int NESTING = 200;    // Statements, operands and ?: around anything.
-constexpr int CALLED = 20'000;  // The same with all callers.
-constexpr int LONGEST = 5000;   // Operators in a row.
+constexpr int NESTING = 200;    // Maximum nesting of statements, operands and ?: in one function.
+constexpr int CALLED = 20'000;  // Maximum nesting including all callers.
+constexpr int LONGEST = 5000;   // Maximum depth of an expression that a chain of operators builds.
 
-// 0 for all else.
+// Returns 0 if the token is not a binary operator.
 static int precedence(string_view op) {
   constexpr std::pair<string_view, int> LEVELS[] = {
       {"||", 1}, {"&&", 2}, {"|", 3}, {"^", 4}, {"&", 5}, {"==", 6}, {"!=", 6}, {"<", 7}, {"<=", 7}, {">", 7},
@@ -48,7 +48,8 @@ static bool isReserved(string_view name) {
          numeric(name);
 }
 
-// An export becomes a method, which hides what its class inherits. The last lines are the words of C++.
+// An export becomes a method of a C++ class, so it cannot have the name of a member that this class uses or inherits,
+// or of a C++ keyword. The keywords start at alignas.
 constexpr string_view NO_METHOD =
     " main array values Module Session Call invoke "
     "alignas alignof and and_eq asm auto bitand bitor bool break case catch char char8_t char16_t char32_t class "
@@ -67,7 +68,7 @@ static Set<> structs(std::span<const Token> tokens) {
   return result;
 }
 
-// Does a continue of the enclosing loop occur here?
+// Returns true if these statements contain a continue of the enclosing loop.
 static bool skips(Nodes body) {
   return std::ranges::any_of(body, [](Node s) { return s->op == Continue || (is(s, If, Else) && skips(s->body)); });
 }
@@ -79,7 +80,7 @@ Node scalarStep(Node to, Node value) {
 Parser::Parser(Source& source) : tokens(source.tokens), root(source.root), files(source.files) {
   for (auto& token : tokens) reserved.insert(token.text);
   libraryRecords = structs(tokens.first(source.library));
-  // The program keeps its names. A record of the library steps aside.
+  // If the program and the library declare a record with the same name, rename the one of the library.
   auto own = structs(tokens.subspan(source.library));
   for (auto name : libraryRecords)
     if (own.has(name)) {
@@ -95,7 +96,7 @@ const Site* Parser::site(int at) const {
   auto& token = tokens[at];
   Site site{token.file->name, token.line, token.column, token.code, title(function), context, {}};
   if (!entry) return place(site);
-  // A library is not at fault for what it was given.
+  // Report an error in the library at the call in the program that led there.
   Site reached = *entry;
   reached.inside = text(site.label());
   return place(reached);
@@ -170,7 +171,7 @@ string_view Parser::declaration(bool function) {
   places[name] = line(pos - 1);
   auto known = signatures.find(name);
   if (known && library(known->start) && !library()) {
-    // The program keeps its names. A function of the library steps aside.
+    // If the program and the library declare a function with the same name, rename the one of the library.
     auto aside = separate(name);
     auto move = [&](auto& table) {
       if (!table.has(name)) return;
@@ -184,7 +185,7 @@ string_view Parser::declaration(bool function) {
   return name;
 }
 
-// A new variable cannot hide another one.
+// Reports an error if a variable with this name is already visible.
 void Parser::fresh(string_view name) {
   auto known = vars.find(name);
   if (!known) return;
@@ -192,14 +193,15 @@ void Parser::fresh(string_view name) {
   fail(join("Duplicate variable ", name, global && global->at == known->at ? join(", see ", places.at(name)) : ""));
 }
 
-// Another name for a function that shares its own.
+// Reserves a new internal name for a function whose name is already in use. Messages still show the original name.
 string_view Parser::separate(string_view name) {
   auto result = temporary(name.substr(0, name.find_last_not_of("+-*/") + 1), {})->name;
   names[result] = name;
   return result;
 }
 
-// Functions with one name differ in the types of their parameters. Only the first keeps the name here.
+// Overloads differ in the types of their parameters. The first one keeps its name, unless it is an operator. All
+// others get new internal names.
 string_view Parser::overload(string_view name, string_view stage, Nodes params, bool single) {
   auto& family = overloads[library()][name];
   for (auto other : family) {
@@ -245,7 +247,7 @@ void Parser::record() {
   if (std::ranges::any_of(fields, [](auto& field) { return field.second->array(); })) state[name] = fields;
 }
 
-// As the system writes a path, without empty parts.
+// The path with the separators of the system, without empty and "." components.
 static string_view plain(const std::filesystem::path& path) {
   std::filesystem::path result;
   for (auto& part : path)
@@ -440,7 +442,7 @@ void Parser::parse(const std::vector<std::string>& wanted) {
       if (!kind->image()) continue;
       formats[name] = rest[0]->name;
       for (Node color : rest.skip(1)) clears.push_back(make(Clear, {var(kind, name), color}));
-    } else if (accept("const")) {  // Only a name: every use reads as the value itself.
+    } else if (accept("const")) {  // Has no storage. Every use is replaced by the value.
       auto kind = this->kind();
       auto name = declaration();
       take("=");
@@ -491,7 +493,7 @@ void Parser::parse(const std::vector<std::string>& wanted) {
     if (launch) resultEntry(name, own, result, writable);
     else functions[name] = definition(name, own, writable);
   }
-  function = "", entry = nullptr, pos = int(tokens.size()) - 1;  // What is missing now is missing at the end.
+  function = "", entry = nullptr, pos = int(tokens.size()) - 1;  // Later errors refer to the end of the source.
   if (auto main = functions.find("main"); main && !setup.empty() && exports.empty()) {
     main->body = setup + main->body;
     setup.clear();
@@ -503,7 +505,7 @@ Program Parser::bind(bool fuse) {
   checkRecursion(*this);
   checkBorrows(*this);
   inlineCalls(functions, state);
-  // Sequence arguments while a CPU record is still one operand.
+  // Fix the order of evaluation before bindValues splits CPU records into their fields.
   orderValues(functions, reserved, state);
   bindValues(*this);
   auto library = expansions();
@@ -535,7 +537,7 @@ Table<Function> Parser::expansions() const {
   for (auto name : needed) {
     auto own = apart();
     own.stage = "gpu", own.result = VOID;
-    // Each use renames its temporaries.
+    // These names can repeat, because each use of an expansion renames its temporaries.
     std::erase_if(own.reserved, [](string_view word) { return word.starts_with("vg_"); });
     std::vector<Node> args;
     for (Node p : own.signatures.at(own.shipped(name)).params)
@@ -560,7 +562,7 @@ std::pair<std::vector<Node>, Set<>> Parser::enter(string_view name) {
   Set<> writable;
   for (Node& p : its.params) {
     const auto source = p->name;
-    // A helper expanded in this body still means the global that a parameter hides.
+    // Rename a parameter that hides a global, because a helper expanded in this body can still use the global.
     p = replace(p, {.name = globals.has(source) || meshes.has(source) ? temporary(source, {}, p->type)->name : source});
     if (auto borrowed = this->writable.find(name); borrowed && borrowed->has(source)) writable.add(p->name);
     vars[source] = p;
@@ -587,32 +589,32 @@ Function Parser::definition(string_view name, const std::vector<Node>& params, c
 }
 
 namespace {
-struct Launch {};  // The function on trial needs a launch of its own.
-struct Undecided {  // The function on trial calls one whose own trial comes first.
+struct Launch {};  // Thrown by a trial if the function needs a launch of its own.
+struct Undecided {  // Thrown by a trial if the function calls another one that must be tried first.
   string_view name;
 };
 }
 
-// Is this function with a result a launch of its own? All others are evaluated wherever they are called.
-// Only the types tell which functions its body calls, so a copy of the parser tries to read it as one value.
+// Returns true if this function has a result and needs a launch of its own. Otherwise its calls are ordinary calls or
+// are expanded. The overloads that the body calls depend on types, so a copy of the parser tries to parse the body.
 bool Parser::launched(string_view name) {
   auto& its = signatures.at(name);
   if (its.stage == "cpu" || constant || externals.has(name) || among(its.result, VOID, automatic)) return false;
   if (auto known = launches.find(name)) return *known;
   if (trial) throw Undecided{name};
-  for (std::vector waiting{name}; !waiting.empty();) {  // Trials do not nest, so a chain of calls can be long.
+  for (std::vector waiting{name}; !waiting.empty();) {  // An explicit stack, so long chains of calls do not recurse.
     try {
       launches[waiting.back()] = tried(waiting.back());
       waiting.pop_back();
     } catch (const Undecided& callee) {
-      if (std::ranges::count(waiting, callee.name)) launches[callee.name] = false;  // A recursion is an error anyway.
+      if (std::ranges::count(waiting, callee.name)) launches[callee.name] = false;  // Recursion is an error anyway.
       else waiting.push_back(callee.name);
     }
   }
   return launches.at(name);
 }
 
-// Does the body of this function need a launch?
+// Returns true if the result is an array or the body needs a launch.
 bool Parser::tried(string_view name) const {
   auto& its = signatures.at(name);
   if (its.result->array()) return true;
@@ -628,7 +630,8 @@ bool Parser::tried(string_view name) const {
   return false;
 }
 
-// A parser that can read further functions without a trace in this one.
+// A copy of this parser that can parse further functions. It shares the Uses lists. Its other changes do not affect
+// this parser.
 Parser Parser::apart() const {
   auto result = *this;
   result.context = {}, result.callers = {}, result.expanding = {}, result.looping = {};
@@ -671,14 +674,15 @@ Node Parser::temporary(string_view name, std::optional<Size> capacity, Type kind
   return var(kind, name);
 }
 
-// A temporary for something in the source, which messages can name.
+// A temporary for something in the source. Messages show `meaning`, or if it is empty the name without vg_.
 Node Parser::local(string_view name, std::optional<Size> capacity, Type kind, string_view meaning) {
   Node result = temporary(name, capacity, kind);
   names[result->name] = !meaning.empty() ? meaning : vg::keep(name.starts_with("vg_") ? name.substr(3) : name);
   return result;
 }
 
-// Turn a whole-stream return into ordinary allocation, launch and return.
+// Split a GPU function that needs a launch: a GPU entry computes the result, and a CPU function with the original name
+// allocates the result, calls the entry and returns.
 void Parser::resultEntry(string_view name, const std::vector<Node>& params, Type result, const Set<>& writable) {
   auto kind = result->array() ? result : arrayOf(result);
   Node to = local(join("vgOut_", name), {}, kind, text("the result of ", name));
@@ -705,7 +709,7 @@ void Parser::resultEntry(string_view name, const std::vector<Node>& params, Type
 
 std::vector<Node> Parser::gpuBody(string_view name, Node output, bool scalar) {
   std::vector<Node> body;
-  depth = 1;  // Each step is a statement.
+  depth = 1;  // Each step has the nesting depth of a statement.
   while (!token().empty() && (name.empty() || !accept("}"))) {
     if (token() == "parallel") {
       std::vector<Node> before;
@@ -769,7 +773,7 @@ std::vector<Node> Parser::gpuBody(string_view name, Node output, bool scalar) {
 std::vector<Node> Parser::steps(Called step) {
   Node value = step.value;
   if (!value) return step.steps;
-  // Normalize named and inline streams before inferring lengths.
+  // Store the result of a filter in a temporary first, so that length inference treats named and inline filters alike.
   Node origin = value->args[1];
   if (origin->op != Filter) return {value};
   Node to = local(join("vgFiltered_", value->args[0]->name), {}, origin->args[0]->type, "the result of filter");
@@ -809,7 +813,7 @@ Called Parser::streamAssignment(Node to, bool scalar) {
     value = expr();
   }
   take(";");
-  const auto place = site(start);  // The next token belongs to the next statement.
+  const auto place = site(start);  // For errors, because the current token already belongs to the next statement.
   if ((scalar || (to->op == Global && among(kind, I32, F32))) && value->op != Aggregate)
     return {located(scalarStep(to, convert(value, kind, place)), start)};
   if (value->type->array() && value->type == to->type) value = stream(value);
@@ -922,7 +926,7 @@ Node Parser::parallel(std::vector<Node>& before) {
     if (std::ranges::any_of(emits, [&](Node n) { return n->name != emits[0]->name; }))
       fail("A draw uses only one of emit(), over() and add()");
     Node vertex = args[1];
-    if (outputs.empty() && same(body, emits))  // Nothing to compute for a pixel.
+    if (outputs.empty() && same(body, emits))  // A pixel computes nothing, so the draw needs no attributes.
       args[1] = vertex = replace(vertex, {.args = vertex->args.first(1)});
     Set<Node> instances;
     for (Node n : walk(vertex))
@@ -932,7 +936,7 @@ Node Parser::parallel(std::vector<Node>& before) {
   return located(make(op, Nodes{index} + args, {}, body), start);
 }
 
-// Turn the continue of a parallel loop into branches. Every later check then sees its condition.
+// Replace each continue of a parallel loop by branches, so that later checks find its condition in an If.
 std::vector<Node> Parser::skip(Nodes body, Node done) {
   std::vector<Node> before;
   for (size_t k = 0; k < body.size(); ++k) {
@@ -999,7 +1003,8 @@ Node Parser::convert(Node value, Type target, const Site* site) const {
   fail(join("Expected ", target, ", got ", value->type), site);
 }
 
-// The function that a struct or a matrix has for this operator, no node for the types that the language knows.
+// Calls the operator function for a struct or matrix operand. Returns an empty node if there is no such operand or no
+// such function. The caller then uses the operator of the language.
 Node Parser::operatorCall(string_view name, Nodes args) {
   if (std::ranges::none_of(args, [&](Node a) { return composite(a->type); })) return {};
   auto functions = visible(join("operator", name));
@@ -1123,7 +1128,7 @@ Node Parser::arraySuffix(Node value, int start) {
     fail(join(value->name, " has no axis ", axis), pos - 1);
   take(")");
   if (value->op == Layer && stage == "gpu") {
-    // The second argument is a layer to check. Its sides are those of every layer.
+    // One Axis keeps the layer as an operand, so that its index is checked. All layers have the same size.
     auto place = site(start);
     Node sides[] = {make(Axis, I32, value->args, "1", {}, place), make(Axis, I32, value->args, "2", {}, place)};
     if (!axis.empty()) return sides[axis[0] - '0'];
@@ -1194,7 +1199,7 @@ Node Parser::staticValue(Type kind, string_view name) {
   return settled(initializer(kind), join("initializer for ", name));
 }
 
-// The result of what has to be a constant expression.
+// Evaluates an expression that must be constant. Reports an error if it has no constant value.
 Node Parser::settled(Node value, string_view role) const {
   try {
     return filled(value->type, records, vg::constant(value, records));
@@ -1203,7 +1208,7 @@ Node Parser::settled(Node value, string_view role) const {
   }
 }
 
-// The result of a constant expression that has one. Everything else stays as it is.
+// Evaluates a constant expression. Returns any other expression, or one without a valid result, unchanged.
 Node Parser::computed(Node value) const {
   try {
     return filled(value->type, records, vg::constant(value, records));
@@ -1221,7 +1226,8 @@ Node Parser::nested(auto parse) {
   return result;
 }
 
-// The text between the quotes. None if it is not UTF-8 or has a NUL.
+// The text between the quotes with its escapes replaced. Returns std::nullopt if it contains a control character, an
+// invalid escape or \u0000.
 static std::optional<std::string> unescaped(string_view token) {
   std::string result;
   auto unit = [&](size_t at) {
@@ -1342,7 +1348,7 @@ void Parser::checkWritable(string_view name) const {
     borrowError(join(function, ": ", name, " is read-only, mark the parameter and argument with &"), site());
 }
 
-// A pixel is written whole. The other components keep their old value.
+// The new value of a whole pixel. An image store writes all components, so those not in `field` get their old value.
 Node Parser::texel(Node old, Node value, string_view field) const {
   constexpr string_view NAMES = "xyzw";
   auto chosen = components(field);
@@ -1355,7 +1361,7 @@ Node Parser::texel(Node old, Node value, string_view field) const {
   return make(Construct, old->type, lanes);
 }
 
-// One value, or a struct with one field for each image.
+// Parses emit, over or add. The argument is one value, or a struct with one field for each image.
 Node Parser::emission() {
   take(".");
   auto blend = take();
@@ -1402,7 +1408,7 @@ Called Parser::assignment() {
   if (base->op == Load && base->args[0]->type == DEPTH) fail(join("Only a draw writes ", name));
   auto op = !prefix.empty() ? prefix : take();
   const bool wide = stage == "cpu" && swizzle.size() > 1;
-  // Bind the location once, but check the live extent again on writeback.
+  // Evaluate the subscript only once. The store still checks it against the length at that time.
   std::vector<Node> binding;
   if (stage == "cpu" && base->op == Load && (op != "=" || wide) && base->args[1]->op != Literal) {
     Node index = base->args[1], saved = temporary("vgIndex", {}, index->type);
@@ -1456,7 +1462,7 @@ Node Parser::statementBody() {
       return make(Return, Nodes());
     }
     Node value = result == automatic ? expr() : initializer(result);
-    result = value->type;  // The first return tells the type of an auto function.
+    result = value->type;  // The first return determines the result type of an auto function.
     take(";");
     return make(Return, {value});
   }

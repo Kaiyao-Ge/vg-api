@@ -33,7 +33,7 @@ struct Launch {
   Loop& loop = loops.at(batch.begin);
   const int* count = std::get_if<int>(&work);
   const Index shape = loop.tile.width ? frames.diag.current.range : Index(count ? *count : 0);
-  // Four samples per pixel only live during the draw. The images hold their average.
+  // The multisampled attachments of a smooth draw. Only the draw uses their contents. It resolves all that it writes.
   std::vector<Ref> scratch{};
   // The targets of a draw, all of one size.
   std::vector<const ArrayView*> colors{};
@@ -51,8 +51,7 @@ struct Launch {
     const auto& m = mesh(op);
     return uint32_t(m.indices ? m.indices->count : m.count);
   }
-  // Reuse the count produced by any variable-length array. Vertex count is
-  // known at binding time. Only the device reads the live instance count.
+  // Returns the array that has one element per instance. If its length is live, only the GPU reads it.
   const ArrayView& items(const Loop& op) const {
     if (*op.instances >= args.size())
       throw std::runtime_error("Missing instance domain");
@@ -211,8 +210,9 @@ struct Launch {
       if (arg.view.image())
         bindImage(arg.view, arg.access == AccessMode::Read);
       else
+        // The range must not be empty. One byte is less than one element, so length() in the shader is still 0.
         pipelines.bindStorage(set, index++, arrays.buffer(arg.view.storage->slot),
-                              std::max<size_t>(arg.view.count * arg.view.stride, 1));  // One byte holds no element.
+                              std::max<size_t>(arg.view.count * arg.view.stride, 1));
     }
     for (const auto& name : loop.reads)
       bindImage(resolved(name), true);
@@ -265,7 +265,7 @@ struct Launch {
     ++counts.dispatches;
   }
 
-  // The GPU knows the instance count of this draw.
+  // Writes the indirect draw command. Its instance count is copied from the live length on the GPU.
   void writePacket(Loop& draw) {
     auto& packet = draw.draws[slot];
     if (!packet.buffer)
@@ -321,7 +321,8 @@ struct Launch {
     cmd.endRendering();
   }
 
-  // Unless every image was just cleared, its pixels are the starting value of all samples.
+  // Copies the pixels of the images to all samples of the multisampled attachments. This is needed if the draw only
+  // tests the depth, or if an image was not just cleared.
   void loadSamples(const std::vector<const ArrayView*>& all, const std::array<vk::DescriptorSet, 2>& sets) {
     std::vector<vk::RenderingAttachmentInfo> outputs;
     vk::RenderingAttachmentInfo zOut{};
@@ -368,7 +369,7 @@ struct Launch {
     }));
     if (loads)
       for (auto* v : all) images.read(cmd, *v);
-    std::vector<std::array<vk::DescriptorSet, 2>> sets;  // They need the layouts of all images to read.
+    std::vector<std::array<vk::DescriptorSet, 2>> sets;  // Written after all images to read have their layouts.
     for (auto j = batch.begin; j < batch.end; ++j)
       sets.push_back(bindingsFor(loops[j], loads && j == batch.begin));
     if (loads)

@@ -1,5 +1,5 @@
-// The layers of an image replace many images: one holds what the light needs of each pixel, one the shadow maps of
-// the sun, each finer than the next, and one the density of the fog.
+// Three images with layers: the color and normal of the surface at each pixel, three shadow maps of the sun for
+// near, middle and far distances, and the density of the fog.
 import "scene.vg";
 
 const int height = 720;
@@ -51,11 +51,11 @@ gpu void fill(Mesh<Solid> cube, Array<Block> stones, Image<vec4>& colors, Image<
         f.emit(Surface{ vec4(f.color, 1), vec4(f.normal, 0) });
 }
 
-gpu float reach(int cascade) { return cascade == 0 ? 8 : cascade == 1 ? 24 : 72; }  // from the focus to the edges
+gpu float reach(int cascade) { return cascade == 0 ? 8 : cascade == 1 ? 24 : 72; }  // half the side of a map
 gpu float sunlight(Images<float> shadows, vec3 p, vec3 n) {
     float d = distance(p, focus);
     int k = d < reach(0) ? 0 : d < reach(1) ? 1 : 2;
-    return shadowTest(shadows, k, suns[k], p + 4*reach(k)/texels*n, n);  // two pixels away from the surface
+    return shadowTest(shadows, k, suns[k], p + 4*reach(k)/texels*n, n);  // moves p by two shadow map pixels
 }
 gpu void light(Images<vec4> surface, Depth z, Images<float> shadows, Images<float> fog, Image<vec4>& picture) {
     parallel for (int y, int x : range(height,width)) {
@@ -67,7 +67,7 @@ gpu void light(Images<vec4> surface, Depth z, Images<float> shadows, Images<floa
             float sun = max(dot(n, toSun), 0)*sunlight(shadows, p, n);
             look = surface[color][y,x].rgb*(vec3(2.6,1.8,1.0)*sun + vec3(0.16,0.22,0.34)*(0.7 + 0.3*n.y));
         }
-        // The fog that the way from the eye passes.
+        // Sums the density of the fog along the ray from the eye to p.
         float thick = 0;
         for (int i = 0; i < 32; ++i) thick += volume(fog, mix(eye, p, (i + 0.5)/32)/field + vec3(0.5,0,0.5));
         float clear = exp(-thick/32*distance(eye, p));

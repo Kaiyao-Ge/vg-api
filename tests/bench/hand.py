@@ -22,10 +22,11 @@ def compile_ptx():
     program, size = c.c_void_p(), c.c_size_t()
     src = Path(__file__).with_suffix(".cu").read_bytes()
     check(rt.nvrtcCreateProgram(c.byref(program), src, b"hand.cu", 0, None, None))
+    options = os.getenv("VG_NVRTC_OPTIONS", "").encode().split()
     old = os.environ["PATH"]
     try:
         os.environ["PATH"] = str(path.parent) + os.pathsep + old
-        if rt.nvrtcCompileProgram(program, 0, None):
+        if rt.nvrtcCompileProgram(program, len(options), (c.c_char_p * len(options))(*options)):
             check(rt.nvrtcGetProgramLogSize(program, c.byref(size)))
             log = c.create_string_buffer(size.value)
             check(rt.nvrtcGetProgramLog(program, log))

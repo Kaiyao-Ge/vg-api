@@ -12,7 +12,8 @@ bool interactive(const Program& program);
 // The loop runs over complete arrays, which must have equal lengths.
 bool complete(Node loop);
 struct LaunchSize {
-  std::vector<std::pair<string_view, bool>> limits = {};  // Arrays that must hold it. True asks for a fixed length.
+  // The count must not exceed the capacity of these arrays. True marks a parameter, which must have a fixed length.
+  std::vector<std::pair<string_view, bool>> limits = {};
   std::optional<int64_t> most = {};
 };
 LaunchSize launchSize(const Program& program, const Batch& batch, Node loop);
@@ -40,7 +41,8 @@ struct Launches {
   explicit Launches(const Program& program);
 };
 
-// The plan, shaders, meshes and first values that the runtime loads. The program learns the files of its meshes.
+// Writes the plan, shaders, meshes and initial values that the runtime loads. Adds the mesh files that it reads to
+// `program.files`.
 void assets(Program& program, const Launches& layout, const Options& options,
             std::map<std::string, std::string>& files);
 }

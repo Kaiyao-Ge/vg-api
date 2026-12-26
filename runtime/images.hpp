@@ -52,7 +52,7 @@ struct Image {
     for (uint32_t k = 0; k < r.levelCount; ++k)
       for (uint32_t i = 0; i < r.layerCount; ++i) visit(at(r.baseMipLevel + k, r.baseArrayLayer + i));
   }
-  // Split a range where the key changes. What has no key is left out.
+  // Splits a range into blocks with equal keys. Layers without a key are left out.
   std::vector<Range> blocks(const Range& r, auto&& key) const {
     std::vector<Range> found;
     for (uint32_t k = r.baseMipLevel; k < r.baseMipLevel + r.levelCount; ++k) {
@@ -85,7 +85,7 @@ inline vk::ImageSubresourceLayers level(const Range& r, uint32_t k = 0) {
   return {r.aspectMask, r.baseMipLevel + k, r.baseArrayLayer, r.layerCount};
 }
 
-// What one layer of one level holds.
+// The state of the pixels in one layer of one level.
 struct Pixels {
   std::optional<Color> initial{};
   bool readable = false;
@@ -96,16 +96,17 @@ struct Target {
   Surface kind;
   Image resolved, samples;
   std::vector<Pixels> pixels{};
-  uint64_t lent = 0;  // The next job at the time it was handed out.
+  uint64_t lent = 0;  // The serial of the next job when the slot was handed out.
 
   size_t bytes() const { return resolved.bytes + samples.bytes; }
   Range range(const ArrayView& v) const {
     return {resolved.all.aspectMask, uint32_t(v.level), uint32_t(v.levels), uint32_t(v.layer), uint32_t(v.layers())};
   }
   Pixels& at(const ArrayView& v) { return pixels[resolved.at(range(v))]; }
-  // Only the first level of an image created from a color has four samples.
+  // Only level 0 of an image of kind Color or Depth has multiple samples.
   bool sampled(const ArrayView& v) const { return kind <= Surface::Depth && !v.level; }
-  // Its pixels are defined. Samples are not, so they still need the initial value.
+  // Marks the pixels of a range as defined. This does not cover the multisampled image, which still needs the
+  // initial value.
   void define(const Range& r) {
     resolved.each(r, [&](size_t i) {
       pixels[i].readable = true;
@@ -129,7 +130,8 @@ struct ImagePool {
   uint64_t frameStart = 0;  // The last job of the previous frame.
   std::vector<Target> targets{};
 
-  // Only color targets use MSAA. Sampled depth images remain single-sampled.
+  // Images of kind Color and Depth use this sample count: four if the program draws and the device supports it for both
+  // formats, else one. Depth images that shaders can read (Depth32) have one sample.
   Samples colorSamples() const {
     auto supported = [&](vk::Format fmt, vk::ImageUsageFlags usage) {
       return device.gpu
@@ -173,7 +175,7 @@ struct ImagePool {
 
   Target& target(const ArrayView& v) { return targets.at(v.storage->slot); }
 
-  // Free idle images that no job after this serial has used or could have used.
+  // Frees idle images whose jobs are complete, except those that were used or handed out after this serial.
   void dropImages(uint64_t serial) {
     for (auto& t : targets)
       if (t.ref.use_count() == 1 && std::max(t.ref->access.bound, t.lent) <= serial && jobs.ready(t.ref->access.bound)) {
@@ -195,7 +197,7 @@ struct ImagePool {
         return target.ref;
       }
     }
-    // This frame's images stay for the next one. A miss that dropped them would lead to the next miss.
+    // Keep the images of this frame for the next one. Freeing them here would only force new allocations later.
     dropImages(frameStart);
     size_t waiting = 0;
     for (const auto& t : targets)
@@ -240,7 +242,7 @@ struct ImagePool {
     return ref;
   }
 
-  // Everything that uses an image in this layout.
+  // Returns all pipeline stages and accesses that use an image in this layout.
   std::pair<vk::PipelineStageFlags, vk::AccessFlags> users(Layout layout) const {
     const auto shaders = computeOnly ? vk::PipelineStageFlags(Stage::eComputeShader)
                                      : Stage::eVertexShader | Stage::eFragmentShader | Stage::eComputeShader;
@@ -259,9 +261,9 @@ struct ImagePool {
       default: return {shaders, Access::eShaderRead};
     }
   }
-  // Images follow the order of the queue like arrays, but for each layer of each level. A barrier of their own only
-  // changes the layout, for all users of the new one, so it counts as a read here.
-  // Call this outside a render pass, where barriers like these are allowed.
+  // Dependencies are tracked as for arrays, but for each layer of each level. The queue orders the memory accesses.
+  // The image barrier only changes the layout and covers all users of the new layout, so later reads need no barrier.
+  // Call this outside a render pass, because such barriers are not allowed inside one.
   void use(vk::CommandBuffer cmd, Image& img, const Range& range, Layout layout, AccessMode mode) {
     uint64_t dependency = 0;
     img.each(range, [&](size_t i) {
@@ -269,7 +271,8 @@ struct ImagePool {
       dependency = std::max(dependency, access.dependency(current == layout ? mode : AccessMode::ReadWrite));
     });
     jobs.order(cmd, dependency);
-    // Continue the last barrier of the queue from a stage that does not wait for the shaders started since.
+    // The source stage of the image barrier chains it to the last barrier of the queue. It does not wait for the
+    // shaders that started after that barrier.
     const auto [stages, access] = users(layout);
     std::vector<vk::ImageMemoryBarrier> barriers;
     for (const auto& part : img.blocks(range, [&](size_t i) {
@@ -290,9 +293,10 @@ struct ImagePool {
       img.uses[i].access.record(mode, jobs.issued + 1);
     });
   }
-  // Loops and copies share one layout, because some devices finish all earlier work before they change it. Only
-  // what is drawn gets layouts of its own, which compress it. Shaders read an image as they find it, but a depth
-  // image in the layout that a draw can also compare with.
+  // Compute loops and copies share the general layout, because some devices finish all earlier work before a layout
+  // change. Only drawn images get attachment layouts, which allow compression. Shaders read a color image, and without
+  // draws also a depth image, in the general layout if it already has it, and otherwise in the read-only layout. The
+  // read-only layout of a depth image also allows a depth test in a draw.
   void read(vk::CommandBuffer cmd, Image& img, const Range& range) {
     bool general = computeOnly || img.format != depthFormat;
     img.each(range, [&](size_t i) { general &= img.uses[i].layout == Layout::eGeneral; });
@@ -312,8 +316,8 @@ struct ImagePool {
   }
   void read(vk::CommandBuffer cmd, const ArrayView& v) { read(cmd, readable(cmd, v), target(v).range(v)); }
 
-  // A clear can be folded into the next loadOp. A sample or presentation may
-  // be the first observer instead. Preserve the initial value for MSAA loads.
+  // Returns the image with defined pixels. A clear normally happens in the loadOp of the next render pass. If the
+  // image is read or presented before that, this function clears it. The initial value stays for the MSAA image.
   Image& readable(vk::CommandBuffer cmd, const ArrayView& v) {
     auto& t = target(v);
     auto& img = t.resolved;
@@ -352,8 +356,8 @@ struct ImagePool {
     cmd.blitImage(*a.image, Layout::eGeneral, *b.image, Layout::eGeneral, blit, filter);
   }
 
-  // Give one image the values of another. Where the source waits for its initial value, so does the result,
-  // unless a copy has to convert it.
+  // Copies the values of src to dst. Where src still has only an initial value, dst takes over that value without a
+  // copy, unless the formats differ.
   void transfer(const ArrayView& src, const ArrayView& dst) {
     auto &from = target(src), &to = target(dst);
     auto range = from.range(src);
@@ -408,7 +412,7 @@ struct ImagePool {
       const size_t texel = channels * (full ? 4 : kind == Surface::Half ? 2 : 1);
       return ArrayView{ref, std::max(layers, 1) * h * w, texel, ArrayRole::Image, {}, {}, shape};
     };
-    // Storage of its own for an image like this one.
+    // Creates separate storage for an image with the size and format of src.
     auto another = [&](const ArrayView& src, int levels) {
       const auto& t = target(src);
       const auto kind = t.kind == Surface::Color && !t.sampled(src) ? Surface::Srgb8 : t.kind;

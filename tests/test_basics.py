@@ -242,7 +242,7 @@ float half = radians(180); S s = {-radians(90),7}; S z; int least = -2147483647-
 cpu void main() { print(half); print(s.x); print(s.k); print(z.x); print(least); print(tiny*1e7); print(huge/1e30); }"""), [
     3.1415927, -1.5707964, 7, 0.0, -2147483648, 0.5, 2.0]
 LEAST = "(-2147483647-1)"
-# A step without a value, or a call in an arm that is not chosen.
+# Not constant: a step has no defined value, or an arm that is not chosen contains a call.
 NOT_CONSTANT = {
     "int": ["2147483647+1", "65536*65537", f"-{LEAST}", f"{LEAST}-1", f"{LEAST}/-1", f"{LEAST}%-1", "1<<32", "1<<-1", "1/0",
             "int(3e9)", "true?7:f()", "false?f():7", "true||f()>0?3:4", "true?7:1+(true?f():0)"],
@@ -374,7 +374,7 @@ FAULTS["argument of an arm"] = loop("b[i] = arm(i,a[i+n]);", "", "gpu auto arm(a
 FAULTS["array of an element function"] = loop("b[i] = at(a,i+n);", "", "gpu int at(Array<int> x, int i) { return x[i]; }"), "E0201"
 FAULTS["late return"] = loop("b[i] = pick(i+98);", "", """Array<int> few(2);
 gpu int pick(int i) { if (i < 100) return 1; return few[5]; }"""), "E0201"
-# After a failed check no loop may wait for a value that never comes. Each of these would lose the device.
+# Every loop must end after a failed check. Each of these loops would otherwise run forever and lose the device.
 SEARCH = "gpu int search(int i) { int k = i; while (a[k] < 99) ++k; return k; }"
 FAULTS |= {name: (loop(body, "", helpers), code) for name, (body, helpers, code) in {
     "endless search": ("int k = i; while (a[k] < 99) ++k; b[i] = k;", "", "E0201"),
@@ -503,7 +503,7 @@ gpu void twice(auto& dst, auto x) {
 gpu void run() { twice(&data,data[0]); }
 cpu void main() { run(); for (int i=0; i<4; ++i) print(data[i]); }
 """, [50, 30, 35, 40]
-# An expanded call sees its arguments as they were at the call, and evaluates each of them.
+# An expanded call uses the values that its arguments had at the call, and evaluates each of them.
 CALLED = """Array<int> a = {3,1,4,1,5}; Array<int> b(5); int n = 2;
 gpu int at(Array<int> u, int i) { return u[i]; } gpu int half(int x) { return x/2; } gpu int dbl(int x) { return 2*x; }
 gpu int plus(int x, int k) { return x+k; } gpu bool big(int x) { return x > 1; }
@@ -810,7 +810,7 @@ class BasicsTest(unittest.TestCase):
                     self.assertEqual(observe(source, target, options), expected)
 
     def test_reserved_functions(self):
-        """The language keeps these names."""
+        """A program cannot declare functions with these names."""
         for name in ("print", "clear", "present", "target", "depthOnly", "seconds", "nextFrame", "vec2"):
             for stage in ("cpu", "gpu"):
                 with self.subTest(name, stage=stage), self.assertRaisesRegex(ValueError, f"E0101.*{name}"):
@@ -873,7 +873,7 @@ cpu void main() {{ lift(); }}"""
                 check("basics " + name, source, target, {})
 
     def test_late_readers(self):
-        """No copy can give a function in a stream the old value of what it reads itself."""
+        """A function in a stream must not read a changed variable, because it cannot get the old value from a copy."""
         for name, body in LATE.items():
             with self.subTest(name), self.assertRaisesRegex(ValueError, "E0103(?s:.*)before its last call of of"):
                 parse(CALLED.replace("BODY", body))
@@ -897,9 +897,9 @@ gpu int octuple(int x) { return x*eight; }
     @each(VECTORS | {"camera": (PERSPECTIVE, [0.3, 0.4, 8.45, 8.45, 3.0, -2.0, 1.0, 1.0,
                                               1.0, 1.0, 1.0, 1.0, 0.2140411, 0.0015480, 1.0])})
     def test_vectors(self, name, source, expected):
-        if name != "camera":  # The interpreter has no perspective.
+        if name != "camera":  # The interpreter does not have perspective().
             self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
-        if "gpu void" in source:  # Only CPU functions have vectors on the CPU.
+        if "gpu void" in source:  # The native target supports vectors only in CPU functions.
             with self.assertRaisesRegex(ValueError, "E0102.*in a GPU function"):
                 parse(source, target="native")
         else:
@@ -911,7 +911,7 @@ gpu int octuple(int x) { return x*eight; }
                     self.assertEqual(mismatch((expected, None), observe(source, "vulkan", options)), "")
 
     def test_block(self):
-        """Up to 128 bytes travel as push constants, on every device. Storage class 9 and 12."""
+        """Up to 128 bytes are push constants (storage class 9) on every device, more are a storage buffer (12)."""
         for name, size, storage in (("full block", 128, 9), ("one word more", 132, 12), ("wide block", 264, 12)):
             with self.subTest(name):
                 files = products(VECTORS[name][0]).files

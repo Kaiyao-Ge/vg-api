@@ -3,7 +3,7 @@ import "solver.vg";
 import "../../../lib/system.vg";
 import "../../../lib/image.vg";
 
-// PNG coordinates start at the top. A bright opaque pixel denotes a solid.
+// Row 0 of a PNG is at the top, row 0 of the simulation at the bottom. A bright opaque pixel is a wall.
 gpu void threshold(Array<int,3> rgba, Array<int,2>& wall) {
     int height = rgba.length(0);
     int width = rgba.length(1);
@@ -42,8 +42,8 @@ gpu void diffuse(Array<Cell,2> grid, Array<int,2> wall, Array<Flow,2>& u, float 
 
 gpu int nearest(float x, int n) { return int(clamp(x,0.0,float(n-1))); }
 
-// Work in simulation cell units even when the dye grid is finer. Stop the
-// backtrace at a wall. Sampling only the endpoint could jump a thin obstacle.
+// Positions are in simulation cells, even if the dye grid is finer. The backtrace stops at a wall.
+// Checking only its endpoint could skip a thin obstacle.
 gpu void backtrace(Array<Flow,2> velocity, Array<int,2> wall, Array<Taps,2>& points) {
     int h = wall.length(0);
     int w = wall.length(1);
@@ -92,7 +92,7 @@ gpu void moveInk(Array<Ink,2>& dye, Array<Taps,2> points) {
     }
 }
 
-// Everything a step reads and writes. The sampling points stay allocated between steps.
+// All arrays that a step reads and writes. cells and pixels hold the sampling points and stay allocated between steps.
 struct Fluid {
     Array<Flow,2> u; Array<float,2> p; Array<Ink,2> dye;
     Array<int,2> wall; Array<Cell,2> grid; int bounded;

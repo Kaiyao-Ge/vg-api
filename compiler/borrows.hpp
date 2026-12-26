@@ -17,10 +17,11 @@ Uses* newUses();  // A trial shares them with its parser, so they live as long a
 [[noreturn]] void borrowError(string_view message, const Site* site);
 // The variable and the fields that name this place, nothing for other values.
 std::vector<string_view> location(Node value);
-// Shaders have no stack.
+// Report recursive GPU helpers, because shaders have no stack.
 void checkRecursion(const Parser& parser);
 // A call borrows its writable arguments while its body runs.
-// Parts of one image with computed numbers pass here. The program compares the numbers before the call.
+// Two parts of one image are accepted here if a layer or level number is not a literal. The program then compares the
+// numbers before the call.
 void checkBorrows(const Parser& parser);
 // CPU state records never become device layouts. Give each field its own slot.
 void bindValues(Parser& parser);

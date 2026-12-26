@@ -1,4 +1,4 @@
-"""lib/math.vg: its values, what a program may replace, and what its errors say."""
+"""lib/math.vg: its values, the functions that a program can replace, and its error messages."""
 from ctypes import c_float
 import math
 import re
@@ -50,7 +50,7 @@ FUNCTIONS = {name for path in LIB.glob("*.vg") for name in re.findall(r"\bgpu \w
 
 
 def code(shader):
-    """Everything but the names."""
+    """Returns the instructions without names and strings."""
     return [x for x in instructions(shader) if x[0] not in ("Name", "String")]
 
 
@@ -80,7 +80,7 @@ cpu void main() { print(a); print(b[0]); print(b[1]); print(b[2]); print(c); }""
             analyze("gpu float f(float x) { float y = x; return y; }\nfloat q = f(1);\ncpu void main() {}")
 
     def test_rounding_keeps_the_range(self):
-        """mod and fract often choose the entry of a table, round and log2 a level."""
+        """mod and fract often give a table index, round and log2 a mip level, so the results must stay in range."""
         whole = [0.49999997, -0.49999997, 0.5, -0.5, 8388609, -8388609, 16777213]
         near = [0.9999, 0.99987876, -0.99987876]
         source = """Array<int> wrong(300); Array<int> logs(31); Array<float> whole = {WHOLE}; Array<float> near = {NEAR};
@@ -128,7 +128,7 @@ cpu void main() {
                     self.assertAlmostEqual(x, y, delta=6e-6*max(1, abs(y)))
 
     def test_constant_records(self):
-        """A constant expression computes with structs and their operators, also inside each other."""
+        """A constant expression computes with structs and their operators, also nested ones."""
         source = """struct P { float a; float b; };
 gpu float ratio(P p) { return p.a/p.b; }
 gpu P operator+(P x, P y) { return P{x.a + y.a, x.b + y.b}; }

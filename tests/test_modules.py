@@ -61,7 +61,7 @@ class ModuleTest(unittest.TestCase):
                 self.load('import "a.vg";\ncpu int a(){return 1;} cpu void main(){}')
 
     def test_names_of_files_do_not_depend_on_the_folder(self):
-        """They are part of messages and of the finished program."""
+        """File names appear in messages and in the finished program."""
         texts = []
         for folder, compiler in (("one", nullcontext()), ("two/deeper", tools.library())):
             path = self.root / folder / "app/app.vg"
@@ -170,7 +170,7 @@ def build_app(project, out, target="app", backend="vulkan", env=None):
 
 
 class HostArrayTest(unittest.TestCase):
-    """A host array follows the value rules of the language, whatever stores it."""
+    """A host array has the value semantics of the language in every kind of storage."""
 
     def test_host_arrays_are_values(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -523,7 +523,7 @@ class SessionTest(unittest.TestCase):
         if compiler == "msvc" and not (env := msvc()):
             self.skipTest("requires Visual C++")
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder) / ("项目 é" if env else "project")  # MinGW only reads names in the code page.
+            root = Path(folder) / ("项目 é" if env else "project")  # MinGW can only open file names in the code page.
             root.mkdir()
             (root / "CMakeLists.txt").write_text(f"""
 cmake_minimum_required(VERSION 3.25)

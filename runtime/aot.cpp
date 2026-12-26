@@ -11,8 +11,8 @@
 #include <optional>
 
 namespace {
-// Compiled code holds a text by its characters, which end with a zero for native functions.
-// The length stands in front of them. compiler/aot.cpp lays out literals in the same way.
+// Compiled code refers to a text by a pointer to its characters, which end with a zero byte for native functions.
+// The length is stored in front of the characters. compiler/aot.cpp lays out literals in the same way.
 struct Text {
   std::string data{};
   explicit Text(std::string_view a, std::string_view b = {}) {
@@ -30,7 +30,7 @@ struct Text {
 using Object = std::variant<ArrayView, Text>;
 using Span = std::variant<vg::Borrow<int>, vg::Borrow<float>>;
 
-// The part of an array that a CPU loop is walking through.
+// The block of array elements that a CPU loop is visiting.
 struct Window {
   ArrayView* view = nullptr;
   int next = 0, live = 0, end = 0;
@@ -49,7 +49,7 @@ struct vg::State {
   std::optional<vg::NativeCall> call{};
   std::vector<Span> spans{};
   Window window{};
-  // The next launch.
+  // The arguments of the next launch.
   std::vector<ArrayBinding> arrays{};
   std::vector<Binding> names{};
   std::vector<ArrayView> levels{};
@@ -71,7 +71,7 @@ static Index subscript(int rank, int a, int b, int c) {
 extern "C" {
 
 int vg_mark(State* s) { return int(s->objects.size()); }
-// Handles never move. An array or string returned from this scope escapes it.
+// Releases the objects created since mark, except keep, which the scope returns. Objects never move in memory.
 void vg_release(State* s, int mark, const void* keep) {
   auto& objects = s->objects;
   std::unique_ptr<Object> result;
@@ -102,7 +102,7 @@ ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, cons
                     int role, int use) {
   auto& f = s->f;
   const auto shape = subscript(rank, n0, n1, n2);
-  // Without a place the size is that of another array, which may be empty.
+  // Without a source location, the size comes from another array and can be 0.
   const int n = site ? f.capacity(shape,site) : f.product(shape,site);
   Array<int> a{f.allocate(n, stride, ArrayRole(role), ArrayUse(use))};
   a.view.shape = shape;
@@ -148,7 +148,8 @@ void vg_access(State* s, ArrayView* v, int rank, int i0, int i1, int i2, int off
   }
   else f.readBytes(*v, at, bytes);
 }
-// Visit runs of elements: vg_each once, then vg_window until it returns null. With write 2 nothing is read.
+// Visits an array in blocks. Call vg_each once, then vg_window until it returns null.
+// If write is 2, the blocks are written without reading the old elements.
 void vg_each(State* s, ArrayView* v, int first, int limited, int limit, int write, const char* site) {
   auto& f = s->f;
   auto& w = s->window;
@@ -167,7 +168,7 @@ void* vg_window(State* s, int* first, int* count) {
   if (w.write && !w.data.empty()) s->f.writeBytes(*w.view, w.at, w.data);
   const int stop = std::min(w.end, w.live);
   if (w.next >= stop) {
-    // Report the first invalid index after the observations made before it.
+    // Report an index out of range only after the loop has visited all valid elements before it.
     if (w.end > w.next) s->f.index(w.live, w.live, w.site);
     w.data.clear();
     return nullptr;
@@ -246,19 +247,19 @@ ArrayView* vg_grow(State* s, ArrayView* v) { return &s->f.grow(*v); }
 ArrayView* vg_domain(State* s, ArrayView* v) { return &s->save(s->f.domain(Array<int>{*v}).view); }
 int vg_word(State* s, ArrayView* v) { return s->f.word(Array<int>{*v}); }
 ArrayView* vg_pack(State* s, int bits) { return &s->save(s->f.pack(bits).view); }
-// Without a rank, copy all elements.
+// Copies one element, or all elements if rank is 0.
 ArrayView* vg_snapshot(State* s, ArrayView* v, int rank, int i0, int i1, int i2, const char* site) {
   const Array<int> a{*v};
   if (!rank) return &s->save(s->f.snapshot(a).view);
   return &s->save((rank > 1 ? s->f.snapshot(a, subscript(rank, i0, i1, i2), site) : s->f.snapshot(a, i0, site)).view);
 }
-// A sum that fits one group goes straight to its result.
+// If one workgroup covers all elements, it writes the sum directly to result.
 ArrayView* vg_partials(State* s, ArrayView* result, ArrayView* scratch, int n, int block) {
   if (n <= block) s->f.detach(*result);
   return vg_prefix(s, n <= block ? result : scratch, 1 + (n - 1) / block);
 }
 
-// Levels cover the capacity. Only the first pass stops at the live length.
+// The levels are sized for the capacity. Only the first pass stops at the live length.
 void vg_levels(State* s, ArrayView* v) {
   s->levels = {*v};
   s->levels[0].length.reset();
@@ -314,7 +315,8 @@ static void sincosf(float x, float* sine, float* cosine) {
   *sine = sinf(x);
   *cosine = cosf(x);
 }
-// LLVM knows it by the name of MinGW. Both only touch the next rax bytes of the stack and keep all registers.
+// LLVM calls this function by its MinGW name. Both versions only touch the next rax bytes of the stack and preserve
+// all registers.
 extern "C" void __chkstk();
 #define ___chkstk_ms __chkstk
 #elif defined _WIN32
@@ -327,7 +329,7 @@ std::shared_ptr<const vg::ObjectCode> vg::load(const std::filesystem::path& fold
 #define LIBC(name) VG(name)
   static const std::map<std::string, void*> known{
 #include "symbols.def"
-      {"ldexp", reinterpret_cast<void*>(static_cast<double (*)(double, int)>(ldexp))},  // C++ has several.
+      {"ldexp", reinterpret_cast<void*>(static_cast<double (*)(double, int)>(ldexp))},  // C++ overloads it.
   };
   std::ifstream in(folder / "app.o", std::ios::binary);
   std::vector<char> file{std::istreambuf_iterator<char>(in), {}};
@@ -368,5 +370,5 @@ void vg::Program::recover() {
   f.diag.current.depth = 0;
   if (f.diag.pending.empty()) return;
   f.diag.pending.clear();
-  f.write(f.fault, 0, 0);  // A shader reports into an empty record only.
+  f.write(f.fault, 0, 0);  // A shader writes a fault only if the record is empty.
 }

@@ -99,8 +99,8 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
 """
         host = products(source).host
         self.assertEqual(indirect(host, "update"), 1)
-        self.assertIn("fit", host_calls(host, "update"))  # The host knows this length if it is not live.
-        self.assertRegex(host, r"zext i1 0 to i32\n.*vg_successor")  # It keeps nothing.
+        self.assertIn("fit", host_calls(host, "update"))  # The CPU knows this length unless the GPU stores it.
+        self.assertRegex(host, r"zext i1 0 to i32\n.*vg_successor")  # The old contents are not kept.
         self.assertNotIn("length", host_calls(host, "update"))
 
     def test_plan(self):
@@ -249,7 +249,7 @@ cpu void main() {
             gpu = self.counters(run(exe, "vulkan", "--storage", storage, root/"result"), 3, storage)
             self.assertEqual((gpu["array_allocations"], gpu["dispatches"]), (2, 1))
             self.assertEqual((gpu["copies"], gpu["copy_bytes"]), (1, 16))
-            # Only x[0] was patched. Reading b for the file also tells a[0] for print.
+            # Only x[0] was patched. The download of b for the file also provides a[0] for print.
             self.assertEqual((gpu["uploads"], gpu["upload_bytes"], gpu["downloads"], gpu["download_bytes"]),
                              (1, 4, 1, 16) if storage == "device" else (0, 0, 0, 0))
             self.assertEqual((root/"result.bin").read_bytes(), bytes.fromhex("0000c040") + bytes(12))

@@ -35,7 +35,7 @@ COPY = """parallel for (auto f : rasterize(scene, eye, target(result,z2))) {
 
 
 def launches(plan):
-    """The plan without what the launcher reads before and after it."""
+    """Returns the plan without its workgroup, mesh and batch lines."""
     return [line for line in plan if line.split()[0] not in ("workgroup", "mesh", "batch")]
 
 
@@ -472,7 +472,7 @@ parallel for (auto f : rasterize(scene, eye, target(pic,z))) { f.emit(vec3(indir
         self.assertIn("v_zmap", marked(fragment, BINDING))
         self.assertIn(("v_zmap", "TypeImage"), list(zip(operand(fragment, "Variable", 1),
                                                                operand(fragment, "Variable", 0))))
-        # A filter that never samples needs no image.
+        # A filter that does not sample needs no image.
         constant = source.replace("return value(s);", "return 1.0;")
         self.assertNotIn("v_zmap", marked(products(constant).shaders["1.frag"], BINDING))
         with self.assertRaisesRegex(ValueError, r"No indirect takes \(Image<vec4>\)"):

@@ -1,7 +1,7 @@
 // A network with two inputs, one hidden layer and one output.
 import "engine.vg";
 
-// Neuron-major parameters, bias last. The last layer is linear.
+// The parameters of a neuron are consecutive: its weights, then its bias. The last layer is linear.
 cpu Array<int> layer(Tape& t, Array<int> params, int start,
                      Array<int> x, int width, int activate) {
     Array<int> y(width);
@@ -15,8 +15,9 @@ cpu Array<int> layer(Tape& t, Array<int> params, int start,
     return y;
 }
 
-// The caller can rebuild a graph for new input or a different hidden width.
-// One row of x, y, target per sample. All samples share the weights.
+// Builds a graph for the batch, computes the gradients and updates the weights. Returns the loss before the update.
+// batch has one row of x, y, target per sample. All samples share the weights.
+// The number of weights determines the width of the hidden layer.
 cpu float train(Array<float>& weights, Array<float,2> batch, Array<float>& grads, float rate) {
     int width = (weights.length()-1)/4;
     int count = batch.length(0);

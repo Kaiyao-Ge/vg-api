@@ -77,7 +77,7 @@ gpu void display(Image<vec4>& image, Depth& z, vec2 first, vec2 second,
         color = mix(color,ink,max(1.0-smoothstep(0.6,0.8,length(q)),dash*(1.0-smoothstep(0.1,0.24,q.y))));
         color = mix(color,cyan,max(tick,dash*(1.0-smoothstep(0.03,0.12,q.y))));
 
-        // The profile uses the very same samples as the CPU. Gold shows heater power.
+        // The chart plots the same samples that the CPU reads. The gold bar shows the heater power.
         float x = min(1.0,max(0.0,(p.x-8.0)/144.0));
         float pos = x*radius*2.0;
         int j = int(min(pos,2.0*radius-1.0));

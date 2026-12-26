@@ -4,7 +4,8 @@
 #include <string_view>
 
 namespace vg {
-// Columns count characters. Only valid UTF-8 gets here, see `read`.
+// Decodes to code points, which columns in messages count. The text must be valid UTF-8. The lexer
+// checks all sources except lib/prelude.vg.
 inline std::u32string decode(std::string_view text) {
   std::u32string result;
   for (unsigned char c : text)

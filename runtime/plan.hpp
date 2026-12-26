@@ -14,7 +14,7 @@ struct Mesh {
 struct Loop {
   std::string kind, source, depth;
   std::vector<std::string> colors, reads;
-  vk::Extent2D tile;  // The pixels of one group, if it is not a row.
+  vk::Extent2D tile;  // The size of a 2D workgroup in pixels. Zero for a 1D workgroup.
   std::vector<size_t> cubes;
   bool tested = false;  // The depth is only compared, not written.
   bool smooth = false;
@@ -37,7 +37,7 @@ inline std::vector<uint32_t> readWords(const std::filesystem::path& path) {
   return words;
 }
 
-// What the compiler wrote for the device. The commands of the loops are recorded by Launch.
+// The contents of plan.txt and globals.bin. Launch records the commands of the loops.
 struct Plan {
   std::vector<uint32_t> globals;
   std::vector<Mesh> meshes;
@@ -92,7 +92,7 @@ struct Plan {
           op.colors.push_back(name.substr(name.find(':') + 1));
         op.smooth = names.starts_with("smooth:");
       }
-      // Both only write depth. The first needs no fragment shader.
+      // Loops of kind depth and discard write only depth. A loop of kind depth has no fragment shader.
       const bool drawn = shaded || op.kind == "depth" || op.kind == "discard";
       if (drawn) {
         fields >> op.depth;

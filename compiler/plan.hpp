@@ -3,6 +3,6 @@
 #include "ir.hpp"
 
 namespace vg {
-// Plan once, after all rewrites. Draws may share identical attachments.
+// Runs once, after all rewrites. Consecutive draws with identical attachments can share a batch.
 void finalize(Program& program, bool sequential);
 }

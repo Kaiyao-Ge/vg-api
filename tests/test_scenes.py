@@ -28,7 +28,7 @@ def blocks(rgba):
 
 
 def reference(path):
-    """The pixels of a file by tools.save_png, whose rows start with a zero."""
+    """Returns the pixels of a file from tools.save_png. Each row starts with the filter byte 0."""
     data = path.read_bytes()
     raw = zlib.decompressobj().decompress(data[data.index(b"IDAT")+4:])
     return b"".join(raw[321*y+1:][:320] for y in range(45))

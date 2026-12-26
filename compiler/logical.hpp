@@ -3,8 +3,10 @@
 #include "ir.hpp"
 
 namespace vg {
-// Keep what the program reaches, infer its lengths and find the checks that it needs.
+// Removes the functions and temporary arrays that the program does not reach, infers array lengths and determines
+// which access checks are needed.
 void checkProgram(Program& program, bool reference);
-// Give the values that several launches use one version, after the last change of the loops.
+// Runs after stream fusion. Adds the sequential sums and scans, preserves array values that get a second name, and
+// checks draws and derivatives.
 void share(Program& program);
 }

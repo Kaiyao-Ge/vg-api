@@ -10,7 +10,7 @@
 
 namespace vg {
 namespace {
-// The form of all integers here is a sum of products. Factors are numbers.
+// Every integer is a sum of products here. A factor is the number that `disjoint` gives to a term.
 using Factors = std::vector<int>;
 using Products = Sum<Factors>;
 using Maybe = std::optional<Products>;
@@ -25,7 +25,8 @@ bool pure(Code op) {
                Construct, Builtin);
 }
 
-// Without the checks of indices. Loads of one element are equal, and all of them give zero if it does not exist.
+// Remove the bounds checks from an expression. Two loads with equal subscripts still give equal values, because both
+// give zero if the element does not exist.
 Node bare(Node node) {
   if (node->op == Sequence) {
     Table<Node, Node> lets;
@@ -36,7 +37,7 @@ Node bare(Node node) {
   return rebuilt(node, bare);
 }
 
-// Visit every node with the counted loops that run it. Their limits only hold inside the body.
+// Visit every node with the counted loops around it. The limits of a loop index only hold inside the body.
 void enclosed(Node node, const Loops& loops, auto& visit) {
   visit(node, loops);
   for (Node x : node->args) enclosed(x, loops, visit);
@@ -69,7 +70,8 @@ struct Limits {
   std::map<int, int64_t> least = {};
   std::map<int, Products> most = {};
 
-  // 0 <= start <= x < n, so n is above start. A limit only contains factors that were there before.
+  // Record 0 <= start <= x < n. If n is a single factor, it is at least start + 1. The limit is ignored if n contains x
+  // or a factor with a higher number.
   void counted(int x, const Maybe& n, int64_t start = 0) {
     if (!n) return;
     for (auto& [t, _] : *n)
@@ -87,7 +89,8 @@ struct Limits {
     return std::ranges::all_of(t, [&](int x) { return least.contains(x); });
   }
 
-  // Certainly above zero? Replace what is subtracted by its limits, the innermost first.
+  // Returns true if the form is proved to be above zero. In every product that is subtracted, factors are replaced by
+  // their upper limits, the innermost first.
   bool positive(Maybe form) const {
     if (!form) return false;
     auto limited = [&](int x) { return most.contains(x); };
@@ -114,6 +117,7 @@ struct Limits {
   }
 
   // Equations that follow from form == 0. If w*a + b is zero and b is between -w and w, both a and b are zero.
+  // Returns {form} if it cannot be split, and {ONE}, which is never zero, if form == 0 has no solution.
   std::vector<Products> split(const Products& form) const {
     if (positive(form) || positive(combine<Factors>(Products{}, form, -1))) return {ONE};
     Table<Products, int> strides;
@@ -147,9 +151,10 @@ struct Limits {
   }
 };
 
-// Can all these sums be zero in integers, but not all differences?
-// Gaussian elimination in which every product is an unknown of its own. This can only add solutions, so false is a
-// proof. A row whose coefficients share a divisor that its constant lacks has no solution.
+// Returns false if it is proved that all differences are zero in every integer solution of rows == 0, or that there is
+// no solution. Returns true if this cannot be proved.
+// This is Gaussian elimination in which every product is a separate unknown. That can only add solutions, so the proof
+// stays valid. A row has no solution if its coefficients share a divisor that does not divide its constant.
 bool solvable(const std::vector<Products>& rows, const std::vector<Products>& differences) {
   std::vector<std::pair<Factors, Products>> solved;
   auto remainder = [&](Maybe row) {
@@ -160,7 +165,7 @@ bool solvable(const std::vector<Products>& rows, const std::vector<Products>& di
   };
   for (auto& next : rows) {
     auto row = remainder(next);
-    if (!row) return true;  // Too large to tell.
+    if (!row) return true;  // A coefficient overflowed, so nothing is proved.
     int64_t step = 0, rest = 0;
     for (auto& [t, k] : *row)
       if (t.empty()) rest = k;
@@ -176,7 +181,8 @@ bool solvable(const std::vector<Products>& rows, const std::vector<Products>& di
   });
 }
 
-// A value that both iterations share, or that one of them has for itself.
+// A term in the subscripts of the two iterations 0 and 1. The side is -1 if both have the same value for it, otherwise
+// the iteration that it belongs to.
 struct Factor {
   Node term;
   int side;
@@ -195,7 +201,7 @@ bool disjoint(Node loop, Node array, const Set<Node>& steady, bool loads) {
   };
   for (Node s : loop->body) enclosed(s, {}, visit);
 
-  // Is this value the same for all iterations?
+  // Returns true if the value is proved to be the same in all iterations.
   auto common = [&](auto& common, Node x) -> bool {
     x = linear.resolve(x);
     if (x->args.empty()) return is(x, Literal, Global) || (x->op == Var && !linear.lets.has(x) && !has(lanes, x));
@@ -203,9 +209,9 @@ bool disjoint(Node loop, Node array, const Set<Node>& steady, bool loads) {
            std::ranges::all_of(x->args, [&](Node a) { return common(common, a); });
   };
 
-  // Compare the indices.
-  // Each iteration has unknowns of its own, except for common values. If all equations force the lanes to be equal,
-  // it was one iteration.
+  // Returns true if two different iterations may touch the same element through the accesses a and b.
+  // Each iteration has its own unknowns, except for common values. Equal subscripts give one equation per axis. If the
+  // equations force the lanes to be equal, only one iteration touches the element.
   auto meet = [&](const auto& a, const auto& b) {
     Table<int, Factor> numbers;
     Limits limits;

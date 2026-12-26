@@ -10,7 +10,7 @@ cmake --build build/cmake --target install
 
 ## 运行测试
 
-测试只使用 Python 3.12 或更新版本的标准库。测试着色器需要 Vulkan SDK 中的 `spirv-val`。
+测试使用 Python 3.12 或更新版本的标准库，不需要安装其他包。测试着色器需要 Vulkan SDK 中的 `spirv-val`。
 
 ```powershell
 python -m tests
@@ -46,7 +46,7 @@ python -m tests.differential --targets native vulkan --extended
 
 ## 生成文档
 
-文档是 `docs/` 中的 Markdown 文件。安装 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本后，可以生成带搜索的网页。这一步还需要 Python，并且要先编译 VG，因为[编译过程](process.md)一页的内容由编译器给出：
+文档是 `docs/` 中的 Markdown 文件。安装 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本后，可以生成带搜索的网页。这一步还需要 Python，并且要先编译并安装带有 `vulkan` 目标的 VG，因为[编译过程](process.md)一页的内容由编译器给出。生成时只编译这一页的示例，不运行它们，因此不需要显卡：
 
 ```powershell
 cmake -S . -B build/cmake

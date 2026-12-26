@@ -17,7 +17,9 @@ struct Source {
   }
 };
 
-// A range consumes a count. Only a proven domain already has a command.
+// Turn every range whose count only the device knows into an indirect dispatch. If the count is always the live length
+// of an array, its packet already holds the dispatch command. Any other count is checked and published by a separate
+// launch. A range over several axes is an error.
 std::vector<Node> launches(Program& program, Nodes steps, const Table<Node, Node>& bindings) {
   std::vector<Node> result;
   for (Node step : steps) {

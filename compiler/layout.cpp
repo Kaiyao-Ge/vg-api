@@ -77,7 +77,6 @@ static double divided(Type kind, double x, double y) {
   return x / y;
 }
 
-// Operations with a value for each component.
 bool computes(Code op) {
   return op == Cast || op == Construct || op == Neg || op == Not || op == BitNot ||
          among(op, Add, Sub, Mul, Div, Mod, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual, BitAnd, BitOr,
@@ -171,7 +170,7 @@ static Value evaluate(Node node, const Records& records) {
 }
 
 Value constant(Node node, const Records& records) {
-  // An arm that is not chosen may have no value, but it is a constant expression as well.
+  // An arm that is not chosen may have no valid result, but it must be a constant expression too.
   if (Node n = varying(node, records)) throw NoValue{"expected a constant expression", n->site};
   return evaluate(node, records);
 }

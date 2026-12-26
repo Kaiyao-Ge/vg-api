@@ -36,7 +36,8 @@ bool needsGpu(const Program& program) {
   });
 }
 
-// Report what only a GPU can do, and drop what no entry needs.
+// Reports an error if a program for the CPU uses graphics, or vectors and matrices in a GPU function. Removes the
+// functions, arrays and values that no entry reaches.
 void checkCompute(Program& program) {
   Set<> objects;
   auto found = reachable(program);
@@ -65,7 +66,8 @@ void checkCompute(Program& program) {
   std::erase_if(program.startup, [&](Node s) { return !objects.has(s->args[0]->name); });
 }
 
-// A shader cannot pass arrays or images. A helper gets a copy for every set of them that an entry gives it.
+// A shader function cannot take arrays or images as parameters. Create a copy of the helper for each combination of
+// them that an entry passes.
 void placeArrays(Program& program) {
   struct Copy {
     string_view owner, helper;
@@ -125,7 +127,8 @@ void placeArrays(Program& program) {
 Program adapt(Program program, string_view target, bool reference) {
   if (!program.target.empty() || !among(target, "vulkan", "native"))
     throw Error(join("Expected a logical program and a supported target, got ", target));
-  // Without Vulkan. The runtime of a module was chosen with its C++ project.
+  // A program without GPU work does not need Vulkan. A module keeps its target, because its C++ project has already
+  // selected the runtime.
   if (program.exports.empty() && !needsGpu(program)) target = "native";
   program.target = keep(target), program.levels = {}, program.axes = {};
   // The host keeps a capacity and a length for these, without elements.

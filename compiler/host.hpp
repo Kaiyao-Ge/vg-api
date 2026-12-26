@@ -10,12 +10,14 @@ struct Traversal {
   bool write;
   Node body;
 };
-// One array traversed by a CPU loop, with no intervening observers. A fill only writes it.
-// No value says only that the loop has another form. It then visits the elements one by one.
+// A CPU loop that visits consecutive elements of one array, while nothing else can observe the array. `write` is true
+// if the loop stores the elements.
+// Returns std::nullopt if the loop does not match this pattern. Each access then goes through the runtime separately.
 std::optional<Traversal> continuous(Node loop);
-// Who uses the objects that a name of a function, or a global name, may stand for: a name of ArrayUse.
+// Returns the ArrayUse for the arrays that a variable of a function, or a global variable, may refer to: "Host", "Gpu"
+// or "Shared".
 using Uses = std::function<string_view(std::optional<string_view> function, string_view name)>;
 Uses arrayUses(const Program& program);
-// Attach the hint of the allocation site only to the temporary host expression.
+// Add the ArrayUse to every array allocation in this statement. The statements in the program stay unchanged.
 Node localUses(Node node, string_view function, const Uses& use);
 }

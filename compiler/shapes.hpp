@@ -7,8 +7,8 @@ Node lane();  // The index of the launched loop.
 std::vector<Node> axes(Node x);
 // The loop count that visits every element of this array once.
 Node shape(Node array);
-// Kernels receive extents as hidden integers and only compute flat addresses. The sources give the array before the
-// launch for a version or an owner of it.
+// Kernels receive extents as hidden integers and only compute flat addresses. `sources` maps a version or an owner
+// array to the original array, which has the same extents.
 Node flatten(Program& program, Node node, Nodes params = {}, const Table<Node>& sources = {});
 // A loop over the flat index, which starts by computing the axes.
 Node unfold(Node loop);

@@ -26,24 +26,25 @@ struct Value {
   bool operator==(const Value&) const = default;
 };
 std::string show(Type kind, double number);
-// The number that a literal spells.
+// The value of a numeric literal.
 double parsed(string_view literal);
-bool computes(Code op);  // Can a constant expression do it?
+bool computes(Code op);  // Returns true for casts, constructors and operators, which constant expressions can contain.
 
-// Why a constant expression has no value.
+// Thrown if an expression is not constant or has no valid result.
 struct NoValue {
   std::string reason;
   const Site* site = nullptr;
 };
-// The first part that keeps this from being a constant expression, or no node.
+// Returns the first node that a constant expression cannot contain, or an empty node if the expression is constant.
 Node varying(Node node, const Records& records = {});
 Value constant(Node node, const Records& records = {});
-// One operation at run time: 32 bits for every result, and an error where the language defines none.
+// Converts the result of one operation to 32 bits, as at run time. Throws NoValue if it is outside the range of an int
+// or float.
 double step(Type kind, double value);
 
 std::string pack(Node node, const Layouts& abi);
-// The first values of all globals, and where each of them lies with its size.
+// The initial values of all globals as bytes, and the offset and size of each global.
 std::pair<std::string, Table<std::pair<int, int>>> globalsData(const Program& program, const Layouts& abi);
-// The components that a swizzle reads.
+// The indices of the components that a swizzle reads.
 std::vector<int> components(string_view field);
 }

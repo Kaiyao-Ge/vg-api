@@ -1,4 +1,4 @@
-"""A scalar binds at its definition. Consumers decide where it is observed."""
+"""A scalar gets its value at its definition. Its uses decide whether the CPU reads it."""
 import subprocess
 import unittest
 
@@ -189,13 +189,13 @@ OUTSIDE = [
     "a[b[b[b[i]+1]]] = 1;",
     "a[b[b[b[i]]]+1] = 1;",
 ]
-# An argument counts even if the helper does not use it.
+# An argument is evaluated even if the helper does not use it.
 LOST = [
     "a[i] = 7; a[i] += only(a,i,b[b[i]*2]);",
     "a[i] = 7; a[i] += i < 2 ? 1 : only(a,i,b[b[i]*2]);",
 ]
 
-# The helper ends up inside each loop, which has stored into r before. Both save an equal subscript.
+# The helper is expanded inside each loop, after a store into r. Loop and helper each save an equal subscript.
 INSIDE = launched("""
 Array<int> r = {1,2,3,0}; Array<int,2> c(4,4); Array<int> o(4);
 gpu int get(int i) { return r[r[r[(i+1)%4]]]; }
@@ -211,7 +211,7 @@ cpu void main() {
 
 
 def trials(common, function, bodies):
-    """One program that runs every body. Building is slower than running."""
+    """Returns one program that runs every body, because building is slower than running."""
     text = "".join(function.replace("BODY", body).replace("trial", f"trial{i}").replace("step", f"step{i}")
                    for i, body in enumerate(bodies))
     calls = " ".join(f"trial{i}();" for i in range(len(bodies)))

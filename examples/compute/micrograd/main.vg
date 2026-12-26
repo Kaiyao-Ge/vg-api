@@ -1,4 +1,4 @@
-// Reverse-mode automatic differentiation on the CPU, after micrograd. Pass cubic for another expression.
+// Reverse-mode automatic differentiation on the CPU, after micrograd. The argument cubic selects another expression.
 import "nn.vg";
 
 cpu void main() {

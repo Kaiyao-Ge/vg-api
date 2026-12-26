@@ -33,7 +33,7 @@ def run(command, folder):
 
 
 def vg(name, frames, cli):
-    """Four times in milliseconds and the last picture."""
+    """Returns the GPU time, its p95, the frame time and its p95 in milliseconds, and the last picture."""
     text = run([tools.launcher("vulkan"), "--raw", ".", "--device", cli.device, "--storage", "auto", "--headless",
                 "--frames", str(frames)], OUT / name)
     times = [int(re.search(rf"\b{key}=(\d+)", text)[1]) / 1000
@@ -49,7 +49,7 @@ def hand(name, frames, cli, *options):
 
 
 def waiting(name, frames, cli):
-    """The hand-written program finishes each frame before the next, as VG does to check the indices."""
+    """The hand-written program with --wait: each frame, including its copy, finishes before the next one starts."""
     return hand(name, frames, cli, "--wait")
 
 

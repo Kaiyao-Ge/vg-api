@@ -102,7 +102,7 @@ gpu void expose(Image<vec4> layer, Camera c, int previous, int energy, Image<vec
             vec2 d = vec2(1.5 * sin(a), cos(a)) * (0.0022 * float(i));
             halo += sample(layer,uv+d).rgb;
         }
-        // Integrate exposure across this frame, from the old meter reading to the new one.
+        // The exposure uses the mean of the smoothed brightness before and after the measurement of this frame.
         float exposure = 1.5 / (1.0 + 0.0011 * mix(float(previous), float(energy), 0.5));
         f.emit(landscape(f.p,c) * (1.0 - lamp.a) + exposure * (lamp.rgb + 0.016 * halo));
     }

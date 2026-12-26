@@ -4,7 +4,7 @@ import "../../examples/compute/cuda-samples/histogram256.vg";
 import "../../lib/system.vg";
 extern cpu int tick(float observed);
 
-// Fixture files consist of bounded binary32 values. Keep conversion outside timing.
+// The input files hold binary32 values. The conversion to int and back is not part of the measured time.
 gpu void decode(Array<float> src, Array<int>& dst) {
     parallel for (int i : range(dst.length())) dst[i]=int(src[i]);
 }

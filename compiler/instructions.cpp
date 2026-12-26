@@ -3,7 +3,7 @@
 #include <cmath>
 
 #ifdef _WIN32
-// The versions that MinGW adds itself are wrong for large numbers. These are the ones of Windows.
+// The sin and cos of MinGW are wrong for large numbers. These are the functions of Windows.
 extern "C" double (*__imp_sin)(double), (*__imp_cos)(double);
 static double sine(double x) { return __imp_sin(x); }
 static double cosine(double x) { return __imp_cos(x); }

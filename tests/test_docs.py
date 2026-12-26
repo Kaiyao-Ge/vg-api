@@ -1,5 +1,5 @@
-"""The documentation: its links, its programs, the versions of a program in docs/process.md, and that it knows every
-function of the library."""
+"""The links and programs of the documentation and the program versions in docs/process.md. Every public function and
+struct name of lib/ needs a heading in docs/library.md."""
 from pathlib import Path
 import re
 import subprocess
@@ -17,14 +17,14 @@ import process  # noqa: E402
 PAGES = [tools.HERE / "README.md", *(path for folder in ("docs", "examples", "tests")
                                      for path in sorted((tools.HERE / folder).rglob("*.md")))]
 FENCED = re.compile(r"^```.*?^```$", re.S | re.M)
-# A program, and the prints that a text block right after it shows.
+# The programs, each with the output in the text block directly after it, if any.
 PROGRAMS = {f"{path.stem} {k}": (program[1], program[2]) for path in PAGES for k, program in enumerate(
     re.finditer(r"^```cpp\n(.*?)^```$(?:\s*^```text\n(.*?)^```$)?", path.read_text(encoding="utf8"), re.S | re.M), 1)
     if "cpu void main()" in program[1] and "extern cpu" not in program[1]}
 
 
 def anchors(path):
-    """What a link into this page may name: the headings as GitHub writes them, and the anchors of its own."""
+    """Returns the anchors that a link into this page can use: those of GitHub for headings, and the <a id> tags."""
     text = FENCED.sub("", path.read_text(encoding="utf8"))
     titles = re.findall(r"^#+ (.+)$", text, re.M)
     return {re.sub(r"[^\w\- ]", "", title.lower()).replace(" ", "-") for title in titles} | \

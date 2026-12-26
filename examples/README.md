@@ -9,13 +9,13 @@
 .\vg run examples/graphics/live.vg
 ```
 
-图形程序打开窗口，按 Esc 退出。加 `--headless` 时不打开窗口，只保存画面：
+调用 `nextFrame()` 的程序逐帧显示画面，例如 `live`。它们默认打开窗口，按 Esc 退出。加 `--headless` 时不打开窗口，只保存画面：
 
 ```powershell
 .\vg run examples/graphics/live.vg -- --headless --frames 60
 ```
 
-最后一帧写入 `preview.png`。
+最后一帧写入当前文件夹的 `preview.png`。`sail`、`courtyard`、`split` 和 `floor` 只画一帧，不打开窗口，直接写出 `preview.png`。
 
 ## compute：计算
 

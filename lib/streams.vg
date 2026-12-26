@@ -1,10 +1,11 @@
-// Array dot is a projection followed by an ordinary sum.
+// dot(a, b) of two arrays is the sum of the products of their elements.
 gpu auto vgProduct(auto a, auto b) { return dot(a, b); }
 gpu auto vgArrayDot(auto a, auto b) { return sum(map(a, b, vgProduct)); }
 
 gpu auto vgFlag(auto selected) { return int(selected); }
 
-// Sequential GPU definitions for checking the workgroup implementations.
+// Sequential definitions of the integer sum and scan. vg emit --reference uses them in place of the workgroup
+// implementations.
 gpu void vgSum(auto src, auto dst) {
     parallel for (int lane : range(1)) {
         int acc = 0;
@@ -23,8 +24,10 @@ gpu void vgScan(auto src, auto dst) {
     }
 }
 
-// Write the exclusive prefix. A larger fixed destination keeps its tail.
-// Only for int. A shorter destination reports E0202.
+// Writes the exclusive prefix sum of src: dst[i] is the sum of src[0] to src[i-1], and dst[0] is 0. Only for int.
+// dst needs at least src.length() elements. A larger dst keeps its tail. An empty src leaves dst unchanged.
+// If dst is too short, the error is E0202 before any write when the length of src is known before the dispatch.
+// If src is the result of a filter, the first write outside dst reports E0201.
 gpu void exclusive(auto src, auto& dst) {
     Array<int> prefix = scan(src);
     parallel for (int i : range(src.length())) {
@@ -32,9 +35,10 @@ gpu void exclusive(auto src, auto& dst) {
     }
 }
 
-// Repeated keys merge. The old value of a bin counts once.
-// One-dimensional int arrays only, or one int for values. The order of the keys does not matter.
-// A key outside bins reports E0201, keys and values of different lengths E0202.
+// Adds values[i] to bins[keys[i]] for every i. Keys can repeat, and their order does not matter.
+// The sums are added to the previous contents of bins.
+// All arguments are one-dimensional int arrays. values can also be one int for all keys.
+// A key outside bins reports E0201. keys and values of different lengths report E0202.
 gpu void scatterAdd(auto keys, auto values, auto& bins) {
     parallel for (int i : range(keys.length())) {
         int key = keys[i];
@@ -50,9 +54,9 @@ gpu void vgScatterOne(auto keys, int value, auto& bins) {
     }
 }
 
-// flags and values are lazy projections of the same input.
-// An inclusive rank increases exactly once for each retained item. Only
-// the last invocation publishes the result length, including zero.
+// Implements filter. flags and values are maps of the same input that are evaluated on access.
+// The inclusive prefix sum of the flags increases by one at each kept element and gives its position in output.
+// The last invocation publishes the length of the result, which can be zero.
 gpu void vgCompact(auto flags, auto values, auto output) {
     Array<int> ranks = scan(map(flags, vgFlag));
     parallel for (int i : range(values.length())) {
@@ -63,7 +67,7 @@ gpu void vgCompact(auto flags, auto values, auto output) {
     }
 }
 
-// Empty input has no last invocation. Finish its count independently of scatter.
+// With an empty input, vgCompact has no invocations and publishes no length. This dispatch publishes the length 0.
 gpu void vgEmpty(auto src, auto output) {
     parallel for (int lane : range(1)) {
         if (src.length() == 0) publish(output, 0);

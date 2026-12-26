@@ -21,7 +21,7 @@ cpu void show(Array<int,2> p) {
     for (int y=0; y<p.length(0); ++y) for (int x=0; x<p.length(1); ++x) print(p[y,x]);
 }
 """
-# RANGE and BODY see two grids of the same shape and two host integers.
+# RANGE and BODY can use two grids of the same shape and two host integers.
 STEP = GRID + """
 gpu void step(Array<int,2> src, Array<int,2>& dst, int a, int b) {
     parallel for (int y, int x : range(RANGE)) { BODY }
@@ -146,7 +146,7 @@ cpu void main() {
     print(data[0]); print(f.v[1]); print(g.v[1]);
 }
 """
-# One axis is not the element count, also after a global takes another shape.
+# The length of an axis is not the element count, also after a global takes another shape.
 AXES = GRID + """
 Array<int,2> board(2,3);
 Array<int,2> thin(1,8);
@@ -239,7 +239,7 @@ def rebound(decl, body, show="", then=""):
     return REBOUND.replace("DECL", decl).replace("BODY", body).replace("PRINT", show).replace("SET", then)
 
 
-# A filter follows the array its source currently holds.
+# A filter reads the current value of its source, which may have another length after an assignment.
 REFILTER = {
     "shorter": "Array<int> d(3); d[2] = 7; a = d;",
     "longer": "Array<int> d(300); d[1] = 3; d[299] = 7; a = d;",
@@ -322,7 +322,7 @@ gpu void fill(int h) { parallel for (int y, int x : range(h,3)) b[y,x] = x; }
 gpu void run() { fill(a.length()); }
 cpu void main() { run(); print(b[1,2]); }
 """
-# The capacity of the filter does not fit, only its live length does.
+# The capacity of the filtered array exceeds the target, but its actual length fits.
 SMALLER = """
 Array<int> big(8);
 Array<int> small(2);

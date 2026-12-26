@@ -1,4 +1,4 @@
-// The pressure of a fluid by Jacobi iteration. Every cell reads the values that its neighbors had before the round.
+// The pressure of a fluid by Jacobi iteration. Every cell reads the values that its neighbors had before the iteration.
 gpu void relax(Array<float,2> source, Array<float,2>& p) {
     parallel for (int y, int x : range(p.length(0), p.length(1))) {
         float left  = x > 0 ? p[y,x-1] : 0;

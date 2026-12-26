@@ -1,4 +1,4 @@
-"""Checks apply to the lanes that access an element. Only proven overwrites can discard data."""
+"""A check applies only to iterations that access the element. Only proven overwrites discard old contents."""
 import subprocess
 import unittest
 
@@ -66,7 +66,7 @@ class AccessTest(unittest.TestCase):
         for fuse in (True, False):
             for index in ("i", "i+0"):
                 products(CROP.replace("dst[i]", f"dst[{index}]"), fuse=fuse)
-            for target in ("vulkan", "native"):  # Before any emitter runs.
+            for target in ("vulkan", "native"):  # The error comes before code generation.
                 with self.assertRaisesRegex(ValueError, "exceeds dst"):
                     parse(CROP.replace("if (i < dst.length()) ", ""), fuse=fuse, target=target)
 
@@ -74,7 +74,7 @@ class AccessTest(unittest.TestCase):
            "axes": ("c[DEEP,DEEP] = i;",), "layer": ("a[i] = int(m[DEEP][0,0]);",),
            "loop": ("for (int j=0; j<DEEP; ++j) a[i] = j;",)})
     def test_nested_subscripts_do_not_double(self, _, body):
-        """A check and its access share the subscript, with the checks inside it."""
+        """A check and its access evaluate the subscript once, so the number of checks grows linearly with depth."""
         def checks(levels):
             subscript = "i"
             for _ in range(levels):
@@ -200,7 +200,7 @@ cpu void main() {a[65535]=91; update(); print(a[65535]);}
             self.assertEqual(self.run_program(code)[0], [91])
 
     def test_every_path_overwrites(self):
-        """An early exit or an if with both arms needs no old element, a path without a store does."""
+        """The old contents are not needed if every path stores, even with an early exit. Any other path needs them."""
         source = """gpu void step(KIND a, KIND& r) { parallel for (int y, int x : range(r.length(0),r.length(1))) { BODY } }
 gpu void read(KIND a, Array<float,2>& r) { parallel for (int y, int x : range(8,8)) r[y,x] = a[y,x]; }
 cpu void main() {
@@ -222,7 +222,7 @@ cpu void main() {
                     self.assertEqual((values, stats["copies"] > 0), (expected, copied))
 
     def test_an_arm_reads_what_was_there_before(self):
-        """One array read and written: a store in one arm is not visible in the other."""
+        """The loop reads and writes one array. A store in one arm is not visible in the other."""
         source = """gpu void step(Array<int>& a, int k) {
     parallel for (int i : range(a.length())) {
         if (i < 2) { a[i] = 7; a[i] += k; } else a[i] = a[i]*10+a[i-1];

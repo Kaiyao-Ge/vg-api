@@ -95,7 +95,7 @@ cpu void main() {{
 
 
 def generate_shapes(seed):
-    """Vary rank, extents, reach and guards. Every trial sends another shape through the same kernels."""
+    """Vary rank, extents, reach and guards. Every trial runs the same kernels with another shape."""
     r = random.Random(seed)
     rank = r.choice([2, 3])
     names = ["z", "y", "x"][-rank:]
@@ -222,7 +222,8 @@ def generate_values(seed):
 
     def step(state, depth):
         """One statement. The state maps each array to its capacity, its length if known, and its use:
-        0 for map, 1 to copy and to filter from, 2 for filtered results. A value may only move from 1 to 2."""
+        0 for the target of map, 1 for the source of copies and filters, 2 for filtered results. An array with use 1
+        can be assigned to one with use 2, but not the other way round."""
         x, y = r.choice(list(state)), r.choice(list(state))
         (cap, live, source), (room, _, target) = state[x], state[y]
         kind = r.choice(["assign", "map"]*3 + ["make", "fresh", "store", "copy", "box", "select", "follow", "infer", "pick", "sum"] +
@@ -266,7 +267,7 @@ def generate_values(seed):
             other = state.copy()
             test = r.choice([f"n > {r.randint(1, 5)}", f"total({x}) > {r.randint(0, 20)}"])
             yes, no = block(state, depth-1), block(other, depth-1)
-            # Both sides leave the same capacity.
+            # Give each array the same capacity after both branches.
             for key, (size, _, use) in state.items():
                 if size != other[key][0]:
                     no += f" {key} = {made(size)};"
@@ -276,7 +277,7 @@ def generate_values(seed):
         elif kind == "for":
             after = state.copy()
             text = block(after, depth-1)
-            if after != state:  # The second round would start from other capacities.
+            if after != state:  # The second iteration would start with other capacities.
                 return step(state, depth)
             i = f"i{next(names)}"
             return f"for (int {i}=0; {i}<{r.randint(0, 3)}; ++{i}) {{ {text} }}"
@@ -383,7 +384,7 @@ def generate_transfers(seed, sizes=(5, 40, 300, 1000)):
         ])
 
     lines = [step() for _ in range(r.randint(8, 16))]
-    if seed%8 == 7:  # The next observation reports it, wherever the bytes of the array are.
+    if seed%8 == 7:  # The next observation reports the fault, wherever the array is stored.
         lines.insert(r.randrange(len(lines)), f"beyond(&{r.choice('ab')},{r.randint(1, n)}); a[0] = 1;")
     source = TRANSFERS.replace("BODY", "\n    ".join(lines))
     return re.sub(r"\bW\b", str(w), re.sub(r"\bN\b", str(n), source))
@@ -398,7 +399,7 @@ def variants(target, extended):
 
 
 def launched(source):
-    """Without a launch a program for Vulkan runs on the CPU alone. This one changes nothing that the program sees."""
+    """A Vulkan program without a launch runs only on the CPU. Add a launch that does not affect the observed values."""
     return source.replace("cpu void main() {", """Array<int> launches(1);
 gpu void launch() { parallel for (int i : range(1)) launches[i] = 1; }
 cpu void main() { launch();""")
@@ -438,7 +439,7 @@ def mismatch(expected, actual):
     (xs, err), (ys, got) = expected, actual
     if err != got:
         return f"expected diagnostic {err}, got {got}"
-    # The compiler may find these before the program starts.
+    # The compiler may report these errors before the program starts.
     if err in ("E0103", "E0202") and not ys:
         return ""
     if len(xs) != len(ys):

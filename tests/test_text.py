@@ -17,7 +17,7 @@ cpu void main() { run(1); }
 
 class TextTest(unittest.TestCase):
     def test_a_line_has_no_other_end(self):
-        """Editors and Python also end a line at a carriage return."""
+        """A carriage return in a string is escaped, because editors and Python also end a line there."""
         found = text(MAIN.replace("BODY", r'print("a\r\n\"\\");'), "logical")
         self.assertIn(r' "a\r\n\"\\" ', found)
         self.assertNotIn("\r", found)

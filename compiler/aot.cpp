@@ -34,7 +34,7 @@ Val code(std::span<const string_view> names, string_view name) {
 
 bool reads(string_view mode) { return among(mode, "read", "read_write"); }
 
-// The compiler's own variables never meet the names of a program.
+// The prefix keeps the compiler's own variables apart from the names of a program.
 string_view slotName(Node node) { return node->op == BuiltinVar ? text("@", node->name) : node->name; }
 
 // A subscript or an extent in the C ABI: its rank, then always three axes.
@@ -79,7 +79,7 @@ struct Generator {
   Table<Kind, Type> types = {};
 
   // The current function.
-  bool kernel = false, stable = false;  // Can the length of an array change during the kernel?
+  bool kernel = false, stable = false;  // Stable: no array length can change while the kernel runs.
   Table<Val> slots = {}, lengths = {};
   Table<std::array<Val, 3>> slices = {};  // The elements, live length and capacity of each array of a kernel.
   Val ctx = {}, mark = {}, lane = {};
@@ -91,7 +91,7 @@ struct Generator {
   void prepareTypes() {
     types.rows = {{I32, WHOLE}, {F32, REAL}, {BOOL, I1}, {VOID, NONE}, {STRING, POINTER}, {I64, WIDE}};
     for (Type kind : {VEC2, VEC3, VEC4}) types[kind] = array(REAL, width(kind));
-    types[IVEC2] = types.at(VEC2);  // It only becomes a float vector again, so floats can hold it.
+    types[IVEC2] = types.at(VEC2);  // An ivec2 is only ever converted to a float vector, so it is stored as floats.
     types[MAT4] = array(types.at(VEC4), 4);
     for (auto& [name, fields] : p.records) {
       // Explicit padding after every field gives memory the shared layout.
@@ -399,7 +399,7 @@ struct Generator {
     }
   }
 
-  // The functions that LLVM does not know.
+  // Call the CPU function of a built-in, from LLVM or the C library, or expand the built-in here if it has none.
   Val apply(const Instruction& entry, Kind kind, const Vals& x) {
     if (!entry.cpu.empty()) return call(entry.cpu, kind, x);
     auto better = [&](Code relation, Val a, Val c) { return b.select(b.compare('o', relation, c, a), c, a); };
@@ -621,7 +621,7 @@ struct Generator {
   bool creates(Nodes body) {
     return holds(body) || (!kernel && std::ranges::any_of(walk(body), [](Node n) { return n->type == STRING; }));
   }
-  // Does this code create handles of arrays or images?
+  // Returns true if this code creates handles of arrays, images or meshes on the CPU.
   bool holds(Nodes body) {
     return !kernel && std::ranges::any_of(walk(body), [](Node n) {
       return is(n, Allocate, Counted, Share, Reshape, Slot, Pack, Snapshot, Packet, Build, Mipmaps, Layer, Level) ||
@@ -651,7 +651,7 @@ struct Generator {
     slots = std::move(saved);
   }
 
-  // Handles made here end before the branch, so a write after it finds unshared storage.
+  // Handles made by the test are released before the branch, so that a later write does not copy shared storage.
   Val condition(Node test) {
     if (!creates({test})) return expr(test);
     const Val mark = rt("mark", WHOLE), result = expr(test);
@@ -678,7 +678,7 @@ struct Generator {
     if (s->op == For && !kernel)
       if (auto span = continuous(s)) return window(s, *span);
     if (!is(s, Let, Assign, Store, Call, Sequence, Present, Clear) || !holds({s})) return step(s);
-    // Temporaries end with their statement, so the next write finds unshared storage.
+    // Temporary handles are released after their statement, so that the next write does not copy shared storage.
     const Val mark = rt("mark", WHOLE);
     step(s);
     if (s->op != Let || s->args[0]->type != STRING)

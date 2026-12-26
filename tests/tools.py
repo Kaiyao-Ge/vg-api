@@ -17,7 +17,7 @@ VG = TOOLS / f"vg{EXE}"
 
 
 def example(name):
-    """An example, whatever group it is in."""
+    """Returns the path of an example from any group."""
     return next(EXAMPLES.glob("*/" + name))
 
 
@@ -40,7 +40,7 @@ def build():
 
 
 def emit(source, out, *options, source_path=None, exports=(), fuse=True, reference=False, target="vulkan"):
-    """Compile this file or this text. A wrong program raises the message of the compiler."""
+    """Compile a file or a text. An error in the program raises ValueError with the message of the compiler."""
     named = isinstance(source, Path)
     command = [VG, "emit", source if named else "-", "--out", out, "--target", target, *options]
     command += ["--no-fuse"] * (not fuse) + ["--reference"] * reference
@@ -52,7 +52,7 @@ def emit(source, out, *options, source_path=None, exports=(), fuse=True, referen
         raise ValueError(message)
     if run.returncode:
         raise RuntimeError(f"The compiler ended with {run.returncode}: {message}")
-    # All at once.
+    # Check all shaders in parallel.
     checks = [subprocess.Popen(["spirv-val", "--target-env", "vulkan1.3", file]) for file in Path(out).glob("*.spv")]
     if any([check.wait() for check in checks]):
         raise RuntimeError("spirv-val refuses a shader")
@@ -60,7 +60,7 @@ def emit(source, out, *options, source_path=None, exports=(), fuse=True, referen
 
 @contextmanager
 def library(prelude=(LIB / "prelude.vg").read_text(encoding="utf8")):
-    """A compiler of its own, which has no launchers and perhaps another prelude."""
+    """Use a copy of the compiler without launchers and with this prelude."""
     global VG
     with TemporaryDirectory() as folder:
         own, VG = VG, Path(shutil.copy(VG, folder))
@@ -88,7 +88,7 @@ def save_png(path, w, h, rgba, depth=8):
 def render(source, out, device="", *, storage="mapped", frames=None, window=False, target="vulkan", **options):
     """Compile into this folder, run there, print the output of the program and return the last picture, if any."""
     emit(source, out, target=target, **options)
-    target = target if (out / "plan.txt").exists() else "native"  # A program without gpu functions.
+    target = target if (out / "plan.txt").exists() else "native"  # The program has no GPU functions.
     command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage, *["--headless"] * (not window)]
     command += ["--frames", str(frames)] if frames else []
     run = subprocess.run(command, cwd=out, encoding="utf8", errors="surrogateescape",

@@ -23,13 +23,14 @@ struct Interface {
   std::vector<Binding> rows = {};
   Storage storage = PUSH;  // A large block of values is a buffer instead of push constants.
   std::vector<Field> fields = {};
-  Table<int> images = {};  // Sampled by name. A cube has the name # and its place in the rows.
+  Table<int> images = {};  // Sampled image -> binding. The key of a cube is # and the index of its image in `rows`.
 };
 
 std::string computeShader(const Program& program, const Interface& interface, Node loop, const Access& access,
                           const Layouts& abi, bool tile);
 std::string vertexShader(const Program& program, const Interface& interface, Node loop, const Layouts& abi);
 std::string fragmentShader(const Program& program, const Interface& interface, Node loop, const Layouts& abi);
-// Fill every sample of the targets from their pixels, bound from `first` on. A vertex and a fragment shader.
+// A vertex and a fragment shader that copy each pixel of the target images to all samples of the attachments. The
+// images have consecutive bindings that start at `first`.
 std::pair<std::string, std::string> loadShaders(const Program& program, Node loop, int first, const Layouts& abi);
 }

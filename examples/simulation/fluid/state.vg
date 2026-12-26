@@ -1,8 +1,8 @@
 // Checkpoints of the fluid and recordings of its input.
 import "boundary.vg";
 
-// A checkpoint contains the two grid sizes, next step, viscosity, the mask
-// and all persistent FP32 fields. No scratch arrays or device identities.
+// A checkpoint contains the two grid sizes, the next step, the viscosity, the mask and all float fields that persist
+// between steps. It contains no temporary arrays and no information about the device.
 cpu int checked(float v, int lo, int hi) {
     if (v<float(lo) || v>float(hi) || float(int(v))!=v) fail("Invalid checkpoint or replay value");
     return int(v);
@@ -31,13 +31,14 @@ cpu void save(string path, Fluid f, int step, int nu, int automatic) {
     Array<float,3> cells(h,w,4);
     Array<float,3> colors(dh,dw,3);
     pack(f.u,f.p,f.wall,f.dye,&cells,&colors);
-    // Low five bits hold viscosity, bit 5 disables the scripted brushes.
+    // The low five bits of the last value hold the viscosity. Bit 5 disables the scripted brushes.
     writeFloats(path,{1401,1,w,h,dw,dh,step,nu+32*(1-automatic)});
     appendFloats(path,flatten(cells));
     appendFloats(path,flatten(colors));
 }
 
-// Marks fields out of range and mask values other than 0 and 1. The colors follow the cells.
+// Sets bad[i] to 1 for a field out of range or a mask value other than 0 and 1. colors is the index of the first dye
+// value.
 gpu void validate(Array<float> data, int colors, Array<int>& bad) {
     parallel for (int i : range(data.length())) {
         float x = data[i];
@@ -63,8 +64,8 @@ gpu void restore(Array<float> data, Array<Flow,2>& u, Array<float,2>& p, Array<i
     }
 }
 
-// One fixed-size record per step. Replaying uses the applied brush and
-// viscosity, independent of keyboard polling, mouse history and wall time.
+// Writes one record of fixed size per step. A replay uses the recorded brush and viscosity, so it does not depend on
+// the keyboard, the mouse or the time.
 cpu void recordStep(string path, int first, int step, int nu, Brush b) {
     Array<float> row = {step,nu,b.x,b.y,b.dx,b.dy,b.r,b.g,b.b};
     if (step==first) writeFloats(path,row);

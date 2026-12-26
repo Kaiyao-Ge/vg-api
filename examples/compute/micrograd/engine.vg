@@ -51,8 +51,8 @@ cpu int inverse(Tape& t, int x) {
     return push(&t,Node{1.0/a,0,x,0,-1.0/(a*a),0});
 }
 
-// By construction both parents precede their child. Repeated parents receive
-// both contributions. Seed a fresh derivative for each call.
+// Parents have smaller IDs than their children, so one pass from high to low IDs suffices.
+// A node that is both parents of a child receives both contributions. Each call resets all gradients first.
 cpu void backward(Tape& t, int output) {
     int count = t.count;
     if (output<1 || output>count) fail("Invalid backward target");

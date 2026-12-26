@@ -1,12 +1,12 @@
 #pragma once
-// Array storage of the Vulkan target: reuse, transfers, and the bytes that the CPU knows. Frames decides when an
+// Array storage of the Vulkan target: reuse, transfers, and the CPU copies of array contents. Frames decides when an
 // array needs new storage. images.hpp stores the images.
 #include "queue.hpp"
 #include "schedule.hpp"
 #include <iostream>
 
-// The buffer has to go before its memory. Destruction does that, but move assignment frees the memory first.
-// Replace a buffer that is in place with std::swap.
+// The buffer must be destroyed before its memory. The destructor does that, but move assignment frees the memory
+// first. Use std::swap to replace an existing buffer.
 struct Buffer {
   vk::UniqueDeviceMemory memory;
   vk::UniqueBuffer buffer;
@@ -14,14 +14,14 @@ struct Buffer {
 };
 
 // One allocation per live object. All aliases see the same pending writes.
-// A fresh device allocation denotes zero until a command actually needs it.
-// The CPU remembers one run of bytes per device array, so a loop over elements needs few transfers.
+// A new device array counts as zero unless it is allocated with Overwrite. It is cleared only when a command needs it.
+// The CPU keeps a copy of one contiguous range per device array, so a CPU loop over elements needs few transfers.
 class ArrayStore {
-  // Bound mapped temporaries independently of command-buffer batching.
+  // If this many suitable mapped buffers are still in use by the GPU, an allocation waits for one of them.
   static constexpr size_t pendingLimit = 8;
   static constexpr size_t block = 65536;  // Vulkan updates at most this much with one command.
-  static constexpr size_t submit = 8 * block, command = block / 4;  // The bytes that take as long as one of these.
-  static constexpr size_t mostWhole = size_t(64) << 20;  // The CPU knows larger arrays in short runs only.
+  static constexpr size_t submit = 8 * block, command = block / 4;  // One takes as long as copying these bytes.
+  static constexpr size_t mostWhole = size_t(64) << 20;  // The CPU copies larger arrays only in short ranges.
   using Usage = vk::BufferUsageFlagBits;
   using Factory = std::function<Buffer(size_t, vk::BufferUsageFlags, bool)>;
   struct Allocation {
@@ -29,16 +29,17 @@ class ArrayStore {
     Buffer buffer;
     std::byte* mapped = nullptr;
     bool zero = true;
-    std::vector<std::byte> known{};  // The bytes from offset on, as this writer left them.
+    std::vector<std::byte> known{};  // CPU copy of the bytes from offset on, valid for this writer.
     size_t offset = 0;
     uint64_t writer = 0;
-    size_t from = 0, to = 0;  // The part of them that the device lacks.
-    size_t misses = 0;  // Reads outside since the GPU last wrote the array.
-    size_t jumps = 0;  // Writes that did not follow the one before, since the GPU last used the array.
+    size_t from = 0, to = 0;  // The part of known that the device does not have yet.
+    size_t misses = 0;  // Reads outside known since the GPU last wrote the array.
+    size_t jumps = 0;  // Nonconsecutive writes since the GPU last used the array.
     bool dirty() const { return from < to; }
     bool knows(size_t begin, size_t end) const { return begin >= offset && end <= offset + known.size(); }
     size_t bytes() const { return size_t(view.count) * view.stride; }
-    // After so many single transfers the whole array would have cost less. A write needs it down and up again.
+    // True once the single transfers have cost as much as a transfer of the whole array. For writes, that is a
+    // download and an upload.
     bool readWhole() const { return bytes() <= mostWhole && misses * submit >= bytes(); }
     bool writeWhole() const { return bytes() <= mostWhole && jumps * command >= 2 * (submit + bytes()); }
   };
@@ -81,15 +82,16 @@ class ArrayStore {
   ArrayView allocate(int n, size_t stride, ArrayRole role, ArrayUse use) {
     if (n < 0 || size_t(n) > limit / stride)
       throw std::runtime_error("VG E0202  Array exceeds device storage buffer limit");
-    // Mixed policies alternate by logical allocation, never by use or pool slot.
-    // Large arrays that both use stay local, because CPU loops see them in long runs. Forced policies override this.
+    // Mixed policies alternate between device and mapped memory with every allocation.
+    // The auto policy keeps large shared arrays in device memory, because CPU loops access them in long ranges.
     const bool overwrite = use == ArrayUse::Overwrite;
-    // On mapped-only devices, reserve a reusable mapped slot before trim().
+    // A device without device-only memory uses mapped buffers from the start, so that trim() below spares a
+    // reusable one.
     const bool local = policy == "auto" ? hasDeviceOnly && role != ArrayRole::Diagnostic &&
         (overwrite || use == ArrayUse::Gpu || (use == ArrayUse::Shared && size_t(n) * stride >= 65536)) : nextDevice;
     if (policy.starts_with("mixed"))
       nextDevice = !nextDevice;
-    const size_t bytes = std::max(n, 1) * stride;  // Also for no elements.
+    const size_t bytes = std::max(n, 1) * stride;  // An empty array also needs a buffer.
     Allocation *best = nullptr, *grow = nullptr;
     size_t pending = 0;
     for (auto& a : pool) {
@@ -102,7 +104,8 @@ class ArrayStore {
           grow = &a;
         continue;
       }
-      // Device initialization queues behind prior users. CPU memset needs exclusivity.
+      // The GPU clears a device buffer after its previous users. The CPU clears a mapped buffer immediately, so its
+      // previous users must be complete.
       if (a.mapped && !overwrite && !jobs.ready(prior)) {
         if (++pending < pendingLimit)
           continue;
@@ -111,8 +114,8 @@ class ArrayStore {
       if (!best || a.buffer.capacity < best->buffer.capacity)
         best = &a;
     }
-    // Reserve the next destination before enforcing the idle budget. Even
-    // buffers larger than the cache can alternate for consecutive dispatches.
+    // Spare the chosen buffer when trimming. Buffers larger than the idle budget can then still alternate between
+    // consecutive dispatches.
     trim(best ? best : grow);
     if (best) {
       ++reuses;
@@ -169,7 +172,7 @@ class ArrayStore {
     return serial;
   }
 
-  // Every byte gets a new value. Drop the zeros and host writes that wait for the first use.
+  // Call this if every byte gets a new value. Discards the pending clear and the pending CPU writes.
   static void replace(Allocation& a) {
     a.zero = false;
     a.from = a.to = a.jumps = 0;
@@ -184,8 +187,8 @@ class ArrayStore {
   void flush(Allocation& a) {
     if (a.mapped || (!a.zero && !a.dirty()))
       return;
-    // Write alone doesn't prove full coverage. Initialize only the gaps
-    // around the first patch. Later patches leave every other byte intact.
+    // The pending CPU writes need not cover the whole array. The first flush clears only the bytes outside them.
+    // Later flushes leave all other bytes unchanged.
     transfer(a, AccessMode::Write, [&](vk::CommandBuffer cmd, size_t) {
       const auto dst = *a.buffer.buffer;
       const size_t patch = a.to - a.from;
@@ -204,10 +207,10 @@ class ArrayStore {
     });
     a.zero = false;
     a.from = a.to = a.jumps = 0;
-    a.writer = a.view.storage->access.writer;  // The CPU still knows these bytes.
+    a.writer = a.view.storage->access.writer;  // The CPU copy of these bytes stays valid.
   }
 
-  // Every GPU write advances the writer and so ends what the CPU knows, even if it stores the same values.
+  // Every GPU write advances the writer. That invalidates the CPU copy, even if the write stores the same values.
   Allocation& current(const ArrayView& v) {
     auto& a = pool.at(v.storage->slot);
     if (a.writer != v.storage->access.writer)
@@ -229,7 +232,7 @@ class ArrayStore {
       at += block;
       src = src.subspan(block);
     }
-    // One run is known and one part of it waits, both without gaps.
+    // known is one contiguous range, and the bytes that wait for an upload are one contiguous part of it.
     const size_t end = at + src.size();
     const bool apart = !a.knows(at, at) || (!a.knows(at, end) && end - a.offset > block);
     if (a.dirty() && (apart || std::max(end, a.to) - std::min(at, a.from) > (a.writeWhole() ? mostWhole : block))) {
@@ -274,7 +277,7 @@ class ArrayStore {
     flush(a);
     if (dst.size() >= block)
       return fetch(a, at, dst);
-    // A single result costs its own bytes.
+    // The first read transfers only the requested bytes. Later reads transfer a larger range.
     const size_t size = a.readWhole() ? a.bytes() : a.misses ? std::min(block, a.bytes()) : dst.size();
     ++a.misses;
     learn(a, std::min(at - std::min(at, (size - dst.size()) / 2), a.bytes() - size), size);
@@ -289,7 +292,7 @@ class ArrayStore {
   }
 
   void fetch(Allocation& a, size_t at, std::span<std::byte> dst) {
-    // A host observation waits for the copy, so one staging buffer suffices.
+    // Every read waits for its copy, so one staging buffer suffices.
     if (scratchBytes < dst.size()) {
       auto next = make(dst.size(), Usage::eTransferDst, false);
       std::swap(scratch, next);
@@ -352,7 +355,7 @@ public:
         continue;
       if (arg.access != AccessMode::Size) {
         auto& a = pool.at(v.storage->slot);
-        // A write through one parameter may read its old input through another.
+        // The old contents can be discarded only if no other parameter uses the same array.
         if (arg.writesEach && arg.access == AccessMode::Write && count && *count == v.count &&
             !v.length && !a.mapped && std::none_of(args.begin(), args.end(), [&](const auto& other) {
               return &arg != &other && other.view.storage == v.storage && other.access != AccessMode::Size;

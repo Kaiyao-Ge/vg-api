@@ -211,7 +211,7 @@ cpu void main() {
 
     @alone
     def test_single_element_over_update_limit(self):
-        """16 bytes more than Vulkan can write into a buffer with one command. LLVM takes 5 GB for such a value."""
+        """The element is 16 bytes larger than the limit of vkCmdUpdateBuffer. LLVM needs 5 GB for such a value."""
         fields = " ".join(f"mat4 f{i};" for i in range(1024)) + " vec4 last;"
         source = """
 struct Big { FIELDS };

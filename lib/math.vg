@@ -1,11 +1,11 @@
 // "extern gpu" declares one instruction, see compiler/instructions.cpp. The other functions are ordinary VG.
-// A function of float also takes vectors and then works on each component.
+// A function that takes a float also takes a vector and then works on each component.
 // Angles are in radians.
 extern gpu float sin(float x);
 extern gpu float cos(float x);
 extern gpu float tan(float x);
 extern gpu float atan(float x);
-// The angle of the point (x, y), from -pi to pi. Not both may be 0.
+// Returns the angle of the point (x, y), from -pi to pi. x and y must not both be 0.
 extern gpu float atan(float y, float x);
 extern gpu float exp(float x);
 // Logarithms need x > 0. pow needs x > 0, or x = 0 and y > 0, even for whole exponents.
@@ -18,7 +18,8 @@ extern gpu float abs(float x);
 extern gpu float min(float a, float b);
 extern gpu float max(float a, float b);
 extern gpu float smoothstep(float low, float high, float x);
-// Differences to the neighboring fragment, right and down. Only in a fragment loop, as is fwidth.
+// Screen-space derivatives: the difference between neighboring fragments, to the right for dFdx and down for dFdy.
+// dFdx, dFdy and fwidth are only available in a fragment loop.
 extern gpu float dFdx(float x);
 extern gpu float dFdy(float x);
 extern gpu float dot(vec2 a, vec2 b);
@@ -36,18 +37,20 @@ extern gpu mat4 transpose(mat4 m);
 extern gpu mat4 inverse(mat4 m);
 
 gpu int dot(int a, int b) { return a*b; }
-gpu auto dot(float a, float b) { return a*b; }  // With auto this is not a function for each component.
+gpu auto dot(float a, float b) { return a*b; }  // auto, because a float function would also apply to vectors.
 gpu int clamp(int x, int low, int high) { return min(max(x, low), high); }
 gpu float clamp(float x, float low, float high) { return min(max(x, low), high); }
 gpu float mix(float a, float b, float t) { return a + (b - a)*t; }
 gpu float step(float edge, float x) { return x < edge ? 0 : 1.0; }
-// The quotient may round to the next whole number, and then the remainder lies next to its range from 0 to y.
+// x/y can round to the next whole number. The remainder is then just outside the range from 0 to y.
+// vgNearer corrects it by one y, and vgRemainder returns 0 if it is still outside.
 gpu bool vgWithin(float r, float y) { return abs(r) < abs(y) && (r < 0) == (y < 0); }
 gpu float vgNearer(float r, float y) { return vgWithin(r, y) ? r : abs(r) < abs(y) ? r + y : r - y; }
 gpu float vgRemainder(float r, float y) { return vgWithin(r, y) ? r : 0.0; }
-// The result has the sign of y, that of int % has the sign of x. Inexact once x/y exceeds about a million.
+// The result has the sign of y, unlike int %, whose result has the sign of x.
+// The result is inexact if the magnitude of x/y exceeds about a million.
 gpu float mod(float x, float y) { return vgRemainder(vgNearer(x - y*floor(x/y), y), y); }
-gpu float fract(float x) { return min(x - floor(x), 0.99999994); }  // The difference may round to 1.
+gpu float fract(float x) { return min(x - floor(x), 0.99999994); }  // x - floor(x) can round to 1.
 gpu float ceil(float x) { return -floor(-x); }
 // Halves round up, also below 0: round(-0.5) is 0.
 gpu float round(float x) { return floor(x) + step(0.5, x - floor(x)); }
@@ -61,10 +64,11 @@ gpu float fwidth(float x) { return abs(dFdx(x)) + abs(dFdy(x)); }
 gpu vec3 cross(vec3 a, vec3 b) { return a.yzx*b.zxy - a.zxy*b.yzx; }
 gpu auto length(auto v) { return sqrt(dot(v, v)); }
 gpu auto distance(auto a, auto b) { return length(a - b); }
-// v must not be zero. Lengths outside about 1e-18..1e18 overflow or vanish when squared.
+// v must not be zero. A length between about 1e-18 and 1e18 avoids overflow and underflow when it is squared.
 gpu auto normalize(auto v) { return v*(1/sqrt(dot(v, v))); }
-// Bends v at a surface with unit normal n. eta is the ratio of the refractive indices. Zero if all light is reflected.
-// eta is the index on the side v comes from, divided by the other. v must be a unit vector too.
+// Returns the direction of v after refraction at a surface with normal n. v and n must be unit vectors.
+// eta is the refractive index on the side that v comes from, divided by the index on the other side.
+// Returns the zero vector for total internal reflection.
 gpu auto refract(auto v, auto n, float eta) {
     float c = dot(n, v);
     float k = 1 - eta*eta*(1 - c*c);
@@ -72,13 +76,13 @@ gpu auto refract(auto v, auto n, float eta) {
 }
 
 gpu mat4 operator*(mat4 a, mat4 b) { return mat4(a*b.x, a*b.y, a*b.z, a*b.w); }
-struct mat3 { vec3 x; vec3 y; vec3 z; };  // The columns.
+struct mat3 { vec3 x; vec3 y; vec3 z; };  // x, y and z are the columns.
 gpu vec3 operator*(mat3 m, vec3 v) { return m.x*v.x + m.y*v.y + m.z*v.z; }
 gpu mat3 operator*(mat3 a, mat3 b) { return mat3{a*b.x, a*b.y, a*b.z}; }
 gpu mat3 transpose(mat3 m) {
     return mat3{vec3(m.x.x, m.y.x, m.z.x), vec3(m.x.y, m.y.y, m.z.y), vec3(m.x.z, m.y.z, m.z.z)};
 }
-// A rotation that turns the Z axis to this unit vector.
+// Returns a rotation that maps the Z axis to normal. normal must be a unit vector.
 gpu mat3 tangentFrame(vec3 normal) {
     float s = normal.z < 0 ? -1 : 1.0;
     float a = -1/(s + normal.z);

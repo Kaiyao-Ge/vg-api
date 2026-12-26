@@ -4,8 +4,8 @@
 #include "layout.hpp"
 
 namespace vg {
-// Replace a call of a one-line formula by the formula, as long as this evaluates every argument once.
-// Proofs, constants and the shaders then see through functions such as clamp.
+// Replace a call of a one-line formula by the formula if each argument is still evaluated exactly once. Literals and
+// variables can repeat. Proofs, constant folding and shaders then work on the body of functions such as clamp.
 void inlineCalls(Table<Function>& functions, const Records& state);
 // Bind the operands around a call, so that each is evaluated once and from left to right.
 void orderValues(Table<Function>& functions, Names& reserved, const Records& state);

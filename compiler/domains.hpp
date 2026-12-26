@@ -11,10 +11,12 @@ namespace vg {
 void inferLengths(Program& program, const Set<>& reached, Set<>& used);
 // A value needs no storage if nothing that it reads changes before its last use.
 void inlineScalars(Program& program);
-// An addressable scalar result uses one element, independently of its location.
+// Store every global scalar that a launch writes in an array of one element.
 void bindScalars(Program& program);
-// Before its launches, a function gives each result a length to write. Vulkan compares the lengths of a launch.
+// Before its launches, an entry gives each result of variable length a length that the launches can write.
 //
-// Only the device knows some of them, so a launch of its own compares these and leaves the common count, or zero.
+// A launch over complete arrays requires equal lengths. The host compares the lengths that it knows. On Vulkan, if
+// only the device knows one of them, a separate launch compares them and publishes the common count, or zero if they
+// differ.
 void bindLengths(Program& program);
 }

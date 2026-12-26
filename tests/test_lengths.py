@@ -135,7 +135,7 @@ gpu bool keep(int x, int k) { return x < k; }
 gpu int next(int x) { return x + 1; }
 gpu void sel(int k) { f = filter(a,keep,k); }
 """
-# A declaration in a GPU function starts again in every call.
+# A temporary of a GPU function is filled with zeros in every call.
 PROGRAMS["temporaries start with zeros"] = """
 gpu int most(Array<int> k) { Array<int> bins(4); scatterAdd(k,1,&bins); return max(bins); }
 gpu void one(int k, Array<int>& to) {
@@ -180,7 +180,7 @@ gpu void later(int k) { y = map(filter(a,keep,k),next); }
 gpu void unused(Array<int> p, Array<int>& r) { Array<int> w(p.length()); w = map(p,next); r = filter(w,keep,3); }
 cpu void main() { print(y.length()); }"""), [4]
 
-# The length of an array at a declaration, whatever is assigned to the array later.
+# A declaration uses the length that an array has at this point, even if the array is assigned later.
 VERSIONS = """Array<int> a = {1,2,3,4}; Array<int> two = {4,2}; int n; int last;
 gpu bool big(int x) { return x > 2; }
 gpu void f(Array<int> p) { BODY n = x.length(); last = sum(x); }
@@ -241,7 +241,7 @@ READER = """
 gpu int f(int x) { return x*10 + 10 + a.length(); }
 gpu void r(auto s, auto& y, auto& z) { parallel for (int i : range(4)) y[i] = 9; z = s; }
 gpu void go() { r(map(two,f),&a,&b); }"""
-# The lengths of a launch are compared when it runs, whatever ran before and whoever calls it.
+# A launch compares the lengths of its inputs when it runs, independent of earlier launches and of its caller.
 RUNS = {
     "equal after a selection": ("sel(3); print(d(b,b)); print(d(a,more));", [5], "E0202"),
     "equal after a selection, map": ("sel(3); both(b,b,&out); show(out); both(more,a,&out);", [2,11,22], "E0202"),
@@ -301,7 +301,7 @@ cpu void f(Array<int>& x, Array<int>& y, int k) { if (k > 0) { f(&y,&x,k-1); ret
     "declared as long as a parameter": ("print(f(a)); print(f(two)); Array<int> o = {1}; print(f(o));",
         [8,8], "E0202", """
 gpu int f(Array<int> x) { Array<int> t(x.length()); Array<int> w(t.length()); w = map(two,inc); return sum(w); }"""),
-    # One live argument makes a parameter publish lengths, so every other argument gets one as well.
+    # If the GPU stores the length of one argument, the parameter needs a stored length for every other argument too.
     "a result in a live parameter": ("pick(a,&b,3); set(); use(); show(out);", [4,5,5,0,0], None, SET + """
 gpu void use() { parallel for (int i : range(h.length())) out[i] = 5; }"""),
     "a write beyond a live parameter": ("pick(a,&b,3); set(); use(); show(h);", [], "E0201", SET + """
@@ -334,7 +334,7 @@ gpu void go(Array<int>& w) { r(&w); r(&w); }"""),
     "fixed arrays compared through a selection": ("sel(9); go(a,b,a); show(out); go(a,b,two);",
         [4,11,22,33,44], "E0202", """
 gpu void go(Array<int> x, Array<int> y, Array<int> z) { c = map(x,y,add); c = map(z,y,add); out = map(x,z,add); }"""),
-    # A stream is computed as far as somebody reads it.
+    # Only the elements of a stream that are read are computed.
     "an unused stream": ("go(a,two); show(b);", [4,1,1,1,1], None, """
 gpu void r(auto s, auto& y) { y = map(y,inc); }
 gpu void go(Array<int> x, Array<int> y) { r(map(x,y,add),&b); }"""),
@@ -356,7 +356,7 @@ for new in ("right = filter(data, keep, 12);", "selected = filter(data, keep, 12
     PROGRAMS["independent, " + new] = ZIP.replace("right = scan(selected);", new), "E0202"
 PROGRAMS["independent, across calls"] = SPLIT.replace("run(); nextStep();", "run(); choose(20); nextStep();"), "E0202"
 
-# Only the CPU knows how long `a` is, so each call decides how much room its temporaries get.
+# The length of `a` is known only at the call, so each call sets the capacity of its temporaries.
 ROOMS = """
 Array<int> four = {4,1,3,2};
 Array<int> g(4);
@@ -452,7 +452,7 @@ cpu void main() { BODY }"""
 
 
 class LengthTest(unittest.TestCase):
-    # The interpreter does not know which arrays vary in length.
+    # The interpreter does not model which arrays have a varying length.
     @each({
         "fixed": (LONGER.replace("BODY", "go(); show(h);"), ([], "E0202")),
         "parameter": (LONGER.replace("BODY", "into(a,&h); show(h);"), ([], "E0202")),

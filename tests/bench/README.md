@@ -9,12 +9,20 @@
 
 ## 手写 CUDA
 
-[手写 CUDA](hand.cu) 用 NVRTC 默认选项编译，由 [Python 标准库](hand.py) 调用 NVIDIA 驱动。环境变量 `VG_NVRTC` 是 NVRTC 动态库的绝对路径，同版本的 `nvrtc-builtins` 动态库须在同一个文件夹。单独测量手写 CUDA 时只需要 Python、驱动和 NVRTC。实测记录使用 NVRTC 13.0。电脑上没有 NVRTC 时可以安装 12.9 版：
+[手写 CUDA](hand.cu) 由 NVRTC 编译，默认不加编译选项。[hand.py](hand.py) 只用 Python 标准库，通过 NVIDIA 驱动运行它。环境变量 `VG_NVRTC` 是 NVRTC 动态库的绝对路径，同版本的 `nvrtc-builtins` 动态库须在同一个文件夹。单独测量手写 CUDA 时只需要 Python、驱动和 NVRTC。实测记录使用 NVRTC 13.0。电脑上没有 NVRTC 时可以安装 12.9 版：
 
 ```powershell
 python -m pip install --target build/bench-tools nvidia-cuda-nvrtc-cu12==12.9.86
 $env:VG_NVRTC = (Resolve-Path build/bench-tools/nvidia/cuda_nvrtc/bin/nvrtc64_120_0.dll).Path
 python -B tests/bench/measure.py hand
+```
+
+环境变量 `VG_NVRTC_OPTIONS` 指定编译选项，多个选项用空格隔开。例如测量除法和开方不按精确舍入时的 n-body：
+
+```powershell
+$env:VG_NVRTC_OPTIONS = '-prec-div=false -prec-sqrt=false'
+python -B tests/bench/measure.py hand --cases nbody
+$env:VG_NVRTC_OPTIONS = ''
 ```
 
 ## 四个图形程序

@@ -33,7 +33,7 @@ gpu Point placed(Vertex v, Thing thing) {
 gpu vec4 fromSun(Vertex v, Thing thing) { return sun*vec4(thing.center + turned(v.position, thing), 1); }
 gpu vec4 fromEye(Vertex v, Thing thing) { return camera*vec4(thing.center + turned(v.position, thing), 1); }
 
-// A box of 4 x 4 texels around the point. The border texels count by the covered part.
+// Averages the shadow test over a box of 4 x 4 texels around p. Border texels are weighted by their covered fraction.
 gpu float sunlit(Depth shadow, vec3 p) {
     vec3 q = (sun*vec4(p,1)).xyz;
     vec2 at = (0.5*q.xy + 0.5)*vec2(shadow.length(1), shadow.length(0)) - 0.5;

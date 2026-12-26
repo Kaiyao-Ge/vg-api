@@ -70,7 +70,7 @@ struct Pipelines {
   using Type = vk::DescriptorType;
   const std::filesystem::path& module;
   vk::Device dev;
-  // The compiler reads a larger block from a buffer. See PUSH_BYTES in compiler/layout.hpp.
+  // Shaders read globals of more than 128 bytes from a buffer. See PUSH_BYTES in compiler/layout.hpp.
   uint32_t globalBytes;
   bool buffered;
   uint32_t arrayBase, storageSlots;
@@ -81,7 +81,7 @@ struct Pipelines {
   vk::DescriptorSet samplerSet;
   vk::PushConstantRange range;
   vk::UniquePipelineLayout layout;
-  // Every job slot has its own copy of the block. The slot is free again when its job is complete.
+  // Every job slot has its own copy of the globals. The slot can be reused when its job is complete.
   uint32_t blockBytes = 0;
   Buffer blocks;
   std::byte* blockData = nullptr;

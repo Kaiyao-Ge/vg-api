@@ -72,7 +72,7 @@ cpu void main() {
 EXPECTED = [1, 102, 3, 22, 37, 50, 40, 12, 1, 2, 3, 2, 43]
 
 
-# DECL and BODY see eight keys 2 0 2 5 0 2 7 2, their values 1..8, and eight bins 100..107.
+# DECL and BODY can use eight keys 2 0 2 5 0 2 7 2, their values 1..8, and eight bins 100..107.
 SCATTER = """
 Array<int> keys(8);
 Array<int> values(8);
@@ -181,7 +181,7 @@ class ScatterAddTest(unittest.TestCase):
 
     def test_merged_bins_stay_on_the_device(self):
         uses = re.findall(r'call i8\* @"vg_alloc".*i32 (\d)\)', products(SCATTERS["count"][0]).host)
-        self.assertEqual(uses[:3], ["2", "0", "1"])  # Both use the keys, the CPU its values, the GPU the bins.
+        self.assertEqual(uses[:3], ["2", "0", "1"])  # Keys: both. Values: CPU. Bins: GPU.
 
     def test_invalid(self):
         for body in ("scatterAdd(keys,1.5,&bins);", "scatterAdd(1,keys,&bins);", "scatterAdd(keys,values);",
@@ -196,7 +196,7 @@ class IndexedUpdatesTest(unittest.TestCase):
         source = """gpu void twice(auto keys, auto& b) { USES }
 gpu void add(Array<int>& b) { twice(b,&b); }
 cpu void main() { int n = 4; Array<int> b(n); for (int i=0; i<n; ++i) b[i] = 3-i; add(&b); for (int i=0; i<n; ++i) print(b[i]); }"""
-        once = "scatterAdd(keys,keys,&b);"  # Reads the version from before the launch. Twice needs a copy.
+        once = "scatterAdd(keys,keys,&b);"  # Reads the values from before the launch. A second call needs a copy.
         for target in APPLICATIONS:
             for uses, expected in ((once, [3, 3, 3, 3]), (once*2, [3, 4, 5, 6])):
                 with self.subTest(target=target, uses=uses):

@@ -1,22 +1,24 @@
-// Both expressions use the same input vertex. Neither needs a temporary buffer.
+// Draws a mesh. project returns the clip-space position of a vertex as a vec4. The fragments receive the attributes
+// of the vertices.
 gpu auto rasterize(auto mesh, auto project, auto destination) {
     return coverage(map(mesh.vertices, project), mesh.vertices, destination);
 }
 
-// Position and payload use the same vertex and the same instance.
-// project returns a clip-space vec4, payload the struct that the fragments receive. Both take (vertex, item).
+// Draws one instance of a mesh for each element of items.
+// project returns the clip-space position as a vec4. payload returns the values that the fragments receive.
+// Both take (vertex, item).
 gpu auto instances(auto mesh, auto items, auto project, auto payload, auto destination) {
     return coverage(map(mesh.vertices, project, instance(items)),
                     map(mesh.vertices, payload, instance(items)), destination);
 }
 
-// The projection takes one more value, such as the matrix of a light.
+// As above, but project takes (vertex, item, view). view can be any value, such as the matrix of a light.
 gpu auto instances(auto mesh, auto items, auto project, auto payload, auto view, auto destination) {
     return coverage(map(mesh.vertices, project, instance(items), view),
                     map(mesh.vertices, payload, instance(items)), destination);
 }
 
-// In degrees. A positive angle turns +Z toward +X.
+// Rotates p around the Y axis by an angle in degrees. A positive angle turns +Z toward +X.
 gpu vec3 rotateY(vec3 p, float degreesY) {
     float a = radians(mod(degreesY, 360.0));
     float c = cos(a);
@@ -24,7 +26,8 @@ gpu vec3 rotateY(vec3 p, float degreesY) {
     return vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x);
 }
 
-// Right-handed view, depth in [0, 1] and a downward framebuffer Y axis.
+// Returns the view from eye toward target with an orthographic projection.
+// The view is right-handed, depth is in [0, 1] and the Y axis of the framebuffer points down.
 // halfSize is half the width and half the height. Up is +Y, or +Z if the view is along Y.
 gpu mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float nearPlane, float farPlane) {
     vec3 forward = normalize(target - eye);
@@ -38,8 +41,9 @@ gpu mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float nearPlane, float farP
         vec4(0, 0, 0, 1)));
 }
 
-// The view of ortho with depth 0 at nearPlane and 1 at farPlane. fovY is the full vertical angle in radians.
-// aspect is width / height. nearPlane must be above 0.
+// Returns the view from eye toward target with a perspective projection. The axes are those of ortho.
+// Depth is 0 at nearPlane and 1 at farPlane. nearPlane must be above 0.
+// fovY is the full vertical angle in radians. aspect is width / height.
 gpu mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float nearPlane, float farPlane) {
     float h = tan(0.5 * fovY);
     mat4 rows = transpose(ortho(eye, target, vec2(h * aspect, h), 0.0, 1.0));
@@ -48,8 +52,9 @@ gpu mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float near
         (depth - vec4(0, 0, 0, nearPlane)) * farPlane / (farPlane - nearPlane), depth));
 }
 
-// The view from eye through one face of a cube image, so that cube(m,p-eye) finds what was drawn into m[face].
-// Depth is that of perspective. Such a face is mirrored: "back" keeps the triangles that "front" keeps elsewhere.
+// Returns the matrix for drawing one face of a cube image as seen from eye. After drawing into m[face],
+// cube(m, p - eye) returns the pixel onto which p was drawn. Depth is computed as in perspective.
+// The image of a face is mirrored. Use back(mesh) where other draws use front(mesh).
 // Faces 0 to 5 are +X, -X, +Y, -Y, +Z, -Z.
 gpu mat4 cubeFace(vec3 eye, int face, float nearPlane, float farPlane) {
     float s = face % 2 == 0 ? 1 : -1.0;
@@ -61,8 +66,9 @@ gpu mat4 cubeFace(vec3 eye, int face, float nearPlane, float farPlane) {
         (depth - vec4(0, 0, 0, nearPlane)) * farPlane / (farPlane - nearPlane), depth));
 }
 
-// The pixel of a shadow map that is nearest to a place, in a depth image or in a layer that copy has written.
-// Beyond the last layer the last one answers. Inside these limits a shader needs no checks.
+// Reads one pixel of a shadow map, which is a depth image or a layer that copy has written.
+// Clamps the layer index and the pixel coordinates to the available range, so shaders need no bounds checks.
+// A Depth has no layers, and layer is ignored.
 gpu float vgDepth(Depth map, int layer, int y, int x) {
     return map[clamp(y, 0, map.length(0) - 1), clamp(x, 0, map.length(1) - 1)];
 }
@@ -70,7 +76,8 @@ gpu float vgDepth(Images<float> maps, int layer, int y, int x) {
     return maps[clamp(layer, 0, maps.length(0) - 1)][clamp(y, 0, maps.length(1) - 1), clamp(x, 0, maps.length(2) - 1)];
 }
 
-// The part of the light that reaches p: 5 x 5 pixels of the map around it. Nothing outside the map is in shadow.
+// Returns the fraction of the light that reaches p, averaged over 5 x 5 pixels of the map.
+// Points outside the map are fully lit.
 gpu auto vgLit(auto map, int layer, vec2 size, mat4 projection, vec3 p, vec3 normal) {
     vec4 clip = projection * vec4(p + 0.021 * normal, 1);
     vec3 q = clip.xyz / clip.w;
@@ -83,8 +90,10 @@ gpu auto vgLit(auto map, int layer, vec2 size, mat4 projection, vec3 p, vec3 nor
     return sum / 25.0;
 }
 
-// 1 is fully lit, 0 is fully in shadow. projection is the matrix that drew the map, normal a unit vector.
+// Returns 1 if p is fully lit and 0 if it is fully in shadow.
+// projection must be the matrix that drew the map. normal must be a unit vector.
 // The test moves p by 0.021 world units along normal, so that a surface does not shadow itself.
+// Clamps the layer index to the available range.
 gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
     return vgLit(shadow, 0, vec2(shadow.length(1), shadow.length(0)), projection, p, normal);
 }
@@ -92,16 +101,16 @@ gpu float shadowTest(Images<float> shadows, int layer, mat4 projection, vec3 p, 
     return vgLit(shadows, layer, vec2(shadows.length(2), shadows.length(1)), projection, p, normal);
 }
 
-// Keeps a depth image as ordinary pixels of the same size. Use f32, the default format is too coarse for depths.
-// Images of different sizes report E0201.
+// Copies a depth image into an ordinary image of the same size. Images of different sizes report E0201.
+// Create the destination with the format f32, because the default format is too coarse for depths.
 gpu void copy(Depth from, Image<float>& to) {
     parallel for (int y, int x : range(max(from.length(0), to.length(0)), max(from.length(1), to.length(1))))
         to[y, x] = from[y, x];
 }
 
-// The layers of an image as slices of a volume, sampled with a third coordinate like the other two:
-// the center of layer k is at (k + 0.5)/n.
-// Reads mip level 0 only. Outside 0..1 the nearest value answers.
+// Samples the layers of an image as the slices of a volume. p.z runs across the n layers,
+// and the center of layer k is at (k + 0.5)/n. Interpolates between pixels and between layers.
+// Samples mip level 0 and clamps the coordinates to [0, 1].
 gpu auto volume(auto layers, vec3 p) {
     int n = layers.length(0);
     float z = clamp(p.z * n - 0.5, 0, n - 1);
@@ -109,5 +118,5 @@ gpu auto volume(auto layers, vec3 p) {
     return mix(sample(layers[k], p.xy, 0), sample(layers[clamp(k + 1, 0, n - 1)], p.xy, 0), z - k);
 }
 
-// The linear light of a color chosen as a screen value (sRGB).
+// Converts a color component from sRGB to linear light.
 gpu float linear(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }

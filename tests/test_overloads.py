@@ -1,4 +1,4 @@
-"""Functions with one name: which one a call means, and what happens if none or two fit."""
+"""Functions with the same name: which one a call selects, and the errors if none or two fit."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -133,7 +133,7 @@ class OverloadTest(GpuTest):
         "language function": ("cpu int max(Array<int> a) { return 7; } gpu int g(Array<int> a) { return max(a); }",
                               "Array<int> a(2); print(g(a));", "max")})
     def test_gpu_code_never_steps_aside_for_the_library(self, _, functions, body, name):
-        """The types alone choose. If that is a function of the CPU, GPU code cannot use the name."""
+        """Only the types select the function. If they select a CPU function, a call in GPU code is an error."""
         source = f"{functions} cpu void main() {{ {body} }}"
         with self.assertRaisesRegex(ValueError, f"E0101  <source>:1:.* in g.*  {name} requires the CPU"):
             parse(source)
@@ -186,7 +186,7 @@ cpu void main() { go(); print(t); print(half(a)); }"""
         self.assertEqual(self.compute(source), ["11", "5.5"])
 
     def test_a_long_chain(self):
-        """The callers stand first, so each function is met before the one that it calls."""
+        """The callers come first in the source, so the compiler reaches each function before the one that it calls."""
         steps = "".join(f"gpu int f{i}(int x) {{ return f{i+1}(x+1); }}\n" for i in range(100))
         source = (f"{steps}gpu int f100(int x) {{ return x; }}\nArray<int> r(1);\n"
                   "gpu void go() { parallel for (int i : range(1)) r[i] = f0(i); }\ncpu void main() { go(); print(r[0]); }")
@@ -221,7 +221,7 @@ cpu void main() { go(); print(t); print(half(a)); }"""
             analyze("struct A { float x; }; " + source)
 
     def test_records_of_the_library(self):
-        """A program may give their names to anything of its own."""
+        """A program can use the names of library records for its own declarations."""
         for own in ("struct mat3 { float a; float b; };", "gpu mat3 mat3(vec3 x) { return mat3{x,x,x}; }",
                     "vec3 mat3 = vec3(1);", "Array<int> mat3(3);"):
             body = "print((tangentFrame(vec3(0,0,1))*vec3(1,2,3)).y);"
@@ -263,7 +263,7 @@ cpu void main() { print(largest(a)); print(max(A{1})); }"""
                     "In the language: sum over an array requires a GPU function",),
         "Array<int,2> c = reshape(&b,2,2);": ("E0103 .*Unexpected writable argument",)})
     def test_writable_argument(self, call, message):
-        """The mark hides neither an unknown function nor one that does not fit."""
+        """With & at an argument, an unknown function and one that does not fit are still reported."""
         functions = "".join(f"gpu void {name}({kind}& x) {{ parallel for (int i : range(1)) x[i] = {kind[6:-1]}(1); }}\n"
                             for name, kind in (("one", "Array<int>"), ("two", "Array<vec2>"), ("two", "Array<int>"),
                                                ("sum", "Array<int>")))
@@ -272,7 +272,7 @@ cpu void main() { print(largest(a)); print(max(A{1})); }"""
 
     @each(LANGUAGE)
     def test_the_language_comes_last(self, name, use):
-        """Another function of the program with this name, which does not fit, changes nothing."""
+        """A function of the program with this name that does not fit the call does not hide the built-in one."""
         for own in ("gpu int {}() {{ return 3; }}", "gpu int {}(Own x) {{ return 3; }}",
                     "gpu void {}(Array<vec3>& x) {{ parallel for (int i : range(x.length())) x[i] = vec3(1); }}"):
             with self.subTest(own):

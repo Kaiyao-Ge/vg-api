@@ -30,7 +30,7 @@ gpu Point placed(Solid s, Thing t) { return Point{ worldOf(s, t), rotateY(s.norm
 gpu vec4 fromLamp(Solid s, Thing t) { return lamp*vec4(worldOf(s, t), 1); }
 gpu vec4 fromEye(Solid s, Thing t) { return camera*vec4(worldOf(s, t), 1); }
 
-// A point (w = 1) or a direction (w = 0) seen from the lamp. z is the distance along its axis.
+// Converts a point (w = 1) or a direction (w = 0) to the coordinates of the lamp. z is the distance along its axis.
 gpu vec3 seenByLamp(vec4 v) {
     vec4 q = lamp*v;
     return vec3(lampReach*q.xy, q.w);
@@ -43,18 +43,20 @@ gpu vec2 disk(int i, int n, float turn) {
     return sqrt((i + 0.5)/n)*vec2(cos(a), sin(a));
 }
 
-// The lamp looks past p, off by a step at distance 1. The distance of what it sees there, or 0 if that is not above
-// the surface of p. The test with the normal lets a wide filter work without a large bias.
+// Samples the shadow map along the ray from the lamp to p, shifted by off at distance 1 from the lamp.
+// Returns the distance of the surface that the lamp sees there, or 0 if it does not lie in front of the surface at p.
+// The test against the normal allows a wide filter without a large bias.
 gpu float blocker(Depth shadow, vec3 p, vec3 n, vec2 off) {
     vec2 at = p.xy/p.z + off;
     float z = lampNear*lampFar/(lampFar - sample(shadow, 0.5*at/lampReach + 0.5, 0)*(lampFar - lampNear));
     return z < p.z && dot(z*vec3(at,1) - p, n) > 0.02 ? z : 0;
 }
 
-// The lamp as p sees it through a hole at distance z from the lamp, measured at distance 1.
+// Returns the radius of the filter for a blocker at distance z from the lamp, measured at distance 1 from the lamp.
+// It is the radius of the cone from p to the lamp at the blocker.
 gpu float spread(vec3 p, float z) { return lampRadius*(p.z - z)/(p.z*z); }
 
-// The visible part of the lamp.
+// Returns the fraction of the lamp that is visible from p.
 gpu float visible(Depth shadow, vec3 p, vec3 n, float turn) {
     if (method == 0) return blocker(shadow, p, n, vec2(0)) > 0 ? 0 : 1.0;
     float radius = 0.02;
@@ -62,7 +64,7 @@ gpu float visible(Depth shadow, vec3 p, vec3 n, float turn) {
         float sum = 0;
         int found = 0;
         for (int i = 0; i < 32; ++i) {
-            // More of the steps are short, because a near blocker hides the lamp only from close by.
+            // Most of the offsets are short, because a blocker close to p hides the lamp only within a small radius.
             vec2 d = disk(i, 32, turn);
             vec2 off = spread(p, lampNear)*dot(d, d)*d;
             float z = blocker(shadow, p, n, off);
@@ -87,7 +89,7 @@ gpu void draw(Mesh<Solid> cube, Array<Thing> things, Depth shadow, Image<vec4>& 
         vec3 toLamp = lampAt - f.world;
         float light = 65.0*max(dot(f.normal, normalize(toLamp)), 0)/dot(toLamp, toLamp);
         if (light > 0) {
-            // Another turn of the disk in each pixel changes bands into fine noise.
+            // Rotating the disk by a different angle in each pixel turns banding into fine noise.
             float turn = 6.2831853*fract(52.9829189*fract(dot(f.pixel, vec2(0.06711056, 0.00583715))));
             light *= visible(shadow, seenByLamp(vec4(f.world, 1)), seenByLamp(vec4(f.normal, 0)), turn);
         }

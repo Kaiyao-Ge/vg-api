@@ -1,4 +1,4 @@
-// The same visible lamps drive instance drawing and the exposure of the glow.
+// The filtered lamps are used twice: as the instances of a draw and to compute the exposure of the glow.
 struct Corner { vec2 p; };
 struct Seed { vec2 center; float size; };
 struct Lamp { vec2 center; float size; float warmth; };

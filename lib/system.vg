@@ -1,35 +1,37 @@
 // CPU-only services. Arguments exclude the executable and VG runtime flags.
-// A program that calls these two also receives --frames and --size and must handle them itself.
+// A program that calls argumentCount or argument also receives --frames and --size and must handle them itself.
 extern cpu int argumentCount();
-// Counts from 0. An index out of range is an error.
+// index counts from 0. An index out of range is an error.
 extern cpu string argument(int index);
-// Decimal, with an optional minus sign. Spaces, a plus sign, other text or a value outside int are errors.
+// Parses a decimal number with an optional minus sign.
+// Spaces, a plus sign, other text or a value outside the range of int are errors.
 extern cpu int parseInt(string text);
 extern cpu string intString(int value);
 extern cpu int startsWith(string text, string prefix);
 extern cpu void fail(string message);
-// "windows" or "linux".
+// Returns "windows" or "linux".
 extern cpu string platform();
 extern cpu int hasWindow();
 
-// The file name without its folder and last extension.
+// Returns the file name without its folder and without its last extension.
 extern cpu string fileStem(string path);
 extern cpu string joinPath(string directory, string file);
-// Creates missing parents too. An existing directory is no error.
+// Also creates missing parent directories. An existing directory is not an error.
 extern cpu void makeDirectory(string path);
-// UTF-8. On Windows, CRLF in the file is a single newline in the text. A zero byte is an error.
+// Text files are UTF-8. A zero byte in the file is an error. On Windows, readText converts CRLF to a single newline.
 extern cpu string readText(string path);
 extern cpu void writeText(string path, string text);
 extern cpu void appendText(string path, string text);
 
-// Raw little-endian binary32. Check file size before allocating the result.
+// Float files hold raw little-endian binary32 values. floatCount returns the number of values in a file.
+// A file size that is not a multiple of 4 is an error.
 extern cpu int floatCount(string path);
-// The file must hold exactly as many values as the array. NaN and infinity are errors, also when writing.
+// The file must hold exactly as many values as the array. NaN and infinity are errors when reading and when writing.
 extern cpu void readFloats(string path, out Array<float> values);
 extern cpu void writeFloats(string path, in Array<float> values);
 extern cpu void appendFloats(string path, in Array<float> values);
 
-// limit is a number of values, not bytes. An empty file is an error too.
+// limit is the largest number of values allowed, not a number of bytes. A larger file or an empty file is an error.
 cpu Array<float> loadFloats(string path, int limit) {
     int count = floatCount(path);
     if (count < 1 || count > limit) fail("Float file outside size budget: "+path);

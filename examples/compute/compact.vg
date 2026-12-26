@@ -1,4 +1,5 @@
-// Keeps the positive values with a prefix sum, written out. filter.vg uses the built-in filter.
+// Keeps the positive values. A prefix sum gives each of them its position in the result.
+// filter.vg uses the built-in filter instead.
 Array<int> values(130);
 Array<int> flags(130);
 Array<int> prefix(130);

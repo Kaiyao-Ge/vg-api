@@ -2,7 +2,7 @@
 
 VG 是一门实验性编程语言，计算和图形写在同一个程序里。你用 `cpu` 和 `gpu` 写明代码在哪里执行。数组放在哪里、何时传输、怎样同步，由编译器和运行时决定。
 
-`gpu` 函数编译成 SPIR-V，通过 Vulkan 在显卡上运行。支持 Windows 和 Linux。
+默认的目标是 `vulkan`：GPU 上的计算和绘制编译成 SPIR-V，通过 Vulkan 在显卡上运行。不含并行循环和整组运算的 `gpu` 函数也可以由 CPU 代码直接调用，这时在 CPU 上执行。支持 Windows 和 Linux。
 
 [安装](docs/install.md) · [教程](docs/tutorial.md) · [编译过程](docs/process.md) · [文档](docs/index.md)（[网页版](https://kaiyao-ge.github.io/vg-api/)） · [示例](examples/README.md) · [语言规范](docs/spec.md)
 
@@ -59,7 +59,7 @@ cpu void main() {
 0
 ```
 
-每次迭代读到的都是循环开始时的值，因此程序里只写一个数组。编译器会为结果另开一份存储，占用的显存与自己写两个数组轮流交换相同。流体的压力计算用同样的写法，编译器的处理见[编译过程](docs/process.md#流体的压力迭代)。
+一次迭代能读到自己刚写入的内容，看不到其他迭代在本轮的写入。这里的 `a[i-1]` 和 `a[i+1]` 由其他迭代更新，读到的是循环开始时的值，因此程序里只写一个数组。编译器会为结果另开一份存储，占用的显存与自己写两个数组轮流交换相同。流体的压力计算用同样的写法，编译器的处理见[编译过程](docs/process.md#流体的压力迭代)。
 
 ### 绘制也是一种循环
 
@@ -111,12 +111,14 @@ cpu void main() {
 
 - 四个图形程序相邻两帧的间隔是手写版的 1.02 至 1.14 倍。
 - 用一维数组手算下标时，编译器证明不了访问安全，要保留检查：矩阵乘是 2.13 倍，四邻域是 1.74 倍。改用二维数组可以省去检查。
-- 对 1,048,576 项求和用时 65 至 70 微秒，其中 GPU 计算约 17.5 微秒，其余是等待和唤醒 CPU 的时间。
+- 对 1,048,576 项求和用时 65 至 70 微秒，其中 GPU 计算约 17.5 微秒，其余是提交、同步和读回等开销。
 - 手写版由本项目编写，源码在 [tests/bench](tests/bench/README.md)。测量日期是 2026 年 12 月 26 日，完整的表格和条件见[性能与存储](docs/performance.md#与手写程序比较)。
 
 ## 开始使用
 
-需要 CMake 3.25、Ninja、GCC 13 或更新的版本（Windows 上为 MinGW-w64）、libpng，以及用来取得 LLVM 的 Python 3.10。编译 `vulkan` 目标还需要 GLM 和 Vulkan SDK 1.3，Linux 上另需 X11 头文件。没有 Vulkan SDK 时只编译 `native` 目标。[安装说明](docs/install.md)列出了各系统的安装方法。下面的命令在 Windows 上使用。Linux 上把 `python` 换成 `python3`，把 `.\vg` 换成 `./vg`。
+需要 CMake 3.25、Ninja、GCC 13 或更新的版本（Windows 上为 MinGW-w64）、libpng，以及用来取得 LLVM 的 Python 3.10。编译 `vulkan` 目标还需要 GLM 和 Vulkan SDK 1.3，Linux 上另需 X11 头文件。没有 Vulkan SDK 时只编译 `native` 目标。[安装说明](docs/install.md)列出了各系统的安装方法。
+
+下面的命令在 Windows 上使用。Linux 上把 `python` 换成 `python3`，把 `.\vg` 换成 `./vg`。
 
 ```powershell
 python -m pip install --target build/llvm llvmlite==0.48.0
@@ -132,7 +134,9 @@ cmake --build build/cmake --target install
 .\vg run examples/simulation/fluid/viewer.vg
 ```
 
-第一条打印 `84`，后两条打开窗口。编译好 VG 之后，编写和运行 VG 程序只需要 `vg` 命令，调用 C 或 C++ 函数时还需要相应的编译器。`.\vg build` 生成的文件夹可以复制到使用相同操作系统的电脑上运行，Linux 上还需要 libpng。
+第一条打印 `84`，后两条打开窗口。如果只编译了 `native` 目标，执行第一条时加 `--target native`，后两条无法运行。
+
+编译好 VG 之后，编写和运行 VG 程序只需要 `vg` 命令，调用 C 或 C++ 函数时还需要相应的编译器。`.\vg build` 生成的文件夹可以复制到使用相同操作系统的电脑上运行，Linux 上还需要 libpng。
 
 | 目标 | `gpu` 函数在哪里运行 | 需要 |
 |---|---|---|
@@ -154,13 +158,13 @@ cmake --build build/cmake --target install
 | [语言规范](docs/spec.md) | 每条规则的精确定义 |
 | [内部结构](docs/internals.md)、[开发与测试](docs/contributing.md) | 修改 VG 本身 |
 
-安装 Doxygen 并重新执行 `cmake -S . -B build/cmake` 之后，`cmake --build build/cmake --target docs` 把文档生成为带搜索的网页，入口是 `build/docs/index.html`。
+安装 Doxygen 并重新执行 `cmake -S . -B build/cmake` 之后，`cmake --build build/cmake --target docs` 把文档生成为带搜索的网页，入口是 `build/docs/index.html`。生成时会编译图形示例，因此 VG 要带有 `vulkan` 目标。这一步只编译示例，不需要显卡。
 
 ## 状态
 
 VG 是实验性项目，语法和规则在正式版之前可能改变。目前的限制：
 
-- 处理器须为 x86-64，系统为 Windows 或 Linux，显卡须支持 Vulkan 1.3。
+- 处理器须为 x86-64，系统为 Windows 或 Linux。使用 `vulkan` 目标时，显卡须支持 Vulkan 1.3。
 - 数值类型只有 32 位的 `int` 和 `float`，以及 `float` 的向量和 4×4 矩阵。
 - `native` 目标在单个线程上运行，只支持计算，`gpu` 函数中不能使用向量和矩阵。
 - 光线追踪、几何着色器、曲面细分和网格着色器尚未支持。

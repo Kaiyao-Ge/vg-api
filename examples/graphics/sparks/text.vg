@@ -2,7 +2,8 @@
 struct Letter { vec2 at; float size; int glyph; };  // at: top left corner in pixels
 struct Text { Array<Letter> letters; int count; };
 
-// 0 to 9 and A to Z, 5 x 7 dots each. The highest bit is the top left dot of rows 0 to 3 and of rows 4 to 6.
+// 0 to 9 and A to Z, 5 x 7 dots each. A glyph has two numbers, one for rows 0 to 3 and one for rows 4 to 6.
+// The highest bit of each is its top left dot: bit 19 of the first and bit 14 of the second.
 Array<int> font = {
     476789,26158, 143492,4238, 476194,4383, 1017986,1582,
     72018,31810, 1033153,1582, 205342,17966, 1016900,8456,

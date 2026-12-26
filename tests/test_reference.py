@@ -1,4 +1,4 @@
-"""Known answers for the small source interpreter. No target is the oracle."""
+"""Check the reference interpreter against known results. No target is used as a reference."""
 from pathlib import Path
 import unittest
 
@@ -67,7 +67,7 @@ cpu void main() {
                                      ("p[f()].a.v.yx = vec2(1,3);", [1, 3, 1, 6, 7], None),
                                      ("p[f()].a.k += 5;", [1, 2, 4, 11, 7], None),
                                      ("p[f()].a = Inner{vec2(1),1};", [1, 1, 1, 1, 7], None),
-                                     # The old value comes before the right side, the other fields after it.
+                                     # The old value is read before the right side runs, the other fields after it.
                                      ("p[f()].a.v.yx.x += change();", [1, 8, 9, 3, 4], None),
                                      ("p[f()+1].a.v.yx.x += shrink();", [], "E0201")):
             with self.subTest(body):

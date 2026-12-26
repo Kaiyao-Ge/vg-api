@@ -18,7 +18,7 @@ struct Index {
   Index(int z, int y, int x) : at{z, y, x}, rank(3) {}
 
   int least() const { return *std::min_element(at.begin(), at.begin() + rank); }
-  // The first axis outside an extent, or its rank.
+  // Returns the first axis on which the index is outside n, or n.rank if it is inside.
   int outside(const Index& n) const {
     int k = 0;
     while (k < n.rank && at[k] >= 0 && at[k] < n.at[k]) ++k;
@@ -37,8 +37,8 @@ struct Index {
   std::string show() const { return rank > 1 ? "[" + axes() + "]" : axes(); }
 };
 
-// Only launches with checked accesses need a ticket. The device reports one
-// complete witness. Source text and the (bounded) call history stay on the CPU.
+// Only launches that can report a fault need a ticket. The device reports one fault with index, length and iteration.
+// The source text and the most recent callers stay on the CPU.
 struct Diagnostics {
   struct Trace {
     std::array<const char*, 6> callers{};

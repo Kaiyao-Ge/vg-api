@@ -11,7 +11,7 @@ cpu Mesh<Corner> quad() { return mesh(corners, square); }
 
 gpu vec4 cover(Corner c) { return vec4(c.at, 0, 1); }
 
-// The same number in [0, 1] on every device.
+// Returns a pseudorandom number in [0, 1] for three nonnegative integers. It is the same on every device.
 gpu float hash(int x, int y, int k) {
     int a = (157*x + 311*y + 71*k + 17) % 1009;
     a = (a*a + 37*x + y) % 1013;

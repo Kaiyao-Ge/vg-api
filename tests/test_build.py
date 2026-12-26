@@ -34,7 +34,7 @@ class RunnerTest(unittest.TestCase):
                                      (code, f"The program ended abnormally with code {text}\n" if text else ""))
 
     def test_damaged_times_of_the_tests(self):
-        """They are only a cache."""
+        """The times are only a cache, so a damaged file is ignored."""
         name = "test_build.OutputTest.test_missing_launcher"
         code = """import sys
 from pathlib import Path
@@ -52,7 +52,7 @@ runner.main()"""
                 self.assertEqual(list(Path(folder).iterdir()), [times])
 
     def test_text_is_utf8(self):
-        """In the sources and in the output, whatever the code page is. Editors may add a byte order mark."""
+        """Sources and output are UTF-8 on every code page. Editors may add a byte order mark."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root / "part.vg").write_text('cpu string part() { return "温度"; }', encoding="utf-8-sig")
@@ -232,7 +232,7 @@ class OutputTest(unittest.TestCase):
                 for target in "vulkan", "native":  # One replaces the file, the other removes it.
                     with self.subTest(target), mine.open("rb"):
                         publish(target, mine.name + busy)
-            elif os.geteuid():  # Nothing stops the user root.
+            elif os.geteuid():  # The user root ignores the permissions.
                 code.parent.chmod(0o555)
                 publish(error=busy)
                 code.parent.chmod(0o755)
@@ -263,14 +263,14 @@ class OutputTest(unittest.TestCase):
                         own.write_text("mine")
                         publish(error="Choose another")
             own.unlink()
-            publish()  # An empty folder is nobody's.
+            publish()  # An empty folder can be used.
             with program.open("rb"):
                 publish()  # The same program can start again while it runs.
             shutil.rmtree(out)
             stage.mkdir(parents=True)
             code.parent.mkdir()
             (stage / manifest.name).touch()
-            publish()  # A build that was stopped may leave this.
+            publish()  # A stopped build may leave these files.
 
     def waiting(self, source, out):
         """Start a build that waits for app.o, which this test has open. Its main file is gone then."""
@@ -284,7 +284,7 @@ class OutputTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Only Windows waits for a file that is in use")
     def test_a_killed_build(self):
-        """Without its main file nobody can start a mix of two programs."""
+        """The main file is removed first, so a killed build leaves no program that mixes two versions."""
         with tempfile.TemporaryDirectory() as folder:
             source, out, other = Path(folder) / "app.vg", Path(folder) / "out", Path(folder) / "other"
             source.write_text("cpu void main() {}")
@@ -296,7 +296,7 @@ class OutputTest(unittest.TestCase):
                 job.kill()
             self.assertFalse((out / "app.exe").exists())
             self.assertIn("resources/app.o", (out / "vg-files.txt").read_text().splitlines())
-            shutil.copytree(out / "vg-files.new", other / "vg-files.new")  # Killed before its first list.
+            shutil.copytree(out / "vg-files.new", other / "vg-files.new")  # Killed before it wrote its first list.
             for place in out, other:
                 result = vg("build", source, "native", place)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -328,15 +328,15 @@ class OutputTest(unittest.TestCase):
             self.assertFalse((out / "vg-files.new").exists())
 
     def test_a_first_build_that_fails(self):
-        """It leaves the folder to every other program."""
+        """It leaves no files, so any other program can use the folder."""
         with tempfile.TemporaryDirectory() as folder:
             source, out, options = Path(folder) / "app.vg", Path(folder) / "out", {}
             source.write_text("cpu void main() {}")
-            if os.name == "nt":  # The list has a place here, but the longer names in the stage have none.
+            if os.name == "nt":  # The path of the list fits here, the longer paths in the stage do not.
                 out = out / ("a" * (229 - len(str(out))))
             else:
                 import resource
-                options = {"restore_signals": False,  # Without the signal the write only fails.
+                options = {"restore_signals": False,  # With the signal ignored, the write only fails.
                            "preexec_fn": lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (9999, 9999))}
             result = execute([tools.VG, "build", source, "--out", out], capture_output=True, **options)
             self.assertEqual(result.returncode, 1)
@@ -376,7 +376,7 @@ class OutputTest(unittest.TestCase):
                 self.assertFalse(os.access(out / "app.o", os.X_OK))
 
     def test_a_pattern_is_no_file(self):
-        """The C library of MinGW would replace it by the names of files."""
+        """The C library of MinGW would expand the pattern to file names."""
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "app.vg").write_text("cpu void main() {}")
             result = execute([tools.VG, "build", "*.vg", "--out", "out"], cwd=folder, capture_output=True, text=True)
@@ -410,7 +410,7 @@ class OutputTest(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines()[:2], ["129", "66"], result.stderr)
 
     def test_builds_take_turns(self):
-        """Several builds, each with its own temporary folder, write one folder. It gets all files of the same one."""
+        """Several builds with their own temporary folders write one folder. Its files must all come from one build."""
         with tempfile.TemporaryDirectory() as folder:
             root, found = Path(folder), []
             sources = [root / name / "app.vg" for name in "abc"]
@@ -443,7 +443,7 @@ class OutputTest(unittest.TestCase):
 class ExternTest(unittest.TestCase):
     @each(APPLICATIONS)
     def test_a_declaration_names_its_owner(self, target):
-        """The runtime has functions of these names. They belong to lib/ only."""
+        """The runtime has functions with these names for lib/. A program can declare its own."""
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             own, library, hooks = root / "own.vg", root / "library.vg", root / "own.c"

@@ -41,7 +41,7 @@ constexpr std::pair<string_view, uint32_t> CODES[]{
     {"Label", 248}, {"Branch", 249}, {"BranchConditional", 250}, {"Kill", 252}, {"Return", 253}, {"ReturnValue", 254},
     {"Unreachable", 255}, {"CopyLogical", 400}};
 
-// An operation by its name. The compiler of this file checks the names that are literals.
+// A SPIR-V opcode, looked up by its name. A name that is a literal is checked at compile time.
 struct Spv {
   uint32_t code;
 
@@ -93,7 +93,8 @@ void append(Words& to, const Words& from) { to.insert(to.end(), from.begin(), fr
 
 Node builtin(string_view name, Type kind = I32) { return make(BuiltinVar, kind, {}, name); }
 Node iteration() { return builtin(ITERATION); }
-// No check has failed. Only loops that may not end ask for it.
+// True until a check fails, also in an earlier launch. A shader has this variable only if it contains a loop that may
+// not terminate.
 Node untroubled() { return builtin(INTACT, BOOL); }
 Node binary(Code op, Node a, Node b) {
   return make(op, among(op, Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual) ? BOOL : a->type, {a, b});
@@ -113,10 +114,11 @@ Node pixelAxis(string_view axis) {
 string_view placeName(Node node) {
   return node->op == Input ? "vgVertex" : node->op == BuiltinVar ? node->name : text("v_", node->name);
 }
-// The second binding of the same layers, as one cube.
+// The cube view of an image with layers. It has a binding of its own.
 Node faces(Node image) { return var(CUBE, text(image->name, ".cube")); }
 
-// The value of a constant float or vector expression. Drivers may round it differently.
+// Folds a constant float or vector expression here, because drivers may round it differently. Returns std::nullopt if
+// the expression is not constant or has no valid result.
 std::optional<Value> folded(Node node, const Records& records) {
   if (varying(node, records)) return {};
   try {
@@ -126,7 +128,8 @@ std::optional<Value> folded(Node node, const Records& records) {
   }
 }
 
-// The factor that replaces a constant divisor. A device may flush a very small one to zero.
+// Returns the reciprocal of a constant divisor, so that a multiplication can replace the division. Returns std::nullopt
+// if the divisor is not constant, or if a component is subnormal, because a device may flush it to zero.
 std::optional<Value> reciprocal(Node divisor, const Records& records) {
   auto value = folded(make(Div, divisor->type, {real(1), divisor}), records);
   auto large = [](const Value& x) { return std::abs(x.number) >= 0x1p-126; };
@@ -134,7 +137,8 @@ std::optional<Value> reciprocal(Node divisor, const Records& records) {
   return value;
 }
 
-// Both sides of a conditional may run when neither can fault or touch memory.
+// Returns true if this side of a conditional can be evaluated without a branch, because it cannot fault and reads no
+// array or image.
 bool simple(Node node) {
   return std::ranges::all_of(walk(node), [](Node n) {
     return (arithmetic(n->op) || is(n, Not, BitNot, Literal, Var, Global, BuiltinVar, Member, Neg, Select, Cast,
@@ -156,7 +160,7 @@ using Fragment = std::function<void()>;
 struct Module {
   const Records& records;
   const Layouts& abi;
-  std::pair<Node, Node> origin;  // What a fault report calls the iteration and the row.
+  std::pair<Node, Node> origin;  // The iteration and the row that a fault report stores.
   Model model;
   uint32_t bound = 1;
   std::map<Words, uint32_t> known = {};
@@ -167,7 +171,7 @@ struct Module {
   Table<Spot> shared = {}, places = {};
   uint32_t breaks = 0, continues = 0;  // The labels of the enclosing loop.
   Set<> stored = {};
-  std::set<uint32_t> capabilities{1}, matrices = {};  // Types whose columns need a stride in memory.
+  std::set<uint32_t> capabilities{1}, matrices = {};  // `matrices`: types whose columns need a stride in memory.
   Words code = {}, locals = {};
   uint32_t block = 0, reporter = 0;
   const Site* site = nullptr;
@@ -231,7 +235,7 @@ struct Module {
     block = name, line = {};
   }
 
-  // A record in a buffer carries offsets. A value of the same record does not.
+  // The type of a record in a buffer has offset decorations. The type of a record value has none.
   uint32_t type(Type kind, bool stored = false) {
     if (kind == I32) return declare("TypeInt", {32, 1});
     if (kind == UINT) return declare("TypeInt", {32, 0});
@@ -260,7 +264,8 @@ struct Module {
     return kind;
   }
 
-  // What a vertex hands to the fragments. Integers keep the value of the first vertex.
+  // The type of the attributes that a vertex shader passes to the fragment shader. Integers are not interpolated: a
+  // fragment gets the value of the first vertex.
   uint32_t varyings(Type kind) {
     auto fields = records.find(kind->name);
     if (!fields || std::ranges::none_of(*fields, [](auto& f) { return f.second == I32; })) return type(kind);
@@ -275,7 +280,7 @@ struct Module {
     return name;
   }
 
-  // Two dimensions, perhaps layers. For sampling (1) or storage (2).
+  // The type of a 2D image, with layers if the rank is 3. `use` is 1 for sampling and 2 for storage.
   uint32_t image(int rank, uint32_t use = 1) { return declare("TypeImage", {type(F32), 1, 0, rank > 2, 0, use, 0}); }
 
   uint32_t constantOf(Type kind, const Value& value) {
@@ -323,7 +328,7 @@ struct Module {
     shared[label] = {name, BUFFER, {constantOf(I32, 0)}};
   }
 
-  // The shader does not know the format of an image that it writes.
+  // A storage image is declared without a format. This needs capability 56 for writes and 55 for reads.
   void picture(string_view label, int binding, Type type = DEPTH, string_view mode = "read") {
     uint32_t kind = this->type(type);
     std::vector<Words> decorations{{SET, 0}, {BINDING, uint32_t(binding)}};
@@ -337,7 +342,7 @@ struct Module {
     share(label, kind, UNIFORM, decorations);
   }
 
-  // The values of a launch.
+  // The values of a launch, as push constants or as a buffer: globals, parameters, hidden axes and the ticket.
   void push(Storage storage, const std::vector<Field>& fields) {
     Words kinds;
     std::vector<int> offsets;
@@ -399,7 +404,7 @@ struct Module {
 
   // Storage
 
-  // The place of an expression that names storage.
+  // Returns the storage that an expression names, or std::nullopt for any other expression.
   std::optional<Spot> locate(Node node) {
     if (node->op == Instance) node = element(node->args[0], builtin("gl_InstanceIndex"));
     if (node->op == Load && !node->args[0]->type->image()) {
@@ -436,7 +441,7 @@ struct Module {
     return stored && records.has(kind->name) ? op("CopyLogical", kind, {value}) : value;
   }
 
-  // Find the target once, then evaluate the value. Components a swizzle omits stay untouched.
+  // Locate the target once, then evaluate the value. A swizzle writes only the components that it names.
   void write(Node target, Node node) {
     std::vector<int> lanes;
     if (target->op == Member && width(target->args[0]->type))
@@ -456,7 +461,7 @@ struct Module {
     run("Store", {pointer(form, spot), value});
   }
 
-  // Read a pixel, or write one. Every format holds four components in the shader.
+  // Read a pixel, or write `texel` if it is given. In the shader a pixel always has four components.
   uint32_t pixel(Node array, Node index, Node texel = {}) {
     auto name = placeName(array);
     const bool stored = this->stored.has(name);
@@ -581,7 +586,7 @@ struct Module {
     return this->op("ExtInst", kind, all);
   }
 
-  // Only fragments have derivatives. Elsewhere the first level is meant.
+  // Without an explicit mip level, a fragment shader selects it from derivatives. Other shaders use mip level 0.
   uint32_t sample(Node node) {
     Node image = node->args[0];
     uint32_t at = value(node->args[1]);
@@ -637,7 +642,7 @@ struct Module {
     return op("CompositeConstruct", kind, values);
   }
 
-  // Store into a slot that still holds zero and return what it held.
+  // Atomically store a value if the slot holds zero. Returns the old value in either case.
   uint32_t exchange(const Spot& spot, uint32_t value) {
     const uint32_t once = constantOf(UINT, 1), relaxed = constantOf(UINT, 0), slot = pointer(type(I32), spot);
     return op("AtomicCompareExchange", I32, {slot, once, relaxed, relaxed, value, constantOf(I32, 0)});
@@ -662,7 +667,7 @@ struct Module {
                      other = op("ISub", I32, {old, constantOf(I32, 1)});
       return report(op("LogicalOr", BOOL, {free, mine}), fault, 3, node->name, i, {other});
     }
-    // The limit of the device, or another length that must be equal.
+    // Check a count against the limit of the device, or against another length that must be equal.
     const bool two = args.size() > 1;
     const uint32_t n = value(args[0]), limit = value(two ? args[1] : element(fault, number(1))),
                    test = two ? op("IEqual", BOOL, {n, limit}) : op("ULessThanEqual", BOOL, {n, limit}),
@@ -670,7 +675,7 @@ struct Module {
     return op("Select", I32, {fits, n, constantOf(I32, 0)});
   }
 
-  // Is the record still empty? An earlier launch or stage may have failed.
+  // Returns true in the shader if the fault record is still empty. An earlier launch or stage may have filled it.
   uint32_t untouched(Node fault) {
     const uint32_t whole = type(I32), place = pointer(whole, *locate(element(fault, number(0)))),
                    kind = op("AtomicLoad", I32, {place, constantOf(UINT, 1), constantOf(UINT, 0)});
@@ -678,7 +683,8 @@ struct Module {
   }
 
   // Only the first failure fills the record, in the order that Frames::check reads.
-  // An iteration goes on after a failure, with zeros. Its later failures no longer touch the shared buffer.
+  // After a failure the iteration leaves the innermost loop or continues with zeros. If the shader has INTACT, later
+  // failures of the same invocation no longer access the shared buffer.
   uint32_t report(uint32_t test, Node fault, int kind, string_view site, Words i, Words n) {
     std::vector<Node> params;
     for (auto name : {"kind", "site", "i0", "n0", "i1", "i2", "n1", "n2", "rank"}) params.push_back(var(I32, name));
@@ -691,7 +697,8 @@ struct Module {
     };
     auto body = [&] {
       const Spot spot = *locate(element(fault, number(0)));
-      // Other iterations that fail only read. A long row of exchanges can outlast the watchdog of the driver.
+      // Once the record is filled, other failing invocations only read it. Many atomic exchanges in a row can exceed
+      // the watchdog timeout of the driver.
       branch(untouched(fault), [&]() -> uint32_t {
         const uint32_t old = exchange(spot, value(params[0]));
         return branch(op("IEqual", BOOL, {old, constantOf(I32, 0)}), fill);
@@ -707,7 +714,7 @@ struct Module {
       i.resize(3, zero), n.resize(3, zero);
       const uint32_t number = constantOf(I32, kind), where = constantOf(I32, int64_t(parsed(site)));
       op("FunctionCall", VOID, {reporter, number, where, i[0], n[0], i[1], i[2], n[1], n[2], constantOf(I32, rank)});
-      // The compiler of the driver sees that nothing follows, so the loop is faster.
+      // Leave the loop directly. The compiler of the driver then knows that nothing follows and generates faster code.
       if (breaks) run("Branch", {breaks});
       return 0;
     };
@@ -749,7 +756,7 @@ struct Module {
   uint32_t region(Nodes body) {
     auto outer = places;
     for (Node s : body)
-      if (block) statement(s);  // Nothing runs after a return.
+      if (block) statement(s);  // Skip statements after a return, break, continue or discard.
     places = std::move(outer);
     return 0;
   }
@@ -849,7 +856,8 @@ struct Module {
     if (model == COMPUTE) put(result, "ExecutionMode", {main, 17, uint32_t(group[0]), uint32_t(group[1]), 1});
     if (model == FRAGMENT) {
       put(result, "ExecutionMode", {main, 7});  // The origin is the upper left corner.
-      // The shader replaces the depth, or hidden pixels are not shaded, although a fault report writes memory.
+      // Declare DepthReplacing if the shader writes the depth. Otherwise, without discard, force early fragment tests,
+      // so that hidden pixels are not shaded although a fault report writes memory.
       if (shared.has("gl_FragDepth")) put(result, "ExecutionMode", {main, 12});
       else if (std::ranges::none_of(walk(roots), [](Node n) { return n->op == Discard; }))
         put(result, "ExecutionMode", {main, 9});
@@ -864,8 +872,8 @@ struct Module {
   }
 };
 
-// Each lane combines every n-th element, where n is the number of all lanes. Then the workgroup folds its lanes in
-// halves until lane 0 holds the result of the group.
+// Each invocation combines every n-th element, where n is the number of invocations in the dispatch. Then each step
+// halves the number of active invocations in the workgroup, until invocation 0 holds the result of the workgroup.
 std::vector<Node> reduction(Node loop, Node shared) {
   Node index = loop->args[0], count = loop->args[1], last = loop->body.back();
   Node to = last->args[0], group = last->args[1], value = last->args[2];
@@ -875,7 +883,7 @@ std::vector<Node> reduction(Node loop, Node shared) {
   auto combine = [&](Node x, Node y) {
     return loop->name == "sum" ? binary(Add, x, y) : make(Builtin, kind, {x, y}, "max");
   };
-  // Inactive lanes contribute the identity and reach every workgroup barrier.
+  // Invocations without an element contribute the identity and still reach every workgroup barrier.
   Node stride = binary(Mul, builtin("gl_NumWorkGroups"), number(GROUP_SIZE));
   Node merge = store(shared, lane, combine(element(shared, lane), element(shared, binary(Add, lane, step))));
   auto body = Nodes{assign(iteration(), index)} + loop->body.drop(1) + Nodes{assign(acc, combine(acc, value))};
@@ -889,7 +897,8 @@ std::vector<Node> reduction(Node loop, Node shared) {
           when(binary(Equal, lane, number(0)), {store(to, group, element(shared, number(0)))})};
 }
 
-// After each step a lane holds the sum of twice as many elements that end at its own. This scans one block only.
+// Computes the prefix sums of one block, which is one workgroup. The window of each invocation ends at its own element.
+// Each step doubles the maximum size of the window, which stops at the start of the block.
 std::vector<Node> scan(Node loop, Node shared) {
   Node index = loop->args[0], count = loop->args[1], to = loop->body.back()->args[0],
        value = loop->body.back()->args[2];
@@ -908,7 +917,8 @@ std::vector<Node> scan(Node loop, Node shared) {
           when(live, {store(to, index, element(shared, lane))})};
 }
 
-// The index and the bound of a loop that only reads small records.
+// Returns the index and the bound of a loop that prefetch() can change: it runs over a whole read-only array of small
+// records, reads the element more than once, and has only simple assignments. Otherwise returns std::nullopt.
 std::optional<CountedRange> prefetchBounds(Node loop, const Access& access, const Records& records,
                                            const Layouts& abi) {
   if (loop->op != For || loop->args[0]->op != Let) return {};
@@ -927,7 +937,7 @@ std::optional<CountedRange> prefetchBounds(Node loop, const Access& access, cons
   return bounds;
 }
 
-// Overlap independent record loads: whole chunks first, then the original loop for the tail.
+// Load the records in chunks, so that the independent loads overlap. The original loop handles the remaining elements.
 Node prefetch(Module& module, Node loop, const CountedRange& bounds) {
   constexpr int WIDTH = 8;  // At most 256 bytes per invocation.
   Node index = bounds.index, bound = bounds.bound, array = bound->args[0];
@@ -1003,7 +1013,8 @@ std::string computeShader(const Program& program, const Interface& interface, No
   });
 }
 
-// A fault names the vertex, and row -2 says so. Without a payload only depth is drawn.
+// A fault report stores the index of the vertex, and row -2 marks it as a vertex. Without a payload the shader exports
+// only the position, for a draw that writes only depth.
 std::string vertexShader(const Program& program, const Interface& interface, Node loop, const Layouts& abi) {
   Module module = shader(program, VERTEX, interface, abi, {iteration(), number(-2)});
   Node exported = loop->args[2];
@@ -1025,7 +1036,7 @@ std::string vertexShader(const Program& program, const Interface& interface, Nod
   });
 }
 
-// A fault names the pixel. Only the report reads the position, because every read slows the shader down.
+// A fault report stores the pixel. Only the report reads the position, because every read slows the shader down.
 std::string fragmentShader(const Program& program, const Interface& interface, Node loop, const Layouts& abi) {
   Module module = shader(program, FRAGMENT, interface, abi, {pixelAxis("x"), pixelAxis("y")});
   Node surface = loop->args[0];
@@ -1038,7 +1049,7 @@ std::string fragmentShader(const Program& program, const Interface& interface, N
   std::vector<Node> body(loop->body.begin(), loop->body.end());
   auto fields = program.records.find(surface->type->name);
   if (fields && std::ranges::any_of(*fields, [](auto& f) { return f.second == I32; })) {
-    // Only this record may say which members are not interpolated.
+    // Only the type of this input can have the Flat decorations, so copy it to an ordinary record.
     Node from = builtin("vgSurface", surface->type);
     module.share("vgSurface", module.varyings(surface->type), INPUT, {{LOCATION, 0}});
     std::vector<Node> parts;

@@ -12,7 +12,7 @@ constexpr string_view NAMES[] = {
 #include "ops.def"
 #undef OP
 };
-constexpr uint32_t DEEPEST = 10000;  // Every pass recurses over the operands.
+constexpr uint32_t DEEPEST = 10000;  // Maximum depth of a node. The passes recurse over operands and need stack space.
 
 template<class T> std::span<const T> stored(std::span<const T> items) {
   auto to = std::pmr::polymorphic_allocator<T>(&now->memory).allocate(items.size());
@@ -79,7 +79,7 @@ std::string Site::show(string_view reason) const {
 
 std::string diagnostic(string_view code, string_view message, const Site* site) {
   auto result = join("VG ", code, "  ", site ? site->show(join("  ", message)) : show(message));
-  std::ranges::replace(result, '\0', ' ');  // It would end the message.
+  std::ranges::replace(result, '\0', ' ');  // A NUL would end the message early.
   return result;
 }
 void fail(string_view code, string_view message, const Site* site) { throw Error(diagnostic(code, message, site)); }
@@ -256,7 +256,7 @@ Access inspect(Node root, const Table<Function>& functions) {
       access.pixels.add(bound(resourceName(args[0])), node->site);
     if (op == Load && args[0]->type == DEPTH) op = Sample;  // A depth image is always bound whole.
     if (among(op, Instance, Load, Store, Length)) measured(args[0]->name);
-    if (op == Axis) args.erase(args.begin());  // One axis reaches a kernel as an integer.
+    if (op == Axis) args.erase(args.begin());  // A kernel receives an axis as an integer and does not access the array.
     if (among(op, Clear, Present)) {
       mark(resourceName(args[0]), op == Clear ? "write" : "read");
     } else if (op == Filter && node->type != VOID) {

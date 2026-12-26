@@ -1,10 +1,11 @@
-"""Turn tables into tests, and mark the tests that need the machine for themselves."""
+"""Turn tables into tests, and mark the tests that must run alone."""
 from functools import wraps
 import re
 
 
 class each:
-    """Make one test of every entry of a table, which gets the name of the entry and its values. Names alone will do."""
+    """Make one test of every entry of a table. The test receives the name and the values of its entry. The table can
+    also be a list of names."""
     def __init__(self, table):
         self.table = table if isinstance(table, dict) else dict.fromkeys(table, ())
 
@@ -25,6 +26,6 @@ class each:
 
 
 def alone(test):
-    """Run this after all others, when no other test needs the GPU or the memory."""
+    """Run this test after all others, without other tests in parallel. It needs most of the GPU or the memory."""
     test.alone = True
     return test

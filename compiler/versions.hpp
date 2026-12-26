@@ -1,11 +1,15 @@
 #pragma once
-// Parallel versions, and values that a second name still sees.
+// New versions of arrays for parallel loops, and copies of values that a second name can still read.
 #include "ir.hpp"
 
 namespace vg {
-// Preserve earlier values only where a second observable binding is formed.
+// Mark every place where a second name starts to refer to an array, image or mesh, so that later writes through one
+// name do not change the value of the other. Local arrays that a function returns and arguments that the call cannot
+// change are not marked.
 void shareValues(Program& program);
-// Read the entry version. Only cross-lane reads require a second buffer.
+// Every lane reads the contents from before the launch, except for its own stores. If a lane may read an element that
+// another lane stores, the stores go to a new version of the array. If two lanes may store into the same element, an
+// owner array tracks the writers at run time.
 std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, const Access& access,
                                     Table<Type>& scope);
 }

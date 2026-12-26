@@ -77,12 +77,12 @@ def program(loops):
 
 
 def in_place(source):
-    """Does the compiler let every loop store directly, without a copy and without a check for a second writer?"""
+    """Returns true if every loop stores directly, without a copy and without a check for a second writer."""
     return not any(b.versions or b.owners for b in parse(source, target="vulkan").plan)
 
 
 def generate(r):
-    """A loop as text, and its accesses as functions of the values that the names have."""
+    """Returns a loop as text, and its axes and accesses as expressions for collision()."""
     lanes, count = r.choice([("i", "m"), ("y x", "h w"), ("y x", "h w")])
     lanes, count = lanes.split(), count.split()
     limit, start = r.choice(["w", "3", "h", lanes[0]]), r.choice(["0", "0", "1", "2"])
@@ -110,7 +110,8 @@ def generate(r):
 
 
 def collision(r, lanes, count, limit, p, store, loads):
-    """Two iterations that meet for some values of the parameters. The array holds zeros."""
+    """Tries random parameters. Returns those for which one iteration stores an element that another one accesses, or
+    None. Values loaded from the array are taken as 0."""
     def at(code, names):
         return tuple(eval(c, names) for c in code)
     store, loads = [compile(c, "", "eval") for c in store], [[compile(c, "", "eval") for c in l] for l in loads]
@@ -130,7 +131,7 @@ def collision(r, lanes, count, limit, p, store, loads):
 
 
 def search(count, seed):
-    """Count the loops, those that run in place, and those that never met but do not."""
+    """Counts all loops, those that run in place, and those that do not although no collision was found."""
     r, proven, missed = random.Random(seed), 0, 0
     for _ in range(count):
         source, *loop = generate(r)

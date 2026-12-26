@@ -34,7 +34,7 @@ gpu void depths(Depth d) { parallel for (int x : range(d.length(1))) out[x] = d[
 cpu void show(int n) { for (int i=0; i<n; ++i) print(out[i]); }
 """
 
-# The statistics come with whole numbers only.
+# run_program() reads only whole numbers, so print the values times four.
 QUARTERS = "cpu void quarters(int n) { for (int i=0; i<n; ++i) print(int(4*out[i])); }"
 
 
@@ -79,7 +79,7 @@ PROGRAMS = {
     "add keeps alpha": (draws(
         draw("left", "middle", "a", "add(vec3(0.5))")*2, "clear(a, vec4(1,0,0,0.25)); draw();"
         "reds(a); show(4); alphas(a); show(4);"), [2, 2, 1, 1, 0.25, 0.25, 0.25, 0.25]),
-    # A draw changes level 0 only, so the smaller levels no longer belong to the image.
+    # A draw changes only level 0, so the image loses its smaller levels.
     "drops levels": (draws(
         draw("left", "middle", "a", "emit(vec3(2))"),
         "clear(a, vec4(4)); a = mipmaps(a); Image<vec4> b = a; draw(); far(a); show(4); far(b); show(4);",
@@ -103,7 +103,7 @@ PROGRAMS = {
         draw(); draw();
         reds(first); show(4); reds(a); show(4); depths(far); show(4); depths(z); show(4);"""),
         [0]*4 + [1, 1, 0, 0] + [1]*4 + [0.5, 0.5, 1, 1]),
-    # Reading the argument means the value at the call, as for arrays.
+    # A read of the argument gives its value at the call, as for arrays.
     "one image as source and target": (draws("", """
         clear(a, vec4(2)); twice(a, &a); reds(a); show(4);""", """
 gpu void twice(Image<vec4> src, Image<vec4>& dst) {
@@ -147,7 +147,7 @@ gpu void lane(Image<float> c) { parallel for (int x : range(4)) out[x] = c[0,x];
         parallel for (auto f : rasterize(part, middle, target(smooth(a),z)))
             if (f.pixel.x < 1.0) f.add(vec3(1)); else f.add(vec3(2));""",
         "clear(a, vec4(4)); draw(); reds(a); show(4);"), [5, 6, 4.5, 4]),
-    # A length is not a read of the pixels.
+    # length() does not read the pixels.
     "length of its targets": (draws(
         draw("screen", "sized", "a,z", "emit(vec4(z.length(1) + 10*wide(a) + 100*deep(z)))"),
         "draw(); reds(a); show(2); depths(z); show(2);", """
@@ -186,7 +186,7 @@ Array<Item> q(4);
 gpu float shade(int i) { Item v = q[i]; return v.w > 0.5 ? float(v.k%30) : 7.0; }
 """), [7, 0, 1, 7]
 
-# A draw writes one layer or one level like any other image.
+# A draw can write one layer or one mip level.
 PAINT = """
 gpu void paint(Mesh<Corner> m, Image<vec4>& c, float v) {
     parallel for (auto f : rasterize(m, middle, target(c))) f.emit(vec4(v,v,v,1));
@@ -329,7 +329,7 @@ class DrawsTest(GpuTest):
             parse(draws(draw("left", "middle", "a", "emit(vec3(1))"), "z = mipmaps(z);"))
 
     def test_faces(self):
-        """Drawing into a layer gives what drawing into an image and copying it gives, without the copy."""
+        """Drawing into a layer gives the same result as drawing into an image and copying it, but without the copy."""
         source = SHAPES + PAINT + """
 gpu float side(int i, int k) { return i/2 == k ? 1.0-2.0*float(i%2) : 0.0; }
 gpu void look(Images<vec4> m) {
@@ -347,7 +347,7 @@ cpu void main() { Images<vec4> m(6,8,8); Image<vec4> c(8,8);
         for body, copies in (("draw(); draw();", 0),
                              ("draw(); Image<vec4> b = a; draw(); draw(); reds(b);", 1),
                              ("draw(); Image<vec4> b = a; clear(a, vec4(0)); draw(); reds(b);", 0),
-                             # The copy of a cleared image is its color.
+                             # A cleared image is copied by copying its clear color.
                              ("Image<vec4> b = a; draw(); reds(b);", 0)):
             with self.subTest(body):
                 _, stats = self.run_program(source.replace("BODY", body))
@@ -372,7 +372,7 @@ gpu void test(Image<vec4>& c, Depth d) {
         self.assertEqual((stats["copies"], stats["passes"]), (0, 6))
 
     def test_outside_frames(self):
-        """Only the output of a frame needs a frame."""
+        """Only present() needs a frame. A draw also works outside of one."""
         source = SHAPES + """
 gpu void draw(Image<vec4>& c) { parallel for (auto f : rasterize(left, near, target(c,z))) f.add(vec3(1)); }
 gpu vec4 near(Corner v) { return vec4(v.p,0.25,1); }

@@ -5,40 +5,47 @@
 #include "ir.hpp"
 
 namespace vg {
-// Only these accesses require the whole launch domain to fit.
+// The unconditional accesses whose subscript is the index of the launch. Only they require the array to be at least as
+// long as the launch.
 std::vector<Node> directAccesses(Node loop);
-// Live extents are checked per access or supply the dispatch count.
+// The arrays that must be at least as long as the launch, because of their direct accesses. Arrays with a live length
+// are left out: each access has its own check, or the length is the dispatch count.
 std::vector<string_view> dispatchArrays(const Program& program, const Batch& batch, Node loop);
-// Coefficients of k*i+b for the small index language we can prove.
-// No value says only that this form was not found. The caller then keeps a check or treats the index as any other.
+// The coefficients (k, b) of an affine index k*i+b. Follows only literals, negation, addition and subtraction.
+// Returns std::nullopt if the index cannot be proved to have this form. The caller then treats it as any other index.
 std::optional<std::pair<int64_t, int64_t>> affine(Node expr, Node index);
-// Does each lane store its whole element of the array on every path? Then nothing needs the old one after the first
-// store. A read where only some paths have stored would need it. The readers are calls that read the array.
-// False says only that this is not proven. The launch then keeps the old contents.
+// Returns true if every lane stores its whole element of the array on every path, and no read needs the old element
+// after a store on only some paths. `readers` are calls that read the array.
+// The caller must check separately that the lanes cover the array. If this function returns false, the launch preserves
+// the old contents.
 bool overwrites(Node loop, Node array, Nodes readers = {});
 // Drop every check that host comparisons can cover. Return the loop and those comparisons.
 // A check without such a comparison stays. If a comparison fails, the original loop runs with every check.
 std::pair<Node, std::vector<Node>> unchecked(Node loop);
-// Prove a conflicting pair of lanes, then defer only identity/size to binding.
-// No error is no proof. versionLoop adds an owner array wherever the stores are not proven to be apart.
+// Reports an error if two lanes certainly store into the same element, or if a constant range exceeds the length of an
+// array. If the count is only known at launch, records in `access` the smallest count that conflicts, and the host
+// checks it before the launch. Other overlaps are not reported here: versionLoop tracks the writers at run time if the
+// stores may overlap.
 void checkParallel(const Program& program, Node loop, Access& access, string_view name);
 Node faultBuffer(Program& program);
-// Leave a checked count in a packet. Return the packet and the launch that writes it.
+// Returns a new dispatch packet and the launch that writes this checked count into it.
 std::pair<Node, Node> publishCount(Program& program, Node count);
-// The integer that only the step of this loop changes, and the literal that it adds.
-// Zero says that none was found. Then nothing is known about when the loop ends.
+// The variable of a for loop and the constant that its step adds. The constant is zero if the step has another form or
+// if the body may change the variable. The caller must then not assume that the loop ends.
 std::pair<Node, int64_t> counter(Node loop);
 struct CountedRange {
   Node index, bound;
   int64_t start;
 };
 // At body entry, 0 <= start <= index < bound. Callers must check bound invariance.
-// No value says only that the loop has another form. Then its index has no known limits.
+// Returns std::nullopt if the loop does not match this pattern. The caller then assumes no limits for the index.
 std::optional<CountedRange> countedRange(Node loop);
-// After a failed check its zeros may keep a loop running for ever, or for far too many rounds.
+// Stop loops after a failed check. The check replaces a value by zero, which may keep a loop running forever, or for
+// far too many iterations.
 //
-// A loop that counts between values which no check can spoil needs no test: they come from the host, which gives the
-// scalar `params` of an entry. Any other counted loop does not start, and all others also stop between rounds.
+// A counted loop needs no test if its start and one of its unchanging bounds depend only on literals, lengths, global
+// values and `params`, the scalar parameters of an entry. Any other counted loop with an unchanging bound does not
+// start after a failed check. All other loops test for a failed check before every iteration.
 Node stopLoops(Node root, Node fault, const Set<Node>& params = {});
 
 // An integer as terms with coefficients that are not zero. The constant belongs to the empty term.
@@ -72,18 +79,22 @@ struct Linear {
   std::function<std::optional<int64_t>(Node length)> constant;
   Set<Node> steady;  // Nothing writes these arrays.
   Table<int, Node> writes = {};
-  Table<Node, Node> lets = {};  // No value if sibling scopes reuse the name.
+  Table<Node, Node> lets = {};  // An empty node for loop counters, and if sibling scopes give the name other values.
 
   Node resolve(Node x) const;
-  // No value if a part may change or a number is too large. Then a proof that needs this integer fails.
+  // `term` keeps the expression as a single term. The call operator splits it into terms, but keeps a sum or product
+  // as one term if it is not linear or a coefficient overflows. Both return std::nullopt if a part may change while it
+  // is in scope, and the call operator also for any type other than int. A proof that needs the integer then fails.
   std::optional<Form> term(Node x) const;
   std::optional<Form> operator()(Node expr) const;
 };
 Linear linearForms(Node root, std::function<std::optional<int64_t>(Node)> constant = {}, const Set<Node>& steady = {});
 
-// Every access that is not proven to be inside gets a check of its own. One that is surely outside is an error.
+// Adds a bounds check to every access that is neither proved nor covered by the host's check of the launch count. An
+// access that is certainly out of bounds is a compile error. With `reference`, only covered accesses have no check.
 void checkAccess(Program& program, bool reference);
 void checkDraws(const Program& program);
-// Only a fragment has neighbours. Find the calls elsewhere that reach such an instruction.
+// Derivatives compare neighbouring fragments of a draw. Reports an error if a call outside a fragment reaches a
+// derivative instruction.
 void checkDerivatives(const Program& program);
 }

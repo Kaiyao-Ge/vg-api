@@ -50,7 +50,8 @@ class ObjectCode {
     if (mprotect(base, code, PROT_READ | PROT_EXEC)) throw std::runtime_error("Cannot protect code");
 #endif
   }
-  // The runtime may be further away than a 32-bit displacement. The address inside the stub is also its GOT slot.
+  // Calls go through a stub, because a function of the runtime can be out of reach of a 32-bit displacement.
+  // The address inside the stub also serves as its GOT slot.
   char* stub(const std::string& name, const auto& find) {
     auto& at = stubs[name];
     if (at) return at;
@@ -72,10 +73,10 @@ class ObjectCode {
     std::memcpy(at, &old, 4);
   }
 
-  ObjectCode() = default;  // After it the destructor also runs if the other constructor throws.
+  ObjectCode() = default;  // Delegating to it makes the destructor run if the other one throws.
 
 public:
-  // The check sees the symbols before any function outside is needed.
+  // check runs when the symbols are known, before find looks up any external function.
   ObjectCode(std::vector<char>& file, const auto& check, const auto& find) : ObjectCode() {
     auto within = [&](size_t end) {
       if (end > file.size()) throw std::runtime_error("The application code is damaged. Build it again.");

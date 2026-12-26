@@ -7,12 +7,12 @@ namespace vg {
 class ObjectCode;
 struct State;
 
-// Read app.o. Its host provides the extern functions, the runtime and the C library all others.
-// A host that was compiled for certain functions gives their signatures, which app.o has to repeat.
+// Reads app.o from folder. externs returns the address of an extern function. All other functions that app.o calls
+// come from the runtime and the C library. If signatures is not empty, it must match the signatures in app.o.
 std::shared_ptr<const ObjectCode> load(const std::filesystem::path& folder, void* (*externs)(const std::string&),
                                        std::string_view signatures = {});
 
-// A program with its global data. Its code has to outlive the frames, which may still report an error from it.
+// A program with its global data. code must outlive frames, because error messages use source locations stored in it.
 class Program {
   const ObjectCode& code;
   std::shared_ptr<State> state;
@@ -26,7 +26,7 @@ public:
   template <class R> R call(const char* name, auto... args) {
     return reinterpret_cast<R (*)(State*, decltype(args)...)>(find(name))(state.get(), args...);
   }
-  // Drop what a failed call left behind. The next one starts with the global data only.
+  // Discards the temporary objects and pending faults of a failed call. The global data stays for the next call.
   void recover();
 };
 }  // namespace vg

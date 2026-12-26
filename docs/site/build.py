@@ -19,6 +19,7 @@ def with_versions(text):
     kinds = iter(re.findall(r"(?m)^```(\w+)\n", process.PAGE.read_text(encoding="utf8")))
     text = re.sub(r'(?s)<div class="fragment">.*?</div><!-- fragment -->',
                   lambda block: next(made) if next(kinds) == "diff" else block[0], text)
+    text = re.sub(r'在<a href="[^"]*">网页版</a>中可以', "下面可以", text)
     script = (HERE / "docs/site/process.js").read_text(encoding="utf8")
     return text.replace("</body>", f"<script>\n{script}</script>\n</body>")
 
@@ -59,7 +60,7 @@ def main():
             if ":" in target or (SITE / (target or page)).exists():
                 return match[0]
             target = (source.parent / target).resolve()
-            if target not in pages:  # Not in these pages, but in the repository.
+            if target not in pages:  # The target is not one of these pages, so link to the repository.
                 return f'<a href="{REPOSITORY}{target.relative_to(HERE).as_posix()}">{match[2]}</a>'
             return f'<a href="{pages[target]}{"#" * bool(place)}{place}">{match[2]}</a>'
 

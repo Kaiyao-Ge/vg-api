@@ -35,7 +35,7 @@ cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-第一条命令把 LLVM 的动态库下载到 `build/llvm/`。编译结果在 `build/vg/`，由根目录的 `vg.cmd` 和 `vg` 启动。
+第一条命令把 llvmlite 下载到 `build/llvm/`。VG 只使用其中的 LLVM 动态库，不使用它的 Python 代码。编译结果在 `build/vg/`，由根目录的 `vg.cmd` 和 `vg` 启动。
 
 ## 检查安装
 
@@ -45,7 +45,7 @@ cmake --build build/cmake --target install
 .\vg run examples/graphics/live.vg
 ```
 
-前两条命令打印 `84`，第一条用 CPU，第二条用显卡。第三条打开窗口，显示光影变化的庭院。按 Esc 退出。
+前两条命令打印 `84`，第一条用 CPU，第二条用显卡。第三条打开窗口，显示光影变化的庭院。按 Esc 退出。只编译了 `native` 目标时，执行第一条即可，后两条需要 `vulkan`。
 
 ## 打包
 

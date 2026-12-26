@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-// Symbolic names belong to the plan. Resolve them once at each call.
+// effects contains names from the plan. Every call resolves them to its own arrays and images.
 struct Batch {
   size_t begin, end;
   std::string output;  // The image to show if nothing is presented.
@@ -41,7 +41,8 @@ struct Schedule {
   void submit(const Batch& batch, Arrays arrays, Bindings bindings, auto&& enqueue) {
     auto resolved = [&](const std::string& name) -> const ArrayView& { return resolve(bindings, name); };
     checkOutputs(arrays);
-    // An image orders its layers and levels when they are used. Here it only stays alive.
+    // ImagePool::use tracks the dependencies of every layer and level of an image. Here an image only records that
+    // the job uses it, which keeps its storage from being freed too early.
     auto visit = [&](auto&& apply) {
       auto touch = [&](const ArrayView& v, AccessMode mode) {
         apply(v.storage->access, v.image() ? AccessMode::Size : mode);
@@ -57,7 +58,7 @@ struct Schedule {
           apply(arg.view.length->storage->access, AccessMode::Read);
       }
     };
-    // Query every alias against the previous state before publishing this submission.
+    // Several arguments can share one storage. Read all histories before recording this submission in any of them.
     uint64_t dependency = 0;
     visit([&](const auto& state, auto mode) {
       dependency = std::max(dependency, state.dependency(mode));

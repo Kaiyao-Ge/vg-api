@@ -4,12 +4,12 @@
 #include "streams.hpp"
 
 namespace vg {
-// These functions of the library are for the compiler.
+// Library functions that a program cannot call. Only the compiler and the library use them.
 static bool isPrivate(string_view name) {
   return among(name, "vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne");
 }
 
-// The functions that this name means here.
+// The functions that this name can refer to here.
 std::vector<string_view> Parser::visible(string_view name) const {
   if (auto known = vars.find(name); known && (*known)->op == FunctionRef) return split((*known)->name, ' ');
   // A library body can only see user functions passed explicitly as arguments.
@@ -20,7 +20,8 @@ std::vector<string_view> Parser::visible(string_view name) const {
   return result;
 }
 
-// How far these arguments are from the parameters, none if the call cannot mean this function.
+// Ranks how well the arguments match the parameters: 0 for equal types, 1 for int to float, 2 for a call per
+// component and 3 for auto. Returns std::nullopt if they do not match.
 std::optional<int> Parser::fit(string_view function, Nodes args) const {
   auto& params = signatures.at(function).params;
   if (args.size() != params.size()) return {};
@@ -35,7 +36,7 @@ std::optional<int> Parser::fit(string_view function, Nodes args) const {
   return result;
 }
 
-// The type of the vectors for which a function of numbers works on each component.
+// Returns the type of the vector arguments if this function of floats applies to each component, otherwise nullptr.
 Type Parser::vector(string_view function, Nodes args) const {
   auto& its = signatures.at(function);
   Type kind = nullptr;
@@ -48,7 +49,8 @@ Type Parser::vector(string_view function, Nodes args) const {
   return its.stage == "gpu" && numbers ? kind : nullptr;
 }
 
-// The program comes before the library, then the closest parameters count. Empty if no function fits.
+// Selects an overload. Functions of the program come before those of the library, then the lowest rank of fit() wins.
+// Returns an empty name if none matches. Reports an error if several share the lowest rank.
 string_view Parser::resolve(const std::vector<string_view>& functions, Nodes args) const {
   for (bool shipped : {false, true}) {
     std::vector<string_view> best;
@@ -92,12 +94,12 @@ Called Parser::call(string_view name, Node output, Type kind) {
   return result;
 }
 
-// One argument for a parameter of one of these types.
+// Parses an argument. `kinds` are the types that the parameter has in the possible overloads.
 Node Parser::argument(const std::vector<Type>& kinds) {
   auto image = [&](Type k) { return k->image() || k == sampled; };
   if (stage == "gpu" && !kinds.empty() && std::ranges::all_of(kinds, image)) return imageArgument(kinds[0]);
   if (auto known = vars.find(token()); known && (*known)->type->image() && std::ranges::count(kinds, sampled)) {
-    Node value = primary(true);  // A pixel can start any expression.
+    Node value = primary(true);  // A subscript can follow, and then this is the start of an ordinary expression.
     return value->type->image() ? value : operators(value);
   }
   if (token() == "{" && !kinds.empty()) {
@@ -153,7 +155,7 @@ Called Parser::callBody(string_view name, Node output, Type kind, const Site* si
     if (records.has(name) && functions.empty()) fail(join(name, " is a struct, write ", name, "{...}"), site);
     if (functions.empty()) fail(join("Unknown function ", name));
     if (functions.size() > 1) unfit(functions, args);
-    known = functions[0];  // Its own checks say what is wrong.
+    known = functions[0];  // The checks of this call report why the arguments do not match.
   }
   auto& params = signatures.at(known).params;
   for (size_t i = 0; i < std::min(marks.size(), params.size()); ++i) {
@@ -166,7 +168,8 @@ Called Parser::callBody(string_view name, Node output, Type kind, const Site* si
   return knownCall(known, args, output, kind, site, region);
 }
 
-// A call of a function of the language, nothing if it has none of this name. Others can have it as well.
+// Calls a function of the language. Returns an empty result if none with this name is available here. `functions` are
+// the functions of the program and the library with the same name, for the error message.
 Called Parser::language(string_view name, std::vector<Node> args, const Site* site,
                         const std::vector<string_view>& functions) {
   auto fail = [&](string_view message, const Site* at = nullptr) {
@@ -337,7 +340,7 @@ string_view Parser::shipped(string_view name) const {
   return found->at(0);
 }
 
-// All that belongs to the function body being parsed.
+// The parser state that belongs to the function body being parsed. A nested expansion saves and restores it.
 auto Parser::body() {
   return std::tie(pos, depth, vars, fragment, readonly, uses, entry, function, context, stage, result, constant,
                   expanding, looping, callers);
@@ -411,7 +414,7 @@ Called Parser::invoke(string_view name, Nodes args, Node output, const Site* sit
   else context.push_back(text(from->label())), entry = nullptr;
   function = name, uses = own, pos = its.start, depth = 0;
   vars = scope();
-  // The formula can use an argument many times.
+  // Evaluate constant arguments first, because the formula can use an argument many times.
   for (size_t i = 0; i < params.size(); ++i)
     vars[params[i]->name] = formula ? computed(actual[i]) : actual[i];
   Called value;
@@ -439,7 +442,8 @@ Called Parser::invoke(string_view name, Nodes args, Node output, const Site* sit
   return value;
 }
 
-// Call a function of numbers for each component. A function of its own evaluates the arguments only once.
+// Call a function of numbers for each component. Outside constant expressions these calls are in a generated function,
+// so that each argument is evaluated only once.
 Node Parser::perComponent(string_view name, Type kind, Nodes args, const Site* site) {
   auto each = [&](Nodes vectors) {
     std::vector<Node> lanes;
@@ -467,17 +471,19 @@ Node Parser::perComponent(string_view name, Type kind, Nodes args, const Site* s
   return make(Call, kind, args, *copy);
 }
 
-// Evaluate a value once, before the steps that follow.
+// Store a value in a temporary before the steps that follow, so that it is evaluated only once. Literals and variables
+// are returned unchanged.
 Node Parser::save(Node value, std::vector<Node>& steps, const Site* site) {
   if (is(value, Literal, Var)) return value;
-  if (value->type == BOOL)  // No buffer holds one.
+  if (value->type == BOOL)  // A buffer cannot hold a bool, so store an int.
     return make(NotEqual, BOOL, {save(make(Cast, I32, {value}), steps, site), number(0)});
   Node slot = local("vgSaved", Size{1}, arrayOf(value->type));
   steps.push_back(replace(scalarStep(slot, value), {.site = site}));
   return make(Load, value->type, {slot, number(0)});
 }
 
-// Give all that an argument reads names of its own, which no write in the callee can mean.
+// Rename every resource, global and function that an argument uses, so that a write in the callee cannot refer to one
+// of them by the same name.
 Node Parser::keep(Node arg, string_view param, Table<Node>& isolated) {
   Table<string_view> own;
   for (auto& [name, node] : isolated) own[node->name] = name;
@@ -489,7 +495,8 @@ Node Parser::keep(Node arg, string_view param, Table<Node>& isolated) {
   return rename(arg, own);
 }
 
-// Return to the original names. What the callee writes too early needs a copy from before the call.
+// Restore the original names. If the callee writes an input before its last read, the input is copied before the call.
+// This is an error for images, meshes and arrays with several dimensions.
 std::vector<Node> Parser::release(string_view name, std::vector<Node> steps, const Table<Node>& isolated,
                                   const Site* site) {
   std::vector<Node> before;
@@ -499,7 +506,8 @@ std::vector<Node> Parser::release(string_view name, std::vector<Node> steps, con
     if (old->type->rank > 1 || std::ranges::none_of(steps, [&](Node s) {
           return is(s, Map, Filter, Scan) && same(s->args[0], old);
         })) {
-      // Only a whole assignment in one dimension can change the extent. Otherwise it needs no copy.
+      // Only a map, filter or scan into a one-dimensional array can change its length. In all other cases, read the
+      // length from the original array, which needs no copy.
       Table<Node, Node> sizes;
       for (Node n : walk(steps))
         if (is(n, Length, Axis) && same(n->args[0], var)) sizes[n] = replace(n, {.args = Nodes{old} + n->args.skip(1)});
@@ -530,7 +538,7 @@ std::vector<Node> Parser::release(string_view name, std::vector<Node> steps, con
     for (Node& s : steps) s = rename(s, back);
   }
   for (Node& s : steps)
-    if (streams(s)) {  // Two names may have become one input.
+    if (streams(s)) {  // Two inputs may now have the same name. Keep only one of them.
       Set<Node> inputs;
       for (Node a : s->args.skip(1).drop(1)) inputs.add(a);
       auto args = Nodes{s->args[0]} + std::vector<Node>(inputs.begin(), inputs.end());
@@ -539,13 +547,16 @@ std::vector<Node> Parser::release(string_view name, std::vector<Node> steps, con
   return before + steps;
 }
 
-// Is this one value? A record may have the name of a type of the compiler, such as Stream.
+// Returns true for a number, bool, vector, matrix or record without arrays. The element is tested because a record can
+// have the same name as a type of the compiler, such as Stream.
 bool Parser::isElement(Type kind) const {
   return among(kind, I32, F32, MAT4, BOOL) || width(kind) ||
          (!kind->element && records.has(kind->name) && !state.has(kind->name));
 }
 
-// The ordinary function that an auto function is for these arguments. None if it works on streams.
+// Instantiates an auto function for these argument types as an ordinary function. Returns std::nullopt if an
+// argument is not an element, array or function, the result is not a single value or the body reads instance data.
+// The caller then expands it.
 std::optional<string_view> Parser::typed(string_view name, Nodes args, const Site* site) {
   const auto its = signatures.at(name);
   std::vector<Node> params;

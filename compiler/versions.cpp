@@ -68,7 +68,8 @@ Node named(Program& program, Node x, std::vector<Node>& before) {
   return var;
 }
 
-// Name the parts among the operands once all others are known. What a call reads must stay as it is.
+// Store the image parts among the operands in variables. Operands with calls are evaluated before that, so that naming
+// a part does not change what these calls read.
 Node placed(Program& program, Node x, const std::vector<size_t>& changed) {
   if (std::ranges::none_of(x->args, part)) return x;
   std::vector<Node> before, args(x->args.begin(), x->args.end());
@@ -155,7 +156,7 @@ void shareValues(Program& program) {
         for (size_t i = 0; i < fn->params.size(); ++i) {
           Node p = fn->params[i], a = args[i];
           if (!p->type->resource() || fn->writable.has(p->name)) continue;
-          // Two parts may meet. The launch compares their numbers.
+          // Two parts of one image may be the same part. The program compares their numbers before the call.
           auto kept = [&](string_view name) { return borrowed.has(name) && !(part(a) && parts.has(name)); };
           if ((fn->stage == "cpu" && a->op == Select) || std::ranges::any_of(walk(a), [&](Node v) {
                 return v->type->resource() && (kept(v->name) || written.has(v->name));
@@ -177,7 +178,8 @@ void shareValues(Program& program) {
 }
 
 namespace {
-// All reads occur after claiming their own store's destination.
+// Returns true if every load reads the element that its own store writes. The load then runs after the lane has claimed
+// the element.
 bool guardedUpdates(Nodes stores, Nodes loads) {
   size_t found = 0;
   for (Node s : stores)
@@ -185,7 +187,8 @@ bool guardedUpdates(Nodes stores, Nodes loads) {
   return found == loads.size();
 }
 
-// The statements that reserve this element for the lane, and its writer before.
+// Returns the statements that reserve this element for the lane, and an expression for the previous writer. If not
+// `sparse`, the expression itself reserves the element. The writer is lane+1, or zero if there was none.
 std::pair<std::vector<Node>, Node> reserveWriter(Program& program, Node owner, Node index, bool sparse) {
   if (!sparse) return {{}, make(Reserve, I32, {owner, index})};
   // One immutable key per lane. A slot stores lane+1, so a collision can
@@ -205,7 +208,8 @@ std::pair<std::vector<Node>, Node> reserveWriter(Program& program, Node owner, N
            make(While, {retry}, {}, {make(Assign, {slot, advance}), make(Assign, {old, reserve})})}, old};
 }
 
-// Does this range visit every element? No answer lets the host compare the sides before the launch.
+// Returns whether this range visits every element of the array, or false if only the device knows the count. Returns
+// std::nullopt if the compiler does not know the sides. The host then compares them before the launch.
 std::optional<bool> covers(const Program& program, string_view name, Node count, Node a) {
   // Never read back a count just for this.
   if (is(count, Indirect, DeviceLength)) return count->op == Indirect && count->name == a->name;
@@ -242,9 +246,9 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
   }
   Table<Node, Node> outputs, owners;
   std::vector<Node> prefix;
-  // Two questions for each array. Are the stores apart? If not proven, an owner array lets the first writer in and
-  // reports the second. Can a lane read what another one stores? Then the stores go to a new version, which replaces
-  // the array after the launch. The batch records both for later passes.
+  // Two properties matter for each array. If the stores cannot be proved disjoint, an owner array accepts the first
+  // writer of an element and reports the second. If a lane may read an element that another lane stores, the stores go
+  // to a new version, which replaces the array after the launch. The batch records both arrays for later passes.
   for (auto& [a, stores] : stored) {
     const bool direct = std::ranges::all_of(stores, [&](Node n) {
       return affine(n->args[1], lane) == std::pair<int64_t, int64_t>(1, 0);
@@ -255,7 +259,7 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
     for (auto& [call, names] : reads)
       if (names.has(a->name)) readers.push_back(call);
     const bool captured = access.samples.has(a->name) || !readers.empty();
-    // The library proves that a compaction gives every kept element a place of its own.
+    // The library guarantees that a compaction writes every kept element to a different index.
     const bool separate = direct || loop->name == "compact" || disjoint(loop, a, steady, false);
     const bool inplace = !captured && (loads.empty() || guardedUpdates(stores, loads) ||
                                        (separate && disjoint(loop, a, steady, true)));
@@ -279,8 +283,8 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
     const bool whole = overwrites(loop, a, readers);
     const auto full = direct ? covers(program, batch.function, count, a) : false;
     if (full != false && !whole) {
-      // A conditional or field store needs the old element in this
-      // lane. A guarded user loop may legally run past the array.
+      // A conditional store or a store to one field can leave old data in the element, so the lane copies the element
+      // first. A loop with guarded accesses may have more lanes than the array has elements.
       Node seed = make(Store, {output, lane, make(Load, a->type->element, {a, lane})});
       if (!full) {
         // Vulkan length binding ran before version lowering.

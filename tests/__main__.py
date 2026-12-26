@@ -17,13 +17,13 @@ TIMES = tools.HERE / "build" / "test-times.json"
 
 
 def collect(names):
-    """The tests by name. A name that does not load ends the run."""
+    """Returns the tests by name. Exits if a name does not load."""
     loader = unittest.TestLoader()
     names = names or [path.stem for path in sorted((tools.HERE / "tests").glob("test_*.py"))]
     found, tests = [loader.loadTestsFromNames("tests." + name.removeprefix("tests.") for name in names)], {}
     if loader.errors:
         sys.exit("\n".join(loader.errors))
-    for item in found:  # Grows while suites unfold.
+    for item in found:  # The list grows while suites are unpacked.
         if isinstance(item, unittest.TestSuite):
             found += item
         else:
@@ -32,7 +32,7 @@ def collect(names):
 
 
 def start():
-    """Give a worker one file for everything that its tests and the programs they start print."""
+    """Redirect all output of a worker, including the output of the programs that its tests start, to one file."""
     global log
     log = tempfile.TemporaryFile(buffering=0)
     for stream in (sys.stdout, sys.stderr):
@@ -55,15 +55,15 @@ def main():
     cli.add_argument("names", nargs="*", metavar="name", help="test_shapes, test_shapes.ShapesTest ...")
     cli.add_argument("-j", type=int, default=max(1, (os.cpu_count() or 1) // 2), metavar="N", help="worker processes")
     args = cli.parse_args()
-    sys.stdout.reconfigure(errors="replace")  # A console may not know every letter of a report.
-    if os.name == "nt":  # The CI turns the layer on itself.
+    sys.stdout.reconfigure(errors="replace")  # The console encoding may lack characters of a report.
+    if os.name == "nt":  # The CI enables the validation layer itself.
         os.environ.setdefault("VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation")
         os.environ.setdefault("VK_LAYER_VALIDATE_SYNC", "1")
     tools.build()
     begin, tests = time.perf_counter(), collect(args.names)
     try:
         times = json.loads(TIMES.read_text())
-    except (OSError, ValueError):  # They only give a good order.
+    except (OSError, ValueError):  # The times only improve the order.
         times = {}
     order = sorted(tests, key=lambda name: -times.get(name, float("inf")))
     alone = [name for name in order if hasattr(getattr(tests[name], tests[name]._testMethodName), "alone")]
@@ -74,7 +74,7 @@ def main():
             for job in as_completed(jobs):
                 try:
                     seconds, skips, passed, text = job.result()
-                except BrokenProcessPool:  # The first unfinished tests were running.
+                except BrokenProcessPool:  # The first unfinished tests were running when the worker died.
                     print("A worker process died in one of", *list(jobs.values())[:workers], sep="\n")
                     failures |= dict.fromkeys(jobs.values(), "not finished")
                     break
@@ -87,7 +87,7 @@ def main():
     for name, text in failures.items():
         print(f"\n{name}\n{text}")
     print(f"{len(tests)} tests, {skipped} skipped, {len(failures)} failed in {time.perf_counter()-begin:.0f} s")
-    new = TIMES.with_suffix(f".{os.getpid()}")  # Another run may write its times now.
+    new = TIMES.with_suffix(f".{os.getpid()}")  # Another run may write its times at the same time.
     with suppress(OSError):
         new.write_text(json.dumps(times, indent=0))
         os.replace(new, TIMES)

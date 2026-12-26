@@ -67,7 +67,7 @@ class Program:
         self.fields = fields
 
     def __getattr__(self, name):
-        """A table. The text does not mention empty ones."""
+        """Returns a table by its name. A table that the text does not mention is empty."""
         return dict(self.fields[name]) if name[0] != "_" else object.__getattribute__(self, name)
 
     def effects(self, loop):

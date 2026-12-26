@@ -40,7 +40,7 @@ Node flatten(Program& program, Node node, Nodes params, const Table<Node>& sourc
       return size;
     }
     if (n->args.empty() && n->body.empty()) return n;
-    // Only a GPU dispatch selects a shader.
+    // The other arguments are host tests that select a shader. Only Vulkan has more than one per launch.
     if (n->op == Valid && program.target != "vulkan") n = replace(n, {.args = n->args.first(2)});
     auto args = each(n->args, change);
     if (is(n, Load, Store, Reserve, Owned) && n->args[1]->op == Index && !n->args[0]->type->image()) {
@@ -57,7 +57,7 @@ Node flatten(Program& program, Node node, Nodes params, const Table<Node>& sourc
   };
 
   if (index->op != Index) return visit(visit, node);
-  // The body may change an element that sets an axis.
+  // The body may overwrite an element that a count is loaded from, so the count is read before the launch.
   for (Node n : axes(node->args[1])) counts.push_back(contains(n, Load) ? hidden(n) : visit(visit, n));
   std::vector<Node> prefix;
   Node rest = lane();

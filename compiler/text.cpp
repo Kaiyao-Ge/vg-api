@@ -12,7 +12,7 @@ struct Lines {
   Rows rows = {};
   std::unordered_map<std::string, std::string> known = {};
 
-  // The number of this line. Lines that stand for a value are shared.
+  // Adds a line and returns its number. A shared line that already exists is not added again.
   std::string number(const std::string& line, bool shared = true) {
     auto next = mark + std::to_string(rows.size());
     if (shared)
@@ -86,7 +86,7 @@ struct Writer {
   }
   std::string put(Node root) {
     if (!root) return "none";
-    // A long expression must not need a deep stack.
+    // Use an explicit stack instead of recursion, because expressions can be deep.
     for (std::vector stack{root}; !stack.empty();) {
       Node n = stack.back();
       auto operands = n->args + n->body;

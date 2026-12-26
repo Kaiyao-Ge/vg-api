@@ -20,7 +20,7 @@ static std::string ascii(string_view text) {
   return result + "\"";
 }
 
-// The names that VG and its users give to their functions are independent.
+// The prefixes differ, because a function of the user can have the same name as one of VG.
 std::string symbol(string_view name, const Function& fn) {
   return fn.provided.empty() ? join("vg_ext_", name) : join("vg_lib_", fn.provided);
 }
@@ -72,7 +72,7 @@ std::string signatures(const Program& program) {
   for (auto name : program.exports) add(name, program.functions.at(name));
   for (auto& [name, fn] : program.functions)
     if (fn.external) add(symbol(name, fn), fn);
-  std::ranges::sort(all);  // Their order in the source does not matter.
+  std::ranges::sort(all);  // The result must not depend on the order in the source.
   return listed(all, "; ");
 }
 
@@ -124,7 +124,7 @@ inline void run(const Options& options, auto body) {
   });
 }
 )");
-  // One program may link several modules, whose classes must not be taken for each other.
+  // One program can link several modules. The hash gives the class of each module a namespace of its own.
   uint64_t hash = 0xCBF29CE484222325;
   for (unsigned char c : join(listed(program.files, "\n"), code)) hash = (hash ^ c) * 0x100000001B3;
   return join(R"(#pragma once

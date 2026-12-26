@@ -147,7 +147,7 @@ struct Modules {
       try {
         child = resolved(path.parent_path() / fromUtf8(name));
         if (!files.has(utf8(child))) code = contents(child);
-      } catch (const std::runtime_error&) {  // Also a loop of links, or a path that no file can have.
+      } catch (const std::runtime_error&) {  // Also thrown for cyclic links and invalid paths.
         fail(join("Cannot read ", name));
       }
       if (!valid(code)) fail(join(name, " is not UTF-8"));

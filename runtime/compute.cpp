@@ -12,8 +12,8 @@ struct HostBuffer {
   explicit HostBuffer(size_t n) : bytes(n), ptr(std::make_unique_for_overwrite<std::byte[]>(n)) {}
 };
 
-// Reuse a slot as soon as its last logical reference disappears.
-// Trim idle slots only when the pool has to grow.
+// A slot is free for reuse as soon as its last reference disappears.
+// Idle slots are trimmed only when the pool has to grow.
 struct BufferPool {
   std::vector<std::unique_ptr<HostBuffer>> pool;
   size_t peak = 0;
@@ -54,7 +54,7 @@ void execute(const std::filesystem::path&, const Options& options,
   BufferPool pool;
   f.allocate = [&](int n, size_t stride, ArrayRole role, ArrayUse use) {
     auto owner = std::make_shared<Buffer>();
-    size_t bytes = std::max(n, 1)*stride;  // Also for no elements.
+    size_t bytes = std::max(n, 1)*stride;  // An empty array also needs a buffer.
     owner->data = pool.acquire(owner, bytes).ptr.get();
     if (use != ArrayUse::Overwrite) std::memset(owner->data, 0, bytes);
     return ArrayView{std::move(owner), n, stride, role};

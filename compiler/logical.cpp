@@ -39,7 +39,7 @@ void checkProgram(Program& program, bool reference) {
 }
 
 void share(Program& program) {
-  // The sequential sum and scan have the place of the first loop that can use them.
+  // The sequential sum and scan get the source location of the first loop that can use them.
   Table<const Site*> first;
   for (auto& [_, fn] : program.functions)
     for (Node s : fn.body)

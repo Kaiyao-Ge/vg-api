@@ -1,5 +1,5 @@
 #pragma once
-// Where the arrays of a program come from. Every assignment and every call counts, in any order.
+// Where the arrays of a program come from. The analysis covers every assignment and call, and ignores their order.
 #include "ir.hpp"
 
 namespace vg {
@@ -27,11 +27,11 @@ struct Flow {
   Set<Variable> own;  // The parameters and local variables of functions.
   Edges borrowed;     // writable parameter -> the variables it may stand for
   Edges sources;      // variable -> the variables whose value it may get
-  Table<Set<std::optional<int64_t>>, Variable> sizes;  // The lengths of its allocations, no number if the run knows.
+  Table<Set<std::optional<int64_t>>, Variable> sizes;  // The lengths of its allocations, nullopt if known at run time.
   Edges limits;       // variable -> the variables whose length its allocations take
 
   Variable variable(std::optional<string_view> function, string_view name) const;
-  // What this name may stand for.
+  // The variable with this name, and if it is a writable parameter, all variables that it may refer to.
   std::vector<Variable> variables(std::optional<string_view> function, string_view name) const;
 };
 // These variables and every other one that the edges lead to.
@@ -41,6 +41,7 @@ template<class K> std::vector<K> reach(const Table<Set<K>, K>& edges, std::vecto
       if (std::ranges::none_of(found, [&](auto& x) { return equal(x, key); })) found.push_back(key);
   return found;
 }
-// Connect the arrays of all functions. The entries that these call define arrays, but move none.
+// Connect the arrays of all functions. Only CPU functions assign one array variable to another. GPU entries write
+// elements, so only their parameters are connected.
 Flow follow(const Table<Function>& functions, const Set<>& exports);
 }

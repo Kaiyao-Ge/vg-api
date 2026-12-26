@@ -22,7 +22,8 @@ Type runtimeFunction(string_view name) {
   return name == "nextFrame" ? BOOL : among(name, "seconds", "deltaTime") ? F32 : nullptr;
 }
 
-// The four letters that all letters of a swizzle come from, limited to the size of a vector.
+// Returns the set of component names (xyzw, rgba or stpq) that a swizzle uses. Returns an empty view if no set has all
+// its letters within the first `size` components.
 static string_view letters(string_view field, int size) {
   for (string_view group : {"xyzw", "rgba", "stpq"})
     if (field.find_first_not_of(group.substr(0, size)) == field.npos) return group;
@@ -49,7 +50,7 @@ Node member(Node base, string_view field, const Records& records, const Fail& fa
     result = field.size() == 1 ? F32 : vector(int(field.size()));
   } else if (constexpr string_view columns = "xyzw0123"; base->type == MAT4 && field.size() == 1 &&
              columns.find(field) != columns.npos) {
-    result = VEC4, field = text(columns.find(field) % 4);  // The number tells a column from other members.
+    result = VEC4, field = text(columns.find(field) % 4);  // The name of a column is always its number.
   } else {
     auto record = records.find(base->type->name);
     auto found = record ? record->find(field) : nullptr;

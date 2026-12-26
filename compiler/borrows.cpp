@@ -31,8 +31,8 @@ bool overlaps(const Path& a, const Path& b) {
   return count && std::equal(a.begin(), a.begin() + count, b.begin());
 }
 
-// Do these places meet in any case? Parts of one image can differ in a layer or a level. The call compares the numbers
-// that are not literals.
+// Returns true if these two places in one image certainly overlap. Returns false if their layers or levels differ, or
+// if one of these numbers is not a literal. The program then compares the numbers before the call.
 bool together(Node a, Node b) {
   auto number = [](Node value, Code op) {
     Node result;

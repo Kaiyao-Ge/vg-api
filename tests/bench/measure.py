@@ -55,7 +55,7 @@ def measure(folder, op, n, k, delta=False):
     if folder == "hand":
         # Each reference run must release its driver context before VG starts.
         script = Path(__file__).with_name("hand.py")
-        op = op.removesuffix("2")  # Another VG version of the same hand-written kernel.
+        op = op.removesuffix("2")  # Names with a 2 are other VG versions of the same kernel.
         return json.loads(subprocess.check_output([sys.executable, "-B", script, op, str(n), str(k)]))
     if op == "fluid":
         stats, _ = run(folder, "main", "--frames", k)

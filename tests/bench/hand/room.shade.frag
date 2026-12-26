@@ -13,7 +13,7 @@ layout(location = 0) out vec4 color;
 
 const vec3 toSun = normalize(vec3(0.5, 1, 0.35));
 
-// A 4x4 texel box around the point. The border texels count by the covered part.
+// Averages the shadow test over a box of 4x4 texels around p. Border texels are weighted by their covered fraction.
 float sunlit(vec3 p) {
     vec3 q = (sun * vec4(p, 1)).xyz;
     vec2 at = (q.xy * 0.5 + 0.5) * vec2(textureSize(shadow, 0)) - 0.5;

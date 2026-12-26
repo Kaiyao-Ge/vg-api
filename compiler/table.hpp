@@ -22,7 +22,7 @@ template<class K = std::string_view> struct Set {
       if (equal(row, key)) return true;
     return false;
   }
-  // Was it new?
+  // Returns true if the key was new.
   bool add(const K& key) {
     if (has(key)) return false;
     rows.push_back(key);
@@ -36,7 +36,7 @@ template<class K = std::string_view> struct Set {
   }
 };
 
-// All names of a program can be many.
+// A hash set, because a program can have many names.
 using Names = std::unordered_set<std::string_view>;
 
 template<class V, class K = std::string_view> struct Table {
@@ -63,7 +63,7 @@ template<class V, class K = std::string_view> struct Table {
     if (auto found = find(key)) return *found;
     return rows.emplace_back(key, V{}).second;
   }
-  // The key must be there.
+  // Throws std::out_of_range if the key is missing.
   const V& at(const K& key) const {
     auto found = find(key);
     if (!found) throw std::out_of_range("Table::at");

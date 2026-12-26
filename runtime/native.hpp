@@ -13,7 +13,8 @@ struct vg_context {
 
   vg_context() = default;
   vg_context(const vg_context&) = delete;
-  // The options for execute. The program sees the input of its host, or its own one, which a window fills.
+  // Returns the options for execute. The program reads options.input if the host sets it, otherwise its own input.
+  // A window fills the one that the program reads.
   vg::Options connect(vg::Options options) {
     window = options.mode == vg::Mode::Window;
     if (options.input) input = options.input;
@@ -64,7 +65,8 @@ struct NativeCall {
   }
 };
 
-// Never expose a backend mapping. Copy only the live prefix, publish only on success.
+// Gives a native function a copy of the elements up to the live length, never the memory of the backend. The copy is
+// zero unless `read` is set. commit writes it back if `write` is set. Call it only after the call has succeeded.
 template<class T> struct Borrow {
   Frames& frames;
   ArrayView& slot;  // A copy of the handle would count as another user of the storage.

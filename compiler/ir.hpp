@@ -25,12 +25,12 @@ struct TypeData {
   // An image is an array with two axes and its own storage. Images add a layer axis.
   bool image() const { return name == "Image" || name == "Images" || name == "Depth"; }
   bool array() const { return name == "Array" || image(); }
-  // Copied on assignment, but lazily: only when one side changes.
+  // Assignment has value semantics, but the copy is delayed until one side changes.
   bool resource() const { return array() || name == "Mesh"; }
 
   static void fields(auto& x, auto visit) { visit(x.name), visit(x.element), visit(x.rank); }
 };
-using Type = const TypeData*;  // A compilation has every type once, so pointers tell them apart.
+using Type = const TypeData*;  // Types are unique within a compilation, so comparing pointers compares types.
 
 namespace types {
 inline constexpr TypeData i32{"i32"}, i64{"@i64"}, f32{"f32"}, boolean{"bool"}, nothing{"void"}, string{"string"},
@@ -50,7 +50,7 @@ struct Site {
   int line = 0, column = 0;
   string_view text, function;
   std::vector<string_view> expanded;
-  string_view inside;  // The place in the library that this call reached.
+  string_view inside;  // Set in the library: the location there. The other fields name the call in the program.
 
   std::string label() const;
   std::string show(string_view reason = "") const;
@@ -60,7 +60,8 @@ struct Site {
   }
 };
 
-// Names, nodes, types and places live until their compilation ends. Nothing else may keep a view of a text.
+// Owns all names, nodes, types and sites. They stay valid until the compilation ends, so an object that outlives it
+// must not keep a string_view of them.
 struct Compilation {
   std::pmr::monotonic_buffer_resource memory;
   std::vector<Type> types{std::begin(types::all), std::end(types::all)};
@@ -77,7 +78,8 @@ Type type(string_view name, Type element = nullptr, int rank = 1);
 Type arrayOf(Type element, int rank = 1);
 const Site* place(Site site);
 
-// A mistake in the user's program or files. Everything else is a mistake of the compiler.
+// An error in the user's program or files. The command line reports every other exception as a compiler error, except
+// std::filesystem::filesystem_error.
 struct Error : std::runtime_error {
   using runtime_error::runtime_error;
 };
@@ -87,7 +89,7 @@ std::string diagnostic(string_view code, string_view message, const Site* site);
 std::string show(Type type);
 inline std::string show(string_view text) { return std::string(text); }
 inline std::string show(std::integral auto number) { return std::to_string(number); }
-// All parts as one text. The second kind lives as long as the compilation.
+// join() concatenates all parts. text() does the same and keeps the result until the compilation ends.
 std::string join(const auto&... parts) { return (show(parts) + ...); }
 std::vector<string_view> split(string_view text, char separator);
 std::string listed(const auto& items, string_view separator) {
@@ -108,8 +110,8 @@ string_view name(Code op);
 std::optional<Code> code(string_view name);
 
 struct Op;
-// One node of a program. Two equal expressions at different places are two nodes, so say which comparison you mean:
-// same(a, b) for the structure, a.op == b.op for the node.
+// A handle to one node of a program. Equal expressions at different places are different nodes, so operator== is
+// deleted. Use same(a, b) for structural equality, which ignores the site, and a.at == b.at for node identity.
 struct Node {
   const Op* at = nullptr;
 
@@ -118,7 +120,8 @@ struct Node {
   bool operator==(const Node&) const = delete;
 };
 
-// A parameter, or operands inside a node. Everything else owns its list as a vector.
+// A view of a node list, for function parameters and for the lists inside a node. All other code owns its lists as
+// std::vector<Node>.
 struct Nodes : std::span<const Node> {
   using span::span;
   Nodes(std::span<const Node> nodes) : span(nodes) {}
@@ -164,7 +167,8 @@ std::vector<Node> each(Nodes nodes, auto change) {
   for (Node n : nodes) result.push_back(change(n));
   return result;
 }
-// A new node with changed operands and statements. A node without any stays itself.
+// Returns a copy of the node with `change` applied to each operand and statement. A node that has neither is returned
+// unchanged.
 Node rebuilt(Node node, auto change) {
   if (node->args.empty() && node->body.empty()) return node;
   auto args = each(node->args, change);
@@ -175,16 +179,16 @@ bool same(Node a, Node b);
 bool same(Nodes a, Nodes b);
 inline bool equal(Node a, Node b) { return same(a, b); }
 bool is(Node node, auto... ops) { return ((node->op == ops) || ...); }
-inline bool isPart(Node node) { return is(node, Layer, Level); }  // Of an image.
+inline bool isPart(Node node) { return is(node, Layer, Level); }  // A layer or a mip level of an image.
 bool among(const auto& value, const auto&... others) { return ((value == others) || ...); }
 
-// The nodes themselves, then all below them, in source order.
+// The roots and all their descendants in preorder. The operands of a node come before its statements.
 std::vector<Node> walk(Nodes roots);
 inline std::vector<Node> walk(Node root) { return walk(Nodes{root}); }
 bool has(Nodes list, Node node);
-// Is this node one of the roots, or below them?
+// Returns true if the roots or their descendants contain a node that is structurally equal to this one.
 bool occurs(Node node, Nodes roots);
-// Do the roots contain one of these operations?
+// Returns true if the roots or their descendants contain one of these operations.
 bool contain(Nodes roots, auto... ops) {
   return std::ranges::any_of(walk(roots), [&](Node n) { return is(n, ops...); });
 }
@@ -250,32 +254,33 @@ struct Access {
 
 struct Program;
 string_view resourceName(Node value);
-// All reference parameters in the caller's scope.
+// Maps each array, image and mesh parameter to the resource that the call passes. `scope` maps the caller's own
+// parameters in the same way.
 Table<string_view> arguments(Nodes params, Nodes args, const Table<string_view>& scope);
 // Every helper that these statements call, callees first.
 Table<Function> helpers(const Program& program, Nodes roots);
 struct Arms {
   Nodes yes, no;
 };
-// Both bodies of an if. An else is its last statement.
+// The two bodies of an If. Its Else is stored as the last statement of the If.
 Arms branches(Node node);
-// The last statement of every path, no node where a path has none.
+// The last statement of every path, or an empty node for a path without statements.
 std::vector<Node> endings(Nodes body);
-// Every path ends in one of these statements.
+// Returns true if every path ends in one of these statements.
 bool ends(Nodes body, auto... ops) {
   return std::ranges::all_of(endings(body), [&](Node s) { return s && is(s, ops...); });
 }
 // Run the step of the enclosing loop before each continue that belongs to it.
 std::vector<Node> stepFirst(Nodes body, Node step);
-// The variable that an assignment changes, perhaps only in one field or one part.
+// The variable that an assignment changes, even if it changes only a field, a layer or a mip level.
 Node assignedVariable(Node node);
-// Does a loop over vertices change them?
+// Returns true if a loop over vertices assigns to its vertex.
 bool updates(Node loop);
 inline bool writes(string_view mode) { return mode.find("write") != mode.npos; }
 void merge(Table<string_view>& uses, string_view name, string_view mode);
-// One traversal for bindings, sampler order and stage legality.
+// Collects all resource accesses of a node in one traversal, for bindings, sampler order and stage checks.
 Access inspect(Node root, const Table<Function>& functions);
-// The images a draw uses as its target, without how it uses them.
+// The target images of a draw, without their In and Smooth marks.
 std::vector<Node> attachments(Node loop);
 std::vector<Node> colors(Node loop);
 
@@ -287,14 +292,14 @@ struct Batch {
   std::vector<std::tuple<string_view, Type, string_view>> arrays;
   string_view output;  // The image to show if nothing is presented.
   std::vector<Access> accesses;
-  // output -> (input, copy old contents). No answer compares extents at dispatch.
+  // output -> (input, copy old contents). Without a value, the dispatch compares the extents and copies if needed.
   Table<std::pair<string_view, std::optional<bool>>> versions;
-  Table<string_view> owners;      // Per-dispatch write ownership.
+  Table<string_view> owners;      // ownership buffer -> array whose writers each dispatch checks
   Table<string_view> sparseKeys;  // owner -> immutable keys
   std::optional<int> fast;        // The variant to launch when all of its tests hold.
   std::vector<Node> tests;
 
-  // The array that this name stands for before the launch.
+  // The input array if the name is an output in `versions`, otherwise the name itself.
   string_view origin(string_view name) const;
   std::vector<std::string> storagePlan() const;
   std::string row() const;
@@ -305,7 +310,8 @@ struct Batch {
   }
 };
 
-// A number, or for a temporary an expression of the CPU. An array without a declared length has neither at first.
+// The capacity of an array: a number, or for a temporary an expression that the CPU evaluates. Both are empty for an
+// array without a declared length until its capacity is inferred.
 struct Size {
   std::optional<int64_t> number = {};
   Node node = {};
@@ -314,7 +320,7 @@ struct Size {
   explicit operator bool() const { return node || number.value_or(0); }
 };
 using Array = std::pair<Type, Size>;
-// An array of one function, or a global one.
+// An array and the function that it belongs to. A global array has no function.
 using Owner = std::pair<std::optional<string_view>, string_view>;
 
 struct Program {
@@ -325,7 +331,7 @@ struct Program {
   Table<Mesh> meshes;
   bool merge = true;
   Table<Array> eliminated;
-  Set<Owner> lengths;                                    // A launch may have written the length.
+  Set<Owner> lengths;                                    // Arrays whose length a launch may have written.
   Table<Set<std::optional<int64_t>>, Owner> capacities;  // Parameters and globals that are assigned another array.
   std::vector<Batch> plan;
   Table<Function> source;
@@ -337,8 +343,8 @@ struct Program {
   Set<> countOnly;
   Names reserved;
   Table<string_view> names;         // A temporary or function -> what a message calls it.
-  Table<const Site*> declarations;  // Of arrays. "" is the end of loops outside functions.
-  Table<Function> library;          // Expanded with placeholders, and what these call.
+  Table<const Site*> declarations;  // Of arrays. For top-level loops, "" is the end of the program.
+  Table<Function> library;          // Library functions expanded with placeholder arguments, and their callees.
   string_view target;
   std::vector<string_view> sites;
   Table<std::vector<int64_t>> shapes;  // Global arrays with several axes.
@@ -349,7 +355,7 @@ struct Program {
   Node temporary(string_view name, std::optional<Size> capacity, Type kind = INTEGERS);
   // The capacity of an array in this function, as a number or as an expression that each call evaluates.
   Size room(string_view function, Node array) const;
-  // All that a function does, with what the CPU prepares for its launches.
+  // The `entering` statements of a function, followed by its body.
   std::vector<Node> steps(string_view function) const;
   // Arrays of this function whose length may exist only on the device.
   Set<> live(string_view function) const;

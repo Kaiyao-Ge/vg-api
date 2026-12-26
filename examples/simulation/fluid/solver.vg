@@ -6,7 +6,7 @@ struct Brush { float x; float y; float dx; float dy; float r; float g; float b; 
 struct Cell { int l; int r; int b; int t; };  // columns l and r, rows b and t
 struct Taps { int y; int x; int t; int r; float v; float u; };
 
-// A closed face points back to its cell, at a wall and at the outer boundary.
+// Stores the neighbors of each cell. Toward a wall or the outer boundary, the neighbor is the cell itself.
 gpu void topology(Array<int,2> wall, Array<Cell,2>& grid) {
     parallel for (int y, int x : range(wall.length(0),wall.length(1))) {
         Cell n = Cell{x,x,y,y};
@@ -37,7 +37,7 @@ gpu void splat(Array<Flow,2>& u, Array<Ink,2>& dye, Brush pen) {
     }
 }
 
-// The temporary holds curl, then divergence.
+// tmp holds the curl first. At the end it holds the divergence.
 gpu void forces(Array<Cell,2> grid, Array<Flow,2>& u, Array<float,2>& tmp, Array<float,2>& p) {
     parallel for (int y, int x : range(u.length(0),u.length(1))) {
         Cell n = grid[y,x];
@@ -59,12 +59,12 @@ gpu void forces(Array<Cell,2> grid, Array<Flow,2>& u, Array<float,2>& tmp, Array
         float b = n.b==y ? -a.y : u[n.b,x].y;
         float t = n.t==y ? -a.y : u[n.t,x].y;
         tmp[y,x] = 0.5*(r-l+t-b);
-        // The faded pressure of the last step is the first guess of the next one.
+        // The pressure of the previous step, scaled by 0.8, is the initial guess for this step.
         p[y,x] *= 0.8;
     }
 }
 
-// Each iteration reads its neighbours at the start of this sweep.
+// Every cell reads the values that its neighbors had before this iteration.
 gpu void relax(Array<Cell,2> grid, Array<float,2> rhs, Array<float,2>& p) {
     parallel for (int y, int x : range(p.length(0),p.length(1))) {
         Cell n = grid[y,x];
@@ -107,7 +107,7 @@ gpu Ink mixInk(Taps s, Ink a, Ink b, Ink c, Ink d) {
 gpu Flow flowAt(Array<Flow,2> u, Taps s) { return mixFlow(s,u[s.y,s.x],u[s.y,s.r],u[s.t,s.x],u[s.t,s.r]); }
 gpu Ink inkAt(Array<Ink,2> dye, Taps s) { return mixInk(s,dye[s.y,s.x],dye[s.y,s.r],dye[s.t,s.x],dye[s.t,s.r]); }
 
-// A step takes 1/60 s. Each cell takes the value from where the flow comes from.
+// Advances by 1/60 s. Each cell takes the value at the position from which the flow reached it.
 gpu void advect(Array<Flow,2>& u, Array<Ink,2>& dye) {
     int h = u.length(0);
     int w = u.length(1);

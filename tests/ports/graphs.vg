@@ -2,7 +2,7 @@ import "../../examples/compute/micrograd/nn.vg";
 import "../../examples/compute/cuda-samples/histogram256.vg";
 extern cpu int tick(float observed);
 
-// Extension exercise: a unary edge is sufficient. No edit to backward.
+// Adds an operation with one parent. backward needs no change.
 cpu int square(Tape& t, int x) {
     float a = value(t,x);
     return push(&t,Node{a*a,0,x,0,2.0*a,0});
@@ -76,8 +76,8 @@ gpu void weighted(Array<int> ids, Array<float> delta, Array<float>& sums) {
     }
 }
 
-// Snapshot the edges from one independent layer of products after backward.
-// Their left parent is a parameter. The same parameter can be used many times.
+// Builds one layer of independent products, runs backward and collects the gradient contribution of each edge to its
+// parameter. The left parent of a product is a parameter, and the same parameter can be used many times.
 cpu void contributions(string path) {
     Array<float> edges = loadFloats(path+".a",2048);
     int n = edges.length()/2;

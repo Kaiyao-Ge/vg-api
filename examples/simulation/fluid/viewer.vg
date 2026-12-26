@@ -4,8 +4,8 @@ import "../../graphics/scene.vg";
 
 gpu vec3 pigment(Ink a) { return vec3(a.r,a.g,a.b); }
 
-// The same four taps reconstruct the dye and its local slope. Lighting is
-// display-only; the simulation and its checkpoints never see these colors.
+// The same four values give the interpolated dye and its local slope. The lighting only affects the displayed image,
+// not the simulation or its checkpoints.
 gpu void shade(Array<Ink,2> dye, Array<int,2> wall, Image<vec4>& image) {
     parallel for (auto f : rasterize(screen,cover,target(image))) {
         int dh = dye.length(0);

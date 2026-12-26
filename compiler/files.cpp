@@ -30,7 +30,7 @@ std::string utf8(const fs::path& path) {
 
 fs::path fromUtf8(std::string_view text) { return std::u8string(text.begin(), text.end()); }
 
-// The absolute path without links. What exists gets its real name.
+// The absolute path with links resolved. The part that exists gets its name in the file system.
 fs::path resolved(const fs::path& path) {
 #ifdef _WIN32
   const auto full = fs::absolute(path).lexically_normal();
@@ -67,7 +67,7 @@ void save(const fs::path& path, std::string_view data) {
 }
 
 namespace {
-// Writers of one shared folder take turns, also between processes. The system frees the lock if its process ends.
+// Only one process at a time can write to a folder. The system releases the lock if the process ends.
 struct Lock {
 #ifdef _WIN32
   HANDLE mutex;
@@ -90,7 +90,8 @@ struct Lock {
   Lock(const Lock&) = delete;
 };
 
-// Windows keeps a program for a moment after it ended, for example to scan it.
+// Retries an action that fails. Windows can keep a program file open for a moment after the program ended, for example
+// to scan it. Throws Error if the last attempt fails.
 void insist(const fs::path& path, const std::function<void(std::error_code&)>& action) {
   for (int pause : {100, 400, 1000, 0}) {
     std::error_code failure;
@@ -109,24 +110,26 @@ void discard(const fs::path& path) {
   insist(path, [&](auto& failure) { fs::remove(path, failure); });
 }
 
-// A link counts, even one to nothing.
+// Returns true if something exists at this path, including a link without a target.
 bool taken(const fs::path& path) { return fs::exists(fs::symlink_status(path)); }
 
-// Folders and empty files are nobody's. A build that was stopped may leave them.
+// Returns true for an empty file, or a folder that contains only empty files and such folders. A build that was stopped
+// may leave them, so they can be replaced.
 bool vacant(const fs::path& path) {
   const auto kind = fs::symlink_status(path);
   if (!fs::is_directory(kind)) return fs::is_regular_file(kind) && fs::is_empty(path);
   return std::ranges::all_of(fs::directory_iterator(path), [](auto& entry) { return vacant(entry.path()); });
 }
 
-// Is a file where this folder has to be?
+// Returns true if this folder cannot be created because the path or one of its parents is not a folder.
 bool blocked(const fs::path& folder) {
   return taken(folder) ? !fs::is_directory(folder) : folder.has_relative_path() && blocked(folder.parent_path());
 }
 }
 
-// The new files and copies of the old ones wait in a stage, which its first and last file marks as ours.
-// The program itself leaves first and comes back last, so nobody can start a mix, even after a killed build.
+// The new files and copies of the old ones are first written to a stage folder. Its mark file is written first and
+// deleted last, and shows that the folder belongs to VG. The program file is removed before the files that it needs
+// change, and the new one is added after them. So a mix of old and new files never starts, even after a killed build.
 void publish(const Files& files, const fs::path& out, const std::string& owner) {
   const auto refuse = [&] {
     throw Error(utf8(out) + " holds files that no earlier build of " + owner +
@@ -172,7 +175,7 @@ void publish(const Files& files, const fs::path& out, const std::string& owner) 
     discard(at(out, name));
     changed.push_back(name);
   };
-  // One list replaces the other at once, so a killed build leaves a whole one.
+  // The new list replaces the old one with a rename, so a killed build leaves a complete list.
   auto record = [&](const std::set<std::string>& names) {
     auto text = owner;
     for (auto& name : names) text += "\n" + name;
@@ -180,7 +183,7 @@ void publish(const Files& files, const fs::path& out, const std::string& owner) 
     put(list);
   };
   insist(stage, clear);
-  // The same program again changes nothing, so it can start while it runs.
+  // If all files are already up to date, change nothing. An unchanged program can then be built again while it runs.
   if (first == owner && old == names && std::ranges::all_of(files, [&](auto& file) {
         const auto path = at(out, file.first);
         return fs::exists(path) && contents(path) == file.second;
@@ -190,7 +193,7 @@ void publish(const Files& files, const fs::path& out, const std::string& owner) 
   try {
     fs::create_directories(stage);
     save(mark, marked);
-    // Copies, because a program that runs can be renamed but not replaced.
+    // Copy the old files instead of renaming them, because a running program can be renamed but not replaced.
     auto copied = old;
     copied.insert(list);
     for (auto& name : copied)
@@ -203,7 +206,7 @@ void publish(const Files& files, const fs::path& out, const std::string& owner) 
       fs::create_directories(at(after, name).parent_path());
       save(at(after, name), data);
     }
-    if (program == owner)  // The main file of a module is no program.
+    if (program == owner)  // Not for a module, whose main file is an object file.
       fs::permissions(at(after, program), fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
                       fs::perm_options::add);
     record(all);
@@ -215,7 +218,8 @@ void publish(const Files& files, const fs::path& out, const std::string& owner) 
     move(at(after, program), at(out, program));
     record(names);
   } catch (...) {
-    // Backwards, and without the new program. If this fails too, the longer list stays.
+    // Remove the new program, then undo the changes in reverse order. If this fails too, the list that contains both
+    // the old and the new names remains.
     if (changed.size() > 1) discard(at(out, program));
     for (auto& name : changed | std::views::reverse)
       if (fs::exists(at(before, name))) move(at(before, name), at(out, name));
@@ -223,11 +227,11 @@ void publish(const Files& files, const fs::path& out, const std::string& owner) 
     clear(ignored);
     throw;
   }
-  clear(ignored);  // The next build removes what is left.
+  clear(ignored);  // If this fails, the next build removes the stage.
 }
 
 #ifdef _WIN32
-// As the C library of the new program splits its command line.
+// Quotes an argument so that the C library of the new program splits the command line correctly.
 static std::wstring quoted(const std::wstring& argument) {
   std::wstring result = L"\"";
   size_t slashes = 0;

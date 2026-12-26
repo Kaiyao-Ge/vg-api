@@ -62,7 +62,7 @@ class TargetTest(unittest.TestCase):
             with self.subTest(source):
                 self.assertEqual(parse(source).target, target)
         module = parse("cpu int one() { return 1; }", exports=["one"])
-        self.assertEqual(module.target, "vulkan")  # Like the runtime that its project has built.
+        self.assertEqual(module.target, "vulkan")  # The target of the runtime that the project has built.
 
     def test_vectors_of_gpu_functions_need_vulkan(self):
         source = """Array<vec3> a(4);
@@ -113,7 +113,7 @@ cpu void main(){
 @cache
 def applications(target):
     """The C++ host and the standalone program for the same simulation. Each process builds them once."""
-    folder = tempfile.TemporaryDirectory()  # Goes with the process.
+    folder = tempfile.TemporaryDirectory()  # Deleted when the process ends.
     root = Path(folder.name)
     without = ["-DVulkan_LIBRARY=OFF"]*(target != "vulkan")  # As on a computer without the SDK.
     tools.cmake(PLATE.parent, root/"build", "thermal_compute", "-DVG_TARGET="+target, *without)
@@ -176,7 +176,7 @@ class ThermalComputeTest(unittest.TestCase):
     @each({f"{target} from {first}": (target, first) for target in APPLICATIONS for first in range(1, 42, 4)})
     @unittest.skipUnless("VG_TEST_ALL_FRAMES" in os.environ, "set VG_TEST_ALL_FRAMES")
     def test_every_frame(self, name, target, first):
-        """Neither application needs instrumentation. Stopping after each frame shows its whole temperature field."""
+        """Stop both applications after each frame and compare their temperature fields. Neither needs extra output."""
         with tempfile.TemporaryDirectory() as folder:
             for frame in range(first, min(first+4, 42)):
                 self.simulate(target, Path(folder), frame, *self.photos)

@@ -132,7 +132,7 @@ cpu void main() {
             exe = out / ("text"+tools.EXE)
             file.write_bytes(("ab\x1acd" + os.linesep + "ef").encode())
             self.assertIn("ab\x1acd\nef\n", run(exe, "native", file).stdout)
-            # The C library of MinGW would put the names of files here.
+            # The C library of MinGW would expand this to file names.
             self.assertIn("Cannot open *.txt", run(exe, "native", "*.txt").stderr)
             for bad in (b"bad\x00text", b"\xed\xa0\x80", b"\xf0\x90", b"\xc0\x80"):
                 file.write_bytes(bad)
@@ -162,7 +162,7 @@ cpu void main() {
 """), encoding="utf8")
             text = "4 é\n" * 110000
             file.write_text(text, encoding="utf8")
-            result = run(build(root, src, target), target, file, "文字", timeout=20)  # One look at each byte.
+            result = run(build(root, src, target), target, file, "文字", timeout=20)  # Reads each byte only once.
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([int(x) for x in re.findall(r"(?m)^-?\d+$", result.stdout)],
                              [3, 169, 0, 6, 151, 7, 151, 6, 169, 0, 3, 99, 3, 10, 4, 48, 42, 1, 3, 119, 14, 114, 3, 119,

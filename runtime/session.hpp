@@ -1,11 +1,12 @@
 #pragma once
-// The base of the C++ class that VG generates for a module. It passes spans and persistent arrays to VG functions
-// and copies the results back. aot.hpp runs the code.
+// The base of the C++ class that VG generates for a module. It passes spans and resident arrays to VG functions and
+// copies writable spans back after all checks. Resident arrays stay in the session across calls. aot.hpp runs the code.
 #include "aot.hpp"
-#include <cmath>  // This and iostream are for the C++ program.
+#include <cmath>  // cmath and iostream are included for the C++ program.
 #include <deque>
 #include <iostream>
-// The path of a generated header. Visual C++ writes the narrow one in UTF-8 or in the code page, as its options say.
+// The path of a generated header. In Visual C++, the encoding of __FILE__ depends on the compiler options, so the wide
+// version is used.
 #ifdef _MSC_VER
 #define VG_FILE __FILEW__
 #else
@@ -13,11 +14,11 @@
 #endif
 
 namespace vg {
-// Spans belong to the caller for one invocation. A persistent array belongs to
-// exactly one session and can cross any number of invocations without a copy.
+// A span belongs to the caller and is borrowed for one call. A resident array belongs to exactly one session and can be
+// passed to any number of calls without a copy.
 class Session {
   std::shared_ptr<int> identity = std::make_shared<int>();
-  // Every copy means the same array, also after VG has replaced its storage.
+  // All copies refer to the same array, even after VG has replaced its storage.
   template <class T> struct Resident {
     std::shared_ptr<int> owner;
     std::shared_ptr<Array<T>> value;
@@ -57,8 +58,8 @@ protected:
     std::vector<Span> spans{};
     std::vector<Output> outputs{};
 
-    // Writable parameters come first. A read-only one of the same array gets a value of its own.
-    // The program relies on fixed lengths, but an earlier call may have left a filter result here.
+    // Pass writable parameters first. A read-only parameter of the same array then gets a separate value.
+    // The program expects a fixed length, but an earlier call may have stored a filter result in this array.
     template <class T, class Value> Array<Value>& pass(Array<Value>& a, std::span<std::byte> host = {}) {
       a.view = session.frames.fixed(a.view, session.frames.length(a));
       const bool written = std::ranges::any_of(outputs, [&](const auto& o) { return &o.view == &a.view; });
@@ -98,7 +99,7 @@ protected:
 
     template <class R> R run(const char* name, auto... args) { return session.program.call<R>(name, args...); }
 
-    // The memory of the caller changes only after every result has passed.
+    // Writes to the memory of the caller only after the checks of all outputs have passed.
     void finish() {
       session.frames.check();
       for (const auto& o : outputs)

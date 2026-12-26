@@ -21,8 +21,8 @@
 
 enum class AccessMode { Size, Read, Write, ReadWrite };
 
-// A queue completion covers the entire prefix. Three serial numbers per storage
-// suffice even when the same allocation is passed to several formal parameters.
+// When a job is complete, all earlier jobs are complete too. Three serial numbers per storage therefore suffice, even
+// if the same storage is passed to several parameters.
 struct AccessHistory {
   uint64_t writer = 0, lastUse = 0;
   uint64_t bound = 0;  // The last job that names the storage, even if it only needs the size.
@@ -62,7 +62,8 @@ template<class T> struct List : std::span<const T> {
 enum class ArrayRole { Data, Control, Diagnostic, Image };
 enum class ArrayUse { Host, Gpu, Shared, Overwrite };
 
-// Unused storage of other sizes that may wait for unfinished jobs before a new allocation waits for them.
+// The largest total size of unused storage that may still wait for unfinished jobs. If it is exceeded, a new
+// allocation waits for these jobs, so that the storage can be freed.
 constexpr size_t waitingBytes = size_t(512) << 20;
 
 struct IdleBudget {
@@ -84,13 +85,13 @@ struct ArrayView {
   mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
   Index shape{};  // Used when the rank is above one.
   std::shared_ptr<ArrayView> indices{};  // The corners of the triangles, if this is an indexed mesh.
-  // The part of the stored images. The shape tells the number of layers.
+  // The layers and levels of the stored image that this view covers. The number of layers comes from the shape.
   int layer = 0, level = 0, levels = 1;
   ArrayView* whole = nullptr;  // The variable that a part belongs to. A write goes there.
   bool image() const { return role == ArrayRole::Image; }
   int layers() const { return image() && shape.rank > 2 ? shape.at[0] : 1; }
 };
-// Do these share a layer of a level?
+// Returns true if a and b share at least one layer of one level.
 inline bool overlap(const ArrayView& a, const ArrayView& b) {
   auto meet = [](int i, int n, int j, int m) { return i < j + m && j < i + n; };
   return a.storage == b.storage && meet(a.level, a.levels, b.level, b.levels) &&
@@ -134,7 +135,7 @@ struct Frames {
   Array<int> fault{};
   mutable Diagnostics diag{};
 
-  // Report an earlier fault of the GPU. This runs before the CPU reads, prints or shows anything.
+  // Reports an earlier fault of the GPU. Call this before the CPU reads, prints or presents anything.
   void check() const {
     if (diag.pending.empty()) return;
     std::array<int, 16> packet{};
@@ -191,7 +192,7 @@ struct Frames {
     readBytes(src, 0, bytes);
     writeBytes(dst, 0, bytes);
   }
-  // A part cannot outlive the next write to its image, so it is copied at once.
+  // A view of a part is only valid until the next write to its image, so a part is copied immediately.
   ArrayView share(const ArrayView& src) const {
     if (src.whole) return nextImage(src, true);
     if (!src.version) src.version = std::make_shared<char>();
@@ -203,7 +204,7 @@ struct Frames {
     }
     return dst;
   }
-  // Share the current elements under a length that no longer changes.
+  // Returns a value that shares the current elements but has a fixed length.
   static ArrayView fixed(const ArrayView& src, int count) {
     if (!src.version) src.version = std::make_shared<char>();
     auto dst = src;
@@ -225,7 +226,7 @@ struct Frames {
     if (preserve && src.count) copyArray(src, dst);
     return dst;
   }
-  // A part stays where it is and takes the pixels.
+  // Assignment to a part of an image copies the pixels into it. Any other assignment replaces the handle.
   void assign(ArrayView& dst, const ArrayView& src, const char* site = nullptr) const {
     if (!dst.whole) {
       // Saved values keep their own references. Otherwise the previous storage
@@ -236,10 +237,11 @@ struct Frames {
     if (dst.shape.at != src.shape.at)
       fail("VG E0202  The part is " + dst.shape.show() + ", the image is " + src.shape.show(), site);
     detach(dst);
-    if (!overlap(src, dst)) copyImage(src, dst, site);  // Of one size, they can only be the same place.
+    if (!overlap(src, dst)) copyImage(src, dst, site);  // Overlapping parts of the same size are identical.
   }
-  // Prepare a write. The smaller levels no longer belong to an image after it. One level alone has none.
-  // While a part is written, another argument may still use a smaller level of the same image.
+  // Prepares a write to a. The write makes the smaller levels outdated, so the image drops them. A view of a single
+  // level has no smaller levels, and writing to it keeps the other levels of the image.
+  // A part drops them only after own, because another argument may still use a smaller level of the same image.
   void detach(ArrayView& a, bool discard = false) const {
     if (!a.whole) a.levels = 1;
     own(a, discard);
@@ -257,12 +259,13 @@ struct Frames {
 
   // The variable that owns the pixels of a part.
   static const ArrayView& root(const ArrayView& a) { return a.whole ? root(*a.whole) : a; }
-  // A place inside the image of a variable, which has to outlive it.
+  // Returns a view that is part of a. a must outlive the view.
   ArrayView part(ArrayView& a) const {
     auto dst = a;
     dst.whole = &a;
     dst.version.reset();
-    // While others share the pixels, a write to any of them must leave these alone.
+    // If saved values share the pixels, the view holds a reference too. A write to any of them then copies the pixels
+    // first and leaves this view unchanged.
     if (const auto& version = root(a).version; version.use_count() > 1) dst.version = version;
     return dst;
   }
@@ -284,11 +287,11 @@ struct Frames {
       dst.count *= dst.shape.at[axis] = std::max(a.shape.at[axis] >> k, 1);
     return dst;
   }
-  // An argument keeps its pixels while the call writes another part of the same image.
+  // If the call also writes pixels that the argument a covers, a gets a value of its own that keeps the old pixels.
   void apart(ArrayView& a, const ArrayView& written) const {
     if (overlap(a, written)) a = share(a);
   }
-  // Two writable arguments must be different parts of an image.
+  // Fails if two writable arguments overlap. They must be different parts of an image.
   void distinct(const ArrayView& a, const ArrayView& b, const char* site) const {
     if (overlap(a, b)) fail("VG E0103  overlapping writable borrows of " + a.storage->name, site);
   }
@@ -302,7 +305,7 @@ struct Frames {
   int lengthWords = 1;
   int length(const ArrayView& a) const { return a.length ? word(Array<int>{*a.length}) : a.count; }
   template <typename T> int length(const Array<T>& a) const { return length(a.view); }
-  // The checked address of one element. One axis stays as cheap as an integer.
+  // Returns the flat index of an element and fails if it is out of bounds. The overload for int avoids an Index.
   int element(const ArrayView& a, int i, const char* site) const {
     index(i, length(a), site);
     return i;
@@ -337,7 +340,7 @@ struct Frames {
     dst.view.shape = {};
     return dst;
   }
-  // The live count of a filter result becomes fixed.
+  // The live length of a filter result becomes the fixed length of the new array.
   template <typename T> Array<T> reshape(const Array<T>& a, Index shape, const char* site) const {
     const int count = capacity(shape, site), live = length(a);
     if (count != live)
@@ -427,7 +430,8 @@ struct Frames {
     if (a.shape.at != b.shape.at)
       fail("VG E0202  map requires equal array shapes (" + a.shape.show() + " vs " + b.shape.show() + ")", site);
   }
-  // Vulkan makes cubes only of images whose first level is square. A square level of others is copied.
+  // Vulkan creates cube views only of images whose level 0 is square. A square smaller level of any other image is
+  // copied first.
   ArrayView cube(const ArrayView& a, const char* site) const {
     const auto& n = a.shape.at;
     if (n[0] != 6 || n[1] != n[2])
@@ -441,11 +445,12 @@ struct Frames {
       fail("VG E0202  Too many iterations for one dispatch (" + std::string(n.rank > 1 ? "shape " : "count ")
            + n.show() + ", limit " + most.show() + ")", site);
   }
-  // A live length was the count of the loop that produced it, or less.
+  // A live length needs no check. It never exceeds the iteration count of the loop that produced it.
   void fit(const ArrayView& a, const char* site) const {
     if (!a.length) fit(a.count, maxItems, site);
   }
-  // Runs before a dispatch, so faults know how to print an iteration.
+  // Returns the number of iterations and stores the range, with which error messages print an iteration. Fails if a
+  // length is negative or the count exceeds int. Call this before a dispatch.
   int range(Index n, const char* site) const {
     diag.current.range = n;
     if (n.least() < 0)

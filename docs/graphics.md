@@ -148,7 +148,7 @@ cpu void main() {
 
 ## 实例
 
-`instances(mesh, items, project, payload, destination)` 为数组中的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回交给片元的结构体。`items` 是一个数组。它可以是接收了 `filter` 结果的数组，这时直接按 GPU 上的长度绘制。教程第 9 节有[完整的程序](tutorial.md)。
+`instances(mesh, items, project, payload, destination)` 为数组中的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回传给片元的属性值，可以是结构体，也可以是一个数或向量。`items` 是一个数组。它可以是接收了 `filter` 结果的数组，这时直接按 GPU 上的长度绘制。教程第 9 节有[完整的程序](tutorial.md)。
 
 需要把相机矩阵或其他数值传给 `project` 时，写成 `instances(mesh, items, project, payload, view, destination)`。
 

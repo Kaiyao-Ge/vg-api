@@ -38,7 +38,7 @@ static std::vector<std::pair<Node, Path>> accesses(Node loop) {
     if (is(node, If, Select)) {
       Node test = node->args[0];
       visit(visit, test, path);
-      // Compiler guards must not hide direct accesses from dispatch.
+      // Ignore guards that the compiler added, so that an access inside them still counts as unconditional.
       Path yes = path, no = path;
       if (!is(test, Valid, Claim, Owned)) yes.push_back({test, true});
       no.push_back({test, false});
@@ -121,7 +121,8 @@ bool overwrites(Node loop, Node array, Nodes readers) {
   return run(run, loop->body, 0) == 2 && !needed;
 }
 
-// Proven participating interval [first, count - tail) for simple guards.
+// The lanes [first, count - tail) certainly pass these guards. Returns std::nullopt if a guard has another form. The
+// caller then reports no conflict. `trim` returns k if an expression equals count - k.
 static std::optional<std::pair<int64_t, int64_t>> lanes(const Path& path, Node index, auto trim) {
   int64_t first = 0, tail = 0;
   for (auto& [test, yes] : path) {
@@ -242,7 +243,8 @@ std::optional<CountedRange> countedRange(Node loop) {
   return CountedRange{test->args[0], test->args[1], integer(start)};
 }
 
-// What a for counts towards, if it cannot change. Each of these bounds ends the loop.
+// The bounds in the test of a counted loop that cannot change while it runs. Each of them alone ends the loop. The
+// result is empty if the loop is not counted or has no such bound.
 static std::vector<Node> bounds(Node loop) {
   auto [i, change] = loop->op == For ? counter(loop) : std::pair<Node, int64_t>();
   if (!change) return {};
@@ -290,7 +292,7 @@ Node stopLoops(Node root, Node fault, const Set<Node>& params) {
     Node i = node->args[0]->args[0], start = node->args[0]->args[1];
     if (sound(sound, start) && std::ranges::any_of(ends, [&](Node end) { return sound(sound, end); })) return loop;
     if (!contains(start, Call, Valid)) return make(If, {intact}, {}, {loop});
-    // The start itself may fail, so it comes before the test.
+    // The start may contain a check that fails, so it is evaluated before the test.
     Node again = replace(loop, {.args = Nodes{make(Let, {i, i})} + loop->args.skip(1)});
     return make(Block, {}, {}, {loop->args[0], make(If, {intact}, {}, {again})});
   };
@@ -382,8 +384,9 @@ bool equalTerms(const Form& a, const Form& b, bool constants) {
   return inside(a, b) && inside(b, a);
 }
 
-// What is left to show for goal >= 0 after subtracting facts that are already >= 0.
-// It uses at most two facts. A longer proof is not found, and a test remains on the host or in the shader.
+// Collects the goal and what remains of it after subtracting multiples of at most two facts, each known to be >= 0.
+// If any of these forms is >= 0, so is the goal. A proof that needs more facts is not found. The check then stays in
+// the shader, or the host tests one of the forms before the launch.
 void residuals(std::vector<Form>& found, const Form& goal, const std::vector<const Form*>& facts, int depth = 2) {
   found.push_back(goal);
   if (!depth) return;
@@ -424,7 +427,7 @@ struct AccessCheck {
   Function fn = {};
   Set<> live = {}, unknown = {};
   Table<Array> arrays = {};
-  Table<Node, Node> saved = {};  // Not shared: a helper can end up inside its caller.
+  Table<Node, Node> saved = {};  // Names are not shared between functions, because a helper may be inlined.
   bool leaves = false;  // What follows such a statement in the same body may never run.
   // Of one launch:
   Linear linear = {};
@@ -441,7 +444,9 @@ struct AccessCheck {
     return program.shapes.at(length->args[0]->name).at(integer(length));
   }
 
-  // The host compares the range with this array before the launch, unless only the device knows the range.
+  // Returns true if a direct access to this array needs no check in the shader. Either the host compares the count with
+  // the length before the launch, or the count is this length. If only the device knows the count, every capacity of
+  // the array that gives the count must fit into this array.
   bool compared(Node a) const {
     if (live.has(a->name)) return same(count, make(Length, I32, {a}));
     if (count->op != Length || !unknown.has(count->args[0]->name)) return true;
@@ -494,7 +499,7 @@ struct AccessCheck {
 
   static bool limit(Node x) { return x->op == Builtin && among(x->name, "min", "max"); }
 
-  // Give each unknown value a term of its own, so that limits around it still count.
+  // Replace a value without a linear form by a new term, so that a min or max around it still limits the result.
   Node named(Node x) {
     Node value = linear.resolve(x);
     if (linear(x)) return x;
@@ -502,7 +507,8 @@ struct AccessCheck {
     return make(Unknown, I32, {}, show(fresh++));
   }
 
-  // Visit each value that x can have, with what is known then, until one visit fails.
+  // Visit each operand of min, max and select that x can be equal to, with the facts that hold in that case. Returns
+  // false at the first visit that fails.
   using Visit = std::function<bool(Node, const Facts&)>;
   bool choices(Node x, const Facts& facts, const Visit& visit) {
     Node value = linear.resolve(x);
@@ -519,12 +525,13 @@ struct AccessCheck {
     return visit(x, facts);
   }
 
-  // The host can know this term before the launch.
+  // Returns true if the host can evaluate this term before the launch.
   bool hosted(Node t) const {
     return !t || has(fn.params, t) || (is(t, Length, Axis) && !live.has(t->args[0]->name));
   }
 
-  // Host comparisons that make this access valid, or nothing if it needs its own check.
+  // Returns the host comparisons that together prove this access valid. An empty list means that it is already proved.
+  // Returns std::nullopt if the access needs its own check.
   std::optional<std::vector<Node>> required(Node subscript, Node size, const Facts& facts) {
     Set<Node> needed;
     auto prove = [&](const Maybe& goal, const Facts& known) {
@@ -559,7 +566,8 @@ struct AccessCheck {
     return {{needed.begin(), needed.end()}};
   }
 
-  // The check and the access read a subscript. With a check of its own inside, it would double at every level.
+  // Both the check and the access evaluate the subscript. If it contains a check itself, store it in a variable first.
+  // Otherwise the code would double at every level of nested subscripts.
   Node once(Node subscript, std::vector<Node>& before) {
     auto save = [&](Node i) {
       if (!contains(i, Valid)) return i;
@@ -599,7 +607,8 @@ struct AccessCheck {
   Node layer(Node node, const Facts& facts) {
     Node a = node->args[0], i = node->args[1];
     Node side = anyLayer(node), layers = make(Axis, I32, {a}, "0");
-    // A side drops the layer, but not a check inside it, nor a load that the launch checks.
+    // All layers have the same sides, so a size query drops a proved layer index. An index with a check, a call or a
+    // load is kept, because these must still be checked. A Layer always keeps its index.
     if (auto tests = required(i, layers, facts); tests && tests->empty() && !reference &&
         (node->op == Layer || !contains(i, Load, Call, Valid)))
       return node->op == Layer ? node : side;

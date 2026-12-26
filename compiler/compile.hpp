@@ -15,12 +15,12 @@ struct Options {
   std::filesystem::path samples = {};  // Meshes that come with VG.
 };
 
-// Where a program can be between two passes, for `vg emit --after`.
+// The pass after which compile() stops, for `vg emit --after`.
 enum class Place { Typed, Access, Streams, Logical, Target, Plan };
 constexpr string_view PLACES[]{"typed", "access", "streams", "logical", "target", "plan"};
 std::optional<Place> placeNamed(string_view name);
 
-// The program at `end`.
+// Runs the passes up to and including `end` and returns the program.
 Program compile(string_view source, Place end, const Options& options);
 // The files that a launcher or a C++ program needs. The CPU functions are LLVM text.
 std::map<std::string, std::string> products(Program& program, const Options& options);

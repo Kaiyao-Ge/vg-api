@@ -10,7 +10,7 @@ bool isFormula(Node node) {
   return is(node, Literal, Var, Member, Select, Builtin) || computes(node->op);
 }
 
-// What is evaluated whichever arms the conditions choose.
+// Collects the nodes that are always evaluated, whichever arms the conditions choose.
 void certain(Node node, std::vector<Node>& found) {
   found.push_back(node);
   for (Node a : node->op == Select ? Nodes(node->args.first(1)) : node->args) certain(a, found);
@@ -26,7 +26,8 @@ struct Inliner {
   const Records& state;
   Table<Formula> formulas = {};
 
-  // The body, itself without such calls. No value if it is more than arithmetic with the parameters.
+  // The body of a function, with the formulas that it calls already inlined. `value` is empty if the body is more than
+  // arithmetic on the parameters.
   const Formula& formula(string_view name) {
     if (auto known = formulas.find(name)) return *known;
     auto& result = formulas[name];
@@ -34,7 +35,7 @@ struct Inliner {
     if (fn.body.size() != 1 || fn.body[0]->op != Return || fn.body[0]->args.empty()) return result;
     Node value = rewrite(fn.body[0]->args[0], fn.stage);
     auto all = walk(value);
-    // An array or a record with arrays is a copy in the callee.
+    // The callee has its own copy of an array or of a record with arrays, so these are not inlined.
     auto plain = [&](Node n) { return isFormula(n) && !n->type->resource() && !state.has(n->type->name); };
     if (!std::ranges::all_of(all, plain))
       return result;
@@ -55,7 +56,7 @@ struct Inliner {
     auto& params = functions.at(node->name).params;
     Table<Node, Node> values;
     for (size_t i = 0; i < params.size(); ++i) {
-      // How often the parameter occurs, and how often no arm of a condition can skip it.
+      // The parameter must occur exactly once, and not in an arm that a condition can skip.
       auto once = [&](Nodes nodes) {
         return std::ranges::count_if(nodes, [&](Node n) { return n->op == Var && same(n, params[i]); }) == 1;
       };
@@ -79,7 +80,7 @@ struct Order {
   static bool calls(Node node) {
     return std::ranges::any_of(walk(node), [](Node n) { return n->op == Call || n->name == "nextFrame"; });
   }
-  // Does this name a part of an image, perhaps after the calls for its numbers?
+  // Returns true for a layer or mip level of an image, also if a Sequence computes its number first.
   static bool part(Node arg) { return arg->op == Sequence ? part(arg->args[0]) : isPart(arg); }
 
   Node bind(Node arg, std::vector<Node>& before) {
@@ -88,13 +89,14 @@ struct Order {
     return result;
   }
 
-  // A call cannot change these. Most operations only name an array, but some copy its handle.
+  // Returns true if a call cannot change this operand. Most operations only name an array, but Construct, Reshape and
+  // Build copy its handle.
   bool settled(Node node, Node arg) const {
     if (arg->type->resource()) return !location(arg).empty() && !is(node, Construct, Reshape, Build);
     return is(arg, Literal, Var) && !state.has(arg->type->name);
   }
 
-  // A name stays in the expression, but the numbers of a part are evaluated in their turn.
+  // The name of an image stays in the expression. The numbers of its layer and mip level are bound in `before`.
   Node place(Node node, Node arg, std::vector<Node>& before) {
     if (!isPart(arg)) return arg;
     Node base = place(node, arg->args[0], before), index = arg->args[1];
@@ -107,8 +109,8 @@ struct Order {
     if (node->args.empty() || is(node, Let, For, Select, Return) || (node->op == Assign && !part(node->args[0])))
       return node;
     std::vector<Node> args(node->args.begin(), node->args.end()), before;
-    // Keep the sequence inside its expression, including in a conditional arm or loop condition.
-    // The last operand with a call or a CPU record. Those before it get names, so nothing can change them.
+    // The result is a Sequence inside the expression, so it also works in a conditional arm or a loop condition.
+    // `last` is the last operand with a call or a CPU record. Bind the operands before it, so no call can change them.
     size_t last = 0;
     for (size_t i = 0; i < args.size(); ++i)
       if ((state.has(args[i]->type->name) && args[i]->op != Var) || calls(args[i])) last = i;
@@ -119,7 +121,7 @@ struct Order {
     for (size_t i = 0; i < args.size(); ++i) {
       if (args[i]->op == Sequence && part(args[i])) {
         before += args[i]->body;
-        args[i] = args[i]->args[0];  // The operation has to see which part it is.
+        args[i] = args[i]->args[0];  // The operation needs the layer or mip level itself as its operand.
       }
       if (i >= last) continue;
       const bool written = fn && (fn->writable.has(fn->params.at(i)->name) ||

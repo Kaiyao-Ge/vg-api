@@ -98,7 +98,7 @@ import "../lib/image.vg";
 
 ### length, distance, normalize
 
-`float length(V v)`、`float distance(V a, V b)`、`V normalize(V v)`。长度、距离、同方向的单位向量。`normalize` 要求 `v` 不为零。数组的长度写作 `a.length()`。
+`float length(V v)`、`float distance(V a, V b)`、`V normalize(V v)`。长度、距离、同方向的单位向量。`normalize` 要求 `v` 不为零，长度最好在约 1e-18 到 1e18 之间，以免平方时溢出或变成零。数组的长度写作 `a.length()`。
 
 ### cross
 
@@ -165,13 +165,15 @@ cpu void main() {
 
 ### exclusive
 
-`void exclusive(a, &b)`。不含当前项的前缀和，`b[0]` 为 0。只用于整数。`b` 比 `a` 长时，多出的元素不变，较短时报告 `E0202`。
+`void exclusive(a, &b)`。不含当前项的前缀和：`b[0]` 为 0，`b[i]` 是 `a` 的第 0 至 `i-1` 项之和。只用于整数。
+
+`b` 至少要有 `a.length()` 个元素，多出的元素不变。`a` 为空时不写入 `b`。`b` 太短时报错：`a` 的长度在循环开始前已知时为 `E0202`，`a` 是筛选结果时为 `E0201`。
 
 ### sum, max, dot
 
-`T sum(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`max` 的输入须有固定的长度，`filter` 的结果不能传给它。
+`T sum(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`max` 的输入须有固定的长度，因此不能是 `filter` 的结果。
 
-浮点求和的次序由实现决定，因此不同设备的结果，最后几位可能不同。
+浮点求和的次序由实现决定，因此不同设备算出的结果可能在最后几位上不同。
 
 ### scatterAdd
 
@@ -244,7 +246,7 @@ cpu void main() {
 
 ### instances
 
-`instances(mesh, items, project, payload, destination)`。为数组 `items` 的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回交给片元的结构体。
+`instances(mesh, items, project, payload, destination)`。为数组 `items` 的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回传给片元的属性值，可以是结构体，也可以是一个数或向量。
 
 在 `destination` 之前加一个实参 `view` 时，`project(vertex, item, view)` 多收到这个值。
 

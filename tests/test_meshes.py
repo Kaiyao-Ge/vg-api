@@ -154,7 +154,7 @@ class MeshTest(GpuTest):
         self.assertEqual(colors, "GGRR")
 
     def test_facing(self):
-        """Clip space points down, so the first triangle runs clockwise on the screen."""
+        """The y axis of clip space points down, so the first triangle is clockwise on the screen."""
         draw = """gpu void side(Mesh<V> m, Image<vec4>& dst, Depth& z, int id) {
     parallel for (auto f : rasterize(SIDE(m), project, target(dst,z))) f.emit(color(id)); }"""
         for side, mesh, colors in (("front", "clockwise", "KKKK"), ("back", "clockwise", "RRRR"),
@@ -176,7 +176,7 @@ gpu void look(Depth s, Image<vec4>& dst, Depth& z) {
                                          code)[0], colors)
 
     def test_integer_attributes(self):
-        """The first vertex decides, while the float beside it still varies."""
+        """An integer attribute has the value of the first vertex, while a float attribute is interpolated."""
         code = """gpu void ids(Mesh<V> m, Image<vec4>& dst, Depth& z) {
     parallel for (auto f : rasterize(m, project, target(dst,z))) f.emit(f.u < 0.5 ? color(f.id) : vec3(0,0,1)); }"""
         self.assertEqual(self.pixels("ids(clockwise, &dst, &z);", code)[0], "RRBB")

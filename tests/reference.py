@@ -87,11 +87,11 @@ class Parser:
                 self.take(";")
                 self.records[name] = fields
                 continue
-            self.eat("const")  # A name for a value, like a global that nothing writes.
+            self.eat("const")  # A named constant is treated like a global that nothing writes.
             if self.peek() not in ("gpu", "cpu"):
                 globals_.append(self.statement())
                 continue
-            self.least = int(self.take() == "cpu")  # A temporary of a GPU function can be empty.
+            self.least = int(self.take() == "cpu")  # The minimum length: a temporary of a GPU function can be empty.
             result, name = self.kind(), self.take()
             if self.least:
                 self.hosted.add(name)
@@ -272,13 +272,13 @@ class Record(dict):
 
 
 def plain(kind):
-    """The type without the form in which an image stores it."""
+    """Returns the type without the storage format of an image."""
     base, bracket, axes = kind.partition("[")
     return base.partition(":")[0] + bracket + axes
 
 
 def kind_of(x):
-    """The type of a value as a parameter would name it. Nothing is known of a stream with an error."""
+    """Returns the type of a value as a parameter spells it, or an empty string for a stream or value with an error."""
     if isinstance(x, tuple):
         return "mat4" if isinstance(x[0], tuple) else f"vec{len(x)}"
     if isinstance(x, (Failed, Fault)):
@@ -291,7 +291,7 @@ def kind_of(x):
 
 
 def spread(function, args):
-    """The size of the vectors that a function of floats takes one component at a time, else 0."""
+    """Returns the vector size if the call applies a function of floats to each component, otherwise 0."""
     kinds = {kind_of(x) for x in args} - {"int", "float"}
     if len(kinds) == 1 and {function[1], *(plain(p[0]) for p in function[0])} == {"float"}:
         kind = kinds.pop()
@@ -300,7 +300,8 @@ def spread(function, args):
 
 
 def closest(functions, args):
-    """The function with the same types, else integers become floats, else each component, else auto."""
+    """Selects the overload. Equal types come first, then int to float, then one call per component, then auto.
+    Returns None if no overload matches."""
     def rank(function):
         if spread(function, args):
             return 2
@@ -325,7 +326,7 @@ def cast(kind, x):
 
 
 def stored(form, x):
-    """Round one component to what the pixels of an image hold."""
+    """Round one component to the storage format of an image."""
     if form == "half":
         return struct.unpack("e", struct.pack("e", x))[0]
     if form in ("unorm8", "srgb8"):
@@ -383,9 +384,9 @@ class Array:
     kind: str
     items: list
     shape: tuple
-    levels: tuple = ()  # Smaller images after mipmaps().
+    levels: tuple = ()  # The mip levels from level 1 on.
     capacity: float = None
-    place: bool = False  # Part of another image, so it keeps its size and format.
+    place: bool = False  # A layer or level of another image. An assignment keeps its size and format.
 
     def __post_init__(self):
         if self.capacity is None:
@@ -393,7 +394,8 @@ class Array:
 
 
 class Failed(Array):
-    """A stream whose computation has an error. Only a use of its elements, or of a length they decide, reports it."""
+    """A stream whose computation has an error. The error is reported only when an element is used, or a length that
+    depends on the elements."""
     def __init__(self, kind, fault, sizes=None):
         self.kind, self.fault, self.sizes, self.capacity, self.levels = kind, fault, sizes, 0, ()
 
@@ -427,7 +429,7 @@ def lerp(a, b, t):
 
 
 def sample(image, uv, level, edge):
-    """Weigh the four nearest pixels of the two nearest levels."""
+    """Interpolates between the four nearest pixels of each of the two nearest mip levels."""
     def bilinear(a):
         h, w = a.shape
         x, y = uv[0]*w - 0.5, uv[1]*h - 0.5
@@ -442,7 +444,7 @@ def sample(image, uv, level, edge):
 
 
 def cube(images, direction, level):
-    """The largest component selects the face. The filter stays inside it."""
+    """The largest component selects the face. Coordinates are clamped to this face."""
     n, h, w = images.shape
     if n != 6 or h != w:
         raise Fault("E0202")
@@ -524,7 +526,7 @@ def remainder(x, y):
     return 0.0 if r == y else r
 
 
-# Of numbers. Vectors use them for each component.
+# Functions of numbers. For vectors they apply to each component.
 FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor, "sin": math.sin, "cos": math.cos,
              "tan": math.tan, "log": math.log, "log2": math.log2, "pow": math.pow,
              "atan": lambda y, x=1.0: math.atan2(y, x), "radians": lambda x: x*number(math.pi/180), "min": min, "max": max,
@@ -566,7 +568,7 @@ def parts(value):
 class Machine:
     def __init__(self, functions, frames, records, hosted):
         self.records = records
-        self.hosted, self.shader = hosted, False  # The functions of the CPU. Does GPU code run?
+        self.hosted, self.shader = hosted, False  # The names of the CPU functions, and true while GPU code runs.
         self.readonly = set()
         self.borrowed = set()
         self.modified = []
@@ -577,7 +579,7 @@ class Machine:
         self.accesses = None
 
     def initial_lengths(self):
-        """An array without a declared length has room for every result, whatever its input holds at that time."""
+        """Gives an array without a declared length the largest shape that any assignment in the program can need."""
         arrays = {k: a for k, (_, a) in self.globals.items() if isinstance(a, Array)}
         sizes, flows, results = {(None, k): a.shape for k, a in arrays.items()}, [], ("filter", "map", "scan")
 
@@ -627,7 +629,7 @@ class Machine:
                 sizes[target] = max(sizes.get(target, (0,)), length(function, expr))
 
         def room(target):
-            """Results reach a variable directly or through a writable parameter."""
+            """Returns the largest shape that is written to the target, directly or through a writable parameter."""
             return max((length(f, x) if x[0] == "call" and f not in self.hosted else
                         room((f, x[1])) if x[0] == "var" and f != target[0] and target[0] is None else (0,)
                         for t, f, x in flows if t == target), default=(0,))
@@ -660,7 +662,7 @@ class Machine:
         return i
 
     def part(self, node, env):
-        """A layer or a level of an image, with its numbers already known. Otherwise None."""
+        """Returns a layer or level of an image with its number already evaluated, or None for any other expression."""
         op, *args = node
         if op == "item" and len(args[1]) == 1 or op == "level":
             base = self.part(args[0], env) or args[0]
@@ -669,7 +671,8 @@ class Machine:
                 return op, base, [("known", self.value(args[1][0] if op == "item" else args[1], env))]
 
     def store(self, node, x, env):
-        """Put a changed part back into its image. An image without its smaller levels takes them from all layers."""
+        """Write a changed layer or level back into its image. A new layer without smaller levels removes the smaller
+        levels of the whole image."""
         op, base, [(_, i)] = node
         a = self.value(base, env)
         if op == "level":
@@ -688,7 +691,7 @@ class Machine:
             self.store(base, a, env)
 
     def box(self, node):
-        """The layer and the level of a part, None for all of them."""
+        """Returns the layer and the level of a part. None means all layers or all levels."""
         found = {}
         while node[0] in ("item", "level"):
             op, node, [(_, found[op])] = node
@@ -754,7 +757,7 @@ class Machine:
             first = 1.0 if t == "float:depth" else zero
             room = n if sizes else math.inf
             if sizes and not least and sizes[0][0] == "len":
-                room = get(sizes[0][1]).capacity  # A temporary as long as another array has as much room.
+                room = get(sizes[0][1]).capacity  # A length of another array also gives its capacity.
             return Array(t, [deepcopy(first) for _ in range(n)], shape, capacity=room)
         if op == "zero":
             return self.zero(args[0])
@@ -823,7 +826,7 @@ class Machine:
                     active.update(parts(x))
                 else:
                     saved.update(parts(x))
-                # Within a parallel loop the callee only reads, and must see what this lane wrote.
+                # Within a parallel loop the callee only reads, and must read the values that this iteration wrote.
                 values.append(x if mut or self.accesses is not None else deepcopy(x))
             if any(all(None in pair or pair[0] == pair[1] for pair in zip(a, b)) for a, b in combinations(boxes, 2)):
                 raise Fault("E0103")
@@ -851,7 +854,7 @@ class Machine:
         return self.call("operator" + op, [a, b]) if Record in (type(a), type(b)) else binary(op, a, b)
 
     def changed(self, node, env):
-        """Note a change of the image that a part belongs to."""
+        """Record a change of the image that a part belongs to."""
         while node[0] in ("item", "level"):
             node = node[1]
         a = id(self.value(node, env))
@@ -861,13 +864,13 @@ class Machine:
         return a
 
     def streams(self, name):
-        """Is the result of this function a stream? Then its arguments belong to the stream."""
+        """Returns true if this function returns a stream. Errors in its arguments then belong to the stream."""
         return any(kind == "auto" and body[0][0] == "return" and body[0][1][0] == "call" and (
             body[0][1][1] in ("map", "filter", "scan", "sum")
             or body[0][1][1] in self.functions and self.streams(body[0][1][1])) for _, kind, body in self.functions[name])
 
     def captured(self, node, env):
-        """A value from the time of the call. An error in it matters only to an element that needs it."""
+        """Evaluates an argument at the call. Returns an error as a value, to be reported by an element that uses it."""
         try:
             return self.value(node, env)
         except Fault as fault:
@@ -904,7 +907,7 @@ class Machine:
                 self.run(body, local)
             except Returned as ret:
                 if kind.endswith("]"):
-                    ret.args[0].items  # A stream ends here.
+                    ret.args[0].items  # Report the error of a stream here.
                 return deepcopy(cast(kind, ret.args[0])) if kind != "void" else None
             finally:
                 self.readonly, self.shader = outer, caller
@@ -1029,10 +1032,10 @@ class Machine:
                 kind, key, expr = args
                 value = get(expr)
                 if isinstance(value, Array):
-                    value.items  # A stream ends here.
+                    value.items  # Report the error of a stream here.
                 value = deepcopy(cast(kind, value))
                 if self.shader and isinstance(value, Array) and expr[0] != "new":
-                    value.capacity = math.inf  # This temporary has room for all that it gets.
+                    value.capacity = math.inf  # The capacity of this temporary is not limited.
                 env[key] = kind, value
             elif op == "return":
                 raise Returned(get(args[0]))
@@ -1150,5 +1153,5 @@ def evaluate(source, frames=1):
         machine.call("main", [])
     except Fault as error:
         found = error.args[0]
-        return [] if found == "E0101" else machine.out, found  # The compiler reports this one.
+        return [] if found == "E0101" else machine.out, found  # A compiler error, so no output.
     return machine.out, None

@@ -53,7 +53,7 @@ class HostLoopTest(unittest.TestCase):
                 self.assertEqual("vg_each" in products(source.replace("STEP", step), target="native").host, runs)
 
 
-# No loop here checks an index, because the record of errors would order them.
+# The loops here check no index, because the shared error record would add barriers between them.
 LAUNCHES = """
 gpu void set(KIND& a, float v) { parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x] = v + float(4*y+x); }
 gpu void add(Image<float> a, Image<float>& b) {
@@ -66,7 +66,7 @@ cpu void main() { DECLARE BODY look(CHECK); print(int(out[15])); }
 
 
 class OrderTest(GpuTest):
-    """A launch waits only for the layers and levels that it uses, but always for those. A picture cannot show it."""
+    """A launch waits for exactly the layers and levels that it uses. A picture does not show extra barriers."""
     def barriers(self, body, check, kind="Image<float>", declare="Images<float,f32> m(6,4,4);"):
         source = LAUNCHES.replace("BODY", body).replace("CHECK", check).replace("KIND", kind).replace("DECLARE", declare)
         values, stats = self.run_program(source, frames=1)
@@ -108,7 +108,7 @@ COLUMNS = "for (int x=0; x<150; ++x) for (int y=0; y<200; ++y) "
 
 
 class MovementTest(GpuTest):
-    # Every order costs a few transfers. The array takes 120000 bytes.
+    # Every loop order needs only a few transfers. The array takes 120000 bytes.
     @each({"two arrays": (ROWS + "s = max(s,b[y,x] - a[y,x]);", 6, 0),
            "columns": (COLUMNS + "s = (s*3 + a[y,x]) & 1023;", 3, 0),
            "rows apart": (ROWS + "s += a[y,x]*a[y-1,149-x] & 7;", 3, 0),
@@ -123,11 +123,11 @@ class MovementTest(GpuTest):
         source = ORDERS.replace("LOOPS", loops)
         values, stats = self.run_program(source, "device")
         self.assertEqual((values, None), observe(source, "native", {}))
-        self.assertLessEqual(stats["downloads"], downloads + 1)  # The total is one more.
+        self.assertLessEqual(stats["downloads"], downloads + 1)  # One more for the total.
         self.assertLessEqual(stats["uploads"], uploads)
 
     def test_far_writes_of_every_frame(self):
-        """What a loop fetched before does not make later single writes larger."""
+        """A single write uploads only its own bytes, even after a loop that downloaded the whole array."""
         source = ORDERS.replace("LOOPS", ROWS + "s += a[y,x]; print(s);"
                                 "for (int k=0; k<9; ++k) { a[0,0] = k; a[199,149] = k; s += total(a); }")
         self.assertEqual(self.run_program(source, "device")[1]["upload_bytes"], 9*8)
@@ -210,7 +210,7 @@ cpu void main() {
         self.assertEqual((stats["uploads"], stats["upload_bytes"]), (2, 4*16385))
 
     def test_fill(self):
-        """A loop that only writes reads nothing back, also when the values of the GPU stay around it."""
+        """A loop that only writes downloads nothing, even if values of the GPU remain around its range."""
         source = """
 Array<int> a(40000);
 gpu void init() { parallel for (int i:range(a.length())) a[i]=1; }

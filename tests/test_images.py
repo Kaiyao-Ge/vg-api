@@ -64,7 +64,7 @@ cpu void main() {{ Image<{kind}> a(1,{len(values)}); store(&a); lane(a); show({l
 
 
 def halves(x):
-    """Both neighbours of a value among the half floats. A device may store either one."""
+    """Returns the half floats just below and above a value, the nearest first. A device may store either one."""
     bits, = struct.unpack("H", struct.pack("e", x))
     near, up, down = (struct.unpack("e", struct.pack("H", bits + i))[0] for i in (0, 1, -1))
     return near, (up if abs(near) < abs(x) else down)
@@ -272,7 +272,7 @@ def sides(body, last, first=None):
 
 
 ONE = "parallel for (int i : range(1)) out[i] = "
-# What uses a side of layer k, with the result in out[0] and g[2,3].
+# Loops that use the length of one axis of a layer, with the results in out[0] and g[2,3].
 USES = {
     "height": (ONE + "a[k].length(0);", 3.0, 0), "width": (ONE + "m[k].length(1);", 4.0, 0),
     "pixels": (ONE + "a[k].length();", 12.0, 0), "element": (ONE + "m[w[i]].length(1);", 4.0, 0),
@@ -382,7 +382,7 @@ for name, (body, *_) in USES.items():
     FAULTS["side past the last layer: " + name] = sides(body, 2), "E0201"
 for name in ("height", "width", "ranges"):
     FAULTS["side before the first layer: " + name] = sides(USES[name][0], "0-1"), "E0201"
-# A layer that is always inside, from a subscript that may not be. All layers are 4 wide.
+# The layer index is always valid, but an array access inside it may not be. All layers are 4 wide.
 WIDTHS = """Images<vec4> m(2,3,4); Array<int> w(1); Array<int> out(4);
 gpu int pick(int p) {{ return w[p]; }}
 gpu void see(int k) {{ parallel for (int i : range({})) out[i] = {}; }}
@@ -403,7 +403,7 @@ PROGRAMS["sides named size"] = """cpu void show(int size, int shadowSize) {
 cpu void main() { show(4,3); }""", [4, 1, 3, 4, 8, 4]
 PROGRAMS["clamped layer in a range"] = WIDTHS.format("m[clamp(k,0,1)].length(1)", "17"), [17]
 FAULTS["clamped layer in a range"] = WIDTHS.format("m[clamp(w[k],0,1)].length(1)", "17"), "E0201"
-# Layers and levels stand where image variables can. Each program shows all that it wrote.
+# A layer or level can be used wherever an image variable can. Each program prints everything that it wrote.
 PARTS = SHOW + """
 gpu void set(Image<float>& a, float v) {
     parallel for (int y, int x : range(a.length(0), a.length(1))) a[y,x] = v + float(10*y+x);
@@ -454,7 +454,7 @@ THREE = "Images<float> m(3,2,2); for (int i=0; i<3; ++i) set(&m[i], 100*i);"
 
 
 def square(v):
-    """What set writes into two rows of two pixels, below the number of levels."""
+    """Returns the output for an image of 2 x 2 pixels after set(): the number of levels, then the pixels."""
     return [1, v, v+1.0, v+10.0, v+11.0]
 
 
@@ -667,14 +667,14 @@ class ImagesTest(GpuTest):
             parse(PROGRAMS["in place"][0], target="native")  # The native target shares this check.
 
     def test_dispatch_check_of_a_layer(self):
-        """The launch checks this load, so the load has to stay."""
+        """The check before the launch covers this load, so the compiler must not remove the load."""
         source = WIDTHS.format(2, "m[clamp(w[i],0,1)].length(1)")
         self.assertEqual(evaluate(source), ([], "E0201"))
         for options in ({}, {"reference": True}):
             self.assertEqual(observe(source, "vulkan", options), ([], "E0202"))
 
     def test_known_layers(self):
-        """A literal inside the known count needs no check, and no launch of its own."""
+        """A literal index below the known layer count needs no check, and no extra launch for it."""
         for side, checks in (("m[1].length(0)", 0), ("a[0].length(1)", 0), ("a[1].length(0)", 1), ("m[k].length(1)", 1),
                              ("m[clamp(k,0,1)].length(1)", 0)):
             with self.subTest(side):
@@ -691,13 +691,13 @@ class ImagesTest(GpuTest):
 
     @each({"front": (True,), "back": (False,)})
     def test_draw_a_cube(self, side, inside):
-        """The box around the eye turns its back to it, but the faces of a cube image are mirrored."""
+        """The eye inside the box sees back faces, but a cube image mirrors its faces, so they count as front faces."""
         found, _ = observe(CUBE.replace("CULL", side), "vulkan", {})
         self.assertLess(abs(found[1]) + abs(found[2] - 1), 1e-5)  # The depth of the near and the far plane.
         self.assertLess(found[0], 0.01) if inside else self.assertAlmostEqual(found[0], 1, delta=1e-5)
 
     def test_volume(self):
-        """Between its pixels a field that grows evenly is known. Outside the outer centers it stays as it is there."""
+        """A linear field is interpolated between the pixel centers. Outside the outer centers it is clamped."""
         values, error = observe("""
 Images<float,f32> v(4,8,16); Images<vec4> one(1,1,1); Array<float> off(343); Array<float> alone(1);
 gpu void fill(Image<float>& a, int k) {
@@ -722,7 +722,7 @@ cpu void main() {
         self.assertEqual(values[1], 5)
 
     def test_shadow_layers(self):
-        """The part of 5 x 5 pixels that a place sees, after its move along the normal. A layer answers like the map."""
+        """shadowTest() averages 5 x 5 pixels around a point moved along its normal. A layer works like a depth map."""
         source = """
 struct Corner { vec2 p; };
 Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
@@ -769,12 +769,13 @@ cpu void main() {
             self.assertEqual(observe(source.replace("maps(2,h,w)", f"maps(2,{size})"), "vulkan", {})[1], "E0201")
 
     def test_cube_seams(self):
-        """Halfway between two faces both weigh the same."""
+        """Halfway between two faces both have the same weight."""
         self.close(observe(looks(FLAT, "1,0,1", "1,0,0-1", "0,1,1"), "vulkan", {}),
                    ([3.0]*4 + [3.5]*4 + [4.0]*4, None))
 
     def test_own_names(self):
-        """A program may have its own functions of these names. They come first, a layer or an image starts either."""
+        """A program can declare functions with these names. They take precedence if they fit. A layer or an image can
+        be the first argument of its own functions and of the built-in ones."""
         source = SHOW + """
 struct Z { float x; };
 gpu float sample(Image<float> a) { return a[0,0]+100.0; }
@@ -858,7 +859,7 @@ cpu void main() {
                 self.assertEqual(self.compute(text), ["0"])
 
     def test_tile_iterations(self):
-        """The lane numbers in a report still count along the rows."""
+        """A report names the iteration by its index in the range, not by its position in a tile."""
         for body, code, texts in (
                 ("a[y,x+int(y == 9 && x == 18)] = 1.0;", "E0201", [r"\[9, 19\], shape \[10, 19\], axis 1", r"iteration \(9, 18\)"]),
                 ("if (x+y == 27 || x+y == 26 && y == 9) a[9,y*0] = 1.0;", "E0203",
@@ -894,7 +895,7 @@ cpu void main() {
 }"""
         for body, copies in (("half(m[0].level(0), &m[0].level(1));", 0), ("add(m[0].level(1), &m[1].level(1));", 0),
                              ("add(m[1].level(1), &m[1].level(1));", 1), ("m[0].level(1) = m[1].level(1);", 1),
-                             # A value that only lived during a call or a condition is no reason to copy later.
+                             # A value that existed only during a call or a condition does not cause a copy later.
                              ("same(m, &m[0]); set(&m[1].level(0), 1);", 0),
                              ("if (same(m, &m[0]) > 0) set(&m[1].level(0), 1);", 0),
                              ("while (same(m, &m[0]) > 1) print(1); set(&m[1].level(0), 1);", 0),
@@ -957,7 +958,7 @@ cpu void main() {
 
     def test_images_wait_for_the_next_frame(self):
         """Each print waits for the GPU, so the image before it is idle when the next one is needed."""
-        for place in ("a", "a.level(0)"):  # With levels, the GPU never uses the first image.
+        for place in ("a", "a.level(0)"):  # mipmaps() replaces the first image before the GPU uses it.
             source = SHOW + f"""
 cpu void once(int h, int w) {{ Image<vec4> a(h,w); {"a = mipmaps(a);" * (place != "a")} fill(&{place}); read(a); show(1); }}
 cpu void main() {{ while (nextFrame()) {{ once(4,4); once(2,8); once(8,2); }} }}
@@ -1005,7 +1006,7 @@ cpu void main() {
             self.assertEqual((size, list(image[:8])), ((4, 2), [*color, 255, 255, *color, 0, 255]), frames)
 
     def test_frames_without_a_picture(self):
-        """The last picture stays. The loop may also end before it draws."""
+        """A frame without present() keeps the last picture, also if the loop ends in this frame."""
         source = """cpu void main() {
     for (int i = 0; nextFrame(); ++i) {
         if (i == 3) break;
@@ -1025,7 +1026,8 @@ cpu void main() {
         self.assertIn("without presenting an image", log.getvalue())
 
     def test_images_made_from_colors(self):
-        """They follow the rules of other images. A copy keeps the four samples, so it can be drawn into again."""
+        """Images declared with a color follow the rules of other images. A copy keeps the four samples of each pixel,
+        so that later draws can continue with them."""
         source = """
 import "../../lib/graphics.vg";
 struct Corner { vec2 p; };
@@ -1065,7 +1067,7 @@ cpu void main() { BODY present(color); }
                  [1, 0], 1),
                 ("draw(&color,1.0); Image<vec4> old = current(); draw(&color,0.0); see(old); print(old.length());",
                  [1, 1080*1440], 1),
-                # A cleared image has no pixels to copy yet, and a clear needs none.
+                # No pixels are copied if the image was only cleared, or if a clear replaces them.
                 ("Image<vec4> old = color; clear(color, vec4(1)); see(old); see(color);", [0, 1], 0),
                 ("see(color); Image<vec4> old = color; draw(&color,1.0); see(old);", [0, 0], 0),
                 ("draw(&color,1.0); Image<vec4> old = color; clear(color, vec4(0)); see(old); see(color);", [1, 0], 0),
@@ -1075,7 +1077,7 @@ cpu void main() { BODY present(color); }
                  "deep(old); print(out[0]);", [4, 2], 0),
                 ("draw(&color,1.0); Image<vec4> old = mipmaps(color); draw(&color,0.0); see(old);", [1], 1),
                 ("color = other; half(&color,&z); middle(color); see(other);", [4, 1, 0, 0], 0),
-                # The samples of the edge belong to the value.
+                # The samples at the edge are part of the value.
                 ("half(&color,&z); Image<vec4> old = color; draw(&color,0.0); clear(z,1); deeper(&old,&z,0.0);"
                  "half(&old,&z); middle(old);", [4, 1, 0], 1),
                 ("half(&color,&z); color = mipmaps(color); half(&color,&z); middle(color);", [4, 1, 0], 1),
@@ -1162,7 +1164,7 @@ cpu void main() {
             self.assertPixel(image[4*(1440*y+x):][:3], color)
 
     def test_cube_fragments(self):
-        """Neighbouring fragments choose the level. Both ways to read an image work in one draw."""
+        """The level follows from the differences between neighbouring fragments. A draw can index and sample images."""
         source = """
 struct Corner { vec2 p; };
 Mesh<Corner> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
@@ -1190,7 +1192,7 @@ cpu void main() {
 """
         image, *_ = self.execute(source)
         for (y, x), color in (((0, 2), [0, 0, 255]), ((0, 3), [255, 0, 255]), ((500, 1000), [0, 0, 255]),
-                              ((1040, 1000), [188, 0, 0])):  # Two pixels cross half of the face: an average.
+                              ((1040, 1000), [188, 0, 0])):  # Two pixels span half of the face: an average.
             self.assertPixel(image[4*(1440*y+x):][:3], color)
 
     def run_app(self, source, folder):
@@ -1220,7 +1222,7 @@ cpu void main() {{
             for x, y in zip(shown, (1.0, 0.502886, 3.0, 128/255), strict=True):
                 self.assertAlmostEqual(x, y, delta=5e-4)
             self.assertEqual(self.pixels(path/"out.png"), pixels)
-            # A level has a size of its own.
+            # The file must have the size of the level.
             (path/"level.vg").write_text(f"""
 import "{(tools.HERE/'lib'/'image.vg').as_posix()}";
 cpu void main() {{
@@ -1228,7 +1230,7 @@ cpu void main() {{
 }}""")
             self.run_app(path/"level.vg", path)
             self.assertEqual(self.pixels(path/"level.png"), pixels)
-            # 16 bits per channel hold the same sRGB values, although the file does not say so.
+            # A file with 16 bits per channel is also read as sRGB, although it does not state its color space.
             tools.save_png(path/"in.png", 3, 2, bytes(x for value in pixels for x in (value, value)), depth=16)
             self.run_app(path/"copy.vg", path)
             self.assertEqual(self.pixels(path/"out.png"), pixels)

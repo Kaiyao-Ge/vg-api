@@ -1,4 +1,4 @@
-// The meshes of the hall, and where its objects stand.
+// The meshes of the hall and the positions of its objects.
 struct Vertex { vec3 position; vec3 normal; vec3 tangent; vec2 uv; int material; };
 struct Thing { vec3 center; float speed; int material; };
 struct Box { vec3 center; vec3 size; int material; };
@@ -14,7 +14,8 @@ gpu void bend(Array<Vertex,2>& v, int kind) {
         v[j,i] = { kind == 0 ? 0.32*side + 0.13*n : 0.42*n, n, vec3(-sin(a),0,cos(a)), vec2(4,2)*at, 0 };
     }
 }
-// At the poles of a sphere one side of a quad is a point. The first row holds the triangles that remain of both.
+// At the poles of a sphere, one side of a quad shrinks to a point, so only one of its two triangles remains.
+// The first row of order combines the remaining triangles of both poles.
 gpu void weave(Array<int,3>& order, int kind) {
     parallel for (int j, int i : range(order.length(0), order.length(1))) {
         int row = order.length(1) + 1;

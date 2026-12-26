@@ -1,8 +1,8 @@
 #include "vg_native.h"
 #include <chrono>
 
-// The end call receives an observed result to include queue completion.
-// Each sample is shorter than the signed microsecond clock's range.
+// The call at the end of a measurement receives a result of the measured work, so the time includes its completion.
+// Every measurement must be short enough for its microseconds to fit into int32_t.
 extern "C" int32_t vg_ext_tick(vg_context*, float, int32_t* elapsed) {
     using Clock = std::chrono::steady_clock;
     static thread_local auto start = Clock::now();

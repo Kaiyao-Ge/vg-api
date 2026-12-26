@@ -25,12 +25,12 @@ def opcodes(module):
 
 
 def steps(module):
-    """The arithmetic in its order. A call of a one-line function leaves only its formula."""
+    """Returns the arithmetic instructions in order. A one-line function is expanded, so its call does not appear."""
     return [op for op in opcodes(module) if op in ("FAdd", "FMul", "ConvertSToF", "CompositeConstruct")]
 
 
 def labels(module):
-    """The names of functions and variables by their numbers."""
+    """Returns the names of functions and variables by their ids."""
     return {args[0]: struct.pack(f"<{len(args)-1}I", *args[1:]).rstrip(b"\0").decode()
             for op, args in instructions(module) if op == "Name"}
 
@@ -40,7 +40,7 @@ def names(module):
 
 
 def operand(module, name, position):
-    """One operand of every such instruction, shown as its name, its constant or the type it points to."""
+    """Returns one operand of every instruction `name`, as its name, its constant or the type it points to."""
     code, known = instructions(module), labels(module)
     known.update((args[1], args[2]) for op, args in code if op == "Constant")
     known.update((args[0], op) for op, args in code if op.startswith("Type"))
@@ -64,11 +64,11 @@ def host_body(host, function):
 
 
 def host_calls(host, function):
-    """What this CPU function calls. Functions of the runtime lose their vg_."""
+    """Returns the functions that this CPU function calls, without the prefix vg_ of runtime functions."""
     return re.findall(r'call [^@\n]*@"(?:vg_)?([\w.]+)"', host_body(host, function))
 
 
 def indirect(host, function):
-    """How many launches take their size from the GPU."""
+    """Returns the number of launches whose size comes from the GPU."""
     launches = re.findall(r'call void @"vg_launch".*', host_body(host, function))
     return sum("i8* null, i8* null" not in line for line in launches)

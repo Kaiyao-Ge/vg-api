@@ -8,7 +8,7 @@
 
 namespace vg {
 namespace {
-using Sizes = Set<Size>;  // A size that only the run knows is empty.
+using Sizes = Set<Size>;  // An empty size is only known at run time.
 
 // The one size of this set, if it is known.
 Size only(const Sizes& sizes) { return sizes.size() == 1 ? *sizes.begin() : Size{}; }
@@ -125,7 +125,7 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
   auto variable = [&](std::optional<string_view> function, string_view a, const Edges& edges) {
     return std::ranges::any_of(reach(edges, flow.variables(function, a)), alive);
   };
-  // Bounds of all values that a variable may have. An empty one is one that only the run knows.
+  // Bounds of all values that a variable may have. An empty bound is only known at run time.
   auto bounds = [&](std::optional<string_view> function, string_view a) {
     Sizes found;
     for (auto& k : reach(limits, flow.variables(function, a))) {
@@ -181,7 +181,8 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
     }
     return program.room(function, a);
   };
-  // The most elements an argument can have, if every caller tells. An assigned global checks at run time.
+  // The largest known length of an argument. Returns 0 if it depends on a parameter whose length some caller does not
+  // give. For a global array that is assigned, unknown lengths are ignored here and checked at run time.
   auto bound = [&](string_view function, Node a) {
     int64_t result = 0;
     bool unknown = false;
@@ -203,7 +204,7 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
         Node to = s->args[0], source = s->args[1];
         if (s->op == Filter && same(to, source) && reached.has(name))
           fail("E0203", "filter cannot compact in-place", s->site);
-        // A parameter gives every array that it may stand for the length of the result.
+        // If the destination is a parameter, every array that it may refer to takes the length of the result.
         const bool varies = s->op == Filter || std::ranges::any_of(s->args.drop(1), [&](Node a) {
           return variable(name, a->name, flow.sources);
         });
@@ -396,7 +397,8 @@ void bindLengths(Program& program) {
     const auto owner = fn.owner.empty() ? name : fn.owner;
     auto live = program.live(owner);
     std::vector<Node> before;
-    // Arrays share a number if one length was given to them, or if they were compared. Then it has a count.
+    // Arrays with the same number in `extents` have equal lengths, because one launch wrote them or because they were
+    // compared. If the device compared them, `counts` holds the packet with the common count.
     Table<int, Node> extents;
     Table<Node, int> counts;
     int last = 0;
