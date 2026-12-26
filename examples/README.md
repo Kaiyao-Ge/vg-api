@@ -1,6 +1,6 @@
 # 示例
 
-示例分为三组。`compute/` 只做计算，大多在两个目标上都能运行。`graphics/` 以绘制为主。`simulation/` 同时使用两者：先计算，再把结果画出来。先读[教程](../docs/tutorial.md)会更容易理解它们。
+示例分为三组。`compute/` 只做计算，大多在两个目标上都能运行。`graphics/` 以绘制为主。`simulation/` 同时使用两者：先计算，再把结果画出来。先读[教程](../docs/tutorial.md)会更容易理解它们。其中四个程序在[编译过程](../docs/process.md)中有逐步的说明。
 
 在仓库根目录运行。没有显卡时，计算程序可以加 `--target native`：
 
@@ -29,6 +29,8 @@
 | [scan.vg](compute/scan.vg) | 前缀和 | 1、2080、2145、8515 |
 | [filter.vg](compute/filter.vg) | 筛选，后续循环只处理留下的元素 | 87、259 |
 | [compact.vg](compute/compact.vg) | 用前缀和手写筛选 | 5、7、3、7、1、9 |
+| [pressure.vg](compute/pressure.vg) | 流体的压力迭代，每个格子读取邻居的旧值 | 约 0.822 |
+| [descent.vg](compute/descent.vg) | 用梯度下降拟合一条直线，各步之间不取回参数 | 约 0.044 |
 | [cuda-samples](compute/cuda-samples/main.vg) | NVIDIA CUDA Samples 中的求和、直方图与矩阵乘 | 7、3、14、32 |
 | [micrograd](compute/micrograd/main.vg) | 自动微分和一个小型神经网络，在 CPU 上训练 | 见程序 |
 
@@ -52,7 +54,10 @@
 
 | | | |
 |:---:|:---:|:---:|
-| ![sail](../assets/sail.png) sail | ![lanterns](../assets/lanterns.png) lanterns | ![views](../assets/views.png) views |
+| ![sail](../assets/sail.png) sail | ![courtyard](../assets/courtyard.png) courtyard、live | ![lanterns](../assets/lanterns.png) lanterns |
+| ![views](../assets/views.png) views | ![soft-shadows](../assets/soft-shadows.png) soft-shadows | ![reflections](../assets/reflections.png) reflections |
+| ![gbuffer](../assets/fog.png) gbuffer | ![room](../assets/room.png) room | ![deferred](../assets/deferred.png) deferred |
+| ![sparks](../assets/sparks.png) sparks | | |
 
 [scene.vg](graphics/scene.vg) 是几个画面程序共用的形状和公式，不能单独运行。
 
@@ -60,6 +65,7 @@
 
 | 程序 | 内容 |
 |---|---|
+| [trail.vg](simulation/trail.vg) | 最短的一个：热量扩散，再画成图像 |
 | [heat.vg](simulation/heat.vg) | 二维热扩散，两个移动热源 |
 | [feedback.vg](simulation/feedback.vg) | CPU 每帧读取一行温度，据此调节热源 |
 | [flow](simulation/flow/main.vg) | 水面波动，带动一百万个光点 |
@@ -68,7 +74,8 @@
 
 | | | |
 |:---:|:---:|:---:|
-| ![heat](../assets/heat.png) heat | ![feedback](../assets/feedback.png) feedback | ![thermal](../assets/thermal.png) thermal |
+| ![trail](../assets/trail.png) trail | ![heat](../assets/heat.png) heat | ![feedback](../assets/feedback.png) feedback |
+| ![flow](../assets/flow.png) flow | ![fluid](../assets/fluid.png) fluid | ![thermal](../assets/thermal.png) thermal |
 
 ```powershell
 .\vg run examples/simulation/fluid/viewer.vg
