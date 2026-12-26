@@ -5,7 +5,13 @@ from .ir import BOOL, I32, Op, Type
 from .streams import substitute
 
 GROUP_SIZE = 128
+TILE = 16, 8  # Width and height of a group in a loop over pixels. Images are stored in blocks.
 GROUP = Op("builtin_var", I32, name="vgGroup")
+
+
+def integer_sum(loop):
+    """These have a sequential definition in the library."""
+    return loop.op in ("reduce", "scan") and loop.name == "sum" and loop.body[-1].args[-1].type == I32
 
 
 def serial(program, loop):
@@ -56,34 +62,25 @@ def scan_passes(loop, size, partial):
     return (loop, *scan_passes(carry, count, partial), add)
 
 
-def split_collectives(program, reference=None):
+def split_collectives(program, reference):
     """Reuse partial arrays by type and extent. The scheduler tracks each use."""
     partials = {}
-    reserved = set(program.arrays) | set(program.values)
-    reserved.update(p.name for fn in program.functions.values() for p in fn.params)
 
     def partial(kind, size):
         key = kind, size
         if key not in partials:
-            name = f"vgPartial{len(partials)}"
-            while name in reserved:
-                name += "_"
-            partials[key] = Op("var", kind, name=name)
-            program.arrays[name] = key
+            partials[key] = program.temporary(f"vgPartial{len(partials)}", size, kind)
         return partials[key]
 
-    def passes(loop, params):
-        if loop.op not in ("reduce", "scan"):
+    def passes(loop, fixed):
+        if loop.op not in ("reduce", "scan") or reference and integer_sum(loop):
             return (loop,)
-        if reference and loop.name == "sum" and loop.body[-1].args[-1].type == I32:
-            return (reference(loop),)
         index, count, *_ = loop.args
-        src = count.args[0].name
-        dynamic = count.op != "length" or src in params
+        src = count.args[0].name if count.op == "length" else None
         dst, _, value = loop.body[-1].args
         if loop.op == "scan":
-            if not dynamic:
-                return scan_passes(loop, program.arrays[src][1], partial)
+            if src in fixed:
+                return scan_passes(loop, fixed[src][1], partial)
             # The host repeats both passes over as many levels as the length needs.
             lower, upper = (program.temporary(name, None, dst.type) for name in ("vgLower", "vgUpper"))
             program.levels.update({lower.name: dst, upper.name: dst})
@@ -91,11 +88,11 @@ def split_collectives(program, reference=None):
         # Only the Vulkan reduction writes one partial per workgroup.
         store = Op("store", args=(dst, GROUP, value))
         loop = replace(loop, body=(*loop.body[:-1], store))
-        if dynamic:
+        if src not in fixed:
             # This binding can target the scalar directly for a single group.
             tmp = replace(partial(dst.type, GROUP_SIZE), op="partials", args=(dst,))
         else:
-            size = program.arrays[src][1]
+            size = fixed[src][1]
             if size <= GROUP_SIZE:
                 return (loop,)
             groups = min(GROUP_SIZE, (size + GROUP_SIZE - 1) // GROUP_SIZE)
@@ -108,6 +105,6 @@ def split_collectives(program, reference=None):
 
     for name, fn in program.functions.items():
         if fn.entry:
-            params = {p.name for p in fn.params}
-            body = tuple(stage for loop in fn.body for stage in passes(loop, params))
+            fixed = program.fixed(name)
+            body = tuple(stage for loop in fn.body for stage in passes(loop, fixed))
             program.functions[name] = replace(fn, body=body)

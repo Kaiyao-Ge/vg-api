@@ -51,10 +51,80 @@ class DiagnosticTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"(?s)VG E01\d\d.*oops.vg:2:\d+.*missing.*\^"):
             analyze("cpu void main() {\n    print(missing);\n}", source_path=Path("oops.vg"))
 
+    def test_statements_and_operators(self):
+        for body, column, message in (
+                ("if (i > 0) break;", 12, "break requires a sequential loop"),
+                ("s = 1.0 % 2;", 12, "% requires integer operands"),
+                ("s = s << (s > 1);", 17, "<< requires integer operands"),
+                ("if (!s) s = 1;", 7, "! requires a boolean operand"),
+                ("s = ~(s > 1);", 13, "~ requires an integer operand"),
+                ("if (s && s > 1) s = 1;", 15, "&& requires boolean operands")):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, f"E0101 .*:2:{column} .*{re.escape(message)}"):
+                analyze("gpu void run() { parallel for (int i : range(4)) { int s = 0;\n" + body +
+                        "\n} }\ncpu void main() { run(); }")
+        for body in ("if (x > 0) return 1;", "if (x > 0) return 1; else x = 2;", "if (x > 0) x = 1; else return 1;"):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, "E0101.*Missing return from f"):
+                analyze("cpu int f(int x) { " + body + " }\ncpu void main() { f(1); }")
+
+    def test_code_in_the_wrong_place(self):
+        """The message names the rule that the program breaks, not a consequence."""
+        setup = "struct R { int k; }; Array<int> a(4); gpu bool keep(int i) { return i > 0; }\n"
+        for call in ("print(sum(a))", "print(max(a))", "a = scan(a)", "print(dot(a,a))", "a = filter(a,keep)",
+                     "a = map(a,keep)"):
+            name = re.search(r"(\w+)\(a", call)[1]
+            with self.subTest(call), self.assertRaisesRegex(ValueError, f"E0101 .*{name} over an array requires a GPU"):
+                analyze(setup + "cpu void main() { " + call + "; }")
+        for line in ("vec3 v = vec3(n,1,2);", "bool b = n > 1;", "R r = R{n};", "Image<vec4> c(4,4);",
+                     "for (int i=0; i<4; ++i) a[i] = n;", "if (n > 1) a[0] = n;"):
+            with self.subTest(line), self.assertRaisesRegex(ValueError, r"E0101 .*:3:1 .*int, float and Array.*got "
+                                                            + re.match(r"\w+", line)[0]):
+                analyze(setup + "gpu void run(int n) {\n" + line +
+                        "\nparallel for (int i : range(4)) a[i] = n; }\ncpu void main() { run(1); }")
+
+    def test_messages_use_the_names_of_the_source(self):
+        setup = "Array<int> a(4); gpu bool keep(int i) { return i > 0; }\n"
+        for body, message in (
+                ("Array<int> n(4); parallel for (int i : range(4)) n[i+4] = 1;", "out of bounds for n "),
+                ("Array<int> n(4); parallel for (int i : range(4)) n[0] = 1;", r"conflict on n\[0\]"),
+                ("Array<int> n(4); parallel for (int i : range(8)) n[i] = 1;", r"range\(8\) exceeds n length 4")):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, "E020. .*" + message):
+                specialize(analyze(setup + "gpu int keep2(int i) { return i; }\ngpu void run(Array<int>& t) { " + body +
+                                   " }\ncpu void main() { int k = a[0]; Array<int> t(k); run(&t); }"))
+
+    def test_the_message_names_the_cause(self):
+        for source, place, message in (
+                ("float q = 1 + 2*seconds() + 3;", "1:17", "q: expected a constant expression"),
+                ("float q = max(2);", "1:17", "max expects one Array stream"),
+                ("gpu float f(float x) { float y = x; return y; }\nfloat q = 1 + f(1)*2;", "2:15", "expected a constant"),
+                ("gpu auto f(auto x) { return dFdx(x)*2; }\nfloat q = 1 + f(2.0);", "1:29", "expected a constant"),
+                ("cpu void f() { mat3 m = mat3(vec3(1),vec3(1),vec3(1)); }", "1:25", r"mat3 is a struct, write mat3\{...}"),
+                ("cpu void f() { Images<vec4> e(1,4,4);\nImages<vec4,f32> p = mipmaps(e); }", "2:20",
+                 "p takes the format of its value, leave out f32"),
+                ("int r = 4;\ncpu void f() { vec3 r = vec3(1); }", "2:23", "Duplicate variable r, see <source>:1"),
+                ("Array<int> r(4);\ngpu void f() { int r = sum(r); }", "2:22", "Duplicate variable r, see <source>:1"),
+                ("struct V { vec2 p; }; Mesh<V> r = {{vec2(1)},{vec2(1)},{vec2(1)}};\ncpu void f() { Array<int> r(3); }",
+                 "2:28", "Duplicate variable r, see <source>:1"),
+                ("struct V { vec2 p; }; Mesh<V> m = {{vec2(1)},{vec2(1)},{vec2(1)}};\n"
+                 "gpu vec4 bad(V v) { return vec4(v.p, dFdx(v.p.x), 1); }\ngpu void f(Image<vec4>& image) {\n"
+                 "parallel for (auto f : rasterize(m, bad, target(image))) f.emit(vec3(1)); }", "4:1",
+                 "bad requires a fragment of a draw")):
+            call = "Image<vec4> image(4,4); f(&image);" if "rasterize" in source else ""
+            with self.subTest(source), self.assertRaisesRegex(ValueError, f"E0101  <source>:{place} .*{message}"):
+                analyze(source + f"\ncpu void main() {{ {call} }}")
+
     def test_image_read_points_at_sample(self):
         from .test_demo import EYE, COPY, DRAW
         with self.assertRaisesRegex(ValueError, r"VG E0101.*image.vg:9:12.*pic read before first write"):
             analyze(EYE + COPY + DRAW, source_path=Path("image.vg"))
+
+    def test_missing_target_points_at_the_end(self):
+        for source, place in (
+                ("Array<float> o(4);\nparallel for (int i : range(4)) o[i] = mix(0.0, 1.0, i);\n", "3:1"),
+                ("struct V { vec4 p; }; Mesh<V> t = { {vec4(0)},{vec4(1)},{vec4(2)} };\ngpu vec4 at(V v) { return v.p; }\n"
+                 "gpu void run() { parallel for (auto f : rasterize(t, at, depthOnly(shadow))) f.emit(); }\n"
+                 "cpu void main() { print(rotateY(vec3(1),seconds()).x); run(); }\n", "5:1")):
+            with self.subTest(place), self.assertRaisesRegex(ValueError, f"E0101  <source>:{place}  Expected a target"):
+                analyze(source)
 
     def test_specialized_call_site(self):
         source = """Array<int> a(4);
@@ -96,13 +166,14 @@ cpu void main() { bad(); }"""
                     if target == "vulkan":
                         cmd.extend(["--device", os.environ["VG_TEST_VULKAN"]])
                     p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    self.assertNotEqual(p.returncode, 0, p.stdout)
-                    self.assertNotRegex(p.stdout, "VUID-|SYNC-HAZARD|Validation Error|Traceback|returned non-zero")
-                    self.assertNotRegex(p.stdout, r"(?m)^(Vulkan:|\d+ kernel )")
-                    self.assertEqual(re.findall(r"(?m)^-?\d+$", p.stdout), list(trace), p.stdout)
+                    log = f"exit {p.returncode}\n{p.stdout}"
+                    self.assertNotEqual(p.returncode, 0, log)
+                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error|Traceback|returned non-zero")
+                    self.assertNotRegex(log, r"(?m)^(Vulkan:|\d+ kernel )")
+                    self.assertEqual(re.findall(r"(?m)^-?\d+$", log), list(trace), log)
                     for part in expected:
-                        self.assertIn(part, p.stdout)
-                    self.assertEqual(p.stdout.count("VG E02"), 1, p.stdout)
+                        self.assertIn(part, log)
+                    self.assertEqual(log.count("VG E02"), 1, log)
 
     def test_error_precedes_print(self):
         self.fail_program(MAIN, ["VG E0201", "step.vg:3:27", "src[i+delta]", "^",
@@ -136,6 +207,13 @@ cpu void main() { bad(); }"""
 }
 cpu void main() { Array<int> a(4); Array<int> b(2); copy(a,&b); }
 """, ["VG E0202", "count 4", "length 2", "app.vg:2:", "app.vg:4:"])
+
+    def test_range_element(self):
+        self.fail_program("""Array<int> w(3);
+gpu void run(int k) {
+    parallel for (int i : range(w[k])) w[i] = 1;
+}
+cpu void main() { run(3); }""", ["VG E0201", "app.vg:3:33 in run()", "index 3", "length 3", "app.vg:5:"])
 
     def test_stream_shape(self):
         with self.assertRaisesRegex(ValueError, r"VG E0202.*shapes.vg:4:.*equal lengths"):
@@ -206,30 +284,43 @@ cpu void main() { Array<int> a(4); move(a,&a); }
 """, ["VG E0203", "parallel access conflict", "app.vg:2:", "app.vg:4:"])
 
     @unittest.skipUnless(os.getenv("VG_TEST_VULKAN"), "requires Vulkan")
-    def test_fragment_fault_prevents_presentation(self):
-        src = """struct Point { vec2 p; };
-Mesh<Point> screen = { {vec2(-1,-1)}, {vec2(3,-1)}, {vec2(-1,3)} };
-Array<int> a(1);
-gpu vec4 project(Point v) { return vec4(v.p,0.5,1); }
-gpu void draw(Image<vec4> image, Depth z, int k) {
-    parallel for (auto f : rasterize(screen,project,target(image,z))) {
-        f.emit(vec3(float(a[k])));
+    def test_graphics_fault_prevents_presentation(self):
+        """The first frame is fine. In the second, one vertex or one pixel reads past the end."""
+        src = """struct Point { vec2 p; float id; };
+Mesh<Point> screen = { {vec2(-1,-1),0}, {vec2(3,-1),1}, {vec2(-1,3),2} };
+Array<float> a(2);
+gpu vec4 project(Point v, int k) {
+    return vec4(v.p,0.5+VERTEX,1);
+}
+gpu int here(vec2 p) { return int(p.x>700.0)*int(p.x<701.0)*int(p.y>500.0)*int(p.y<501.0); }
+gpu void draw(Image<vec4>& image, Depth& z, int k) {
+    parallel for (auto f : coverage(map(screen.vertices,project,k),screen.vertices,target(image,z))) {
+        f.emit(vec3(PIXEL));
     }
 }
 cpu void main() {
-    Image<vec4> image(vec4(0));
-    Depth z(1);
-    draw(image,z,2);
-    present(image);
-    print(91);
+    int k = 0;
+    while (nextFrame()) {
+        Image<vec4> image(vec4(0));
+        Depth z(1);
+        print(k);
+        draw(&image,&z,k);
+        present(image);
+        print(91);
+        ++k;
+    }
 }"""
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "pixel.vg"
-            path.write_text(src)
-            p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--out", folder,
-                                "--device", os.environ["VG_TEST_VULKAN"]],
-                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            self.assertNotEqual(p.returncode, 0, p.stdout)
-            self.assertNotRegex(p.stdout, r"(?m)^91$|VUID-|SYNC-HAZARD|Validation Error")
-            self.assertRegex(p.stdout, r"(?s)VG E0201.*pixel\.vg:7:.*frame 1.*pixel \(\d+, \d+\)")
-            self.assertFalse(path.with_suffix(".png").exists())
+        for vertex, pixel, line, place in (("a[int(v.id)*k]", "0.0", 5, "vertex 2"),
+                                           ("0.0", "a[2*k*here(f.pixel)]", 10, r"pixel \(700, 500\)")):
+            with self.subTest(place), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "scene.vg"
+                path.write_text(src.replace("VERTEX", vertex).replace("PIXEL", pixel))
+                p = subprocess.run([sys.executable, "-B", demo.__file__, path, "--headless", "--frames", "3",
+                                    "--out", folder, "--device", os.environ["VG_TEST_VULKAN"]],
+                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                self.assertNotEqual(p.returncode, 0, p.stdout)
+                self.assertNotRegex(p.stdout, r"VUID-|SYNC-HAZARD|Validation Error")
+                self.assertEqual(re.findall(r"(?m)^\d+$", p.stdout), ["0", "91", "1"], p.stdout)
+                self.assertRegex(p.stdout, r"(?s)VG E0201.*index 2, length 2"
+                                           rf".*scene\.vg:{line}:.*frame 2\n  {place}\n")
+                self.assertFalse(path.with_suffix(".png").exists())

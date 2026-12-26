@@ -1,7 +1,5 @@
 #include "native.hpp"
-#ifndef VG_AOT
 #include "vg_native.h"
-#endif
 #include <bit>
 #include <charconv>
 #include <cmath>
@@ -12,6 +10,12 @@ namespace fs = std::filesystem;
 static std::string utf8(const fs::path& path) {
   auto bytes = path.u8string();
   return {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+}
+
+static void checkFloats(const float* a, int32_t n, const char* path) {
+  for (int32_t i = 0; i < n; ++i)
+    if (!std::isfinite(a[i]))
+      throw std::runtime_error(std::string("Nonfinite float in ") + path);
 }
 
 extern "C" {
@@ -65,11 +69,18 @@ int32_t vg_ext_makeDirectory(vg_context* c, const char* path) {
 }
 int32_t vg_ext_readText(vg_context* c, const char* path, const char** result) {
   return c->invoke([&] {
-    std::ifstream in(vg::fromUtf8(path));
+    // In text mode, Windows would end the file at the first byte 0x1A.
+    std::ifstream in(vg::fromUtf8(path), std::ios::binary);
     if (!in) throw std::runtime_error(std::string("Cannot open ") + path);
     std::string data{std::istreambuf_iterator<char>(in), {}};
     if (in.bad() || data.find('\0') != std::string::npos)
       throw std::runtime_error(std::string("Cannot read text from ") + path);
+#ifdef _WIN32
+    size_t n = 0;
+    for (size_t i = 0; i < data.size(); ++i)
+      if (data[i] != '\r' || data[i+1] != '\n') data[n++] = data[i];
+    data.resize(n);
+#endif
     c->give(result, std::move(data));
   });
 }
@@ -96,11 +107,6 @@ int32_t vg_ext_floatCount(vg_context* c, const char* path, int32_t* result) {
       throw std::runtime_error(std::string("Invalid float file length: ") + path);
     *result = int32_t(bytes / 4);
   });
-}
-static void checkFloats(const float* a, int32_t n, const char* path) {
-  for (int32_t i = 0; i < n; ++i)
-    if (!std::isfinite(a[i]))
-      throw std::runtime_error(std::string("Nonfinite float in ") + path);
 }
 int32_t vg_ext_readFloats(vg_context* c, const char* path, float* a, int32_t n) {
   return c->invoke([&] {

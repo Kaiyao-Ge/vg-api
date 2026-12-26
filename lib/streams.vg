@@ -25,10 +25,24 @@ gpu void vgScan(auto src, auto dst) {
 
 // Write the exclusive prefix. A larger fixed destination keeps its tail.
 gpu void exclusive(auto src, auto& dst) {
-    Array<int> prefix(src.length());
-    prefix = scan(src);
+    Array<int> prefix = scan(src);
     parallel for (int i : range(src.length())) {
         dst[i] = i == 0 ? 0 : prefix[i - 1];
+    }
+}
+
+// Repeated keys merge. The old value of a bin counts once.
+gpu void scatterAdd(auto keys, auto values, auto& bins) {
+    parallel for (int i : range(keys.length())) {
+        int key = keys[i];
+        merge(bins, key, values[i]);
+    }
+}
+
+gpu void vgScatterOne(auto keys, int value, auto& bins) {
+    parallel for (int i : range(keys.length())) {
+        int key = keys[i];
+        merge(bins, key, value);
     }
 }
 
@@ -36,8 +50,7 @@ gpu void exclusive(auto src, auto& dst) {
 // An inclusive rank increases exactly once for each retained item. Only
 // the last invocation publishes the result length, including zero.
 gpu void vgCompact(auto flags, auto values, auto output) {
-    Array<int> ranks(values.length());
-    ranks = scan(map(flags, vgFlag));
+    Array<int> ranks = scan(map(flags, vgFlag));
     parallel for (int i : range(values.length())) {
         if (ranks[i] > (i == 0 ? 0 : ranks[i-1]))
             output[ranks[i]-1] = values[i];
@@ -54,8 +67,7 @@ gpu void vgEmpty(auto src, auto output) {
 }
 
 gpu void vgCount(auto flags, auto output) {
-    Array<int> ranks(flags.length());
-    ranks = scan(map(flags, vgFlag));
+    Array<int> ranks = scan(map(flags, vgFlag));
     parallel for (int lane : range(1)) {
         publish(output, flags.length() == 0 ? 0 : ranks[flags.length() - 1]);
     }

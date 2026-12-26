@@ -6,6 +6,7 @@ import unittest
 import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
+from .shaders import opcodes
 
 
 SCAN = (demo.EXAMPLES / "scan.vg").read_text(encoding="utf-8")
@@ -26,7 +27,7 @@ class ScanTest(unittest.TestCase):
         self.assertIn("scan", program.dump())
         plan, shaders, *_ = demo.codegen.lower(program)
         self.assertEqual(plan, ["arrays 2", "kernel run", "kernel run", "kernel run"])
-        self.assertIn("barrier()", shaders["0.comp"])
+        self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
 
     def test_compaction(self):
         raw = demo.parse(COMPACT, fuse=False)

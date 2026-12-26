@@ -1,0 +1,65 @@
+struct Letter { vec2 at; float size; int glyph; };  // at: top left corner in pixels
+struct Text { Array<Letter> letters; int count; };
+
+// 0 to 9 and A to Z, 5 x 7 dots each. The highest bit is the top left dot of rows 0 to 3 and of rows 4 to 6.
+Array<int> font = {
+    476789,26158, 143492,4238, 476194,4383, 1017986,1582,
+    72018,31810, 1033153,1582, 205342,17966, 1016900,8456,
+    476718,17966, 476719,1100, 476735,17969, 1001022,17982,
+    476688,16942, 1001009,17982, 1032734,16927, 1032734,16912,
+    476695,17967, 575039,17969, 462980,4238, 231490,2636,
+    576152,21073, 541200,16927, 585397,17969, 583347,17969,
+    476721,17966, 1001022,16912, 476721,22093, 1001022,21073,
+    508430,1086, 1020036,4228, 575025,17966, 575025,17732,
+    575029,22385, 574788,10801, 574788,4228, 1016900,8735,
+};
+
+// 8 x 8 cells of 64 x 64 pixels. A dot covers 8 x 8 pixels, and the first one starts at (12, 4).
+gpu float ink(int glyph, int i, int j) {
+    if (glyph > 35 || i < 0 || i > 4 || j < 0 || j > 6) return 0.0;
+    return j < 4 ? font[2*glyph] >> (19 - 5*j - i) & 1 : font[2*glyph+1] >> (34 - 5*j - i) & 1;
+}
+gpu void draw(Image<float>& glyphs) {
+    parallel for (int y, int x : range(512,512)) {
+        int glyph = y/64*8 + x/64;
+        vec2 p = (vec2(x % 64, y % 64) + 0.5 - vec2(12,4))/8.0 - 0.5;
+        vec2 f = fract(p);
+        int i = int(floor(p.x));
+        int j = int(floor(p.y));
+        float above = mix(ink(glyph,i,j), ink(glyph,i+1,j), f.x);
+        float below = mix(ink(glyph,i,j+1), ink(glyph,i+1,j+1), f.x);
+        glyphs[y,x] = smoothstep(0.3, 0.6, mix(above, below, f.y));
+    }
+}
+cpu Image<float> drawGlyphs() {
+    Image<float,unorm8> glyphs(512,512);
+    draw(&glyphs);
+    return mipmaps(glyphs);
+}
+
+cpu void write(Text& t, vec2 at, float size, string line) {
+    for (int i = 0; i < line.length(); ++i) {
+        int c = line[i];
+        if (c == 32) continue;
+        t.letters[t.count] = { at + vec2(0.75*size*i,0), size, c < 65 ? c - 48 : c - 55 };
+        t.count += 1;
+    }
+}
+cpu Array<Letter> writeText() {
+    Array<Letter> letters(98);
+    Text t = { letters, 0 };
+    write(&t, vec2(32,24), 96, "SPARKS");
+    write(&t, vec2(40,124), 32, "102400 PUFFS IN BUFFER ORDER");
+    write(&t, vec2(40,160), 32, "40960 SPARKS ADDED");
+    write(&t, vec2(40,672), 24, "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 TEXT IGNORES DEPTH");
+    return t.letters;
+}
+
+gpu vec4 spot(Corner c, Letter l) {
+    return vec4((l.at + l.size*(0.5*c.at + 0.5))/vec2(640,360) - 1.0, 0, 1);
+}
+gpu vec2 cell(Corner c, Letter l) { return (vec2(l.glyph % 8, l.glyph/8) + 0.5*c.at + 0.5)/8.0; }
+gpu void drawText(Mesh<Corner> quad, Array<Letter> text, Image<float> glyphs, Image<vec4>& picture) {
+    parallel for (auto uv : instances(quad, text, spot, cell, target(picture)))
+        uv.over(vec4(1,0.93,0.8,1)*sample(glyphs, uv));
+}

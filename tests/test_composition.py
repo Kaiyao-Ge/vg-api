@@ -3,7 +3,9 @@ import subprocess
 import unittest
 
 import demo
+from .differential import observe
 from .gpu import GpuTest
+from .test_app import APPLICATIONS
 
 
 ACCESS = """
@@ -105,9 +107,11 @@ cpu int size(Array<int> x) { return x.length(); }
         self.assertIsNotNone(demo.parse(ACCESS.replace("BODY", other)).fault)
 
     def test_filter_alias_or_insufficient_space(self):
-        for dst, error in (("data", "in.place"), ("small", "capacity")):
-            with self.subTest(dst=dst), self.assertRaisesRegex(ValueError, error):
-                demo.parse(PICK + "Array<int> small(2); cpu void main(){pick(data,&" + dst + ",0);}")
+        for dst, code in (("data", None), ("small", "E0202")):
+            source = PICK + "Array<int> small(2); cpu void main(){pick(data,&" + dst + ",0);}"
+            for target in APPLICATIONS:
+                with self.subTest(dst=dst, target=target):
+                    self.assertEqual(observe(source, target, {}), ([], code))
 
     def test_cannot_launch_from_one_element(self):
         with self.assertRaisesRegex(ValueError, "entry|region"):

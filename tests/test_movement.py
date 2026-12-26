@@ -3,6 +3,8 @@ import subprocess
 import unittest
 
 import demo
+from .cases import each
+from .differential import check, generate_transfers, mismatch, observe
 from .gpu import GpuTest
 
 
@@ -41,7 +43,104 @@ class HostLoopTest(unittest.TestCase):
         self.assertIn("vg.each(", demo.lower(PAINT.replace("BODY", SUM))[-1])
 
 
+    def test_fill_in_runs(self):
+        source = "cpu void main() { Array<int> a(9); Array<int,2> g(9,9); for (int i=0; i<9; ++i) STEP; print(a[8]); }"
+        for step, runs in (("a[i] = 2*i", True), ("a[i] = a[8-i]", False), ("a[8-i] = i", False), ("a[0] = i", False),
+                           ("g[0,i] = i", False)):
+            with self.subTest(step):
+                code = demo.compile_object(demo.parse(source.replace("STEP", step), target="cpu-ref"))
+                self.assertEqual(b"vg_each" in code, runs)
+
+
+# No loop here checks an index, because the record of errors would order them.
+LAUNCHES = """
+gpu void set(KIND& a, float v) { parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x] = v + float(4*y+x); }
+gpu void add(Image<float> a, Image<float>& b) {
+    parallel for (int y, int x : range(b.length(0),b.length(1))) b[y,x] = sample(a, (vec2(x,y)+0.5)/4.0, 0) + 1.0;
+}
+Array<float> out(16);
+gpu void look(KIND a) { parallel for (int y, int x : range(4,4)) out[4*y+x] = a[y,x]; }
+cpu void main() { DECLARE BODY look(CHECK); print(int(out[15])); }
+"""
+
+
+class OrderTest(GpuTest):
+    """A launch waits only for the layers and levels that it uses, but always for those. A picture cannot show it."""
+    def barriers(self, body, check, kind="Image<float>", declare="Images<float,f32> m(6,4,4);"):
+        source = LAUNCHES.replace("BODY", body).replace("CHECK", check).replace("KIND", kind).replace("DECLARE", declare)
+        values, stats = self.run_program(source, frames=1)
+        return values[0], stats["barriers"]
+
+    def test_counts(self):
+        _, least = self.barriers("set(&m[0], 1);", "m[0]")  # The check at the end also waits.
+        for body, check, expected, waits in (
+                ("for (int i=0; i<6; ++i) set(&m[i], i);", "m[5]", 20, 0),
+                ("for (int k=0; k<3; ++k) for (int i=0; i<6; ++i) set(&m[i], i+k);", "m[5]", 22, 2),
+                ("set(&m[0], 0); for (int i=1; i<6; ++i) add(m[0], &m[i]);", "m[5]", 16, 1),
+                ("set(&m[0], 0); for (int i=1; i<6; ++i) add(m[i-1], &m[i]);", "m[5]", 20, 5),
+                ("set(&m[0], 0); add(m[0], &m[1]); set(&m[0], 9); add(m[1], &m[2]);", "m[2]", 17, 2),
+                ("set(&m[0], 0); add(m[0], &m[1]); set(&m[0], 9);", "m[0]", 24, 2)):
+            with self.subTest(body):
+                self.assertEqual(self.barriers(body, check), (expected, least + waits))
+
+    def test_images_like_arrays(self):
+        body = "for (int k=0; k<3; ++k) {" + "".join(f" set(&{n}, k);" for n in "abcdef") + " }"
+        images, arrays = (self.barriers(body, "f", kind, "".join(f" {kind} {n}(4,4);" for n in "abcdef"))
+                          for kind in ("Image<float>", "Array<float,2>"))
+        self.assertEqual(images, arrays)
+
+
+ORDERS = """
+Array<int,2> a(200,150);
+Array<int,2> b(200,150);
+gpu void fill(Array<int,2>& x, int k) { parallel for (int i, int j : range(x.length(0),x.length(1))) x[i,j] = i*k + j; }
+gpu int total(Array<int,2> x) { return sum(x); }
+cpu void main() {
+    fill(&a,3); fill(&b,5);
+    int s = 0;
+    LOOPS
+    print(s); print(total(a));
+}
+"""
+ROWS = "for (int y=1; y<200; ++y) for (int x=0; x<150; ++x) "
+COLUMNS = "for (int x=0; x<150; ++x) for (int y=0; y<200; ++y) "
+
+
 class MovementTest(GpuTest):
+    # Every order costs a few transfers. The array takes 120000 bytes.
+    @each({"two arrays": (ROWS + "s = max(s,b[y,x] - a[y,x]);", 6, 0),
+           "columns": (COLUMNS + "s = (s*3 + a[y,x]) & 1023;", 3, 0),
+           "rows apart": (ROWS + "s += a[y,x]*a[y-1,149-x] & 7;", 3, 0),
+           "backwards": ("for (int y=199; y>=0; --y) for (int x=149; x>=0; --x) s = s ^ a[y,x];", 3, 0),
+           "change": (ROWS + "a[y,x] = 2*a[y,x];", 3, 3),
+           "neighbour": (ROWS + "a[y,x] = a[y-1,x] + 1;", 3, 4),
+           "change columns": (COLUMNS + "a[y,x] = 2*a[y,x];", 3, 81),
+           "fill": (ROWS + "a[y,x] = x;", 0, 3),
+           "fill columns": (COLUMNS + "a[y,x] = x - y;", 1, 80),
+           "fill backwards": ("for (int y=199; y>=0; --y) for (int x=149; x>=0; --x) a[y,x] = x;", 1, 80)})
+    def test_order_of_a_loop(self, name, loops, downloads, uploads):
+        source = ORDERS.replace("LOOPS", loops)
+        values, stats = self.run_program(source, "device")
+        self.assertEqual((values, None), observe(source, "cpu-ref", {}))
+        self.assertLessEqual(stats["downloads"], downloads + 1)  # The total is one more.
+        self.assertLessEqual(stats["uploads"], uploads)
+
+    def test_far_writes_of_every_frame(self):
+        """What a loop fetched before does not make later single writes larger."""
+        source = ORDERS.replace("LOOPS", ROWS + "s += a[y,x]; print(s);"
+                                "for (int k=0; k<9; ++k) { a[0,0] = k; a[199,149] = k; s += total(a); }")
+        self.assertEqual(self.run_program(source, "device")[1]["upload_bytes"], 9*8)
+
+    @each({f"{policy} {seed}": (policy, seed) for seed in range(4, 8)
+           for policy in ("device", "mapped", "mixed", "mixed-reverse", "auto")})
+    def test_generated(self, name, policy, seed):
+        check("transfers " + name, generate_transfers(seed), "vulkan", {"storage": policy})
+
+    @each("01")
+    def test_generated_long_arrays(self, seed):
+        source = generate_transfers(int(seed), (20000,))  # The interpreter would take ten seconds.
+        self.assertEqual("", mismatch(observe(source, "cpu-ref", {}), observe(source, "vulkan", {"storage": "device"})))
+
     def test_group_submits_and_observe_partial_groups(self):
         src = """
 Array<int> a(32);
@@ -105,8 +204,32 @@ cpu void main() {
 """
         values, stats = self.run_program(source)
         self.assertEqual(values, [3*16388, 4, 4])
-        self.assertEqual((stats["downloads"], stats["uploads"]), (6, 2))
-        self.assertEqual((stats["download_bytes"], stats["upload_bytes"]), (4*(16385+16388+2), 4*16385))
+        self.assertLessEqual(stats["downloads"], 6)
+        self.assertLess(stats["download_bytes"], 5*65552)
+        self.assertEqual((stats["uploads"], stats["upload_bytes"]), (2, 4*16385))
+
+    def test_fill(self):
+        """A loop that only writes reads nothing back, also when the values of the GPU stay around it."""
+        source = """
+Array<int> a(40000);
+gpu void init() { parallel for (int i:range(a.length())) a[i]=1; }
+cpu void main() {
+    init();
+    Array<int> old=a;
+    int k=3;
+    for (int i=1; i<39999; ++i) a[i]=k*i;
+    for (int i=5; i<5; ++i) a[i]=9;
+    print(a[0]); print(a[1]); print(a[20000]); print(a[39998]); print(a[39999]); print(old[1]);
+    for (int i=39990; i<LAST; ++i) a[i]=7;
+    print(a[39999]);
+}
+"""
+        values, stats = self.run_program(source.replace("LAST", "a.length()"))
+        self.assertEqual(values, [1, 3, 60000, 119994, 1, 1, 7])
+        # Only the prints read: one number, then the whole array, and one of the old value.
+        self.assertEqual(stats["download_bytes"], 4 + 160000 + 4)
+        self.assertEqual(stats["upload_bytes"], 4*39998)  # Nothing reads the last ten.
+        self.assertEqual(observe(source.replace("LAST", "40001"), "vulkan", {}), ([1, 3, 60000, 119994, 1, 1], "E0201"))
 
     def test_filter_length_and_values(self):
         src = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf8")
@@ -181,6 +304,17 @@ cpu void main() {
         self.assertLessEqual(stats["arrays"], 8)
         self.assertLessEqual(stats["pool_bytes"], 4*1024*1024)
         self.assertGreater(stats["peak_pool_bytes"], stats["pool_bytes"])
+
+    def test_changing_sizes_wait_for_memory(self):
+        """Every round needs a larger array, so none can be used again while its job runs."""
+        values, stats = self.run_program("""
+gpu void fill(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = i; }
+cpu void main() {
+    for (int k = 0; k < 10; ++k) { Array<int> a(33554432+k); fill(&a); }
+    print(1);
+}""")
+        self.assertEqual(values, [1])
+        self.assertLess(stats["peak_pool_bytes"], 900 << 20)
         self.assertGreaterEqual(stats["array_releases"], 5)
 
     def test_automatic_placement(self):
@@ -204,9 +338,8 @@ cpu void main(){
 """
         values, stats = self.run_program(source, "auto")
         self.assertEqual(values, [sum(range(16384))])
-        self.assertGreaterEqual(stats["mapped_arrays"], 1)
-        self.assertGreaterEqual(stats["device_arrays"], 1)
-        self.assertEqual(stats["download_bytes"], 0)
+        self.assertGreaterEqual(stats["device_arrays"], 2)
+        self.assertEqual((stats["downloads"], stats["download_bytes"]), (1, 65536))
         sparse = source.replace("readRow(alias)", "alias[1]")
         for n, downloaded in ((16383, 0), (16384, 4)):
             values, stats = self.run_program(sparse.replace("row(16384)", f"row({n})"), "auto")

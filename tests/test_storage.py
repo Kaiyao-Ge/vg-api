@@ -3,6 +3,7 @@ import subprocess
 import unittest
 
 import demo
+from .cases import alone, each
 from .gpu import GpuTest
 
 
@@ -83,7 +84,7 @@ struct Pair { float x; int n; };
 Array<Pair> a(1);
 cpu void main() { a[0].n=17; a[0].x=sqrt(4.0); print(a[0].n); }
 """
-        self.assertIn("vg.write<float>(v_a, 0, sqrtf(4.0f), offsetof(T_Pair, m_x)", demo.lower(source)[-1])
+        self.assertIn("vg.write<float>(v_a, 0, sqrtf(4.0f), offsetOf<T_Pair>([](auto& v) -> auto& { return v.m_x; })", demo.lower(source)[-1])
 
 
 class BindingGpuTest(GpuTest):
@@ -146,7 +147,8 @@ class PlacementGpuTest(GpuTest):
         values, stats = self.run_program(ALIAS)
         self.assertEqual(values, [1110, 1111, 1112, 1113])
         # The CPU patch belongs to the saved value. No GPU operation observes it.
-        self.assertEqual((stats["upload_bytes"], stats["download_bytes"]), (0, 16))
+        # The second read of the result fetches all of it.
+        self.assertEqual((stats["upload_bytes"], stats["download_bytes"]), (0, 4 + 16))
         self.assertEqual(stats["copy_bytes"], 4)
 
     def test_member_transfer(self):
@@ -201,30 +203,31 @@ cpu void main() {
         self.assertEqual((stats["uploads"], stats["upload_bytes"]), (3, 65544))
         self.assertLess(stats["arrays"], 10)
 
+    @alone
     def test_single_element_over_update_limit(self):
-        fields = " ".join(f"vec4 f{i};" for i in range(4097))
+        """16 bytes more than Vulkan can write into a buffer with one command. LLVM takes 5 GB for such a value."""
+        fields = " ".join(f"mat4 f{i};" for i in range(1024)) + " vec4 last;"
         source = """
 struct Big { FIELDS };
 Array<Big> a(2);
 cpu void main(){
-    a[1].f4096.x = 9;
+    a[1].last.x = 9;
     a[0] = a[1];
-    print(a[0].f4096.x);
+    print(a[0].last.x);
 }
 """
         self.assertEqual(self.run_program(source.replace("FIELDS", fields))[0], [9])
 
-    def test_dynamic_values_and_errors(self):
+    @each(("device", "mixed", "mixed-reverse"))
+    def test_dynamic_values_and_errors(self, policy):
         from .test_values import REGION, WORK
-        for policy in ("device", "mixed", "mixed-reverse"):
-            with self.subTest(policy=policy):
-                values, stats = self.run_program(REGION, policy)
-                self.assertEqual(values, [17, 1, 0])
-                self.assertEqual(stats["host_reads"], 3)
-                for arg in ("chosen.length()", "count", "one[0]"):
-                    values, stats = self.run_program(WORK.replace("VALUE", arg), policy)
-                    self.assertEqual(values, [3, 0])
-                    self.assertEqual((stats["host_reads"], stats["indirect"]), (2, 1))
-                with self.assertRaises(subprocess.CalledProcessError) as error:
-                    self.run_program(RESIZE, policy)
-                self.assertIn("out of bounds", error.exception.stdout)
+        values, stats = self.run_program(REGION, policy)
+        self.assertEqual(values, [17, 1, 0])
+        self.assertEqual(stats["host_reads"], 3)
+        for arg in ("chosen.length()", "count", "one[0]"):
+            values, stats = self.run_program(WORK.replace("VALUE", arg), policy)
+            self.assertEqual(values, [3, 0])
+            self.assertEqual((stats["host_reads"], stats["indirect"]), (2, 1))
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.run_program(RESIZE, policy)
+        self.assertIn("out of bounds", error.exception.stdout)

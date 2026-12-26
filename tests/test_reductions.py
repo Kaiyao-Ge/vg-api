@@ -6,6 +6,7 @@ import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
 from .reference import evaluate
+from .shaders import opcodes
 
 
 BOUNDARIES = (1, GROUP_SIZE - 1, GROUP_SIZE, GROUP_SIZE + 1)
@@ -21,7 +22,8 @@ class ReductionTest(unittest.TestCase):
         self.assertEqual(len(demo.parse(self.source, fuse=False).batches()), 7)
         first, second, _, _, dot, _ = program.functions["stats"].body
         self.assertEqual((first.op, first.name, dot.name), ("reduce", "sum", "sum"))
-        self.assertEqual(dot.body[-1].args[-1].op, "*")
+        product = dot.body[-1].args[-1]
+        self.assertEqual((product.op, [a.op for a in product.args]), ("*", ["load", "load"]))
         partial = first.body[-1].args[0].name
         self.assertEqual(program.effects(first), {"a": "read", "b": "read", partial: "write"})
         self.assertEqual(program.effects(second), {partial: "read", "total": "write"})
@@ -29,7 +31,7 @@ class ReductionTest(unittest.TestCase):
         plan, shaders, _, _, host = demo.codegen.lower(program)
         self.assertEqual(len(shaders), 6)
         self.assertNotIn("v_terms", host)
-        self.assertIn("barrier()", shaders["0.comp"])
+        self.assertIn("ControlBarrier", opcodes(shaders["0.comp"]))
         self.assertEqual(plan.count("kernel stats"), 6)
 
     def test_single_group_and_observed_map(self):
@@ -229,6 +231,23 @@ cpu void main() {
 """
         source = source.replace("(N)", f"({GROUP_SIZE + 3})")
         self.assertEqual(self.compute(source, dispatches=4, waits=2), ["20", "44"])
+
+    def test_a_long_reduction_after_a_short_one(self):
+        source = """
+int x = 0;
+int y = 0;
+gpu void run(Array<int> a, Array<int> b) { x = sum(a); y = sum(b); }
+cpu void main() {
+    int n = 4;
+    Array<int> a(n); Array<int> b(250*n);
+    a[0] = 7;
+    for (int i = 0; i < b.length(); ++i) b[i] = 1;
+    run(a, b);
+    print(x);
+    print(y);
+}
+"""
+        self.assertEqual(self.compute(source, dispatches=3), ["7", "1000"])
 
     def test_two_gpu_calls(self):
         source = """

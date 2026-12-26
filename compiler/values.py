@@ -1,36 +1,123 @@
 """A CPU call may forward a device scalar without observing its contents."""
+from collections import Counter
 from dataclasses import replace
 
-from .access import fault_buffer
-from .ir import BOOL, F32, I32, Function, Op, Type, diagnostic
-from .streams import substitute
+from .access import fault_buffer, publish_count
+from .ir import BOOL, F32, I32, PARTS, Function, Op, Type, diagnostic
+from .layout import RULES
+from .streams import ONE, ZERO, single, substitute
+from .versions import location
+
+
+FORMULA = {"literal", "var", "member", "select", "builtin", *RULES}
+
+
+def inline_calls(functions, state):
+    """Replace a call of a one-line formula by the formula, as long as this evaluates every argument once.
+
+    Proofs, constants and the shaders then see through functions such as clamp.
+    """
+    formulas = {}
+
+    def formula(name):
+        """The body, itself without such calls. None if it is more than arithmetic with the parameters."""
+        if name not in formulas:
+            fn, formulas[name] = functions[name], None
+            if len(fn.body) == 1 and fn.body[0].op == "return" and fn.body[0].args:
+                value = rewrite(fn.body[0].args[0], fn.stage)
+                # An array or a record with arrays is a copy in the callee.
+                if all(n.op in FORMULA and not n.type.value and n.type.name not in state for n in value.walk()):
+                    # How often each parameter occurs, and how often no arm of a condition can skip it.
+                    formulas[name] = value, *(Counter(n for n in walk if n.op == "var")
+                                              for walk in (value.walk(), certain(value)))
+        return formulas[name]
+
+    def rewrite(node, stage):
+        if not (node.args or node.body):
+            return node
+        node = replace(node, args=tuple(rewrite(a, stage) for a in node.args),
+                       body=tuple(rewrite(s, stage) for s in node.body))
+        found = formula(node.name) if node.op == "call" and node.name in functions else None
+        # A call among the arguments of CPU code can change the other arguments.
+        if not found or stage == "cpu" and any(n.op in ("call", "sequence") for a in node.args for n in a.walk()):
+            return node
+        values = dict(zip(functions[node.name].params, node.args))
+        value, uses, always = found
+        if any(a.op not in ("literal", "var") and (uses[p] != 1 or always[p] != 1) for p, a in values.items()):
+            return node
+
+        def fill(n):
+            return values.get(n) or replace(n, args=tuple(map(fill, n.args)), site=node.site)
+
+        return fill(value)
+
+    for name, fn in functions.items():
+        functions[name] = replace(fn, body=tuple(rewrite(s, fn.stage) for s in fn.body))
+
+
+def certain(node):
+    """What is evaluated whichever arms the conditions choose."""
+    yield node
+    for a in node.args[:1 if node.op == "select" else None]:
+        yield from certain(a)
 
 
 def order_values(functions, temporary, state):
-    """Bind earlier operands before a later call can change their source."""
+    """Bind the operands around a call, so that each is evaluated once and from left to right."""
+    def calls(node):
+        return any(x.op == "call" or x.name == "nextFrame" for x in node.walk())
+
+    def part(arg):
+        """The part of an image that this names, perhaps after the calls for its numbers."""
+        return part(arg.args[0]) if arg.op == "sequence" else arg if arg.op in PARTS else None
+
     def order(node):
         if not (node.args or node.body):
             return node
         node = replace(node, args=tuple(map(order, node.args)), body=tuple(map(order, node.body)))
-        if len(node.args) < 2 or node.op in ("let", "assign", "for", "select"):
+        if (not node.args or node.op in ("let", "for", "select", "return")
+                or node.op == "assign" and not part(node.args[0])):
             return node
+
+        def settled(arg):
+            """A call cannot change these. Most operations only name an array, but some copy its handle."""
+            if arg.type.value:
+                return location(arg) and node.op not in ("construct", "reshape", "build")
+            return arg.op in ("literal", "var") and arg.type.name not in state
+
+        def place(arg):
+            """A name stays in the expression, but the numbers of a part are evaluated in their turn."""
+            if arg.op not in PARTS:
+                return arg
+            base, index = arg.args
+            base = place(base)
+            return replace(arg, args=(base, index if settled(index) else bind(index)))
+
+        def bind(arg):
+            var = temporary("vgArg", None, arg.type)
+            before.append(Op("let", args=(var, arg)))
+            return var
+
         args, before = list(node.args), []
         # Keep the sequence inside its expression, including in a conditional
-        # arm or loop condition. A reference already names a stable object.
+        # arm or loop condition.
         last = max((i for i, arg in enumerate(args)
-                    if arg.type.name in state and arg.op != "var" or any(
-                        op.op == "call" or op.name == "nextFrame" for op in arg.walk())), default=0)
-        for i, arg in enumerate(args[:last]):
+                    if arg.type.name in state and arg.op != "var" or calls(arg)), default=0)
+        # C++ may evaluate the operands that stay in one expression in any order.
+        if calls(args[last]) and not all(map(settled, args[last+1:])):
+            last += 1
+        for i, arg in enumerate(args):
+            if arg.op == "sequence" and part(arg):
+                before += arg.body
+                arg = args[i] = arg.args[0]  # The operation has to see which part it is.
+            if i >= last:
+                continue
             if node.op == "call" and node.name in functions:
                 fn = functions[node.name]
                 if fn.params[i].name in fn.writable or fn.external and "write" in fn.external[i]:
+                    args[i] = place(arg)
                     continue
-            if (arg.op in ("literal", "mesh") or node.op == "store" and i == 0
-                    or arg.type.resource and arg.op == "var" and node.op not in ("construct", "reshape")):
-                continue
-            var = temporary("vgArg", None, arg.type)
-            before.append(Op("let", args=(var, arg)))
-            args[i] = var
+            args[i] = place(arg) if settled(arg) else bind(arg)
         if not before:
             return node
         return Op("sequence", node.type, (replace(node, args=tuple(args)),), body=tuple(before))
@@ -44,10 +131,10 @@ def forward_values(program, temporary):
     """Follow plain scalar bindings from producers to actual GPU consumers."""
     functions = program.functions.copy()
     results = program.scalar_outputs()
+    live = {name: program.live(name) for name in functions}
 
     def dynamic(src):
-        return (src.op != "var" or src.name in program.dynamic_params.get(name, ())
-                or (src not in functions[name].params and src.name in program.counts))
+        return src.op != "var" or src.name in live[name]
 
     # Keys are (function, local or parameter), with None for a return.
     # Arithmetic and predicates stop forwarding, even when their inputs
@@ -108,15 +195,14 @@ def forward_values(program, temporary):
     deferred = {key for key in deferred if key[0] not in program.exports and functions[key[0]].external is None}
     # Writable CPU fields use the same scalar reference ABI at both ends.
     deferred.difference_update(references)
-    # The host multiplies several extents before it can launch a loop.
-    deferred.difference_update((key, n) for key, f in functions.items() if f.entry for loop in f.body
-                               if len(loop.args) > 1 and loop.args[1].op == "range" for n in loop.args[1].args)
+    # The host allocates temporaries and multiplies several extents before it can launch a loop.
+    deferred.difference_update((key, n) for key, f in functions.items() if f.entry for s in (
+        *program.entering.get(key, ()),
+        *(loop.args[1] for loop in f.body if len(loop.args) > 1 and loop.args[1].op == "range")) for n in s.walk())
 
     writes = {key: {k for s in f.body for k, mode in program.effects(s).items() if "write" in mode}
               for key, f in functions.items() if f.entry}
-    resizes = {key for key, updated in writes.items()
-               if not updated.isdisjoint(program.counts.values())
-               or not updated.isdisjoint(program.domains.get(key, ()))}
+    resizes = {key for key, updated in writes.items() if any(p.name in updated for p in program.packets(key).values())}
 
     def array(var):
         return replace(var, type=Type("Array", var.type))
@@ -136,7 +222,7 @@ def forward_values(program, temporary):
             at = temporary("vgAt", None, Type("Array", I32) if on_gpu else I32)
             dst = temporary("vgOutput", None, kind)
             packet = temporary("vgExtent", None)
-            program.domains[fn_name] = {packet.name: data.name}
+            program.entering[fn_name] = Op("let", args=(packet, Op("packet", packet.type, (data,)))),
             i = Op("word", I32, (at,)) if on_gpu else at
             length = Op("device_length", I32, (packet,))
             valid = Op("valid", BOOL, (fault_buffer(program, temporary), i, length), site=site)
@@ -203,31 +289,22 @@ def forward_values(program, temporary):
         program.functions[name] = replace(fn, params=params, result=result, body=body)
 
 
-ZERO = Op("literal", I32, name="0")
-ONE = Op("literal", I32, name="1")
-
-
-def single(*statements, name=""):
-    return Op("parallel", args=(Op("builtin_var", I32, name="vgIndex"), ONE),
-              body=statements, name=name)
-
-
 def launches(program, temporary, steps, bindings):
     """A range consumes a count. Only a proven domain already has a command."""
     for step in steps:
         loop = substitute(step, bindings) if bindings else step
         if loop.op == "parallel" and loop.name != "map":
             index, count = loop.args[:2]
+            on_device = any(x.op in ("word", "load", "device_length") for x in count.walk())
             if count.op == "word" and count.name == "domain":
                 packet = count.args[0]
-            elif count.op == "range" and any(x.op in ("word", "load") for x in count.walk()):
+            elif on_device and count.op == "range":
                 message = "vulkan: a range over several axes requires lengths known before the launch"
                 raise ValueError(diagnostic("E0102", message, count.site))
-            elif any(x.op in ("word", "load", "select") for x in count.walk()):
-                packet = temporary("vgWork", 4)
-                n = Op("builtin_var", I32, name="vgN")
+            elif on_device:
                 checked = Op("checked_count", I32, (fault_buffer(program, temporary), count), site=loop.site)
-                yield single(Op("let", args=(n, checked)), Op("publish", args=(packet, n)))
+                packet, check = publish_count(temporary, checked)
+                yield check
             else:
                 yield loop
                 continue

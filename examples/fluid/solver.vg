@@ -1,36 +1,125 @@
-import "first/scene.vg";
+// Core of Pavel Dobryakov's WebGL Fluid Simulation, ported to VG. See LICENSE.
+// Row 0 is at the bottom. Velocity is in simulation cells per second.
+struct Flow { float x; float y; };
+struct Ink { float r; float g; float b; };
+struct Brush { float x; float y; float dx; float dy; float r; float g; float b; };
+struct Cell { int l; int r; int b; int t; };  // columns l and r, rows b and t
+struct Taps { int y; int x; int t; int r; float v; float u; };
 
-// Each iteration reads its neighbours at the start of this sweep.
-gpu void relax(Array<Cell> grid, Array<float> rhs, Array<float>& p) {
-    parallel for (int i : range(p.length())) {
-        Cell n = grid[i];
-        p[i] = 0.25*(p[n.l]+p[n.r]+p[n.b]+p[n.t]-rhs[i]);
+// A closed face points back to its cell, at a wall and at the outer boundary.
+gpu void topology(Array<int,2> wall, Array<Cell,2>& grid) {
+    parallel for (int y, int x : range(wall.length(0),wall.length(1))) {
+        Cell n = Cell{x,x,y,y};
+        if (wall[y,x]==0) {
+            if (x>0 && wall[y,x-1]==0) n.l = x-1;
+            if (x+1<wall.length(1) && wall[y,x+1]==0) n.r = x+1;
+            if (y>0 && wall[y-1,x]==0) n.b = y-1;
+            if (y+1<wall.length(0) && wall[y+1,x]==0) n.t = y+1;
+        }
+        grid[y,x] = n;
     }
 }
 
-cpu void projectVelocity(Array<Cell> grid, Array<Flow>& u, Array<float>& p) {
-    Array<float> rhs(p.length());
+gpu float spot(int y, int x, int h, int w, Brush pen) {
+    float dx = ((float(x)+0.5)/float(w)-pen.x)*(4.0/3.0);
+    float dy = (float(y)+0.5)/float(h)-pen.y;
+    return exp(-300.0*(dx*dx+dy*dy));
+}
+
+gpu void splat(Array<Flow,2>& u, Array<Ink,2>& dye, Brush pen) {
+    parallel for (int y, int x : range(u.length(0),u.length(1))) {
+        float a = spot(y,x,u.length(0),u.length(1),pen);
+        u[y,x] = {u[y,x].x+a*pen.dx,u[y,x].y+a*pen.dy};
+    }
+    parallel for (int y, int x : range(dye.length(0),dye.length(1))) {
+        float a = spot(y,x,dye.length(0),dye.length(1),pen);
+        dye[y,x] = {dye[y,x].r+a*pen.r,dye[y,x].g+a*pen.g,dye[y,x].b+a*pen.b};
+    }
+}
+
+// The temporary holds curl, then divergence.
+gpu void forces(Array<Cell,2> grid, Array<Flow,2>& u, Array<float,2>& tmp, Array<float,2>& p) {
+    parallel for (int y, int x : range(u.length(0),u.length(1))) {
+        Cell n = grid[y,x];
+        tmp[y,x] = 0.5*(u[y,n.r].y-u[y,n.l].y-u[n.t,x].x+u[n.b,x].x);
+    }
+    parallel for (int y, int x : range(u.length(0),u.length(1))) {
+        Cell n = grid[y,x];
+        float dx = 0.5*(abs(tmp[n.t,x])-abs(tmp[n.b,x]));
+        float dy = 0.5*(abs(tmp[y,n.l])-abs(tmp[y,n.r]));
+        float f = (30.0*tmp[y,x])/(sqrt(dx*dx+dy*dy)+0.0001)/60.0;
+        u[y,x] = {clamp(u[y,x].x+dx*f,-1000.0,1000.0),clamp(u[y,x].y+dy*f,-1000.0,1000.0)};
+    }
+    parallel for (int y, int x : range(u.length(0),u.length(1))) {
+        Cell n = grid[y,x];
+        Flow a = u[y,x];
+        float l = n.l==x ? -a.x : u[y,n.l].x;
+        float r = n.r==x ? -a.x : u[y,n.r].x;
+        float b = n.b==y ? -a.y : u[n.b,x].y;
+        float t = n.t==y ? -a.y : u[n.t,x].y;
+        tmp[y,x] = 0.5*(r-l+t-b);
+        p[y,x] *= 0.8;
+    }
+}
+
+// Each iteration reads its neighbours at the start of this sweep.
+gpu void relax(Array<Cell,2> grid, Array<float,2> rhs, Array<float,2>& p) {
+    parallel for (int y, int x : range(p.length(0),p.length(1))) {
+        Cell n = grid[y,x];
+        p[y,x] = 0.25*(p[y,n.l]+p[y,n.r]+p[n.b,x]+p[n.t,x]-rhs[y,x]);
+    }
+}
+
+gpu void subtractGradient(Array<Cell,2> grid, Array<float,2> p, Array<Flow,2>& u) {
+    parallel for (int y, int x : range(p.length(0),p.length(1))) {
+        Cell n = grid[y,x];
+        u[y,x] = {u[y,x].x-(p[y,n.r]-p[y,n.l]),u[y,x].y-(p[n.t,x]-p[n.b,x])};
+    }
+}
+
+cpu void projectVelocity(Array<Cell,2> grid, Array<Flow,2>& u, Array<float,2>& p) {
+    Array<float,2> rhs(p.length(0),p.length(1));
     forces(grid,&u,&rhs,&p);
     for (int k=0; k<20; ++k) relax(grid,rhs,&p);
     subtractGradient(grid,p,&u);
 }
 
-gpu void advect(Array<Flow>& u, int w, Array<Ink>& dye, int dw) {
-    int h = u.length()/w;
-    int dh = dye.length()/dw;
-    parallel for (int i : range(u.length())) {
-        int y = i/w;
-        Sample s = taps(float(i-y*w)-u[i].x/60.0,float(y)-u[i].y/60.0,w,h);
-        Flow v = velocityAt(s,u[s.a],u[s.b],u[s.c],u[s.d]);
-        u[i] = Flow{v.x/(1.0+0.2/60.0),v.y/(1.0+0.2/60.0)};
+// Bilinear interpolation between cell centers, clamped at the edges.
+gpu Taps taps(float y, float x, int h, int w) {
+    float v = clamp(y,0.0,float(h-1));
+    float u = clamp(x,0.0,float(w-1));
+    int j = int(v);
+    int i = int(u);
+    return Taps{j,i,min(j+1,h-1),min(i+1,w-1),v-j,u-i};
+}
+gpu float lerp(float a, float b, float t) { return a+(b-a)*t; }
+gpu Flow mixFlow(Taps s, Flow a, Flow b, Flow c, Flow d) {
+    return Flow{lerp(lerp(a.x,b.x,s.u),lerp(c.x,d.x,s.u),s.v),
+                lerp(lerp(a.y,b.y,s.u),lerp(c.y,d.y,s.u),s.v)};
+}
+gpu Ink mixInk(Taps s, Ink a, Ink b, Ink c, Ink d) {
+    return Ink{lerp(lerp(a.r,b.r,s.u),lerp(c.r,d.r,s.u),s.v),
+               lerp(lerp(a.g,b.g,s.u),lerp(c.g,d.g,s.u),s.v),
+               lerp(lerp(a.b,b.b,s.u),lerp(c.b,d.b,s.u),s.v)};
+}
+gpu Flow flowAt(Array<Flow,2> u, Taps s) { return mixFlow(s,u[s.y,s.x],u[s.y,s.r],u[s.t,s.x],u[s.t,s.r]); }
+gpu Ink inkAt(Array<Ink,2> dye, Taps s) { return mixInk(s,dye[s.y,s.x],dye[s.y,s.r],dye[s.t,s.x],dye[s.t,s.r]); }
+
+gpu void advect(Array<Flow,2>& u, Array<Ink,2>& dye) {
+    int h = u.length(0);
+    int w = u.length(1);
+    int dh = dye.length(0);
+    int dw = dye.length(1);
+    parallel for (int y, int x : range(h,w)) {
+        Taps s = taps(y-u[y,x].y/60.0,x-u[y,x].x/60.0,h,w);
+        Flow v = flowAt(u,s);
+        u[y,x] = {v.x/(1.0+0.2/60.0),v.y/(1.0+0.2/60.0)};
     }
-    parallel for (int i : range(dye.length())) {
-        int y = i/dw;
-        int x = i-y*dw;
-        Sample t = taps((float(x)+0.5)*w/dw-0.5,(float(y)+0.5)*h/dh-0.5,w,h);
-        Flow v = velocityAt(t,u[t.a],u[t.b],u[t.c],u[t.d]);
-        Sample s = taps(float(x)-v.x*dw/w/60.0,float(y)-v.y*dh/h/60.0,dw,dh);
-        Ink a = inkAt(s,dye[s.a],dye[s.b],dye[s.c],dye[s.d]);
-        dye[i] = Ink{a.r/(1.0+1.0/60.0),a.g/(1.0+1.0/60.0),a.b/(1.0+1.0/60.0)};
+    parallel for (int y, int x : range(dh,dw)) {
+        Taps t = taps((float(y)+0.5)*h/dh-0.5,(float(x)+0.5)*w/dw-0.5,h,w);
+        Flow v = flowAt(u,t);
+        Taps s = taps(float(y)-v.y*dh/h/60.0,float(x)-v.x*dw/w/60.0,dh,dw);
+        Ink a = inkAt(dye,s);
+        dye[y,x] = {a.r/(1.0+1.0/60.0),a.g/(1.0+1.0/60.0),a.b/(1.0+1.0/60.0)};
     }
 }

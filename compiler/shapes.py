@@ -1,7 +1,11 @@
 """Axes stay explicit until every check and version is settled, then become one address."""
 from dataclasses import replace
+from functools import reduce
 
 from .ir import I32, Op
+
+
+LANE = Op("builtin_var", I32, name="vgIndex")
 
 
 def axes(x):
@@ -17,35 +21,38 @@ def shape(a):
 
 def flatten(program, node, params=(), sources={}):
     """Kernels receive extents as hidden integers and only compute flat addresses."""
-    lane = Op("builtin_var", I32, name="vgIndex")
     index = node.args[0]
 
-    def extent(a, k):
-        a = sources.get(a.name, a)
-        if a not in params and a.name in program.shapes and a.name not in program.rebound:
-            return Op("literal", I32, name=str(program.shapes[a.name][k]))
-        length = Op("axis", I32, (a,), str(k))
+    def hidden(value):
         for name, known in program.axes.items():
-            if known == length:
+            if known == value:
                 break
         else:
             name = program.temporary("vgAxis", None, I32).name
-            program.axes[name] = length
+            program.axes[name] = value
         return Op("global", I32, name=name)
+
+    def extent(a, k):
+        a = sources.get(a.name, a)
+        if a not in params and a.name in program.shapes and (None, a.name) not in program.capacities:
+            return Op("literal", I32, name=str(program.shapes[a.name][k]))
+        return hidden(Op("axis", I32, (a,), str(k)))
 
     def visit(n):
         if n.op == "axis":
             return extent(*n.args, int(n.name))
+        if n.op == "length" and n.args[0].type.image:
+            return reduce(lambda x, y: Op("*", I32, (x, y)), (extent(*n.args, k) for k in range(n.args[0].type.rank)))
         if not (n.args or n.body):
             return n
         if n.op == "valid" and program.target != "vulkan":
             n = replace(n, args=n.args[:2])  # Only a GPU dispatch selects a shader.
         args = tuple(map(visit, n.args))
-        if n.op in ("load", "store", "reserve", "owned") and n.args[1].op == "index":
+        if n.op in ("load", "store", "reserve", "owned") and n.args[1].op == "index" and not n.args[0].type.image:
             sizes = [extent(n.args[0], k) for k in range(len(axes(n.args[1])))]
             address, *rest = axes(args[1])
             if n.args[1] == index and sizes == counts:
-                address = lane
+                address = LANE
             else:
                 for i, size in zip(rest, sizes[1:]):
                     address = Op("+", I32, (Op("*", I32, (address, size)), i))
@@ -54,8 +61,9 @@ def flatten(program, node, params=(), sources={}):
 
     if index.op != "index":
         return visit(node)
-    counts = [visit(n) for n in axes(node.args[1])]
-    prefix, rest = [], lane
+    # The body may change an element that sets an axis.
+    counts = [hidden(n) if any(x.op == "load" for x in n.walk()) else visit(n) for n in axes(node.args[1])]
+    prefix, rest = [], LANE
     for var, size in zip(axes(index)[:0:-1], counts[:0:-1]):
         outer = program.temporary("vgRow", None, I32)
         inner = Op("-", I32, (rest, Op("*", I32, (outer, size))))
@@ -63,4 +71,10 @@ def flatten(program, node, params=(), sources={}):
         rest = outer
     prefix.append(Op("let", args=(axes(index)[0], rest)))
     node = visit(node)
-    return replace(node, args=(lane, node.args[1]), body=(*prefix, *node.body))
+    return replace(node, args=(replace(index, body=tuple(prefix)), replace(node.args[1], args=tuple(counts))))
+
+
+def unfold(loop):
+    """A loop over the flat index, which starts by computing the axes."""
+    index, *rest = loop.args
+    return replace(loop, args=(LANE, *rest), body=(*index.body, *loop.body)) if index.op == "index" else loop

@@ -13,14 +13,14 @@ def header(program):
         for p, mode in zip(fn.params, fn.external):
             if mode:
                 const = "const " if mode == "read" else ""
-                axes = [f"_{k}" for k in range(p.type.rank)] if p.type.rank > 1 else [""]
+                axes = range(p.type.rank) if p.type.rank > 1 else [""]
                 args.append(const + C_TYPE[p.type.element] + "* v_" + p.name)
-                args.extend(f"int32_t n_{p.name}{k}" for k in axes)
+                args.extend(f"int32_t n{k}_{p.name}" for k in axes)
             else:
                 args.append(C_TYPE[p.type] + " v_" + p.name)
         if fn.result != VOID:
             args.append(C_TYPE[fn.result] + "* result")
-        declarations.append(f"int32_t vg_ext_{name}({', '.join(args)});")
+        declarations.append(f"int32_t vg_ext_{fn.provided or name}({', '.join(args)});")
     return """#pragma once
 #include <stdint.h>
 #ifdef __cplusplus
@@ -57,7 +57,7 @@ def wrapper(name, fn):
     if fn.result != VOID:
         lines.append(C_TYPE[fn.result] + " result{};")
         args.append("&result")
-    lines.append(f"call.check(vg_ext_{name}({', '.join(args)}));")
+    lines.append(f"call.check(vg_ext_{fn.provided or name}({', '.join(args)}));")
     if fn.result == STRING:
         lines.append("auto value = call.copyString(result);")
     lines.extend(outputs)

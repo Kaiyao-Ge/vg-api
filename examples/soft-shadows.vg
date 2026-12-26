@@ -1,0 +1,113 @@
+// Soft shadows of a round lamp (PCSS): sharp where an object touches the floor, wider with the distance.
+import "scene.vg";
+
+struct Thing { vec3 center; vec3 size; float turn; vec3 color; };
+struct Point { vec3 world; vec3 normal; vec3 color; };
+
+int method = 2;  // 0: hard shadow, 1: the same filter everywhere, 2: PCSS
+float lampRadius = 0.7;
+float lampReach = 0.8;  // the tangent of half the angle that the shadow map covers
+float lampNear = 4.5;
+float lampFar = 20;
+vec3 lampAt = vec3(-5, 9, 3);
+mat4 lamp;
+mat4 camera;
+
+Array<Thing> things = {
+    { vec3(0, -0.25, 0), vec3(16, 0.5, 16), 0, vec3(0.62, 0.60, 0.56) },
+    { vec3(-1.5, 2, -1), vec3(0.3, 4, 0.3), 20, vec3(0.75, 0.25, 0.15) },
+    { vec3(-3.2, 0.5, 1.2), vec3(1, 1, 1), 35, vec3(0.20, 0.42, 0.65) },
+    { vec3(1.8, 1.55, 1.2), vec3(2.4, 0.12, 1.6), 0, vec3(0.70, 0.48, 0.25) },
+    { vec3(0.7, 0.75, 0.5), vec3(0.1, 1.5, 0.1), 0, vec3(0.70, 0.48, 0.25) },
+    { vec3(2.9, 0.75, 0.5), vec3(0.1, 1.5, 0.1), 0, vec3(0.70, 0.48, 0.25) },
+    { vec3(0.7, 0.75, 1.9), vec3(0.1, 1.5, 0.1), 0, vec3(0.70, 0.48, 0.25) },
+    { vec3(2.9, 0.75, 1.9), vec3(0.1, 1.5, 0.1), 0, vec3(0.70, 0.48, 0.25) },
+    { vec3(1.8, 1.86, 1.2), vec3(0.5, 0.5, 0.5), 25, vec3(0.30, 0.55, 0.30) },
+};
+
+gpu vec3 worldOf(Solid s, Thing t) { return t.center + rotateY(t.size*s.position, t.turn); }
+gpu Point placed(Solid s, Thing t) { return Point{ worldOf(s, t), rotateY(s.normal, t.turn), t.color }; }
+gpu vec4 fromLamp(Solid s, Thing t) { return lamp*vec4(worldOf(s, t), 1); }
+gpu vec4 fromEye(Solid s, Thing t) { return camera*vec4(worldOf(s, t), 1); }
+
+// A point (w = 1) or a direction (w = 0) seen from the lamp. z is the distance along its axis.
+gpu vec3 seenByLamp(vec4 v) {
+    vec4 q = lamp*v;
+    return vec3(lampReach*q.xy, q.w);
+}
+
+// Point i of n on a round disk of radius 1.
+gpu vec2 disk(int i, int n, float turn) {
+    float a = 2.3999632*i + turn;
+    return sqrt((i + 0.5)/n)*vec2(cos(a), sin(a));
+}
+
+// The lamp looks past p, off by a step at distance 1. The distance of what it sees there, or 0 if that is not above
+// the surface of p. The test with the normal lets a wide filter work without a large bias.
+gpu float blocker(Depth shadow, vec3 p, vec3 n, vec2 off) {
+    vec2 at = p.xy/p.z + off;
+    float z = lampNear*lampFar/(lampFar - sample(shadow, 0.5*at/lampReach + 0.5, 0)*(lampFar - lampNear));
+    return z < p.z && dot(z*vec3(at,1) - p, n) > 0.02 ? z : 0;
+}
+
+// The lamp as p sees it through a hole at distance z from the lamp, measured at distance 1.
+gpu float spread(vec3 p, float z) { return lampRadius*(p.z - z)/(p.z*z); }
+
+// The visible part of the lamp.
+gpu float visible(Depth shadow, vec3 p, vec3 n, float turn) {
+    if (method == 0) return blocker(shadow, p, n, vec2(0)) > 0 ? 0 : 1.0;
+    float radius = 0.02;
+    if (method == 2) {
+        float sum = 0;
+        int found = 0;
+        for (int i = 0; i < 32; ++i) {
+            // More of the steps are short, because a near blocker hides the lamp only from close by.
+            vec2 d = disk(i, 32, turn);
+            vec2 off = spread(p, lampNear)*dot(d, d)*d;
+            float z = blocker(shadow, p, n, off);
+            if (z == 0 || length(off) > spread(p, z)) continue;
+            sum += z;
+            ++found;
+        }
+        if (found == 0) return 1;
+        radius = spread(p, sum/found);
+    }
+    int hidden = 0;
+    for (int i = 0; i < 64; ++i)
+        if (blocker(shadow, p, n, radius*disk(i, 64, turn)) > 0) ++hidden;
+    return 1 - hidden/64.0;
+}
+
+gpu void cast(Mesh<Solid> cube, Array<Thing> things, Depth& shadow) {
+    parallel for (auto f : instances(front(cube), things, fromLamp, fromLamp, target(shadow))) f.emit();
+}
+gpu void draw(Mesh<Solid> cube, Array<Thing> things, Depth shadow, Image<vec4>& picture, Depth& z) {
+    parallel for (auto f : instances(front(cube), things, fromEye, placed, target(smooth(picture), z))) {
+        vec3 toLamp = lampAt - f.world;
+        float light = 65.0*max(dot(f.normal, normalize(toLamp)), 0)/dot(toLamp, toLamp);
+        if (light > 0) {
+            // Another turn of the disk in each pixel changes bands into fine noise.
+            float turn = 6.2831853*fract(52.9829189*fract(dot(f.pixel, vec2(0.06711056, 0.00583715))));
+            light *= visible(shadow, seenByLamp(vec4(f.world, 1)), seenByLamp(vec4(f.normal, 0)), turn);
+        }
+        f.emit(tone(f.color*(light*vec3(1, 0.93, 0.82) + (0.75 + 0.25*f.normal.y)*vec3(0.13, 0.16, 0.22))));
+    }
+}
+
+cpu void main() {
+    Mesh<Solid> shape = cube();
+    lamp = perspective(lampAt, vec3(0), 2*atan(lampReach), 1, lampNear, lampFar);
+    while (nextFrame()) {
+        float turn = 1.5 + 0.1*seconds();
+        camera = perspective(vec3(8*cos(turn), 5.5, 8*sin(turn)), vec3(0.3, 0.6, 0), radians(45), 1280.0/720, 0.1, 40);
+
+        Depth shadow(2048,2048);
+        cast(shape, things, &shadow);
+
+        Image<vec4,srgb8> picture(720,1280);
+        Depth z(720,1280);
+        clear(picture, vec4(0.02, 0.025, 0.035, 1));
+        draw(shape, things, shadow, &picture, &z);
+        present(picture);
+    }
+}

@@ -1,20 +1,22 @@
 #pragma once
 #include "backend.hpp"
+#include <deque>
 
 namespace vg {
 // Spans belong to the caller for one invocation. A persistent array belongs to
 // exactly one session and can cross any number of invocations without a copy.
 class Session {
   std::shared_ptr<int> identity = std::make_shared<int>();
+  // Every copy means the same array, also after VG has replaced its storage.
   template <class T> struct Resident {
     std::shared_ptr<int> owner;
-    Array<T> value;
+    std::shared_ptr<Array<T>> value;
   };
 
-  template <class T> Array<T> resolve(const Resident<T>& a) const {
+  template <class T> Array<T>& resolve(const Resident<T>& a) const {
     if (a.owner != identity)
       throw std::invalid_argument("Array belongs to another VG session");
-    return a.value;
+    return *a.value;
   }
 
   template <class T> Array<T> make(size_t count) const {
@@ -28,74 +30,71 @@ protected:
   Frames& frames;
   explicit Session(Frames& f) : frames(f) {}
 
+  // VG gets the handles themselves, because saving or replacing an array changes its handle.
   struct Call {
     Session& session;
+    using Handle = std::variant<Array<int>, Array<float>>;
     struct Span {
-      ArrayView view;
+      Handle& handle;
       uintptr_t start, end;
-      std::span<std::byte> output{};
     };
+    struct Output {
+      const ArrayView& view;
+      int length;
+      std::span<std::byte> host;
+    };
+    std::deque<Handle> handles{};  // Their addresses do not change.
     std::vector<Span> spans{};
-    std::vector<ArrayView> outputs{};
+    std::vector<Output> outputs{};
 
-    template<class T> void output(Array<T>& a) {
-      for (const auto& dst : outputs)
-        if (dst.storage == a.view.storage)
-          throw std::invalid_argument("VG E0103  overlapping writable host arguments");
-      outputs.push_back(a.view);
-    }
-
-    template<class F, class... T> auto run(F body, Array<T>&... args) {
-      auto publish = [&] {
-        size_t i = 0;
-        for (auto& view : {args.view...}) {
-          auto& dst = outputs[i++];
-          if (view.storage == dst.storage) continue;
-          session.frames.check();
-          if (view.count != dst.count)
-            throw std::invalid_argument("VG E0202  host output length changed");
-          session.frames.copyArray(view, dst);
-        }
-      };
-      if constexpr (std::is_void_v<std::invoke_result_t<F>>) {
-        body();
-        publish();
+    // Writable parameters come first. A read-only one of the same array gets a value of its own.
+    // The program relies on fixed lengths, but an earlier call may have left a filter result here.
+    template <class T, class Value> Array<Value>& pass(Array<Value>& a, std::span<std::byte> host = {}) {
+      a.view = session.frames.fixed(a.view, session.frames.length(a));
+      const bool written = std::ranges::any_of(outputs, [&](const auto& o) { return &o.view == &a.view; });
+      if constexpr (std::is_const_v<T>) {
+        return written ? std::get<Array<Value>>(handles.emplace_back(session.frames.share(a))) : a;
       } else {
-        auto result = body();
-        publish();
-        return result;
+        if (written)
+          throw std::invalid_argument("VG E0103  overlapping writable host arguments");
+        outputs.push_back({a.view, a.length(), host});
+        return a;
       }
     }
 
-    template <class T>
-    auto bind(const Resident<std::remove_const_t<T>>& value) { return session.resolve(value); }
+    template <class T> auto& bind(const Resident<std::remove_const_t<T>>& value) {
+      return pass<T>(session.resolve(value));
+    }
 
-    template <class T> Array<std::remove_const_t<T>> bind(std::span<T> data) {
+    template <class T> auto& bind(std::span<T> data) {
       using Value = std::remove_const_t<T>;
       const auto start = reinterpret_cast<uintptr_t>(data.data()), end = start + data.size_bytes();
-      std::span<std::byte> output;
+      std::span<std::byte> host;
       if constexpr (!std::is_const_v<T>)
-        output = std::as_writable_bytes(data);
+        host = std::as_writable_bytes(data);
       for (auto& s : spans) {
-        if (start == s.start && end == s.end) {
-          if (!output.empty())
-            s.output = output;
-          return {s.view};
-        }
+        auto* same = std::get_if<Array<Value>>(&s.handle);
+        if (same && start == s.start && end == s.end)
+          return pass<T>(*same, host);
         if (start < s.end && s.start < end)
           throw std::invalid_argument("Overlapping VG arguments require identical spans");
       }
-      auto a = session.make<Value>(data.size());
+      auto& handle = handles.emplace_back(session.make<Value>(data.size()));
+      auto& a = std::get<Array<Value>>(handle);
       session.frames.writeBytes(a.view, 0, std::as_bytes(data));
-      spans.push_back({a.view, start, end, output});
-      return a;
+      spans.push_back({handle, start, end});
+      return pass<T>(a, host);
     }
 
+    // The memory of the caller changes only after every result has passed.
     void finish() {
       session.frames.check();
-      for (auto& s : spans)
-        if (!s.output.empty())
-          session.frames.readBytes(s.view, 0, s.output);
+      for (const auto& o : outputs)
+        if (session.frames.length(o.view) != o.length)
+          throw std::invalid_argument("VG E0202  host output length changed");
+      for (const auto& o : outputs)
+        if (!o.host.empty())
+          session.frames.readBytes(o.view, 0, o.host);
     }
   };
 
@@ -117,10 +116,12 @@ public:
   Session(const Session&) = delete;
   bool nextFrame() { return frames.advance(); }
 
-  template <class T> auto array(size_t n) const { return Resident<T>{identity, make<T>(n)}; }
+  template <class T> auto array(size_t n) const {
+    return Resident<T>{identity, std::make_shared<Array<T>>(make<T>(n))};
+  }
   template <class T> auto array(std::span<const T> data) const {
     auto a = array<T>(data.size());
-    frames.writeBytes(a.value.view, 0, std::as_bytes(data));
+    frames.writeBytes(a.value->view, 0, std::as_bytes(data));
     return a;
   }
   template <class T> auto array(const std::vector<T>& data) const {
@@ -128,8 +129,8 @@ public:
   }
   template <class T> std::vector<T> values(const Resident<T>& value) const {
     frames.check();
-    auto a = resolve(value);
-    std::vector<T> data(a.length());
+    const auto& a = resolve(value);
+    std::vector<T> data(frames.length(a));
     frames.readBytes(a.view, 0, std::as_writable_bytes(std::span(data)));
     return data;
   }

@@ -8,6 +8,7 @@ import unittest
 
 import demo
 from .gpu import GpuTest
+from .test_app import BACKENDS, DEVICE
 
 
 class ModuleTest(unittest.TestCase):
@@ -25,7 +26,7 @@ class ModuleTest(unittest.TestCase):
         path.write_text(code, encoding="utf8")
 
     def test_diamond_imports_and_multiple_roots(self):
-        self.put("math/add.vg", "cpu int add(int x) { return x+1; }")
+        self.put("math/add.vg", "cpu int add(int x) { x += 1; return x; }")
         self.put("math/a.vg", 'import "add.vg"; cpu int a() { return add(3); }')
         self.put("b.vg", 'import "math/add.vg"; cpu int b() { return add(4); }')
         src = 'import "math/a.vg"; import "b.vg"; // import "missing.vg";'
@@ -53,17 +54,179 @@ class ModuleTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "export.*" + entry):
                 self.load(func, entry)
 
+        with self.assertRaisesRegex(ValueError, r"name of its own, there is f\(i32\) at app.vg:1, f\(f32\)"):
+            self.load("cpu void f(int x){} cpu void f(float x){}", "f")
+
     def test_module_diagnostics_preserve_import_location(self):
         self.put("sub.vg", "\ncpu void api(Array<vec3> a){}")
         with self.assertRaisesRegex(ValueError, r"sub\.vg.*2.*api"):
             self.load('import "sub.vg";', "api")
 
 
-def build_app(project, out, target="app"):
+def build_app(project, out, target="app", backend="vulkan"):
     subprocess.run(["cmake", "-S", project, "-B", out, "-G", "Ninja",
-                    "-DCMAKE_BUILD_TYPE=Release", f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
+                    "-DCMAKE_BUILD_TYPE=Release", f"-DVG_TARGET={backend}",
+                    f"-DPython3_EXECUTABLE={sys.executable}"], check=True)
     subprocess.run(["cmake", "--build", out, "--target", target], check=True)
     return out / (target + demo.EXE.suffix)
+
+
+class HostArrayTest(unittest.TestCase):
+    """A host array follows the value rules of the language, whatever stores it."""
+
+    def test_host_arrays_are_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.write_project(root)
+            for backend in BACKENDS:
+                app = build_app(root, root / backend, backend=backend)
+                for storage in ("mapped", "device", "auto") if backend == "vulkan" else ("mapped",):
+                    with self.subTest(backend=backend, storage=storage):
+                        p = subprocess.run([app, DEVICE or "", storage], text=True, capture_output=True)
+                        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                        self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
+                        lines = [line for line in p.stdout.splitlines() if ": " in line and "Vulkan" not in line]
+                        self.assertEqual(len(lines), 32, p.stdout)
+                        self.assertFalse([line for line in lines if len(set(line.split(": ")[1:])) > 1])
+
+    def write_project(self, root):
+        (root / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.25)
+project(client LANGUAGES CXX)
+add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_executable(app main.cpp)
+vg_add_module(app ops.vg copy keep put first keepPut mirror turn pick both exchange select total heavy)
+""")
+        (root / "ops.vg").write_text("""
+Array<int> saved(2);
+Array<int> row(2);
+cpu void copy(Array<int> a, Array<int>& b) { b = a; }
+cpu void keep(Array<int> a) { saved = a; }
+cpu void put(Array<int>& a, int v) { a[0] = v; }
+cpu int first() { return saved[0]; }
+cpu void keepPut(Array<int>& a, int v) { saved = a; a[0] = v; }
+cpu void exchange(Array<int>& a) { Array<int> t = a; a = saved; saved = t; }
+cpu void mirror(Array<int> a, Array<int>& b) { for (int i=0; i<b.length(); ++i) b[i] = a[a.length()-1-i]; }
+gpu void turn(Array<int>& b, Array<int> a) {
+    parallel for (int i : range(b.length())) b[i] = a[a.length()-1-i];
+}
+gpu bool good(int x) { return x > 2; }
+gpu void large(Array<int>& b) { b = filter(row, good); }
+cpu void pick(Array<int> a, Array<int>& b) { row = a; large(&b); }
+Array<int> source = {0,1,2,3,4,5,6,7};
+Array<int> chosen(8);
+gpu bool high(int x) { return x > 4; }
+gpu void choose() { chosen = filter(source, high); }
+cpu void select(Array<int>& a) { choose(); a = chosen; }
+gpu int added(Array<int> a) { return sum(a); }
+cpu int total(Array<int> a) { return added(a); }
+gpu int weigh(Array<int> a, int n) {
+    Array<int> kept = filter(a, good);
+    Array<int> twice(2*n);
+    parallel for (int i : range(kept.length())) twice[n+i] = kept[i];
+    return sum(twice);
+}
+cpu int heavy(Array<int> a, int n) { return weigh(a, n); }
+cpu void both(Array<int> a, Array<int>& b, Array<int>& c) { b = a; pick(a, &c); }
+""")
+        (root / "main.cpp").write_text(r"""
+#include "vg_module.hpp"
+#include <iostream>
+using Ints = std::vector<int>;
+std::string show(const Ints& a) {
+    std::string s;
+    for (size_t i = 0; i < std::min(a.size(), size_t(5)); ++i) s += std::to_string(a[i]) + " ";
+    return s;
+}
+void expect(const char* name, const Ints& got, const Ints& want) {
+    std::cout << name << ": " << (got == want ? show(want) : show(got) + "(wrong)") << ": " << show(want) << "\n";
+}
+void refuse(const char* name, auto body) {
+    std::string got = "accepted";
+    try { body(); } catch (const std::exception& e) { got = e.what(); }
+    const bool refused = got.find("VG E0202  host output length changed") != got.npos;
+    std::cout << name << ": " << (refused ? "E0202" : got) << ": E0202\n";
+}
+int main(int, char** argv) try {
+    vg::run({.device=argv[1], .storage=argv[2]}, [](vg::Module& m) {
+        for (int n : {2, 20000}) {
+            const Ints a(n, 1);
+            Ints b(n, 8);
+            m.copy(a, b);
+            expect("copy between spans", b, a);
+            auto r = m.array(a), s = m.array(Ints(n, 8)), t = s;
+            m.copy(r, s);
+            m.put(r, 9);
+            expect("copy between persistent arrays", m.values(s), a);
+            expect("copied handle", m.values(t), a);
+            expect("temporaries as long as a span", {m.heavy(Ints(n, 3), n)}, {3*n});
+        }
+        auto r = m.array(Ints{1,2});
+        m.keep(r);
+        m.put(r, 9);
+        expect("saved from a persistent array", {m.first()}, {1});
+        expect("persistent array after the save", m.values(r), {9,2});
+        Ints a{3,4};
+        m.keepPut(a, 9);
+        expect("saved from a span", {m.first()}, {3});
+        expect("span after the save", a, {9,4});
+
+        Ints next{5,6};
+        m.exchange(a);
+        m.exchange(next);
+        expect("swapped with stored values", {a[0], a[1], next[0], next[1], m.first()}, {3,4,9,4,5});
+        auto held = m.array(Ints{7,8});
+        m.exchange(held);
+        m.put(held, 1);
+        expect("persistent array swapped with stored values", {m.values(held)[0], m.values(held)[1], m.first()}, {1,6,7});
+
+        Ints b{1,2,3}, c{1,2,3};
+        auto p = m.array(b), q = m.array(b);
+        m.mirror(b, b);
+        m.turn(c, c);
+        m.mirror(p, p);
+        m.turn(q, q);
+        expect("same span, CPU", b, {3,2,1});
+        expect("same span, GPU", c, {3,2,1});
+        expect("same persistent array, CPU", m.values(p), {3,2,1});
+        expect("same persistent array, GPU", m.values(q), {3,2,1});
+
+        const Ints all{5,6}, some{1,5};
+        Ints x{7,8}, y{7,8};
+        auto z = m.array(x);
+        m.pick(all, x);
+        m.pick(all, z);
+        expect("filter result that fits", x, all);
+        expect("filter result that fits a persistent array", m.values(z), all);
+        Ints three(3);
+        auto same = m.array(three);
+        m.select(three);
+        m.select(same);
+        expect("filter result of a larger array", three, {5,6,7});
+        expect("filter result of a larger array in a persistent one", m.values(same), {5,6,7});
+        // Its length is fixed again, and no longer the one of the filter.
+        expect("sum of that array", {m.total(same)}, {18});
+        m.turn(three, same);
+        expect("length of that array in a shader", three, {7,6,5});
+        m.turn(same, same);
+        expect("that array as both arguments", m.values(same), {7,6,5});
+        m.keep(same);
+        m.put(same, 9);
+        expect("that array after a save", {m.first(), m.total(same)}, {7,20});
+        m.exchange(same);
+        expect("that array swapped with a stored value", {m.total(same), m.first()}, {18,9});
+        x = y;
+        refuse("short filter result", [&] { m.pick(some, x); });
+        refuse("second of two results", [&] { m.both(some, x, y); });
+        expect("spans after an error", {x[0], x[1], y[0], y[1]}, {7,8,7,8});
+        refuse("short filter result in a persistent array", [&] { m.pick(some, z); });
+        expect("sum after an error", {m.total(z)}, {5});
+    });
+} catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+}
+""")
 
 
 class ExternalTest(GpuTest):
@@ -75,15 +238,97 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{demo.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app app.vg scale bump nextValue scatter total)
+vg_add_module(app app.vg scale bump nextValue order scatter total corner pieces basics)
 """)
             (root / "app.vg").write_text("""
 import "ops.vg";
 int n=0;
 cpu int nextValue(int delta) { n+=delta; return n; }
+cpu int two(int a, int b) { return a*10+b; }
+Array<int> marks = {1,2};
+cpu int mark(Array<int>& a) { a[1]=9; return 1; }
+gpu void keep(Array<int>& a, int x) { parallel for (int i:range(1)) a[i]=x; }
+cpu int order() {
+    Array<int> old = marks;
+    keep(&old,marks[mark(&marks)]);
+    return two(two(nextValue(1),n),old[0]);
+}
 cpu void bump(Array<int>& a) { a[0]+=7; }
 gpu int sumOf(Array<int> a) { return sum(a); }
 cpu int total(Array<int> a) { return sumOf(a); }
+Array<float> seen(1);
+gpu void ramp(Image<float>& p) {
+    parallel for (int y, int x : range(p.length(0),p.length(1))) p[y,x] = 10*y+x;
+}
+gpu void look(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[1,2]; }
+gpu void lookUp(Images<float> m) { parallel for (int i : range(1)) seen[i] = cube(m,vec3(0,1,0)); }
+gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][9,18]; }
+Array<int> table = {4,-5,6};
+mat4 camera;
+struct Look { float near; mat4 view; };
+Array<Look> looks(1);
+Array<mat4> turns(2);
+cpu float columns() {
+    looks[0].view.y = vec4(1,2,3,4); looks[0].view.y.w += 1; turns[1].z.x = 6;
+    mat4 m = looks[0].view; m.x = m.y; m.x.zw = vec2(7,8);
+    return m.x.z*100 + looks[0].view.y.w*10 + turns[1].z.x - (turns[1]*m).x.x;
+}
+gpu float shade(vec3 v) { return mix(1,3,fract(v.x))+smoothstep(0,1,v.y)+step(0.5,v.z)+max(v.x,0); }
+cpu float basics(int k) {
+    string s = "abc"; bool late = false;
+    Array<int> list = {k,max(k,table[2]),abs(table[1])};
+    camera = perspective(vec3(0,0,2),vec3(0),1,1.5,1,9);
+    vec4 p = inverse(camera)*(camera*vec4(0.25,1,0.5,1));
+    for (int i=0; i<s.length(); ++i) late = late || s[i] == 99;
+    return late ? shade(vec3(p.x,p.y,p.z))+float(list[1]*10+list[2])+columns() : 0;
+}
+Image<vec4> paper(vec4(1));
+gpu void lookPaper(Image<vec4> c) { parallel for (int i : range(1)) seen[i] = c[0,0].x; }
+cpu float corner(int n) {
+    Image<vec4> page = paper;
+    clear(paper,vec4(0));
+    lookPaper(paper);
+    float black = seen[0];
+    lookPaper(page);
+    float white = seen[0];
+    Image<float> p(n+8,n+17);
+    Image<float> q = p;
+    ramp(&q);
+    look(p);
+    float before = seen[0];
+    Images<float> m(2,n+8,n+17);
+    m[1] = q;
+    m = mipmaps(m);
+    lookLayer(m);
+    float layer = seen[0];
+    Images<float> sky(6,1,2);
+    sky = mipmaps(sky);
+    clear(sky.level(1),3);
+    lookUp(sky.level(1));
+    return 100*before+layer+1000*seen[0]+white-black;
+}
+gpu void below(Image<float> a, Image<float>& b) {
+    parallel for (int y, int x : range(b.length(0),b.length(1))) b[y,x] = a[a.length(0)-1-y,x]+1;
+}
+cpu int second() { return 1; }
+cpu float pieces() {
+    Images<float> m(3,2,3);
+    m = mipmaps(m);
+    ramp(&m[second()].level(0));
+    Images<float> old = m;
+    below(m[1].level(0), &m.level(second()-1)[second()]);
+    m[2].level(0) = m[1].level(0);
+    clear(m[2].level(1), 5);
+    m[0].level(1) = m[2].level(second());
+    below(m[0].level(1), &m[1].level(1));
+    look(m[2].level(0));
+    float sum = seen[0];
+    look(old.level(second()-1)[second()]);
+    sum += 100*seen[0];
+    lookSmall(m[1].level(1));
+    return sum + 1000*seen[0] + 10000*m.levels();
+}
+gpu void lookSmall(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[0,0]; }
 gpu void scatter(Array<int>& x, int k) {
     parallel for(int i:range(1)) { x[0]=99; x[k]=77; }
 }
@@ -123,13 +368,15 @@ int main(int argc, char** argv) try {
         catch(const std::exception&) { std::cout << "overlap\n"; }
         try { app.scale(x, std::span(x).first(0),1.f); }
         catch(const std::exception&) { std::cout << "empty\n"; }
-        std::cout << "sum=" << app.total(state) << "\n";
+        std::cout << "sum=" << app.total(state) << "\ncorner=" << app.corner(2) << "\npieces=" << app.pieces();
+        std::cout << "\nbasics=" << app.basics(2) << "\n";
+        std::cout << "order=" << app.order() << "\n";
     });
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
     return 1;
 }
-''')
+'''.replace("RTX", self.device))
             app = build_app(root, root / "build")
             for mode in ("device", "auto"):
                 p = subprocess.run([app, mode], cwd=root, text=True, capture_output=True)
@@ -138,8 +385,8 @@ int main(int argc, char** argv) try {
                 self.assertNotRegex(log, "SYNC-HAZARD|VUID-|Validation Error")
                 self.assertIn("12 6\n3 11 2\n9 33\n3 11 4\n9 33\n3 11 6\n9 33\n26\noverlap\nempty", log)
                 self.assertEqual(log.count("Vulkan:"), 1)
-                self.assertIn("sum=32\n", log)
-                self.assertIn("dispatches=7 ", log)
+                self.assertIn("sum=32\ncorner=3109\npieces=27203\nbasics=782.75\norder=779\n", log)
+                self.assertIn("dispatches=20 ", log)
             p = subprocess.run([app, "device", "fail"], text=True, capture_output=True)
             self.assertNotEqual(p.returncode, 0)
             self.assertNotIn("escaped", p.stdout)
@@ -191,7 +438,7 @@ class ThermalTest(GpuTest):
             previous = None
             for mode in ("auto", "device"):
                 out = root / mode
-                p = subprocess.run([app,"--device","RTX","--storage",mode,"--headless","--frames","5",
+                p = subprocess.run([app,"--device",self.device,"--storage",mode,"--headless","--frames","5",
                                     "--out",out,*inputs], text=True, capture_output=True)
                 log = p.stdout + p.stderr
                 self.assertEqual(p.returncode, 0, log)

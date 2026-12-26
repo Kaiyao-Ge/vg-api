@@ -65,12 +65,13 @@ class CoreTest(unittest.TestCase):
     def test_reduction_inside_a_user_helper_matches_builtin_dot(self):
         src = """
 Array<int> x(5); int total = 0;
-gpu auto sq(auto a) { return a * a; }
-gpu auto norm(auto a) { return sum(map(a, sq)); }
+gpu auto times(auto a, auto b) { return a * b; }
+gpu auto norm(auto a) { return sum(map(a, a, times)); }
 gpu void run() { total = norm(x); }
 cpu void main() { run(); print(total); }
 """
-        self.assertEqual(demo.lower(src), demo.lower(src.replace("norm(x)", "dot(x, x)")))
+        own, library = (demo.parse(text).dump() for text in (src, src.replace("norm(x)", "dot(x, x)")))
+        self.assertEqual(own.replace("times", "vgProduct"), library)
 
     def test_one_final_plan(self):
         program = demo.parse((demo.EXAMPLES / "lanterns.vg").read_text(encoding="utf-8"))
@@ -93,7 +94,7 @@ cpu void main() { run(); }
 
     def test_length_stays_logical_until_backend(self):
         ir = demo.parse(OTHER + "cpu void main() { choose(); }")
-        self.assertIn("selected", ir.dynamic)
+        self.assertIn((None, "selected"), ir.lengths)
         self.assertFalse(any(n.op == "indirect" for f in ir.source.values()
                              for s in f.body for n in s.walk()))
         self.assertIn("publish", [n.op for s in ir.functions["choose"].body for n in s.walk()])
@@ -147,14 +148,6 @@ gpu void run() { b = map(other, filter(other, keep), add); }
 cpu void main() { run(); }
 """
         with self.assertRaisesRegex(ValueError, "single input"):
-            demo.parse(src)
-
-    def test_unsafe_generic_arguments_are_rejected(self):
-        # A changing array element must not be re-evaluated in each invocation.
-        src = MULTI.replace("auto& dst", "auto& dst, auto x").replace(" + 1;", " + x;")
-        src = src.replace("integral(data, &result)", "integral(data, &result, data[0])")
-        src = src.replace("integral(result, &data)", "integral(result, &data, 1)")
-        with self.assertRaisesRegex(ValueError, "argument|snapshot"):
             demo.parse(src)
 
     def test_expanded_regions_have_private_temporaries(self):

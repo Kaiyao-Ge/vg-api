@@ -10,7 +10,7 @@ struct Tape { Array<Node> nodes; int count; };
 cpu Tape tape(int capacity) {
     if (capacity<1 || capacity>1000000) fail("Invalid tape capacity");
     Array<Node> nodes(capacity+1);
-    return Tape{nodes,0};
+    return {nodes,0};
 }
 
 cpu int push(Tape& t, Node node) {
@@ -42,7 +42,7 @@ cpu int mul(Tape& t, int x, int y) {
 
 cpu int relu(Tape& t, int x) {
     float a = value(t,x);
-    return push(&t,Node{a>0.0 ? a : 0.0,0,x,0,a>0.0 ? 1.0 : 0.0,0});
+    return push(&t,Node{max(a,0),0,x,0,a>0.0 ? 1.0 : 0.0,0});
 }
 
 cpu int inverse(Tape& t, int x) {
@@ -60,9 +60,8 @@ cpu void backward(Tape& t, int output) {
     t.nodes[output].grad = 1.0;
     for (int i=output; i>0; --i) {
         Node node = t.nodes[i];
-        if (node.grad!=0.0) {
-            if (node.left!=0) t.nodes[node.left].grad += node.dl*node.grad;
-            if (node.right!=0) t.nodes[node.right].grad += node.dr*node.grad;
-        }
+        if (node.grad==0.0) continue;
+        if (node.left!=0) t.nodes[node.left].grad += node.dl*node.grad;
+        if (node.right!=0) t.nodes[node.right].grad += node.dr*node.grad;
     }
 }

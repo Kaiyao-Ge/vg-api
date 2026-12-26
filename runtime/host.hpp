@@ -5,6 +5,8 @@
 #include <cmath>
 #include <iostream>
 
+using std::cos;
+using std::sin;
 #ifdef VG_COMPUTE
 #include "compute.hpp"
 #else
@@ -13,14 +15,20 @@ using glm::mat4;
 using glm::vec2;
 using glm::vec3;
 using glm::vec4;
-using std::cos;
-using std::sin;
-
-inline vec3 rotateY(vec3 p, float degreesY) {
-  const float a = glm::radians(degreesY);
-  return {cos(a) * p.x + sin(a) * p.z, p.y, cos(a) * p.z - sin(a) * p.x};
+template <int... i, class V>
+auto swizzled(const V& v) {
+  return glm::vec<sizeof...(i), float>(v[i]...);
 }
 #endif
+// Where a part of a value lies. offsetof does not know the columns of a matrix.
+template <class T> size_t offsetOf(auto part) {
+  static T value{};
+  return size_t(reinterpret_cast<const char*>(&part(value)) - reinterpret_cast<const char*>(&value));
+}
+inline float smoothstep(float low, float high, float x) {
+  const float t = std::min(std::max((x - low) / (high - low), 0.0f), 1.0f);
+  return t * t * (3 - 2 * t);
+}
 
 struct Host {
   Frames& vg;

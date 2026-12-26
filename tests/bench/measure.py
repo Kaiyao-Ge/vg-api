@@ -24,19 +24,26 @@ CASES = {
     "gsum": ("gsum", 1048576, 200),
     "scan": ("scan", 1048576, 100),
     "hist": ("hist", 65536, 20),
+    "hist2": ("hist2", 65536, 2000),
     "nbody": ("nbody", 8192, 20),
     "temps": ("temps", 4096, 400),
     "fluid": ("fluid", 96, 120),
 }
+# Rows of the table of parameter and filtered inputs, run on request.
+REDUCTIONS = {name: (name, 1048576, 200) for name in (
+    "isum", "idot", "imax", "fsum", "fdot", "fmax", "pscan", "gscan", "kscan", "hscan")}
 UPDATES = ("axpy", "stencil", "stencil2")  # The result depends on the iteration count.
 
 
 def run(folder, app, *args):
     directory = "fluid" if app == "main" else app
     exe = Path(folder) / directory / (app + (".exe" if os.name == "nt" else ""))
-    device = ["--device", os.getenv("VG_TEST_VULKAN", "RTX")] if Path(folder).name == "vulkan" else []
+    vulkan = Path(folder).name == "vulkan"
+    device = ["--device", os.getenv("VG_TEST_VULKAN", "RTX")] if vulkan else []
+    env = {k: v for k, v in os.environ.items() if k != "VG_PROFILE"}
+    # Vulkan always prints its statistics. Asking for GPU times would add about 5 us to every submission.
     r = subprocess.run([exe, *device, *map(str, args)], capture_output=True, text=True,
-                       env=dict(os.environ, VG_PROFILE="1"))
+                       env=env if vulkan else env | {"VG_PROFILE": "1"})
     if r.returncode:
         raise RuntimeError(f"{r.args}: {r.stderr} {r.stdout}")
     stats = dict(re.findall(r"(\w+)=(\d+)", r.stdout+r.stderr))
@@ -48,7 +55,7 @@ def measure(folder, op, n, k, delta=False):
     if folder == "hand":
         # Each reference run must release its driver context before VG starts.
         script = Path(__file__).with_name("hand.py")
-        op = op.removesuffix("2")  # Shapes do not change the hand-written kernel.
+        op = op.removesuffix("2")  # Another VG version of the same hand-written kernel.
         return json.loads(subprocess.check_output([sys.executable, "-B", script, op, str(n), str(k)]))
     if op == "fluid":
         stats, _ = run(folder, "main", "--frames", k)
@@ -59,9 +66,10 @@ def measure(folder, op, n, k, delta=False):
             raise ValueError(values)
         allocations = int(stats["array_allocations"]) if "array_allocations" in stats else None
         return int(stats["program_us"]), [int(stats["peak_pool_bytes"]), allocations]
+    app = "reductions" if op in REDUCTIONS else "kernels"
     if delta:
-        warm, _ = run(folder, "kernels", op, n, 0)
-    stats, values = run(folder, "kernels", op, n, k)
+        warm, _ = run(folder, app, op, n, 0)
+    stats, values = run(folder, app, op, n, k)
     us = int(stats["program_us"])-int(warm["program_us"]) if delta else values[0]
     return us/k, values[1:]
 
@@ -73,15 +81,21 @@ def iterations(target, name, k):
 
 
 def verify(folder, op, n, k, samples, expected):
-    def total(count):
-        q, r = divmod(count, 7)
-        return 21*q+r*(r-1)//2
-    if op == "hist":
+    def total(count, m=7, power=1):
+        q, r = divmod(count, m)
+        return q*sum(i**power for i in range(m))+sum(i**power for i in range(r))
+    if op in ("hist", "hist2"):
         ref = [n//256]*256
-    elif op == "scan":
-        ref = [total(i+1) for i in (0, 1, n//3, n//2+1, n-2048, n-1)]
-    elif op in ("psum", "gsum"):
+    elif op.endswith("scan"):
+        m = 3 if op == "hscan" else 7  # The filter keeps the values below m.
+        n = n//7*m+min(n%7, m)
+        ref = [total(i+1, m) for i in (0, 1, n//3, n//2+1, n-2048, n-1)]
+    elif op.endswith("sum"):
         ref = [total(n)]
+    elif op in ("idot", "fdot"):
+        ref = [total(n, power=2)]
+    elif op in ("imax", "fmax"):
+        ref = [6]
     else:
         key = k if op in UPDATES else op
         ref = expected.setdefault(key, samples)
@@ -96,8 +110,8 @@ def verify(folder, op, n, k, samples, expected):
 def benchmark(folders, rounds, cases, delta):
     data = {}
     for name in cases:
-        op, n, k = CASES[name]
-        targets = [f for f in folders if f != "hand" or name not in ("temps", "fluid")]
+        op, n, k = (CASES | REDUCTIONS)[name]
+        targets = [f for f in folders if f != "hand" or name not in ("temps", "fluid", *REDUCTIONS)]
         rows = data[name] = {}
         expected = {}
         snapshots = {}
@@ -121,7 +135,7 @@ def benchmark(folders, rounds, cases, delta):
                     row.setdefault("pool_bytes_allocations", []).append(samples)
                 elif name != "fluid":
                     verify(folder, op, n, row["k"], samples, expected)
-                    row["samples"] = samples if name != "hist" else [min(samples), max(samples)]
+                    row["samples"] = samples if len(samples) != 256 else [min(samples), max(samples)]
                 row["us"].append(round(us, 4))
         for folder, row in rows.items():
             times = row["us"]
@@ -135,7 +149,7 @@ if __name__ == "__main__":
     cli.add_argument("folders", nargs="+", help="hand or a directory named after a VG target")
     cli.add_argument("--rounds", type=int, default=5)
     cli.add_argument("--delta", action="store_true", help="use paired program_us differences for VG kernels")
-    cli.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
+    cli.add_argument("--cases", nargs="+", choices=CASES | REDUCTIONS, default=list(CASES))
     cli.add_argument("--out", type=Path)
     args = cli.parse_args()
     if args.rounds < 1:

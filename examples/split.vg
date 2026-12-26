@@ -15,7 +15,7 @@ gpu vec4 eye(Vertex v) {
     return ortho(viewpoint, focus, vec2(8.4, 6.3), 0.1, 55.0) * vec4(v.position, 1.0);
 }
 
-gpu void morning(Image<vec4> day, Depth z) {
+gpu void morning(Image<vec4>& day, Depth& z) {
     parallel for (auto f : rasterize(scene, lightView, depthOnly(occlusion))) {
         f.emit();
     }
@@ -27,17 +27,16 @@ gpu void morning(Image<vec4> day, Depth z) {
     }
 }
 
-gpu void evening(Image<vec4> day, Image<vec4> split, Depth z) {
+gpu void evening(Image<vec4> day, Image<vec4>& split, Depth& z) {
     parallel for (auto v : scene.vertices) {
         v.albedo *= vec3(0.19, 0.48, 1.0);
     }
 
     parallel for (auto f : rasterize(scene, eye, target(split, z))) {
-        vec2 uv = gl_FragCoord.xy / vec2(textureSize(day, 0));
         float visibility = shadowTest(occlusion, lightMatrix(), f.position, f.normal);
         float lit = visibility * max(dot(f.normal, normalize(key())), 0.0);
         vec3 blue = f.albedo * (vec3(0.13, 0.15, 0.3) + 0.72 * lit);
-        f.emit(uv.x < 0.5 ? texture(day, uv).rgb : blue);
+        f.emit(2.0 * f.pixel.x < day.length(1) ? day[int(f.pixel.y),int(f.pixel.x)].rgb : blue);
     }
 }
 
@@ -45,8 +44,8 @@ cpu void main() {
     Image<vec4> day(vec4(0));
     Image<vec4> split(vec4(0));
     Depth z(1);
-    morning(day, z);
+    morning(&day, &z);
     clear(z, 1);
-    evening(day, split, z);
+    evening(day, &split, &z);
     present(split);
 }

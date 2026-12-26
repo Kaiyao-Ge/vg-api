@@ -48,7 +48,7 @@ class HeatTest(GpuTest):
         image, _, stats = self.execute(source, **options)
         points = sum(width for width, _, _ in trace)
         self.assertEqual((stats["downloads"], stats["download_bytes"]), (len(trace), 4*points))
-        self.assertEqual(stats["upload_bytes"], 8*len(trace))
+        self.assertEqual(stats["upload_bytes"], 24 + 8*len(trace))  # The mesh takes 24 bytes.
         automatic, _, stats = self.execute(source, "auto", **options)
         self.assertTrue(image and image == automatic)
         self.assertEqual((stats["host_reads"], stats["download_bytes"]), (points, 0))
@@ -68,7 +68,7 @@ class HeatTest(GpuTest):
         options = dict(source_path=path, frames=frames, headless=True)
         image, _, stats = self.execute(source, **options)
         self.assertEqual((stats["upload_bytes"], stats["download_bytes"], stats["host_reads"]),
-                         (8*frames, 0, 0))
+                         (24 + 8*frames, 0, 0))
 
         # Only this run observes the field. It must not change the displayed result.
         probe = source.rsplit("}", 1)[0] + "for (int i=0; i<a.length(); ++i) print(a[i/161,i-i/161*161]); }"

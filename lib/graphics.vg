@@ -9,6 +9,12 @@ gpu auto instances(auto mesh, auto items, auto project, auto payload, auto desti
                     map(mesh.vertices, payload, instance(items)), destination);
 }
 
+// The projection takes one more value, such as the matrix of a light.
+gpu auto instances(auto mesh, auto items, auto project, auto payload, auto view, auto destination) {
+    return coverage(map(mesh.vertices, project, instance(items), view),
+                    map(mesh.vertices, payload, instance(items)), destination);
+}
+
 gpu vec3 rotateY(vec3 p, float degreesY) {
     float a = radians(mod(degreesY, 360.0));
     float c = cos(a);
@@ -29,18 +35,70 @@ gpu mat4 ortho(vec3 eye, vec3 target, vec2 halfSize, float nearPlane, float farP
         vec4(0, 0, 0, 1)));
 }
 
-gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
+// The view of ortho with depth 0 at nearPlane and 1 at farPlane. fovY is the full vertical angle in radians.
+gpu mat4 perspective(vec3 eye, vec3 target, float fovY, float aspect, float nearPlane, float farPlane) {
+    float h = tan(0.5 * fovY);
+    mat4 rows = transpose(ortho(eye, target, vec2(h * aspect, h), 0.0, 1.0));
+    vec4 depth = rows * vec4(0, 0, 1, 0);
+    return transpose(mat4(rows * vec4(1, 0, 0, 0), rows * vec4(0, 1, 0, 0),
+        (depth - vec4(0, 0, 0, nearPlane)) * farPlane / (farPlane - nearPlane), depth));
+}
+
+// The view from eye through one face of a cube image, so that cube(m,p-eye) finds what was drawn into m[face].
+// Depth is that of perspective. Such a face is mirrored: "back" keeps the triangles that "front" keeps elsewhere.
+gpu mat4 cubeFace(vec3 eye, int face, float nearPlane, float farPlane) {
+    float s = face % 2 == 0 ? 1 : -1.0;
+    vec3 forward = face < 2 ? vec3(s, 0, 0) : face < 4 ? vec3(0, s, 0) : vec3(0, 0, s);
+    vec3 right = face < 2 ? vec3(0, 0, -s) : vec3(face < 4 ? 1 : s, 0, 0);
+    vec3 down = cross(right, forward);
+    vec4 depth = vec4(forward, -dot(forward, eye));
+    return transpose(mat4(vec4(right, -dot(right, eye)), vec4(down, -dot(down, eye)),
+        (depth - vec4(0, 0, 0, nearPlane)) * farPlane / (farPlane - nearPlane), depth));
+}
+
+// The pixel of a shadow map that is nearest to a place, in a depth image or in a layer that copy has written.
+// Beyond the last layer the last one answers. Inside these limits a shader needs no checks.
+gpu float vgDepth(Depth map, int layer, int y, int x) {
+    return map[clamp(y, 0, map.length(0) - 1), clamp(x, 0, map.length(1) - 1)];
+}
+gpu float vgDepth(Images<float> maps, int layer, int y, int x) {
+    return maps[clamp(layer, 0, maps.length(0) - 1)][clamp(y, 0, maps.length(1) - 1), clamp(x, 0, maps.length(2) - 1)];
+}
+
+// The part of the light that reaches p: 5 x 5 pixels of the map around it. Nothing outside the map is in shadow.
+gpu auto vgLit(auto map, int layer, vec2 size, mat4 projection, vec3 p, vec3 normal) {
     vec4 clip = projection * vec4(p + 0.021 * normal, 1);
     vec3 q = clip.xyz / clip.w;
-    if (max(abs(q.x), abs(q.y)) > 1.0) return 1.0;
-    if (q.z < 0.0) return 1.0;
-    if (q.z > 1.0) return 1.0;
-    vec2 uv = 0.5 * q.xy + 0.5;
+    if (max(max(abs(q.x), abs(q.y)), q.z) > 1.0) return 1.0;
+    vec2 at = (0.5 * q.xy + 0.5) * size;
     float sum = 0;
     for (int y = -2; y <= 2; ++y)
-        for (int x = -2; x <= 2; ++x) {
-            vec2 offset = vec2(x, y) / vec2(textureSize(shadow, 0));
-            sum += step(q.z - 0.00035, textureLod(shadow, uv + offset, 0.0).r);
-        }
+        for (int x = -2; x <= 2; ++x)
+            sum += step(q.z - 0.00035, vgDepth(map, layer, int(at.y) + y, int(at.x) + x));
     return sum / 25.0;
 }
+
+gpu float shadowTest(Depth shadow, mat4 projection, vec3 p, vec3 normal) {
+    return vgLit(shadow, 0, vec2(shadow.length(1), shadow.length(0)), projection, p, normal);
+}
+gpu float shadowTest(Images<float> shadows, int layer, mat4 projection, vec3 p, vec3 normal) {
+    return vgLit(shadows, layer, vec2(shadows.length(2), shadows.length(1)), projection, p, normal);
+}
+
+// Keeps a depth image as ordinary pixels of the same size. Use f32, the default format is too coarse for depths.
+gpu void copy(Depth from, Image<float>& to) {
+    parallel for (int y, int x : range(max(from.length(0), to.length(0)), max(from.length(1), to.length(1))))
+        to[y, x] = from[y, x];
+}
+
+// The layers of an image as slices of a volume, sampled with a third coordinate like the other two:
+// the center of layer k is at (k + 0.5)/n.
+gpu auto volume(auto layers, vec3 p) {
+    int n = layers.length(0);
+    float z = clamp(p.z * n - 0.5, 0, n - 1);
+    int k = clamp(int(z), 0, n - 1);
+    return mix(sample(layers[k], p.xy, 0), sample(layers[clamp(k + 1, 0, n - 1)], p.xy, 0), z - k);
+}
+
+// The linear light of a color chosen as a screen value (sRGB).
+gpu float linear(float c) { return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4); }

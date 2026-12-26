@@ -1,0 +1,122 @@
+// Five fires. Smoke blends in the order of its array, sparks add light, and text ignores the depth.
+import "../scene.vg";
+import "text.vg";
+
+struct Block { vec3 center; vec3 size; };
+struct Point { vec3 world; vec3 normal; };
+struct Puff { vec2 at; vec4 color; };
+
+mat4 camera = mat4(vec4(0),vec4(0),vec4(0),vec4(0));
+vec3 right = vec3(0);
+vec3 up = vec3(0);
+float time = 0;
+
+gpu vec3 bowl(int i) { return vec3(2.6*i - 5.2, 1, i % 2 == 0 ? 0 : -1.5); }
+gpu Point placed(Solid s, Block b) { return Point{ b.center + b.size*s.position, s.normal }; }
+gpu vec4 projected(Solid s, Block b) { return camera*vec4(b.center + b.size*s.position, 1); }
+gpu bool even(vec3 p) { return (int(floor(p.x + 100)) + int(floor(p.z + 100))) % 2 == 0; }
+gpu void drawBlocks(Mesh<Solid> cube, Array<Block> blocks, Image<vec4>& picture, Depth& z) {
+    parallel for (auto f : instances(front(cube), blocks, projected, placed, target(picture, z))) {
+        vec3 stone = f.normal.y > 0 && even(f.world) ? vec3(0.10,0.11,0.13) : vec3(0.16,0.16,0.18);
+        vec3 sum = stone*(0.35 + 0.15*f.normal.z);
+        for (int i = 0; i < 5; ++i) {
+            vec3 d = bowl(i) + vec3(0,0.6,0) - f.world;
+            sum += stone*vec3(6,2.6,0.9)*max(dot(f.normal, normalize(d)), 0)/(dot(d,d) + 0.3);
+        }
+        f.emit(sum);
+    }
+}
+
+struct Seed { vec4 random; int bowl; };
+gpu void sow(Array<Seed>& seeds) {
+    parallel for (int i : range(seeds.length())) {
+        int x = i % 1000;
+        int y = i/1000;
+        seeds[i] = { vec4(hash(x,y,0), hash(x,y,1), hash(x,y,2), hash(x,y,3)), i % 5 };
+    }
+}
+
+// A square of a given half width that faces the viewer.
+gpu vec4 facing(vec3 p, Corner c, float size) {
+    return camera*vec4(p + size*(c.at.x*right + c.at.y*up), 1);
+}
+
+gpu vec4 rise(Corner c, Seed seed) {
+    vec4 s = seed.random;
+    float age = fract(s.x + 0.2*time);
+    float r = (0.35 + 0.9*age)*sqrt(s.z);
+    float a = 6.2831853*s.y;
+    vec3 p = bowl(seed.bowl) + vec3(r*cos(a) + 0.5*sin(3.0*age + time + s.w) + 1.2*age*age,
+                                    5.0*age*(0.7 + 0.3*s.w), r*sin(a));
+    return facing(p, c, 0.12 + 0.26*age);
+}
+gpu Puff smoke(Corner c, Seed seed) {
+    vec4 s = seed.random;
+    float age = fract(s.x + 0.2*time);
+    float alpha = 0.08*min(12.0*age,1.0)*(1.0 - age);
+    vec3 cold = mix(vec3(0.22,0.25,0.32), vec3(0.42,0.40,0.40), s.w);
+    return Puff{ c.at, alpha*vec4(mix(vec3(1.8,0.55,0.12), cold, min(4.0*age,1.0)), 1) };
+}
+gpu void drawSmoke(Mesh<Corner> quad, Array<Seed> seeds, Image<vec4>& picture, Depth z) {
+    parallel for (auto f : instances(quad, seeds, rise, smoke, target(picture, in z))) {
+        float w = max(1.0 - dot(f.at,f.at), 0);
+        f.over(f.color*w*w);
+    }
+}
+
+gpu vec4 fly(Corner c, Seed seed) {
+    vec4 s = seed.random;
+    float t = 2.0*fract(s.y + 0.5*time);
+    float a = 6.2831853*s.x;
+    vec3 v = vec3(1.6*s.z*cos(a), 5.0 + 3.0*s.w - 4.9*t, 1.6*s.z*sin(a));
+    return facing(bowl(seed.bowl) + t*v, c, 0.022);
+}
+gpu Puff spark(Corner c, Seed seed) {
+    float age = fract(seed.random.y + 0.5*time);
+    return Puff{ c.at, vec4((1.0 - age)*mix(vec3(1,0.75,0.35), vec3(0.9,0.15,0.02), age), 0) };
+}
+gpu void drawSparks(Mesh<Corner> quad, Array<Seed> seeds, Image<vec4>& picture, Depth z) {
+    parallel for (auto f : instances(quad, seeds, fly, spark, target(picture, in z))) {
+        float w = max(1.0 - dot(f.at,f.at), 0);
+        f.add(f.color.rgb*w*w);
+    }
+}
+
+cpu Array<Block> stones() {
+    Array<Block> blocks(10);
+    for (int i = 0; i < 5; ++i) blocks[i] = { vec3(2.6*i - 5.2, 0.5, i % 2 == 0 ? 0 : -1.5), vec3(0.9,1,0.9) };
+    for (int i = 0; i < 4; ++i) blocks[5 + i] = { vec3(2.6*i - 3.9, 1.5, 1), vec3(0.3,3,0.3) };
+    blocks[9] = { vec3(0,-0.5,0), vec3(40,1,40) };
+    return blocks;
+}
+
+cpu void main() {
+    Mesh<Solid> shape = cube();
+    Mesh<Corner> flat = quad();
+    Array<Block> blocks = stones();
+    Array<Seed> puffs(102400);
+    Array<Seed> sparks(40960);
+    sow(&puffs);
+    sow(&sparks);
+    Image<float> glyphs = drawGlyphs();
+    Array<Letter> text = writeText();
+
+    while (nextFrame()) {
+        time = seconds();
+        float turn = 0.25*sin(0.3*time);
+        vec3 eye = vec3(11*sin(turn), 3.2, 11*cos(turn));
+        vec3 at = vec3(0,2.6,0);
+        camera = perspective(eye, at, radians(45), 1280.0/720, 0.1, 60);
+        right = normalize(cross(at - eye, vec3(0,1,0)));
+        up = normalize(cross(right, at - eye));
+
+        Image<vec4,srgb8> picture(720,1280);
+        Depth z(720,1280);
+        clear(picture, vec4(0.01,0.013,0.03,1));
+        drawBlocks(shape, blocks, &picture, &z);
+        drawSmoke(flat, puffs, &picture, z);
+        drawSparks(flat, sparks, &picture, z);
+        drawText(flat, text, glyphs, &picture);
+        present(picture);
+    }
+}

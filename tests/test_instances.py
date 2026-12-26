@@ -28,15 +28,15 @@ gpu void prepare() {
 }
 gpu vec4 position(Corner v, Tile t) { return vec4(t.p + v.p * 0.22, 0.5, 1); }
 gpu vec3 ink(Corner v, Tile t) { return t.rgb; }
-gpu void draw(Mesh<Corner> mesh, Array<Tile> items, Image<vec4> picture, Depth z) {
+gpu void draw(Mesh<Corner> mesh, Array<Tile> items, Image<vec4>& picture, Depth& z) {
     parallel for (auto rgb : instances(mesh, items, position, ink, target(picture,z))) {
         rgb.emit(rgb);
     }
 }
 gpu vec4 project(Corner v) { return vec4(v.p,0.5,1); }
-gpu void post(Image<vec4> src, Image<vec4> dst, Depth z) {
+gpu void post(Image<vec4> src, Image<vec4>& dst, Depth& z) {
     parallel for (auto f : rasterize(screen, project, target(dst,z))) {
-        f.emit(texelFetch(src, ivec2(gl_FragCoord.xy), 0).gbr);
+        f.emit(src[int(f.pixel.y),int(f.pixel.x)].gbr);
     }
 }
 cpu void main() {
@@ -44,9 +44,9 @@ cpu void main() {
     while (nextFrame()) {
         prepare();
         Image<vec4> scene(vec4(0,1,0,1)); Depth z(1);
-        draw(triangle, tiles, scene, z);
+        draw(triangle, tiles, &scene, &z);
         Image<vec4> result(vec4(0)); clear(z,1);
-        post(scene, result, z);
+        post(scene, &result, &z);
         present(result);
     }
 }
@@ -64,7 +64,10 @@ class InstanceTest(unittest.TestCase):
     def test_formal_can_have_the_same_name_as_a_dynamic_global(self):
         src = SCENE.replace("items", "tiles")
         ir = demo.parse(src)
-        self.assertIn("tiles", ir.effects(ir.functions["draw"].body[0]))
+        fn = ir.functions["draw"]
+        own = next(p.name for p in fn.params if p.name.startswith("tiles"))
+        self.assertNotEqual(own, "tiles")
+        self.assertIn(own, ir.effects(fn.body[0]))
 
     def test_instance_is_a_vertex_input(self):
         bad = SCENE.replace("rgb.emit(rgb)", "rgb.emit(instance(items).rgb)")
@@ -78,7 +81,7 @@ class InstanceTest(unittest.TestCase):
 class InstanceGpuTest(GpuTest):
     def frame(self, source, limit, fuse=True, frames=1, indirect=True):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-            pixels = demo.render(source, Path(tmp), "RTX", {"limit": limit},
+            pixels = demo.render(source, Path(tmp), self.device, {"limit": limit},
                                  headless=True, frames=frames, fuse=fuse)
             self.assertIn("host_reads=0", log.getvalue())
             self.assertIn(f"indirect_draws={frames if indirect else 0}", log.getvalue())
@@ -90,7 +93,7 @@ class InstanceGpuTest(GpuTest):
         with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp:
             def render(fuse, frames=1):
                 with redirect_stdout(io.StringIO()) as log:
-                    pixels = demo.render(src, Path(tmp), "RTX", source_path=path,
+                    pixels = demo.render(src, Path(tmp), self.device, source_path=path,
                                          headless=True, frames=frames, fuse=fuse)
                     self.assertIn("host_reads=0", log.getvalue())
                     self.assertIn(f"indirect_draws={frames}", log.getvalue())
@@ -114,7 +117,7 @@ class InstanceGpuTest(GpuTest):
                         print(int(lamps[i].center.x * 100000.0));
                     }""")
             with tempfile.TemporaryDirectory(dir=demo.BUILD) as tmp, redirect_stdout(io.StringIO()) as log:
-                pixels = demo.render(source, Path(tmp), "RTX", {"visibilityCutoff": cutoff},
+                pixels = demo.render(source, Path(tmp), self.device, {"visibilityCutoff": cutoff},
                                      source_path=path, frames=frames, headless=True,
                                      fuse=fuse, reference=reference)
             self.assertIn(f"indirect_draws={frames}", log.getvalue())
@@ -165,7 +168,7 @@ class InstanceGpuTest(GpuTest):
         extra = SCENE.replace("        present(result);", """
         Image<vec4> another(vec4(0));
         clear(z,1);
-        post(scene, another, z);
+        post(scene, &another, &z);
         present(result);""")
         self.assertTrue(reference == self.frame(extra, 2))
         split = SCENE.replace("    tiles = map", "} gpu void transform() { tiles = map").replace(

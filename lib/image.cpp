@@ -38,6 +38,8 @@ void decode(const char* path, auto body) {
 }
 }  // namespace
 
+void savePreview(const std::filesystem::path& path, uint32_t w, uint32_t h, std::span<const unsigned char> pixels);
+
 extern "C" {
 int32_t vg_ext_pngSize(vg_context* c, const char* path, int32_t* shape, int32_t n) {
   return c->invoke([&] {
@@ -55,11 +57,20 @@ int32_t vg_ext_readPng(vg_context* c, const char* path, int32_t w, int32_t h, in
       if (int32_t(png.width) != w || int32_t(png.height) != h || int64_t(w)*h != n/4 || n%4)
         throw std::invalid_argument("Unexpected PNG dimensions or RGBA length");
       png.format = PNG_FORMAT_RGBA;
+      png.flags |= PNG_IMAGE_FLAG_16BIT_sRGB;  // Otherwise 16 bits mean linear light.
       std::vector<unsigned char> bytes(n);
       if (!png_image_finish_read(&png, nullptr, bytes.data(), 0, nullptr))
         throw std::runtime_error(png.message);
       std::copy(bytes.begin(), bytes.end(), out);
     });
+  });
+}
+
+int32_t vg_ext_storePng(vg_context* c, const char* path, int32_t w, int32_t h, const int32_t* rgba, int32_t n) {
+  return c->invoke([&] {
+    if (w <= 0 || h <= 0 || int64_t(w)*h != n/4 || n%4)
+      throw std::invalid_argument("Unexpected PNG dimensions or RGBA length");
+    savePreview(vg::fromUtf8(path), uint32_t(w), uint32_t(h), std::vector<unsigned char>(rgba, rgba+n));
   });
 }
 
@@ -91,5 +102,5 @@ void savePreview(const std::filesystem::path& path, uint32_t w, uint32_t h, std:
   png.height = h;
   png.format = PNG_FORMAT_RGBA;
   if (!png_image_write_to_stdio(&png, file.get(), 0, pixels.data(), 0, nullptr) || std::fflush(file.get()))
-    throw std::runtime_error(std::string("Cannot write preview: ") + png.message);
+    throw std::runtime_error(std::string("Cannot write PNG: ") + png.message);
 }

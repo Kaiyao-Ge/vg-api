@@ -1,6 +1,7 @@
 """Build and move a real application. No compiler or project directory at run time."""
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,16 +10,19 @@ import tempfile
 import unittest
 
 import demo
+from .cases import each
 from .test_domains import BASE, FILL
 
 DEVICE = os.environ.get("VG_TEST_VULKAN")
 BACKENDS = ("cpu-ref", "vulkan") if DEVICE else ("cpu-ref",)
 HAS_LLVM = importlib.util.find_spec("llvmlite") is not None or (demo.HERE / "build/llvm/llvmlite").is_dir()
-APPLICATIONS = BACKENDS + (("native",) if HAS_LLVM else ())
+APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or BACKENDS + (("native",) if HAS_LLVM else ())
 CLI = [sys.executable, "-B", demo.HERE / "vg.py"]
 
 
 def build(root, source, target, *flags):
+    if target != "cpu-ref":
+        demo.build(target)  # A launcher from before a runtime edit would hide it.
     out = root / ("package-" + target)
     subprocess.run([*CLI, "build", source, "--target", target, "--out", out, *flags], check=True)
     moved = root / ("detached " + target)
@@ -26,13 +30,13 @@ def build(root, source, target, *flags):
     return moved / (source.stem + demo.EXE.suffix)
 
 
-def run(exe, target, *args):
+def run(exe, target, *args, timeout=None):
     device = ["--device", DEVICE or "RTX"] if target == "vulkan" else []
     env = dict(os.environ, PATH=os.path.join(os.environ.get("SystemRoot", ""), "System32") if os.name == "nt" else "")
     for key in ("VG_PYTHON", "VULKAN_SDK"):
         env.pop(key, None)
     return subprocess.run([exe, *device, *args], cwd=exe.parent.parent, env=env,
-                          capture_output=True, text=True, encoding="utf8", errors="replace")
+                          capture_output=True, text=True, encoding="utf8", errors="replace", timeout=timeout)
 
 
 NATIVE = r"""
@@ -118,6 +122,9 @@ cpu void main() {
 cpu void main() {
     string path = argument(0);
     if (argumentCount() > 1) {
+        string text = "a\u001ab\r\nc\rd\n\n";
+        writeText(path,text);
+        if (readText(path) != text) fail("changed");
         writeText(path,argument(1));
         appendText(path,"\n\"VG\"");
     }
@@ -130,13 +137,44 @@ cpu void main() {
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn('文件内容\n"VG"', result.stdout)
             exe = out / ("text"+demo.EXE.suffix)
+            file.write_bytes(("ab\x1acd" + os.linesep + "ef").encode())
+            self.assertIn("ab\x1acd\nef\n", run(exe, "cpu-ref", file).stdout)
             for bad in (b"bad\x00text", b"\xed\xa0\x80", b"\xf0\x90", b"\xc0\x80"):
                 file.write_bytes(bad)
                 result = run(exe, "cpu-ref", file)
                 self.assertNotEqual(result.returncode, 0, bad)
                 self.assertIn("VG E0301  extern readText", result.stderr)
 
-    def test_cpp_calls_vg_calls_native_and_failure_does_not_publish(self):
+    @each(APPLICATIONS)
+    def test_every_text_knows_its_length(self, target):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, file = root/"length.vg", root/"long.txt"
+            src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n' + """
+cpu string twice(string s) { s += s; return s; }
+cpu string either(int n, string s) { if (n > 0) return s; return "é\\n"; }
+cpu void show(string s) { print(s.length()); if (s.length() > 0) print(s[s.length()-1]); }
+cpu void main() {
+    show("né"); show(""); show(argument(1)); show("a" + argument(1)); show(twice("né")); show(twice(""));
+    show(either(1,"abc")); show(either(0,"abc")); show(argumentCount() > 5 ? "x" : intString(-120));
+    print(parseInt("4" + intString(2))); print(startsWith(twice("ab"),"aba"));
+    string s = "old and longer"; string kept = s; s = "new"; show(s); show(kept); s = s; show(s);
+    string text = readText(argument(0));
+    int n = 0;
+    for (int i=0; i<text.length(); ++i) n += text[i];
+    print(text.length()); print(n);
+}
+""", encoding="utf8")
+            text = "4 é\n" * 110000
+            file.write_text(text, encoding="utf8")
+            result = run(build(root, src, target), target, file, "文字", timeout=20)  # One look at each byte.
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([int(x) for x in re.findall(r"(?m)^-?\d+$", result.stdout)],
+                             [3, 169, 0, 6, 151, 7, 151, 6, 169, 0, 3, 99, 3, 10, 4, 48, 42, 1, 3, 119, 14, 114, 3, 119,
+                              550000, sum(text.encode())])
+
+    @each(BACKENDS)
+    def test_cpp_calls_vg_calls_native_and_failure_does_not_publish(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             (root/"CMakeLists.txt").write_text(f"""
@@ -169,35 +207,33 @@ int main() {
     });
 }
 """)
-            for target in BACKENDS:
-                out = root/target
-                demo.cmake("-S", root, "-B", out, "-G", "Ninja", "-DVG_TARGET="+target,
-                           "-DPython3_EXECUTABLE="+sys.executable, "-DCMAKE_BUILD_TYPE=Release")
-                demo.cmake("--build", out, "--target", "bridge")
-                log = subprocess.check_output([out/("bridge"+demo.EXE.suffix)], text=True)
-                self.assertIn("10\n", log)
-                self.assertIn("VG E0301  extern scale: bad scale", log)
-                self.assertIn("ops.vg:3:", log)
-                self.assertIn("retained=7", log)
+            out = root/target
+            demo.cmake("-S", root, "-B", out, "-G", "Ninja", "-DVG_TARGET="+target,
+                       "-DPython3_EXECUTABLE="+sys.executable, "-DCMAKE_BUILD_TYPE=Release")
+            demo.cmake("--build", out, "--target", "bridge")
+            log = subprocess.check_output([out/("bridge"+demo.EXE.suffix)], text=True)
+            self.assertIn("10\n", log)
+            self.assertIn("VG E0301  extern scale: bad scale", log)
+            self.assertIn("ops.vg:3:", log)
+            self.assertIn("retained=7", log)
 
-    def test_c_abi_and_prior_faults(self):
+    @each(BACKENDS)
+    def test_c_abi_and_prior_faults(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             src, c = root/"app.vg", root/"hooks.c"
             src.write_text(f'import "{(demo.HERE/"lib/system.vg").as_posix()}";\n'+SOURCE, encoding="utf8")
             c.write_text(NATIVE)
-            for target in BACKENDS:
-                with self.subTest(target=target):
-                    exe = build(root, src, target, "--native", c)
-                    for op, error in [("文字", ""), ("alias", "VG E0302"),
-                                      ("fail", "rejected"), ("bounds", "VG E0201")]:
-                        result = run(exe, target, op)
-                        msg = f"exit {result.returncode}\n" + result.stdout + result.stderr
-                        self.assertNotRegex(msg, "VUID-|SYNC-HAZARD|Validation Error")
-                        self.assertIn("3\n13\n1.25\n0\n你好 "+op, msg, msg)
-                        self.assertEqual(result.returncode != 0, bool(error), msg)
-                        if error:
-                            self.assertIn(error, msg)
-                            self.assertIn("app.vg:", msg)
-                        self.assertEqual("entered check" in msg, op == "fail", msg)
-                        self.assertFalse((root/"should-not-exist").exists())
+            exe = build(root, src, target, "--native", c)
+            for op, error in [("文字", ""), ("alias", "VG E0302"),
+                              ("fail", "rejected"), ("bounds", "VG E0201")]:
+                result = run(exe, target, op)
+                msg = f"exit {result.returncode}\n" + result.stdout + result.stderr
+                self.assertNotRegex(msg, "VUID-|SYNC-HAZARD|Validation Error")
+                self.assertIn("3\n13\n1.25\n0\n你好 "+op, msg, msg)
+                self.assertEqual(result.returncode != 0, bool(error), msg)
+                if error:
+                    self.assertIn(error, msg)
+                    self.assertIn("app.vg:", msg)
+                self.assertEqual("entered check" in msg, op == "fail", msg)
+                self.assertFalse((root/"should-not-exist").exists())

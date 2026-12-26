@@ -1,0 +1,109 @@
+// The layers of an image replace many images: one holds what the light needs of each pixel, one the shadow maps of
+// the sun, each finer than the next, and one the density of the fog.
+import "scene.vg";
+
+const int height = 720;
+const int width = 1280;
+const int color = 0;   // The layers of the surface.
+const int normal = 1;
+const int cascades = 3;
+const int texels = 1024;
+const vec3 toSun = vec3(-0.64,0.50,0.58);
+const vec3 field = vec3(96,6,96);  // the size of the fog, which lies on the ground around the origin
+
+struct Block { vec3 center; vec3 size; vec3 color; };
+struct Point { vec3 normal; vec3 color; };
+struct Surface { vec4 color; vec4 normal; };
+
+mat4 camera;
+mat4 back;  // from the picture to the world
+vec3 eye;
+vec3 focus;
+Array<mat4> suns(cascades);
+
+gpu void build(Array<Block>& stones) {
+    parallel for (int i : range(stones.length())) {
+        vec3 size = vec3(0.8, 1 + 5*hash(i,3,1), 0.8 + 1.2*hash(i,4,1));
+        vec2 at = vec2(i % 20 - 9.5 + 0.7*hash(i,1,1), i/20 - 9.5 + 0.7*hash(i,2,1))*4;
+        stones[i] = { vec3(at.x, 0.5*size.y, at.y), size, mix(vec3(0.50,0.46,0.40), vec3(0.32,0.36,0.42), hash(i,5,1)) };
+    }
+}
+gpu float density(vec3 at) {
+    vec3 p = field*at;
+    float drift = 0.4 + sin(0.31*p.x + 2*sin(0.13*p.z))*sin(0.23*p.z + 1.5*sin(0.17*p.x));
+    float edge = max(1 - 4*dot(at.xz - 0.5, at.xz - 0.5), 0);  // thinner toward the border
+    return 0.2*edge*max(drift, 0)*exp(-0.8*p.y);
+}
+gpu void thicken(Image<float>& slice, int k, int n) {
+    parallel for (int y, int x : range(slice.length(0), slice.length(1)))
+        slice[y,x] = density(vec3((x + 0.5)/slice.length(1), (y + 0.5)/slice.length(0), (k + 0.5)/n));
+}
+
+gpu vec3 worldOf(Solid s, Block b) { return b.center + b.size*s.position; }
+gpu Point placed(Solid s, Block b) { return Point{ s.normal, b.color }; }
+gpu vec4 projected(Solid s, Block b, mat4 view) { return view*vec4(worldOf(s, b), 1); }
+
+gpu void cast(Mesh<Solid> cube, Array<Block> stones, mat4 sun, Depth& z) {
+    parallel for (auto f : instances(cube, stones, projected, placed, sun, target(z))) f.emit();
+}
+gpu void fill(Mesh<Solid> cube, Array<Block> stones, Image<vec4>& colors, Image<vec4>& normals, Depth& z) {
+    parallel for (auto f : instances(front(cube), stones, projected, placed, camera, target(colors, normals, z)))
+        f.emit(Surface{ vec4(f.color, 1), vec4(f.normal, 0) });
+}
+
+gpu float reach(int cascade) { return cascade == 0 ? 8 : cascade == 1 ? 24 : 72; }  // from the focus to the edges
+gpu float sunlight(Images<float> shadows, vec3 p, vec3 n) {
+    float d = distance(p, focus);
+    int k = d < reach(0) ? 0 : d < reach(1) ? 1 : 2;
+    return shadowTest(shadows, k, suns[k], p + 4*reach(k)/texels*n, n);  // two pixels away from the surface
+}
+gpu void light(Images<vec4> surface, Depth z, Images<float> shadows, Images<float> fog, Image<vec4>& picture) {
+    parallel for (int y, int x : range(height,width)) {
+        vec4 q = back*vec4(vec2(2*x + 1, 2*y + 1)/vec2(width,height) - 1.0, z[y,x], 1);
+        vec3 p = q.xyz/q.w;
+        vec3 n = surface[normal][y,x].xyz;
+        vec3 look = vec3(0.22,0.32,0.50);
+        if (z[y,x] < 1) {
+            float sun = max(dot(n, toSun), 0)*sunlight(shadows, p, n);
+            look = surface[color][y,x].rgb*(vec3(2.6,1.8,1.0)*sun + vec3(0.16,0.22,0.34)*(0.7 + 0.3*n.y));
+        }
+        // The fog that the way from the eye passes.
+        float thick = 0;
+        for (int i = 0; i < 32; ++i) thick += volume(fog, mix(eye, p, (i + 0.5)/32)/field + vec3(0.5,0,0.5));
+        float clear = exp(-thick/32*distance(eye, p));
+        picture[y,x] = vec4(tone(mix(vec3(0.52,0.47,0.44), look, clear)), 1);
+    }
+}
+
+cpu void main() {
+    Mesh<Solid> shape = cube();
+    Array<Block> stones(401);
+    build(&stones);
+    stones[400] = { vec3(0,-0.5,0), vec3(200,1,200), vec3(0.16,0.20,0.08) };
+    Images<float> fog(64,16,64);
+    for (int k = 0; k < fog.length(0); ++k) thicken(&fog[k], k, fog.length(0));
+
+    while (nextFrame()) {
+        float turn = 0.5 + 0.06*seconds();
+        eye = vec3(24*cos(turn), 7, 24*sin(turn));
+        focus = eye*vec3(0.6,0,0.6);
+        camera = perspective(eye, vec3(0,1,0), radians(50), 1.0*width/height, 0.1, 150);
+        back = inverse(camera);
+
+        Images<float,f32> shadows(cascades,texels,texels);
+        for (int k = 0; k < cascades; ++k) {
+            mat4 sun = ortho(focus + 90*toSun, focus, vec2(reach(k)), 1, 200);
+            suns[k] = sun;
+            Depth map(texels,texels);
+            cast(shape, stones, sun, &map);
+            copy(map, &shadows[k]);
+        }
+        Images<vec4> surface(2,height,width);
+        Depth z(height,width);
+        fill(shape, stones, &surface[color], &surface[normal], &z);
+
+        Image<vec4> picture(height,width);
+        light(surface, z, shadows, fog, &picture);
+        present(picture);
+    }
+}

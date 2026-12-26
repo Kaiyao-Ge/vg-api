@@ -34,7 +34,7 @@ gpu vec3 thermal(float t) {
     c = mix(c, vec3(1,0.63,0.09), smoothstep(0.59,0.86,t));
     return mix(c, vec3(1,1,0.83), smoothstep(0.8,1.0,t));
 }
-gpu void display(Image<vec4> image, Depth z, vec2 first, vec2 second) {
+gpu void display(Image<vec4>& image, Depth& z, vec2 first, vec2 second) {
     parallel for (auto f : rasterize(screen, project, target(image,z))) {
         vec2 p = (f.p+1.0)*vec2(80,60);
         int v = int(p.y);
@@ -76,7 +76,7 @@ cpu void main() {
 
         Image<vec4> picture(vec4(0));
         Depth z(1);
-        display(picture,z,vec2(x,y),vec2(u,v));
+        display(&picture,&z,vec2(x,y),vec2(u,v));
         present(picture);
         ++frame;
     }

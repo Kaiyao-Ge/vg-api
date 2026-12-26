@@ -1,0 +1,203 @@
+// A city at night. Drawing stores the surfaces, then loops add occlusion, light and bloom.
+import "../scene.vg";
+
+const int height = 720;
+const int width = 1280;
+const vec2 pixels = vec2(width,height);
+
+struct Block { vec3 center; vec3 size; int seed; };
+struct Lamp { vec3 center; float phase; vec3 color; };
+// right and up reach from the center to the edges of the picture at distance 1.
+struct View { mat4 camera; vec3 eye; vec3 right; vec3 up; vec3 forward; };
+struct Point { vec3 world; vec3 normal; int seed; };
+struct Surface { vec4 color; vec4 normal; vec4 glow; };        // color.a: gloss
+struct Mark { vec2 at; vec3 color; };
+
+View view = { mat4(vec4(0),vec4(0),vec4(0),vec4(0)), vec3(0), vec3(0), vec3(0), vec3(0) };
+float time = 0;
+
+gpu float distanceOf(float depth) { return 0.1*150.0/(150.0 - depth*(150.0 - 0.1)); }
+gpu vec3 worldOf(int y, int x, float depth) {
+    vec2 at = vec2(2*x + 1, 2*y + 1)/pixels - 1.0;
+    return view.eye + distanceOf(depth)*(view.forward + at.x*view.right + at.y*view.up);
+}
+gpu vec3 centerOf(Lamp l) { return l.center + vec3(2.4*sin(l.phase + 0.5*time),0,0); }
+
+gpu void build(Array<Block,3>& city, Array<Lamp>& lamps) {
+    parallel for (int j, int i : range(city.length(0), city.length(1))) {
+        vec3 p = vec3(2.5*(i - 23.5), 0, 2.5*(j - 23.5));
+        float h = hash(i,j,0);
+        vec3 size = vec3(1.1 + 0.7*hash(i,j,1), 0.8 + 7.0*h*h*h, 1.1 + 0.7*hash(i,j,2));
+        int seed = 1 + i + 48*j;
+        city[j,i,0] = { p + vec3(0,0.5*size.y,0), size, seed };
+        city[j,i,1] = { p + vec3(0,size.y + 0.2,0), vec3(0.5*size.x,0.4,0.4*size.z), seed };
+    }
+    parallel for (int k : range(lamps.length())) {
+        vec3 color = 3.0 + 3.0*cos(6.2831853*(hash(k,0,5) + vec3(0,1,2)/3.0));
+        lamps[k] = { vec3(5*(k % 24) - 57.5, 0.6 + 2.5*hash(k,1,5), 5*(k/24) - 57.5), 2.4*k, color };
+    }
+}
+
+gpu Point placed(Solid s, Block b) { return Point{ b.center + b.size*s.position, s.normal, b.seed }; }
+gpu vec4 projected(Solid s, Block b) { return view.camera*vec4(b.center + b.size*s.position, 1); }
+
+gpu Surface ground(vec3 p) {
+    vec2 lane = abs(fract(p.xz/2.5) - 0.5);
+    vec3 color = max(lane.x,lane.y) > 0.485 ? vec3(0.7,0.6,0.3) : vec3(0.05,0.055,0.065);
+    return Surface{ vec4(color,0.6), vec4(0,1,0,0), vec4(0) };
+}
+gpu Surface wall(vec3 p, vec3 n, int seed) {
+    vec4 stone = vec4(mix(vec3(0.42,0.36,0.32), vec3(0.22,0.30,0.40), hash(seed,3,1)), 0.2);
+    vec2 at = vec2(n.x != 0 ? p.z : p.x, p.y)/vec2(0.22,0.30);
+    vec2 inside = abs(fract(at) - 0.5);
+    bool frame = inside.x > 0.32 || inside.y > 0.34;
+    if (n.y != 0 || frame) return Surface{ stone, vec4(n,0), vec4(0) };
+    float lit = hash(int(floor(at.x)) + 400, int(floor(at.y)), seed);
+    vec3 glow = (4.0*lit - 2.4)*(lit < 0.95 ? vec3(2.6,1.3,0.45) : vec3(0.8,1.5,2.4));
+    return Surface{ vec4(0.03,0.04,0.05,0.9), vec4(n,0), vec4(lit > 0.72 ? glow : vec3(0), 0) };
+}
+gpu void fill(Mesh<Solid> cube, Array<Block> city, Image<vec4>& color, Image<vec4>& normal, Image<vec4>& glow,
+              Depth& z) {
+    parallel for (auto f : instances(front(cube), city, projected, placed, target(color, normal, glow, z))) {
+        Surface s = f.seed == 0 ? ground(f.world) : wall(f.world, f.normal, f.seed);
+        f.emit(s);
+    }
+}
+
+// How much of the sky each pixel sees, from 32 points in the half ball above it.
+gpu void occlude(Depth z, Image<vec4> normal, Image<float>& open) {
+    parallel for (int y, int x : range(open.length(0), open.length(1))) {
+        open[y,x] = 1;
+        if (z[y,x] == 1) continue;
+        float hidden = 0;
+        vec3 n = normal[y,x].xyz;
+        vec3 p = worldOf(y, x, z[y,x]) + 0.02*n;
+        vec3 t = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0,1,0) : vec3(1,0,0)));
+        vec3 b = cross(n,t);
+        for (int i = 0; i < 32; ++i) {
+            float a = 2.3999632*i + 0.3926991*(x % 4 + 4*(y % 4));
+            float h = (i + 0.5)/32.0;
+            float s = (i + 1)/32.0;
+            vec3 to = sqrt(1.0 - h*h)*(cos(a)*t + sin(a)*b) + h*n;
+            vec4 q = view.camera*vec4(p + 1.5*s*s*to, 1);
+            vec2 at = (0.5*q.xy/q.w + 0.5)*pixels;
+            int row = clamp(int(at.y), 0, height - 1);
+            int column = clamp(int(at.x), 0, width - 1);
+            float before = q.w - distanceOf(z[row,column]);
+            if (before > 0.02) hidden += max(1.0 - before/3.0, 0);
+        }
+        open[y,x] = 1 - hidden/32;
+    }
+}
+
+gpu vec3 reflected(vec4 surface, vec3 n, vec3 v, vec3 l) {
+    float power = pow(2.0, 2.0 + 8.0*surface.a);
+    float shine = (0.04 + 0.3*surface.a)*(power + 8.0)/8.0*pow(max(dot(n, normalize(l + v)), 0), power);
+    return (surface.rgb + shine)*max(dot(n,l), 0);
+}
+gpu void light(Depth z, Image<vec4> color, Image<vec4> normal, Image<vec4> glow, Image<float> open, Array<Lamp> lamps,
+               Image<vec4>& lit) {
+    parallel for (int y, int x : range(lit.length(0), lit.length(1))) {
+        vec3 haze = vec3(0.035,0.045,0.09);
+        lit[y,x] = vec4(haze,1);
+        if (z[y,x] == 1) continue;
+        vec3 p = worldOf(y, x, z[y,x]);
+        vec3 n = normal[y,x].xyz;
+        vec3 v = normalize(view.eye - p);
+        vec4 surface = color[y,x];
+        // Four samples between texels average the 4 x 4 pattern of directions away.
+        float free = 0;
+        for (int i = 0; i < 4; ++i)
+            free += 0.25*sample(open, vec2(x + 2*(i % 2) - 1, y + 2*(i/2) - 1)/pixels, 0);
+        vec3 sum = surface.rgb*vec3(0.30,0.38,0.62)*free*free;
+        sum += vec3(0.20,0.26,0.42)*free*reflected(surface, n, v, normalize(vec3(-0.5,0.8,0.3)));
+        for (int i = 0; i < lamps.length(); ++i) {
+            vec3 d = centerOf(lamps[i]) - p;
+            float r2 = dot(d,d);
+            float w = max(1.0 - r2/25.0, 0);
+            if (w > 0) sum += lamps[i].color*w*w/(r2 + 0.1)*free*reflected(surface, n, v, d/sqrt(r2));
+        }
+        sum = mix(haze, sum + glow[y,x].rgb, exp(-0.012*length(p - view.eye)));
+        lit[y,x] = vec4(sum,1);
+    }
+}
+
+// Four samples around the pixel (y,x) of an image of h x w pixels, spread by a number of source texels.
+gpu vec3 around(Image<vec4> from, int y, int x, int h, int w, float spread) {
+    vec2 uv = vec2(x + 0.5, y + 0.5)/vec2(w,h);
+    vec2 e = spread/vec2(from.length(1), from.length(0));
+    vec3 sum = sample(from, uv - e, 0).rgb + sample(from, uv + e, 0).rgb;
+    sum += sample(from, uv + vec2(e.x,-e.y), 0).rgb + sample(from, uv + vec2(-e.x,e.y), 0).rgb;
+    return 0.25*sum;
+}
+gpu void shrink(Image<vec4> from, Image<vec4>& to, float threshold) {
+    parallel for (int y, int x : range(to.length(0), to.length(1)))
+        to[y,x] = vec4(max(around(from, y, x, to.length(0), to.length(1), 1.0) - threshold, 0), 1);
+}
+gpu void widen(Image<vec4> from, Image<vec4>& to) {
+    parallel for (int y, int x : range(to.length(0), to.length(1)))
+        to[y,x] += vec4(around(from, y, x, to.length(0), to.length(1), 0.5), 0);
+}
+cpu Image<vec4> bloom(Image<vec4> from, int levels, float threshold) {
+    Image<vec4> half(from.length(0)/2, from.length(1)/2);
+    shrink(from, &half, threshold);
+    if (levels > 1) widen(bloom(half, levels - 1, 0), &half);
+    return half;
+}
+
+gpu void show(Image<vec4> lit, Image<vec4> halo, Image<vec4>& picture) {
+    parallel for (auto f : rasterize(screen, cover, target(picture))) {
+        vec3 s = lit[int(f.pixel.y),int(f.pixel.x)].rgb + 0.25*sample(halo, f.pixel/pixels, 0).rgb;
+        f.emit(tone(s));
+    }
+}
+
+gpu vec4 facing(Corner c, Lamp l) { return view.camera*vec4(centerOf(l), 1) + vec4(0.6*c.at*vec2(0.5625,1), 0, 0); }
+gpu Mark tinted(Corner c, Lamp l) { return Mark{ c.at, l.color/6.0 }; }
+gpu void mark(Mesh<Corner> quad, Array<Lamp> lamps, Image<vec4>& picture, Depth z) {
+    parallel for (auto f : instances(quad, lamps, facing, tinted, target(picture, in z))) {
+        float r = length(f.at);
+        float ring = clamp(1.0 - abs(r - 0.8)/0.12, 0, 1);
+        float core = clamp((0.4 - r)/0.1, 0, 1);
+        f.over(vec4(ring*f.color + core, max(ring,core)));
+    }
+}
+
+cpu void main() {
+    Mesh<Solid> shape = cube();
+    Mesh<Corner> flat = quad();
+    Array<Block,3> towers(48,48,2);
+    Array<Lamp> lamps(576);
+    build(&towers, &lamps);
+    Array<Block> city = flatten(towers);
+    Array<Block> street(1);
+    street[0] = { vec3(0,-0.5,0), vec3(122,1,122), 0 };
+
+    while (nextFrame()) {
+        time = seconds();
+        float turn = 0.6 + 0.05*time;
+        vec3 eye = vec3(30*cos(turn), 13, 30*sin(turn));
+        vec3 forward = normalize(vec3(0,1,0) - eye);
+        vec3 right = normalize(cross(forward, vec3(0,1,0)));
+        float reach = tan(radians(25));
+        mat4 camera = perspective(eye, vec3(0,1,0), radians(50), 1.0*width/height, 0.1, 150);
+        view = { camera, eye, right*(reach*width/height), cross(right,forward)*(-reach), forward };
+
+        Image<vec4,srgb8> color(height,width);
+        Image<vec4> normal(height,width);
+        Image<vec4> glow(height,width);
+        Depth z(height,width);
+        fill(shape, city, &color, &normal, &glow, &z);
+        fill(shape, street, &color, &normal, &glow, &z);
+
+        Image<float,f32> open(height,width);
+        Image<vec4> lit(height,width);
+        occlude(z, normal, &open);
+        light(z, color, normal, glow, open, lamps, &lit);
+
+        Image<vec4,srgb8> picture(height,width);
+        show(lit, bloom(lit, 5, 1.0), &picture);
+        mark(flat, lamps, &picture, z);
+        present(picture);
+    }
+}

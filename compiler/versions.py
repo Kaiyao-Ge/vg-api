@@ -1,9 +1,10 @@
 """Logical array slots, call-duration borrows and parallel versions."""
-from dataclasses import replace
-from itertools import combinations
+from dataclasses import dataclass, replace
+from itertools import chain
 
-from .ir import BOOL, I32, VOID, Op, diagnostic, inspect
-from .access import affine, counted_range, fault_buffer, linear_forms
+from .ir import BOOL, I32, PARTS, VOID, Op, attachments, branches, diagnostic, inspect, step_first, updates
+from .access import affine, fault_buffer, overwrites
+from .disjoint import disjoint
 from .shapes import axes, shape
 from .streams import substitute
 
@@ -13,62 +14,113 @@ def borrow_error(message, site):
 
 
 def location(value):
-    if value.op == "var":
+    if value.op in ("var", "mesh"):
         return (value.name,)
     if value.op == "member" and (base := location(value.args[0])):
         return (*base, value.name)
+    if value.op in PARTS:
+        return location(value.args[0])
     return ()
+
+
+def places(value):
+    """Where an array or CPU record comes from if it is passed without a copy."""
+    if value.op == "select":
+        return places(value.args[1]) + places(value.args[2])
+    return [key] if (key := location(value)) else []
 
 
 def overlaps(a, b):
     return a and b and a[:len(b)] == b[:len(a)]
 
 
-def bind_values(parser, functions):
-    """Check source calls before expansion loses the names of the arguments."""
-    uses = parser.global_uses
-    changed = True
-    while changed:
-        changed = False
-        for caller, callee, _, _ in parser.calls:
-            extra = uses.get(callee, set()) - uses.setdefault(caller, set())
-            if extra:
-                uses[caller].update(extra)
-                changed = True
+def together(a, b):
+    """Do these places meet in any case? Parts of one image can differ in a layer or a level. The call compares
+    the numbers that are not literals."""
+    def numbers(value):
+        found = {}
+        while value.op in PARTS:
+            found[value.op], value = value.args[::-1]
+        return found
+    a, b = numbers(a), numbers(b)
+    return all(a[axis].op == b[axis].op == "literal" and a[axis].name == b[axis].name for axis in a.keys() & b.keys())
 
+
+@dataclass(frozen=True, eq=False)
+class Call:
+    """A call in the source, with what the callee uses: names of global arrays and further calls."""
+    name: str
+    args: tuple
+    site: object
+    uses: list
+
+
+def reached(uses):
+    """The global arrays and calls that a body uses, directly or through its calls."""
+    found = {}
+    def visit(uses):
+        for use in uses:
+            if use not in found:
+                found[use] = None
+                if isinstance(use, Call):
+                    visit(use.uses)
+    visit(uses)
+    return found
+
+
+def check_recursion(parser):
+    """Shaders have no stack."""
+    for name, uses in parser.body_uses.items():
+        for call in reached(uses) if parser.signatures[name][0] == "gpu" else ():
+            if isinstance(call, Call) and call.uses is uses:
+                raise ValueError(diagnostic("E0101", f"Recursive GPU helper {name}", call.site))
+
+
+def check_borrows(parser, functions):
+    """A call borrows its writable arguments while its body runs."""
     def writes(name, args):
         modes = parser.externals.get(name)
         for j, (p, a) in enumerate(zip(parser.signatures[name][1], args)):
             if p.name in parser.writable[name] or modes and "write" in modes[j]:
-                yield location(a)
+                yield a
 
-    for caller, name, args, site in parser.calls:
+    for call in reached(chain(*parser.body_uses.values())):
+        if not isinstance(call, Call):
+            continue
+        name, args, site = call.name, call.args, call.site
         active = []
-        for key in writes(name, args):
-            if not key:
+        for place in writes(name, args):
+            if not (key := location(place)):
                 borrow_error(f"{name}: expected a writable array variable or field", site)
             if name not in parser.externals:
-                if any(overlaps(key, other) for other in active):
+                if any(overlaps(key, location(other)) and together(place, other) for other in active):
                     borrow_error(f"{name}: overlapping writable borrows of {'.'.join(key)}", site)
-                if key[0] in uses.get(name, ()) and key[0] not in {
-                        p.name for p in parser.signatures[caller][1]}:
+                if key[0] in reached(call.uses):
                     borrow_error(f"{name}: also accesses borrowed global {key[0]}", site)
-            active.append(key)
+            active.append(place)
         saved = []
         for p, a in zip(parser.signatures[name][1], args):
             if saved:
                 for node in a.walk():
                     if node.op == "call" and node.name in parser.signatures:
-                        modified = [*writes(node.name, node.args)]
-                        modified.extend((g,) for g in uses.get(node.name, ()) if g in changes(node.name, functions))
+                        modified = [*map(location, writes(node.name, node.args))]
+                        modified.extend((g,) for g in changes(node.name, functions)
+                                        if g in reached(parser.body_uses[node.name]))
                         if any(overlaps(x, y) for x in saved for y in modified):
                             borrow_error(f"{name}: later argument may modify an earlier array value, "
                                          "save the inner result first", site)
-            if (p.type.array or p.type.name in parser.state) and p.name not in parser.writable[name]:
-                saved.extend(location(x) for x in a.walk() if x.type.array and location(x))
-                if a.type.name in parser.state:
-                    saved.append(location(a))
+            if (p.type.value or p.type.name in parser.state) and p.name not in parser.writable[name]:
+                saved.extend(places(a))
+    for name, reader, written, site in parser.reads:
+        fn = functions[reader]
+        params = {p.name for p in fn.params}
+        for key, mode in inspect(Op("call", args=fn.params, name=reader), functions).uses.items():
+            if key in written and (mode != "size" or written[key]) and key not in params:
+                borrow_error(f"{name}: writes {key} before its last call of {reader}, which reads it. "
+                             "Pass an array with the results of the stream", site)
 
+
+def bind_values(parser, functions):
     # CPU state records never become device layouts. Give each field its own slot.
     slots = {}
     def fields(kind, prefix):
@@ -161,7 +213,8 @@ def bind_values(parser, functions):
                                         for a in (s.args[0], s.args[2])):
                 # A fieldwise binding needs multiple statements in the loop header.
                 init, test, step = s.args
-                loop = Op("while", args=(rewrite(test),), body=tuple(block((*s.body, step))), site=s.site)
+                loop = Op("while", args=(rewrite(test),), body=tuple(block((*step_first(s.body, step), step))),
+                          site=s.site)
                 yield Op("if", args=(Op("literal", BOOL, name="true"),), body=(*block((init,)), loop))
             elif s.type.name in parser.state:
                 yield from initialize(fields(s.type, "vgUnused"), s)
@@ -179,13 +232,17 @@ def bind_values(parser, functions):
             functions[name] = replace(fn, params=params + outputs, writable=frozenset(writable),
                                       result=VOID if outputs else fn.result, body=tuple(block(fn.body)))
     for name, fn in functions.items():
-        readonly = {p.name for p in fn.params if p.type.array or p in state_params} - fn.writable
+        readonly = {p.name for p in fn.params if p.type.value or p in state_params} - fn.writable
         if not readonly:
             continue
         for stmt in fn.body:
             for x in stmt.walk():
-                if x.op in ("store", "map", "scan", "filter", "assign"):
+                if x.op in ("store", "merge", "map", "scan", "filter", "assign", "clear"):
                     written = [x.args[0]]
+                elif x.op == "vertices" and updates(x):
+                    written = [x.args[1]]
+                elif x.op == "coverage":
+                    written = [t for t, use in zip(attachments(x), x.args[3:]) if use.op != "in"]
                 elif x.op == "call" and x.name in functions:
                     callee = functions[x.name]
                     written = [a for i,(p,a) in enumerate(zip(callee.params,x.args))
@@ -194,7 +251,7 @@ def bind_values(parser, functions):
                     continue
                 for a in written:
                     if (key := location(a)) and key[0] in readonly:
-                        borrow_error(f"{name}: {a.name} is read-only, mark the parameter and argument with &",
+                        borrow_error(f"{name}: {key[-1]} is read-only, mark the parameter and argument with &",
                                      x.site or stmt.site)
 
 
@@ -203,7 +260,7 @@ def changes(name, functions):
         for stmt in functions[name].body:
             for key, mode in inspect(stmt, functions).uses.items():
                 if "write" in mode:
-                    yield key
+                    yield key.removesuffix(".vertices")
 
 
 def captured_reads(program, call):
@@ -218,7 +275,9 @@ def captured_reads(program, call):
 def share_values(program):
     """Preserve earlier values only where a second observable binding is formed."""
     def pointwise(fn):
-        if not fn.entry or len(fn.body) != 1 or fn.body[0].op != "parallel":
+        # One image cannot be fetched and written in the same layout, so it always needs a second version.
+        if (not fn.entry or len(fn.body) != 1 or fn.body[0].op != "parallel"
+                or any(p.type.image for p in fn.params)):
             return False
         loop, = fn.body
         # The only store terminates the lane. Every source is read before it.
@@ -231,26 +290,67 @@ def share_values(program):
         if x.op == "select":
             test, yes, no = x.args
             return replace(x, args=(test, share(yes), share(no)))
-        if x.op == "var":
+        if x.op == "sequence":
+            return replace(x, args=tuple(map(share, x.args)))
+        if x.op in ("var", "mesh", *PARTS):
             return Op("share", x.type, (x,), site=x.site)
         return x
+
+    def named(x, before):
+        """A part points to the handle of its image, so both need a name."""
+        if x.op == "var":
+            return x
+        if x.op in PARTS:
+            x = replace(x, args=(named(x.args[0], before), x.args[1]))
+        var = program.temporary("vgPart", None, x.type)
+        before.append(Op("let", args=(var, x)))
+        return var
+
+    def place(x, changed):
+        """Name the parts among the operands once all others are known. What a call reads must stay as it is."""
+        if not any(a.op in PARTS for a in x.args):
+            return x
+        before, args = [], list(x.args)
+        for i, a in enumerate(args):
+            if a.op not in PARTS and any(n.op == "call" for n in a.walk()):
+                args[i] = program.temporary("vgArg", None, a.type)
+                before.append(Op("let", args=(args[i], a)))
+        args = [named(a, before) if a.op in PARTS else a for a in args]
+        for i, a in enumerate(x.args):
+            others = [j for j in changed if a.op in PARTS and x.args[j].op in PARTS and location(a) == location(x.args[j])]
+            if i not in changed:
+                before += (Op("apart", args=(args[i], args[j])) for j in others)
+            else:
+                before += (Op("distinct", args=(args[i], args[j]), site=x.site) for j in others if j < i)
+        return Op("sequence", x.type, (replace(x, args=tuple(args)),), body=tuple(before))
 
     def rewrite(x):
         if not (x.args or x.body):
             return x
         args = list(map(rewrite, x.args))
-        if x.op in ("let", "assign", "return") and args[-1].type.array:
-            if x.op != "return" or args[-1].name not in allocated:
+        if x.op in ("let", "assign", "return") and args[-1].type.value:
+            copied = x.op == "assign" and args[0].op in PARTS
+            if not copied and (x.op != "return" or args[-1].name not in allocated):
                 args[-1] = share(args[-1])
+        if x.op in ("reshape", "build"):
+            # C++ copies the chosen handle, so the callee can only mark that copy.
+            args = [share(a) if a.op == "select" and a.type.array else a for a in args]
         if x.op == "call" and x.name in program.functions:
             fn = program.functions[x.name]
+            changed = [i for i, p in enumerate(fn.params) if p.name in fn.writable]
             if fn.external is None:
-                borrowed = set() if pointwise(fn) else {a for p,a in zip(fn.params, args) if p.name in fn.writable}
+                borrowed = set() if pointwise(fn) else {location(args[i])[0] for i in changed if location(args[i])}
+                parts = {location(args[i])[0] for i in changed if args[i].op in PARTS}
                 for i, (p,a) in enumerate(zip(fn.params, args)):
-                    if p.type.array and p.name not in fn.writable and any(
-                            v in borrowed or v.name in globals_written[x.name] for v in a.walk() if v.type.array):
+                    # Two parts may meet. The launch compares their numbers.
+                    kept = borrowed - parts if a.op in PARTS else borrowed
+                    if p.type.value and p.name not in fn.writable and (fn.stage == "cpu" and a.op == "select" or any(
+                            v.name in kept or v.name in globals_written[x.name] for v in a.walk() if v.type.value)):
                         args[i] = share(a)
-        return replace(x, args=tuple(args), body=tuple(map(rewrite, x.body)))
+        x = replace(x, args=tuple(args), body=tuple(map(rewrite, x.body)))
+        if x.op == "call" and x.name in program.functions:
+            return place(x, changed)
+        return place(x, ()) if x.op in ("assign", "clear") else x
 
     def unshare(body):
         """Let a copy own the storage when the source is replaced before its next use."""
@@ -259,65 +359,19 @@ def share_values(program):
             if stmt.op not in ("let", "assign"):
                 continue
             for v in dict.fromkeys(n.args[0] for n in stmt.walk() if n.op in ("share", "reshape")):
-                use = next((s for s in body[i+1:] if any(n == v or n.op == "return" for n in s.walk())), None)
+                use = next((s for s in body[i+1:] if any(
+                    n == v or n.op in ("return", "break", "continue") for n in s.walk())), None)
                 if (v.op == "var" and v.name not in program.arrays and use and use.op == "assign"
                         and use.args[0] == v and v not in use.args[1].walk()):
                     yield Op("unshare", args=(v,))
 
-    globals_written = {k: set(changes(k, program.functions)) & program.arrays.keys() -
+    globals_written = {k: set(changes(k, program.functions)) & (program.arrays.keys() | program.meshes) -
                        {p.name for p in f.params} for k,f in program.functions.items()}
     for name, fn in program.functions.items():
         if fn.stage == "cpu":
             allocated = {n.args[0].name for s in fn.body for n in s.walk()
-                         if n.op == "let" and n.args[1].op in ("allocate","bounded")}
+                         if n.op == "let" and n.args[1].op in ("allocate", "build")}
             program.functions[name] = replace(fn, body=tuple(unshare(tuple(map(rewrite, fn.body)))))
-
-
-def disjoint(loop, accesses):
-    """Each lane addresses either a packed record or one row of a matrix."""
-    lane = loop.args[0]
-    linear, resolve, locals_ = linear_forms(loop)
-
-    def owned(node):
-        """For each loop variable, one axis k*v+b that no other lane value can reach."""
-        found = {}
-        for axis, x in enumerate(axes(node.args[1])):
-            form = linear(x) or {}
-            offset = form.pop(None, 0)
-            mine = [v for v in axes(lane) if v in form]
-            fixed = {t: k for t, k in form.items() if t not in mine}
-            if len(mine) == 1 and not any(n in locals_ or n in axes(lane) for t in fixed for n in t.walk()):
-                found.setdefault(mine[0], (offset, form[mine[0]], axis, frozenset(fixed.items())))
-        return tuple(found.get(v) for v in axes(lane))
-
-    forms = {owned(s) for s in accesses}
-    if not any(None in form for form in forms):
-        # Different offsets must never meet on every axis at once.
-        return len({tuple(f[1:] for f in form) for form in forms}) == 1 and all(
-            any((a[0] - b[0]) % a[1] for a, b in zip(*pair)) for pair in combinations(forms, 2))
-
-    # A live column implies width > 0. The same width must apply to every
-    # lane, and the column bound only holds inside that particular for body.
-    rows = {}
-    for n in loop.walk():
-        if n.op != "for" or not (bounds := counted_range(n)):
-            continue
-        column, width = bounds
-        width = resolve(width)
-        if width.op not in ("length", "axis", "literal", "global") and not (
-                width.op == "var" and width != lane and width not in locals_):
-            continue
-        for stmt in n.body:
-            for op in stmt.walk():
-                if op.op not in ("load", "store"):
-                    continue
-                index = resolve(op.args[1])
-                if index.op == "+" and resolve(index.args[1]) == column:
-                    base = resolve(index.args[0])
-                    if base.op == "*" and tuple(map(resolve, base.args)) == (lane, width):
-                        rows[id(op)] = width
-    widths = {rows.get(id(op)) for op in accesses}
-    return None not in widths and len(widths) == 1
 
 
 def guarded_updates(stores, loads):
@@ -337,7 +391,7 @@ def reserve_writer(program, owner, index, sparse):
     slot = program.temporary("vgSlot", None, I32)
     old = program.temporary("vgWriter", None, I32)
     zero, one = (Op("literal", I32, name=s) for s in ("0", "1"))
-    first = Op("select", I32, (Op("<", BOOL, (index, size)), index, Op("%", I32, (index, size))))
+    first = Op("select", I32, (Op("<", BOOL, (index, size)), index, Op("%", I32, (index, size), "natural")))
     reserve = Op("reserve", I32, (owner, slot))
     other = Op("load", I32, (keys, Op("-", I32, (old, one))))
     retry = Op("select", BOOL, (Op("==", BOOL, (old, zero)), Op("literal", BOOL, name="false"),
@@ -349,28 +403,41 @@ def reserve_writer(program, owner, index, sparse):
                                              Op("assign", args=(old, reserve))))), old
 
 
+def covers(program, name, count, a):
+    """Does this range visit every element? None lets the host compare the sides before the launch."""
+    if count.op in ("indirect", "device_length"):
+        return count.op == "indirect" and count.name == a.name  # Never read back a count just for this.
+    fixed = program.fixed(name)
+    known = program.shapes.get(a.name, fixed[a.name][1:]) if a.name in fixed else ()
+    sides = [n == side or (int(n.name) == known[k] if known and n.op == "literal" else None)
+             for k, (n, side) in enumerate(zip(axes(count), axes(shape(a))))]
+    return False if False in sides else None if None in sides else True
+
+
 def version_loop(program, batch, loop, access, scope):
     """Read the entry version. Only cross-lane reads require a second buffer."""
     lane, count = loop.args[:2]
-    if count.op == "literal" and int(count.name) <= 1:
+    if count.op == "literal" and int(count.name) <= 1 and not access.samples:
         return loop, access
     nodes = [x for s in loop.body for x in s.walk()]
     writes = {}
     reads = {}
     for x in nodes:
-        if x.op == "store":
+        if x.op in ("store", "merge"):
             writes.setdefault(x.args[0], []).append(x)
         elif x.op == "call":
             reads[x] = captured_reads(program, x)
+    steady = {n.args[0] for n in nodes if n.op == "load" and access.uses.get(n.args[0].name) == "read"}
     outputs, owners, prefix = {}, {}, []
     for a, stores in writes.items():
         direct = all(affine(n.args[1],lane) == (1,0) for n in stores)
         loads = [n for n in nodes if n.op == "load" and n.args[0] == a]
-        captured = any(a.name in names for names in reads.values())
-        separate = direct or disjoint(loop, stores)
+        captured = a.name in access.samples or any(a.name in names for names in reads.values())
+        # The library proves that a compaction gives every kept element a place of its own.
+        separate = direct or loop.name == "compact" or disjoint(loop, a, steady, False)
         inplace = not captured and (not loads or guarded_updates(stores, loads)
-                                    or separate and disjoint(loop, stores + loads))
-        if not direct:
+                                    or separate and disjoint(loop, a, steady, True))
+        if not direct and stores[0].op == "store":
             # A single final store cannot be read back in the same lane.
             readback = not inplace and not (len(stores) == 1 and stores[0] is loop.body[-1])
             checked = len(stores) == 1 and (a.name, a.name) in access.conflicts
@@ -387,37 +454,20 @@ def version_loop(program, batch, loop, access, scope):
             continue
         output = outputs[a] = program.temporary("vgNext_" + a.name, None, a.type)
         scope[output.name] = a.type
-        fixed = (a.name in program.arrays and a not in program.functions[batch.function].params
-                 and a.name not in program.dynamic and a.name not in program.rebound)
-        full_range = (count == shape(a) or
-                      count.op == "indirect" and count.name == a.name or
-                      fixed and count.op == "literal" and int(count.name) == program.arrays[a.name][1])
-        # An explicit range can be checked at launch. Never read back a device
-        # count just to decide whether the untouched suffix needs copying.
-        check_range = count.op not in ("indirect", "device_length", "range") and not (
-            fixed and count.op == "literal")
-        preserve = True
-        if direct and (full_range or check_range):
-            preserve = False if full_range else None
-            first = stores[0]
-            whole = not first.name and any(
-                first is s or s.op == "if" and s.args[0].op == "valid" and first is s.body[0]
-                for s in loop.body)
-            if not whole:
-                # A conditional or field store needs the old element in this
-                # lane. A guarded user loop may legally run past the array.
-                seed = Op("store", args=(output,lane,Op("load",a.type.element,(a,lane))))
-                if not full_range:
-                    # Vulkan length binding ran before version lowering.
-                    packets = {src: key for key, src in program.domains.get(batch.function, {}).items()}
-                    packet = packets.get(a.name) if a in program.functions[batch.function].params else (
-                        packets.get(a.name) or program.counts.get(a.name))
-                    length = (Op("device_length", I32, (Op("var", scope[packet], name=packet),))
-                              if packet else Op("length", I32, (a,)))
-                    valid = Op("<", BOOL, (lane, length))
-                    seed = Op("if", args=(valid,), body=(seed,))
-                prefix.append(seed)
-        batch.versions[output.name] = a.name, preserve
+        whole = overwrites(loop, a, [call for call, names in reads.items() if a.name in names])
+        full = direct and covers(program, batch.function, count, a)
+        if full is not False and not whole:
+            # A conditional or field store needs the old element in this
+            # lane. A guarded user loop may legally run past the array.
+            seed = Op("store", args=(output,lane,Op("load",a.type.element,(a,lane))))
+            if not full:
+                # Vulkan length binding ran before version lowering.
+                packet = program.packets(batch.function).get(a)
+                size = Op("device_length", I32, (packet,)) if packet else shape(a)
+                for i, n in zip(axes(lane), axes(size)):
+                    seed = Op("if", args=(Op("<", BOOL, (i, n)),), body=(seed,))
+            prefix.append(seed)
+        batch.versions[output.name] = a.name, None if full is None else not full
 
     if not outputs and not owners:
         return loop, access
@@ -425,6 +475,14 @@ def version_loop(program, batch, loop, access, scope):
     # distinguishes these from writes by other lanes at a computed subscript.
     seen = set()
     def transform(n):
+        if n.op == "if" and (arms := branches(n))[1]:
+            test, before = transform(n.args[0]), seen.copy()
+            then = tuple(map(transform, arms[0]))
+            stored = seen - before
+            seen.difference_update(stored)  # Each arm starts with what is stored before both.
+            other = tuple(map(transform, arms[1]))
+            seen.update(stored)
+            return replace(n, args=(test,), body=(*then, replace(n.body[-1], body=other)))
         if n.op in ("for", "while"):
             # Even the condition may observe stores from a previous pass.
             seen.update(x.args[0] for x in n.walk() if x.op == "store")
@@ -433,12 +491,18 @@ def version_loop(program, batch, loop, access, scope):
             fn = program.functions[n.name]
             if len(fn.body) != 1 or fn.body[0].op != "return":
                 borrow_error("Read after a parallel store in a helper: pass the element as a value", n.site)
-            return transform(substitute(fn.body[0].args[0], dict(zip(fn.params, n.args))))
+            values, before = {}, []
+            for p, arg in zip(fn.params, map(transform, n.args)):
+                values[p] = program.temporary("vgArg", None, p.type) if arg.args else arg
+                if arg.args:
+                    before.append(Op("let", args=(values[p], arg)))
+            value = transform(substitute(fn.body[0].args[0], values))
+            return Op("sequence", n.type, (value,), body=tuple(before)) if before else value
         if not (n.args or n.body):
             return n
         args = tuple(map(transform, n.args))
         n = replace(n, args=args, body=tuple(map(transform, n.body)))
-        if n.op not in ("load", "store"):
+        if n.op not in ("load", "store", "merge"):
             return n
         a, index = args[:2]
         if n.op == "load":
@@ -465,7 +529,6 @@ def version_loop(program, batch, loop, access, scope):
             args = (old, index)
             if program.target == "vulkan":
                 fault = fault_buffer(program,program.temporary)
-                scope[fault.name] = fault.type
                 args = (fault, *args)
             n = Op("if",args=(Op("claim", BOOL, args, ticket, site=site),),body=(n,))
             if probe:

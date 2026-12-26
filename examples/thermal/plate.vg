@@ -45,7 +45,7 @@ gpu vec3 palette(float t) {
     return mix(c,vec3(1,1,0.89),smoothstep(0.73,1.0,t));
 }
 
-gpu void draw(Array<int,2> field, int x, int y, int r, Image<vec4> image, Depth z) {
+gpu void draw(Array<int,2> field, int x, int y, int r, Image<vec4>& image, Depth& z) {
     parallel for (auto f : rasterize(screen,project,target(image,z))) {
         int h = field.length(0);
         int w = field.length(1);
@@ -83,6 +83,6 @@ gpu void draw(Array<int,2> field, int x, int y, int r, Image<vec4> image, Depth 
 cpu void display(Array<int> field, int w, int x, int y, int r) {
     Image<vec4> image(vec4(0));
     Depth z(1);
-    draw(reshape(field,field.length()/w,w),x,y,r,image,z);
+    draw(reshape(field,field.length()/w,w),x,y,r,&image,&z);
     present(image);
 }

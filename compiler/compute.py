@@ -3,19 +3,18 @@ from dataclasses import replace
 
 from .access import dispatch_arrays
 from .native import wrapper
-from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, helpers, module_header, range_size,
+from .codegen import (ACCESS, HOST, KERNEL, block, conflict_checks, emit, module_header, range_size,
                       prepare_versions, commit_versions, extents, hidden_axes, same_size,
                       origin, records, signature, site_table, typename)
-from .collectives import serial
-from .host import array_uses
-from .ir import I32
-from .layout import layouts
+from .collectives import integer_sum, serial
+from .ir import I32, Op, helpers
+from .shapes import unfold
 
 
 def collective(program, loop):
     """Empty reductions still publish the identity."""
     dst, _, value = loop.body[-1].args
-    if loop.name == "sum" and value.type == I32:
+    if integer_sum(loop):
         return block(serial(program, loop).body, KERNEL)
     i = emit(loop.args[0], KERNEL)
     item = emit(value, KERNEL)
@@ -53,16 +52,13 @@ def dispatch_shape(program, batch):
     loop, = batch.loops
     _, count, *checks = loop.args
     if loop.op == "parallel" and loop.name != "map":
-        return count, dispatch_arrays(program, batch, loop), (), None
-    dst = loop.body[-1].args[0] if loop.op != "reduce" else None
-    # A bounded output acquires a new length, independent of its previous value.
-    if dst and (dst.name in program.dynamic or dst.name in program.dynamic_params.get(batch.function, ())):
-        checks = [size for size in checks if size.args[0] != dst]
-    return count, None, checks, dst
+        # Equal lengths already cover every array that the index addresses.
+        return count, () if checks else dispatch_arrays(program, batch, loop), checks, None
+    return count, None, checks, loop.body[-1].args[0] if loop.op != "reduce" else None
 
 
 def kernel(program, batch, number):
-    loop, = batch.loops
+    loop, = map(unfold, batch.loops)
     access, = batch.accesses
     index = loop.args[0]
     fn = program.functions[batch.function]
@@ -71,7 +67,6 @@ def kernel(program, batch, number):
     call = [f"const int v_{n} = {emit(length, HOST)};" for n, length in hidden_axes(program, [loop]).items()]
     lengths = {}
     if direct is not None:
-        fixed = {k: v for k, v in program.arrays.items() if k not in program.dynamic | program.rebound}
         for key in direct:
             if key in batch.versions:
                 src, preserve = batch.versions[key]
@@ -79,11 +74,11 @@ def kernel(program, batch, number):
                 if preserve is None:
                     call.append(f"const int vgLength_{key} = {lengths[key]};")
                     lengths[key] = f"vgLength_{key}"
-        extent = range_size(count, direct, fn.params, fixed, lambda n: lengths.get(n, f"vg.length(v_{n})"), loop)
+        extent = range_size(count, [lengths.get(n, f"vg.length(v_{n})") for n in direct], loop)
     else:
         extent = emit(count, HOST)
-        for size in checks:
-            extent = same_size(loop, extent, size, emit(size, HOST))
+    for size in checks:
+        extent = same_size(loop, extent, size, emit(size, HOST))
 
     # Kernel arguments include globals captured by helpers. Reference identity
     # is checked on the host before converting any arrays into raw slices.
@@ -127,39 +122,32 @@ def kernel(program, batch, number):
     place = emit(replace(count, op="index"), HOST) if count.op == "range" else "{}"
     call.append(f"vg.diag.current.range = {place};")
     call.append(f"{name}({', '.join(args)});")
-    if dst is not None:
+    if dst is not None and direct is None:
         call.append(f"if ({dst}.view.length) vg.write(Array<int>{{*{dst}.view.length}}, 0, vgN);")
     call.extend(commit_versions(batch))
     source = f"static void {name}({', '.join(params)}) {{\n" + "\n".join(body) + "\n}"
     return source, "{\n" + "\n".join(call) + "\n}"
 
 
-def lower_compute(program, overrides):
-    if program.target != "cpu-ref":
-        raise ValueError("CPU code generation requires a cpu-ref program")
+def host_code(program, overrides):
     if overrides:
         raise ValueError("Graphics overrides require Vulkan")
-    abi = layouts(program.records)
-    structs = records(program, abi, True)
-    host, init, kernels = [structs], [], []
+    host, init, kernels = [records(program, program.layout.types)], [], []
     site_table(program, host, init)
     for n, value in program.values.items():
         host.append(f"{typename(value.type)} v_{n} = {emit(value, HOST)};")
     for n, (kind, size) in program.arrays.items():
+        if isinstance(size, Op):
+            continue  # Each call allocates it.
         t = typename(kind.element)
         host.append(f"Array<{t}> v_{n}{{}};")
         allocation = f"vg.array<{t}, sizeof({t}), sizeof({t})>({extents(program, n)})"
-        if n in program.count_only:
-            init.append(f"v_{n}.view.count = {size};")
-            allocation = f"v_{n}"
-        if n in program.dynamic:
-            allocation = f"vg.bounded({allocation})"
-        init.append(f"v_{n} = {allocation};")
+        init.append(f"v_{n}.view.count = {size};" if n in program.count_only else f"v_{n} = {allocation};")
     init.append(block(program.startup, HOST))
     host.append("void vgInit() {\n" + "\n".join(init) + "\n}")
     for name, fn in program.functions.items():
         if fn.entry:
-            lines = []
+            lines = [block(program.entering.get(name, ()), HOST)]
             for number, batch in enumerate(program.plan):
                 if batch.function == name:
                     source, call = kernel(program, batch, number)
@@ -176,5 +164,5 @@ def lower_compute(program, overrides):
     host.extend(kernels)
     text = "\n".join(host) + "\n"
     if program.exports:
-        text = module_header(program, text, array_uses(program)[1])
-    return [], {}, {}, b"", text
+        text = module_header(program, text)
+    return text

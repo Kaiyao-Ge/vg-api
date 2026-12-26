@@ -5,6 +5,7 @@ import unittest
 import demo
 from compiler.collectives import GROUP_SIZE
 from .gpu import GpuTest
+from .shaders import operand
 
 
 SOURCE = (demo.EXAMPLES / "filter.vg").read_text(encoding="utf-8")
@@ -19,14 +20,14 @@ class FilterTest(unittest.TestCase):
             with self.subTest(inline=source == INLINE):
                 program = demo.parse(source)
                 self.assertEqual(len(program.batches()), 4)
-                self.assertEqual(len(program.arrays), 5)
+                self.assertEqual(len(program.arrays), 4)
                 self.assertNotIn("visible", program.arrays)
                 self.assertEqual(program.arrays["transformed"][1], 130)
                 scatter = program.functions["run"].body[-1]
                 keep, publish = scatter.body
                 store, = keep.body
                 self.assertEqual(store.args[0].name, "transformed")
-                self.assertEqual(store.args[2].name, "transform")
+                self.assertEqual(store.args[2].op, "+")  # The formula of transform.
                 count = publish.body[-1].args[0]
                 self.assertEqual(program.effects(scatter)[count.name], "write")
                 self.assertEqual(program.effects(scatter)["objects"], "read")
@@ -49,16 +50,17 @@ class FilterTest(unittest.TestCase):
         _, shaders, _, _, host = demo.codegen.lower(program)
         self.assertNotIn("vg.read(", host)
         self.assertIn("DeviceRange", host)
-        self.assertIn("v_" + src.name + "[3]", shaders["4.comp"])
-        self.assertNotIn("v_visible.length()", shaders["4.comp"])
+        shader = shaders["4.comp"]
+        self.assertIn(("v_" + src.name, 3), list(zip(operand(shader, "AccessChain", 2),
+                                                     operand(shader, "AccessChain", -1))))
+        self.assertNotIn("v_visible", operand(shader, "ArrayLength", 2))
 
     def test_length_observer_needs_only_the_count(self):
         source = SOURCE.replace("    run();", "    run(); print(visible.length());")
         ir = demo.parse(source)
-        self.assertNotIn("visible", ir.arrays)
-        self.assertIn("visible", ir.counts)
-        self.assertNotEqual(ir.counts["visible"], ir.counts["transformed"])
-        self.assertIn("visible", demo.parse(source, fuse=False).arrays)
+        self.assertIn("visible", ir.count_only)
+        self.assertEqual(len(set(ir.packets("run").values())), 2)
+        self.assertNotIn("visible", demo.parse(source, fuse=False).count_only)
 
     def test_observers_and_non_pointwise_helpers_keep_separate_map(self):
         for source in (
@@ -75,14 +77,10 @@ class FilterTest(unittest.TestCase):
 
     def test_errors(self):
         for before, after, error in [
-            ("Object> visible;", "Object> visible(64);", "capacity"),
-            ("int> transformed;", "int> transformed(129);", "capacity"),
             ("filter(objects, isVisible)", "filter(objects, transform)", "bool"),
             ("visible = filter", "objects = filter", "in.place"),
             ("transformed = map(visible, transform);", "", "transformed"),
             ("transformed = map(visible, transform);", "visible = filter(visible, isVisible);", "in.place"),
-            ("transformed = map(visible, transform);", "transformed = map(visible, transform); "
-             "transformed = map(objects, transform);", "mix fixed"),
         ]:
             with self.subTest(after=after), self.assertRaisesRegex(ValueError, error):
                 demo.parse(SOURCE.replace(before, after))

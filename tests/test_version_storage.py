@@ -7,6 +7,9 @@ import unittest
 from unittest.mock import patch
 
 from compiler.frontend import LIB, parse
+from .cases import each
+from .differential import mismatch
+from .reference import evaluate
 from .test_app import APPLICATIONS, DEVICE, build, run
 
 
@@ -52,6 +55,32 @@ cpu void main() {
 }
 """
 
+# The guards let every range run, but only one with the sides of the array visits each element.
+SIDES = """
+struct Pair { int u; int v; };
+TYPE grid(4,6);
+gpu void part(GRID& a, int h, int w) {
+    parallel for (int y, int x : range(h,w)) if (x>0 && y<a.length(0) && x<a.length(1)) a[y,x]FIELD = a[y,x-1]FIELD+1;
+}
+gpu void whole() { parallel for (int y, int x : range(4,6)) if (x>0) grid[y,x]FIELD = grid[y,x-1]FIELD+1; }
+gpu void turned() { parallel for (int y, int x : range(6,4)) if (x>0 && y<4) grid[y,x]FIELD = grid[y,x-1]FIELD+1; }
+gpu void fill(GRID& a) { parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x]FIELD = y*y*5+x*7%4; }
+gpu void read(GRID a, Array<int,2>& b) { parallel for (int y, int x : range(4,6)) b[y,x] = int(a[y,x]FIELD); }
+cpu void show(GRID a) { Array<int,2> b(4,6); read(a,&b); for (int i=0; i<24; ++i) print(b[i/6,i%6]); }
+cpu void trial(int h, int w) {
+    TYPE a(4,6);
+    fill(&a); part(&a,h,w); show(a);
+}
+cpu void main() {
+    fill(&grid);
+    CALLS
+}
+"""
+KINDS = {"elements": ("Array<int,2>", "Array<int,2>", ""), "field": ("Array<Pair,2>", "Array<Pair,2>", ".v"),
+         "image": ("Image<float,f32>", "Image<float>", "")}
+CALLS = {"covered": ("trial(4,6); whole(); show(grid);", 0),
+         "partial": ("trial(6,4); trial(2,12); trial(4,5); trial(5,7); turned(); show(grid);", 5)}
+
 
 class VersionStorageTest(unittest.TestCase):
     def test_device_extent_stays_on_device(self):
@@ -68,6 +97,7 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
 """
         host = lower(source, target="vulkan")[-1].split("void fn_update")[-1].split("void main")[0]
         self.assertIn("DeviceRange{", host)
+        self.assertIn("vg.fit(v_a.view, ", host)  # The host knows this length if it is not live.
         self.assertIn("vg.successor(v_a.view, false)", host)
         self.assertNotIn("vg.length(", host)
 
@@ -86,39 +116,83 @@ cpu void main() { data[0]=3; data[1]=5; choose(); update(&kept); print(kept[1]);
                 scatter, = parse(SCATTER, target=target).plan
                 self.assertIn("check writers b", " ".join(scatter.storage_plan()))
 
-    def test_execution(self):
+    @each(APPLICATIONS)
+    def test_execution(self, target):
         with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
             root = Path(folder)
             path = root / "storage.vg"
             path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + SOURCE)
+            exe = build(root, path, target)
+            for n, expected in [(4, [10,13,7,8,2]), (2, [10,13,5,6,2]), (0, [10,4,5,6,2]),
+                                (-4, [10,13,7,8,2]), (-6, [10,13,7,8,2]), (8, [80]),
+                                (12, [2,10,4]), (14, [4,10,4])]:
+                with self.subTest(n=n):
+                    result = run(exe, target, str(n))
+                    log = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 0, log)
+                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
+                    self.assertEqual([int(v) for v in re.findall(r"(?m)^-?\d+$", result.stdout)], expected)
+                    stats = {k:int(v) for k,v in re.findall(r"\b(\w+)=(\d+)", log)}
+                    if n == 8:
+                        self.assertLessEqual(stats["peak_pool_bytes"], 9*4400000 + 65536)
+                    if target == "vulkan":
+                        if n in (4, -4, 8):
+                            self.assertEqual((stats["copies"], stats["copy_bytes"]), (0,0))
+                        if n == 2:
+                            self.assertEqual((stats["copies"], stats["copy_bytes"]), (1,16))
+            bad = run(exe, target, "5")
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertRegex(bad.stderr, r"E0202.*count 5.*length 4")
+            self.assertIn("storage.vg:", bad.stderr)
+            for n in (10, 11):
+                bad = run(exe, target, str(n))
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("E0201", bad.stderr)
+                self.assertIn("storage.vg:", bad.stderr)
+
+    @each({f"{name} {kind}": (*KINDS[kind], *call) for kind in KINDS for name, call in CALLS.items()})
+    def test_sides(self, name, declared, kind, field, calls, copies):
+        source = SIDES
+        for word, text in (("CALLS", calls), ("TYPE", declared), ("GRID", kind), ("FIELD", field)):
+            source = source.replace(word, text)
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
+            path = Path(folder) / "sides.vg"
+            path.write_text(source)
+            for target in APPLICATIONS if "Image" not in kind else ["vulkan"] * bool(DEVICE):
+                with self.subTest(target=target):
+                    result = run(build(Path(folder), path, target), target)
+                    log = result.stdout + result.stderr
+                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
+                    shown = [int(v) for v in re.findall(r"(?m)^-?\d+$", log)]
+                    self.assertFalse(mismatch(evaluate(source), (shown, None)))
+                    if target == "vulkan":
+                        self.assertIn(f" copies={copies} ", log)
+
+    def test_loop_step_releases_its_values(self):
+        source = """
+cpu void main() {
+    int rounds=parseInt(argument(0));
+    Array<int,2> p(256,256);
+    Array<int> a(1);
+    for (int i=0; i<rounds; a=flatten(p)) { p[0,0]=i; ++i; }
+    print(a[0]);
+}
+"""
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, VG_PROFILE="1"):
+            root = Path(folder)
+            path = root / "step.vg"
+            path.write_text(f'import "{(LIB/"system.vg").as_posix()}";\n' + source)
             for target in APPLICATIONS:
                 exe = build(root, path, target)
-                for n, expected in [(4, [10,13,7,8,2]), (2, [10,13,5,6,2]), (0, [10,4,5,6,2]),
-                                    (-4, [10,13,7,8,2]), (-6, [10,13,7,8,2]), (8, [80]),
-                                    (12, [2,10,4]), (14, [4,10,4])]:
+                peaks = set()
+                for n in (8, 32):
                     with self.subTest(target=target, n=n):
                         result = run(exe, target, str(n))
                         log = result.stdout + result.stderr
                         self.assertEqual(result.returncode, 0, log)
-                        self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
-                        self.assertEqual([int(v) for v in re.findall(r"(?m)^-?\d+$", result.stdout)], expected)
-                        stats = {k:int(v) for k,v in re.findall(r"\b(\w+)=(\d+)", log)}
-                        if n == 8:
-                            self.assertLessEqual(stats["peak_pool_bytes"], 9*4400000 + 65536)
-                        if target == "vulkan":
-                            if n in (4, -4, 8):
-                                self.assertEqual((stats["copies"], stats["copy_bytes"]), (0,0))
-                            if n == 2:
-                                self.assertEqual((stats["copies"], stats["copy_bytes"]), (1,16))
-                bad = run(exe, target, "5")
-                self.assertNotEqual(bad.returncode, 0)
-                self.assertRegex(bad.stderr, r"E0202.*count 5.*length 4")
-                self.assertIn("storage.vg:", bad.stderr)
-                for n in (10, 11):
-                    bad = run(exe, target, str(n))
-                    self.assertNotEqual(bad.returncode, 0)
-                    self.assertIn("E0201", bad.stderr)
-                    self.assertIn("storage.vg:", bad.stderr)
+                        self.assertEqual(re.findall(r"(?m)^-?\d+$", result.stdout), [str(n-1)])
+                        peaks.update(re.findall(r"peak_pool_bytes=(\d+)", log))
+                self.assertEqual(len(peaks), 1, (target, peaks))
 
 
 @unittest.skipUnless(DEVICE, "requires Vulkan")
@@ -167,9 +241,9 @@ cpu void main() {
             gpu = self.counters(run(exe, "vulkan", "--storage", storage, root/"result"), 3, storage)
             self.assertEqual((gpu["array_allocations"], gpu["dispatches"]), (2, 1))
             self.assertEqual((gpu["copies"], gpu["copy_bytes"]), (1, 16))
-            # Only x[0] was patched. Read back b for the file and a[0] for print.
+            # Only x[0] was patched. Reading b for the file also tells a[0] for print.
             self.assertEqual((gpu["uploads"], gpu["upload_bytes"], gpu["downloads"], gpu["download_bytes"]),
-                             (1, 4, 2, 20) if storage == "device" else (0, 0, 0, 0))
+                             (1, 4, 1, 16) if storage == "device" else (0, 0, 0, 0))
             self.assertEqual((root/"result.bin").read_bytes(), bytes.fromhex("0000c040") + bytes(12))
 
     def test_replaced_source_is_written_in_place(self):
@@ -232,3 +306,28 @@ cpu void main() {
                         self.assertEqual(counts[12], counts[2])
                     else:
                         self.assertLessEqual(counts[12] - counts[2], 12 - 2)
+
+    def test_temporaries_of_repeated_sizes_share_storage(self):
+        source = f'import "{(LIB/"system.vg").as_posix()}";' + """
+gpu bool odd(int x) { return x % 2 == 1; }
+gpu void number(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = i; }
+gpu int pick(Array<int> a, int n) {
+    Array<int> k = filter(a,odd); Array<int> l = scan(k); Array<int> m(2*n); m = map(l,l,add); return sum(m);
+}
+gpu int add(int x, int y) { return x+y; }
+cpu void main() {
+    int total = 0;
+    for (int t = 0; t < parseInt(argument(0)); ++t)
+        for (int n = 10; n < 40; n += 10) { Array<int> a(n); number(&a); total += pick(a,n); }
+    print(total);
+}"""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            path = root / "sizes.vg"
+            path.write_text(source)
+            exe = build(root, path, "vulkan")
+            counts = set()
+            for rounds in (4, 40):
+                expected = rounds * sum(2 * k*k for n in (10, 20, 30) for k in range(1, n//2 + 1))
+                counts.add(self.counters(run(exe, "vulkan", str(rounds)), expected, "auto")["array_allocations"])
+            self.assertEqual(len(counts), 1, counts)

@@ -11,7 +11,33 @@ import subprocess
 import tempfile
 
 import demo
+import vg
+from .gpu import STORAGE
 from .reference import evaluate
+
+
+def statements(r, depth=3, loop=False):
+    """Random control flow over s, the element i and the enclosing counters. A guard always precedes its access."""
+    def test():
+        return r.choice(["i > 0 && c[i-1] > k", "i == 0 || c[i-1] < k", "(s & 3) == 1", "s%3 == n%2",
+                         "!(i+2 >= c.length() || c[i+2]%2 == 0)", "i-k < c.length() && i >= k && b[i-k] > 0"])
+    lines = []
+    for _ in range(r.randint(1, 3)):
+        kind = r.choice(["update", "if", "else", "for", "while"] + ["jump"]*loop) if depth else "update"
+        if kind == "update":
+            lines.append(r.choice(["s += n;", "s -= c[i]%7;", "s = s ^ n | 4;", "s = (s & 1023) << 1;",
+                                   "s = ~s >> 1;"]))
+        elif kind == "jump":
+            lines.append(f"if ({test()}) {r.choice(['break', 'continue'])};")
+        elif kind in ("for", "while"):
+            j = "j" + str(depth)
+            head = (f"for (int {j}=0; {j}<{r.randint(1, 4)}; ++{j})" if kind == "for" else
+                    f"while (n < {r.randint(3, 20)})")
+            lines.append(f"{head} {{ ++n; {statements(r, depth-1, True)} }}")
+        else:
+            other = f" else {{ {statements(r, depth-1, loop)} }}" if kind == "else" else ""
+            lines.append(f"if ({test()}) {{ {statements(r, depth-1, loop)} }}{other}")
+    return " ".join(lines)
 
 
 def generate(seed):
@@ -23,7 +49,9 @@ def generate(seed):
     project = r.choice(["x*2 + 1", "x > 0 ? x : -x", "x - 7"])
     trials = [(0, -100000), (7, 100000), (r.randrange(20), r.randint(-4, size))]
     trials += [(r.randrange(24), r.randrange(size+1)) for _ in range(3)]
+    keys, weight = r.choice([("c", "b"), ("c", "k"), ("a", "map(c,project)"), ("chosen", "mapped"), ("mapped", "-1")])
     calls = "\n".join(f"    trial({offset},{limit});" for offset, limit in trials)
+    walk = f"int s = c[i]%1000; int n = 0; {statements(r)}"
     return f"""Array<int> a({size});
 Array<int> b({size});
 Array<int> middle({size});
@@ -31,8 +59,10 @@ Array<int> c({size});
 Array<int> chosen;
 Array<int> mapped;
 Array<int> prefix;
+Array<int> bins(7);
 int total = 0;
 gpu int project(int x) {{ return {project}; }}
+gpu int digit(int x) {{ return x > 0 ? x - x/7*7 : 0; }}
 gpu bool keep(int x, int k) {{ return x < k; }}
 gpu void run(int k) {{
     parallel for (int i : range(a.length())) {{ middle[i] = {term}; }}
@@ -41,7 +71,10 @@ gpu void run(int k) {{
     mapped = map(chosen,project);
     prefix = scan(mapped);
     total = sum(mapped);
+    scatterAdd(map({keys},digit),{weight},&bins);
 }}
+gpu void walk(int k) {{ parallel for (int i : range(c.length())) {{ {walk} middle[i] = s; }} }}
+cpu int visit(int i, int k) {{ {walk} return s; }}
 cpu void trial(int offset, int limit) {{
     for (int i=0; i<a.length(); ++i) {{
         a[i] = i-offset;
@@ -52,6 +85,9 @@ cpu void trial(int offset, int limit) {{
     print(prefix.length());
     for (int i=0; i<prefix.length(); ++i) print(prefix[i]);
     for (int i=0; i<c.length(); ++i) print(c[i]);
+    for (int i=0; i<bins.length(); ++i) print(bins[i]);
+    walk(limit);
+    for (int i=0; i<c.length(); i += 1+i/8) {{ print(middle[i]); print(visit(i,limit)); }}
 }}
 cpu void main() {{
 {calls}
@@ -136,6 +172,224 @@ cpu void main() {{
 """
 
 
+VALUES = """struct Box {{ Array<int> v; int k; }};
+Array<int> p({n});
+Array<int> a({n});
+Array<int> m({n});
+Array<int> w({n});
+Array<int> b({n});
+Array<int> s({n});
+Array<int> u;
+gpu int twice(int x) {{ return x*2 - 3; }}
+gpu int shift(int x) {{ return x + {read}; }}
+gpu bool good(int x) {{ return x > {limit}; }}
+gpu bool above(int x) {{ return x > s.length(); }}
+gpu void select() {{ b = filter(a,good); }}
+gpu void follow() {{ s = {follow}; }}
+gpu void infer() {{ u = {infer}; }}
+gpu void pick(Array<int> x, Array<int>& y) {{ y = filter(x,good); }}
+gpu void choose(Array<int> x, Array<int>& y) {{ y = filter(x,above); }}
+gpu void apply(Array<int> x, Array<int>& y) {{ y = map(x,twice); }}
+gpu void add(Array<int> x, Array<int>& y) {{ y = map(x,shift); }}
+gpu void prefix(Array<int> x, Array<int>& y) {{ y = scan(x); }}
+gpu int total(Array<int> x) {{ return sum(x); }}
+cpu Array<int> make(int n, int k) {{
+    Array<int> r(n);
+    for (int i=0; i<n; ++i) r[i] = (k+i*i)%7;
+    return r;
+}}
+cpu Box pack(Array<int> x, int k) {{ return Box{{x,k}}; }}
+cpu void show(Array<int> x) {{
+    print(x.length());
+    for (int i=0; i<x.length(); ++i) print(x[i]);
+}}
+cpu void trial(int n) {{
+    {body}
+}}
+cpu void main() {{
+    trial({n});
+}}
+"""
+
+
+def generate_values(seed):
+    """Vary how arrays are copied, replaced, borrowed and filtered. One program in four ends with a fault."""
+    r = random.Random(seed)
+    n, base = r.randint(2, 5), r.choice("am")
+    names = iter(range(1000))
+
+    def made(size):
+        return f"make(n{size-n:+},{r.randint(0, 6)})"
+
+    def step(state, depth):
+        """One statement. The state maps each array to its capacity, its length if known, and its use:
+        0 for map, 1 to copy and to filter from, 2 for filtered results. A value may only move from 1 to 2."""
+        x, y = r.choice(list(state)), r.choice(list(state))
+        (cap, live, source), (room, _, target) = state[x], state[y]
+        kind = r.choice(["assign", "map"]*3 + ["make", "fresh", "store", "copy", "box", "select", "follow", "infer", "pick", "sum"] +
+                        ["if", "for"]*depth)
+        if kind == "assign" and (source == target or (source, target) == (1, 2)):
+            text = f"{y} = {x};"
+            state[y] = cap, live, target
+        elif kind == "make":
+            size = r.randint(n-1, n+1)
+            text = f"{y} = {made(size)};"
+            state[y] = size, size, target
+        elif kind == "fresh":
+            size, y = r.randint(n-1, n+3), f"c{next(names)}"
+            text = f"Array<int> {y}({size});"
+            state[y] = size, size, 1
+        elif kind == "store":
+            i = r.randrange(room)
+            text = f"if ({y}.length() > {i}) {y}[{i}] {r.choice(['=', '+='])} {r.randint(0, 9)};"
+        elif kind in ("copy", "box"):
+            y = f"c{next(names)}"
+            text = f"Array<int> {y} = {x};" if kind == "copy" else f"Box {y} = pack({x},{r.randint(0, 9)});"
+            y += ".v" * (kind == "box")
+            state[y] = state[x]
+        elif kind == "select" and state["a"][0] <= state["b"][0]:
+            y, text = "b", "select();"
+            state[y] = state[y][0], None, 2
+        elif kind == "follow" and state["b"][0] <= state["s"][0]:
+            y, text = "s", "follow();"
+            state[y] = state[y][0], state["b"][1], 2
+        elif kind == "infer" and state[base][0] <= state["u"][0]:
+            y, text = "u", "infer();"
+            state[y] = state[y][0], None, 2
+        elif kind == "pick" and n <= room and y in ("b", "s", "v"):
+            text = f"{r.choice(['pick'] + ['choose']*(y != 's'))}(p,&{y});"
+            state[y] = room, None, 2
+        elif kind == "map" and source == target == 0 and cap == room:
+            text = f"{r.choice(['apply', 'prefix'] + ['add']*(y != 'w'))}({x},&{y});"
+        elif kind == "sum":
+            return f"print(total({x}));"
+        elif kind == "if":
+            other = state.copy()
+            test = r.choice([f"n > {r.randint(1, 5)}", f"total({x}) > {r.randint(0, 20)}"])
+            yes, no = block(state, depth-1), block(other, depth-1)
+            # Both sides leave the same capacity.
+            for key, (size, _, use) in state.items():
+                if size != other[key][0]:
+                    no += f" {key} = {made(size)};"
+                if state[key] != other[key]:
+                    state[key] = size, None, use
+            return f"if ({test}) {{ {yes} }} else {{ {no} }}"
+        elif kind == "for":
+            after = state.copy()
+            text = block(after, depth-1)
+            if after != state:  # The second round would start from other capacities.
+                return step(state, depth)
+            i = f"i{next(names)}"
+            return f"for (int {i}=0; {i}<{r.randint(0, 3)}; ++{i}) {{ {text} }}"
+        else:
+            return step(state, depth)
+        return f"{text} show({y});"
+
+    def block(state, depth):
+        inner = state.copy()
+        text = " ".join(step(inner, depth) for _ in range(r.randint(1, 2)))
+        state.update((k, inner[k]) for k in state)
+        return text
+
+    state = {"a": (n, n, 1), "m": (n, n, 0), "w": (n, n, 0)}
+    lines = [f"for (int i=0; i<n; ++i) {{ p[i] = i*{r.randint(1, 5)}%7; a[i] = 6-i; }}"]
+    # A filtered array is assigned before anything reads it.
+    for name, fill in (("b", "select();"), ("s", "follow();"), ("v", "pick(p,&v);")):
+        lines += [f"Array<int> v({n});"] * (name == "v")
+        lines.append(r.choice([fill, f"{name} = {made(n)};"]))
+        state[name] = n, None, 2
+    lines.append("show(u);")
+    state["u"] = n, None, 2
+    lines += [step(state, 2) for _ in range(r.randint(4, 9))]
+    lines += [f"show({k});" for k in state]
+    if r.random() < 0.25:
+        lines.append(r.choice([f"a = {made(n)}; b = {made(n-1)}; {r.choice(['select()', 'pick(p,&b)'])};",
+                               "w = m; add(m,&w);", "choose(p,&s);"]))
+    return VALUES.format(n=n, body="\n    ".join(lines), limit=r.randint(0, 5),
+                         read=r.choice(["w[0]", "w.length()"]), follow=r.choice(["scan(b)", "map(b,twice)"]),
+                         infer=r.choice([f"scan({base})", f"map({base},twice)"]))
+
+
+TRANSFERS = """struct Pair { int n; int m; };
+Array<int> a(N);
+Array<int> b(N);
+Array<int,2> g(W,7);
+Array<Pair> p(N);
+Array<int> f;
+gpu bool chosen(int x, int k) { return (x & 7) < k; }
+gpu void fill(Array<int>& x, int k) { parallel for (int i : range(x.length())) x[i] = i*k & 1023; }
+gpu void patch(Array<int>& x, int k) { parallel for (int i : range(x.length())) { if (i%5 == k) x[i] = k; } }
+gpu void add(Array<int> x, Array<int>& y, int k) { parallel for (int i : range(y.length())) y[i] += x[i] + k; }
+gpu void grid(int k) { parallel for (int y, int x : range(W,7)) g[y,x] += y*k + x; }
+gpu void pairs(int k) { parallel for (int i : range(N)) p[i].m = p[i].n + a[i]*k; }
+gpu void pick(Array<int> x, int k) { f = filter(x,chosen,k); }
+gpu void beyond(Array<int>& x, int k) { parallel for (int i : range(N)) x[i+k] = i; }
+gpu int total(Array<int> x) { return sum(x); }
+cpu int mix(int h, int x) { return (h*31 + x) & 1048575; }
+cpu void main() {
+    int h = 1;
+    int at = 1;
+    pick(a,0);
+    BODY
+    for (int i=0; i<N; ++i) h = mix(h,a[i] + 3*b[i]);
+    for (int i=0; i<N; ++i) h = mix(h,p[i].n - p[i].m);
+    for (int x=0; x<7; ++x) for (int y=0; y<W; ++y) h = mix(h,g[y,x]);
+    print(h);
+}
+"""
+
+
+def generate_transfers(seed, sizes=(5, 40, 300, 1000)):
+    """Mix loops of the CPU in every order with launches, copies, live lengths and storage that is used again."""
+    r = random.Random(seed)
+    n = r.choice(sizes)
+    w = max(1, n//7)
+    names = iter(range(1000))
+
+    def step(nested=True):
+        if nested and r.random() < 0.25:
+            return f"for (int k=0; k<3; ++k) {{ {step(False)} {step(False)} }}"
+        between = step(False) if nested else ""
+        x, y = r.sample("ab", 2)
+        k, few = r.randint(0, 7), r.randint(1, 12)
+        i = r.randrange(n)
+        jump = f"at = (at*1103 + {r.randint(1, 999)})%N;"
+        name = f"c{next(names)}"
+        return r.choice([
+            # Launches
+            f"fill(&{x},{k});", f"patch(&{x},{k%5});", f"add({y},&{x},{k});", f"grid({k});", f"pairs({k});",
+            f"pick({x},{k});", f"print(total({x}));", f"print(total(f)); print(f.length());",
+            # Single elements
+            f"{x}[{i}] = {k};", f"{x}[{i}] += {k};", f"print({x}[{i}]);", f"p[{i}].n = {k}; print(p[{i}].m);",
+            f"print({x}[{i}]); print({x}[{r.randrange(n)}]); {x}[{r.randrange(n)}] = {k}; print({x}[{i}]);",
+            # Loops in order, backwards, over neighbours, columns and random places
+            f"for (int i={r.randrange(n)}; i<N; ++i) {x}[i] = i*{k};",
+            f"for (int i=N-1; i>={r.randrange(n)}; --i) {x}[i] = {r.choice([x, y])}[i] + {k};",
+            f"for (int i=0; i<N; i+={few}) {x}[i] += {k};",
+            f"for (int i=1; i<N; ++i) {x}[i] = ({x}[i-1] + {y}[N-i]) & 1023;",
+            f"for (int i=N/2; i<N; ++i) {{ {x}[i-N/2] = {x}[i] + {k}; h = mix(h,{y}[i]); }}",
+            f"for (int x=0; x<7; ++x) for (int y=0; y<W; ++y) g[y,x] = {r.choice(['g[y,x]*2 & 1023', 'x*y'])};",
+            f"for (int y=1; y<W; ++y) for (int x=0; x<7; ++x) h = mix(h,g[y,x] - g[y-1,6-x]);",
+            f"for (int j=0; j<{10*few}; ++j) {{ {jump} {x}[at] = {r.choice(['j', x + '[N-1-at] + 1'])}; }}",
+            f"for (int j=0; j<{10*few}; ++j) {{ {jump} h = mix(h,{x}[at]); }}",
+            f"for (int i=0; i<N; i+={few}) p[i].{r.choice('nm')} += {x}[i];",
+            f"for (int i=0; i<f.length(); ++i) h = mix(h,f[f.length()-1-i]); print(h);",
+            f"for (int i=0; i<f.length(); i+={few}) f[i] = {k};",
+            # Copies and storage that another array had before
+            f"{x} = {y};", f"{x} = {y}; {y}[{i}] = {k}; print({x}[{i}]);",
+            f"if (h >= 0) {{ Array<int> {name} = {x}; {between} {name}[{i}] += 1; h = mix(h,{name}[{n-1-i}]); "
+            f"{r.choice([x, y])} = {name}; }}",
+            f"if (h >= 0) {{ Array<int> {name}(N); {r.choice([f'{name}[{i}] = 7;', f'add({x},&{name},1);', ''])} "
+            f"for (int i=0; i<N; i+={few}) h = mix(h,{name}[i]); }}",
+        ])
+
+    lines = [step() for _ in range(r.randint(8, 16))]
+    if seed%8 == 7:  # The next observation reports it, wherever the bytes of the array are.
+        lines.insert(r.randrange(len(lines)), f"beyond(&{r.choice('ab')},{r.randint(1, n)}); a[0] = 1;")
+    source = TRANSFERS.replace("BODY", "\n    ".join(lines))
+    return re.sub(r"\bW\b", str(w), re.sub(r"\bN\b", str(n), source))
+
+
 def variants(target, extended):
     yield {}
     if target == "native":
@@ -143,12 +397,11 @@ def variants(target, extended):
     yield {"fuse": False}
     if target == "vulkan" and extended:
         yield {"storage": "auto", "reference": True}
-        yield {"storage": "device", "fuse": False}
+        yield {"storage": STORAGE, "fuse": False}
 
 
 def observe(source, target, options):
-    if target != "native":
-        demo.build(target)
+    demo.build(target)
     device = os.environ.get("VG_TEST_VULKAN", "RTX") if target == "vulkan" else ""
     with tempfile.TemporaryDirectory() as tmp:
         out, log = Path(tmp), io.StringIO()
@@ -156,10 +409,9 @@ def observe(source, target, options):
         path.write_text(source, encoding="utf8")
         code = None
         if target == "native":
-            from .test_app import build, run
+            from .test_app import run
             try:
-                demo.parse(source, source_path=path, target="cpu-ref")
-                result = run(build(out, path, target), target)
+                result = run(vg.build(path, target, out / "program", []), target)
                 text, failed = result.stdout + result.stderr, result.returncode != 0
             except ValueError as ex:
                 text, failed = str(ex), True
@@ -196,6 +448,9 @@ def mismatch(expected, actual):
     (xs, err), (ys, got) = expected, actual
     if err != got:
         return f"expected diagnostic {err}, got {got}"
+    # The compiler may find these before the program starts.
+    if err in ("E0103", "E0202") and not ys:
+        return ""
     if len(xs) != len(ys):
         return f"expected {len(xs)} observations, got {len(ys)}"
     for i, (x, y) in enumerate(zip(xs, ys)):
@@ -232,11 +487,15 @@ def check(name, source, target, options):
     return len(expected[0])
 
 
-def cases(seeds, shapes=()):
+def cases(seeds, shapes=(), values=(), transfers=()):
     for seed in seeds:
         yield "seed" + str(seed), generate(seed)
     for seed in shapes:
         yield "shapes" + str(seed), generate_shapes(seed)
+    for seed in values:
+        yield "values" + str(seed), generate_values(seed)
+    for seed in transfers:
+        yield "transfers" + str(seed), generate_transfers(seed)
     from .test_access import HEAT, STEP
     from .test_composition import RETURNS
     from .test_domains import SUM, ZIP
@@ -270,10 +529,12 @@ def main():
     cli.add_argument("--targets", nargs="+", choices=("cpu-ref", "vulkan", "native"), default=["cpu-ref"])
     cli.add_argument("--seeds", nargs="+", type=int, default=list(range(8)))
     cli.add_argument("--shapes", nargs="+", type=int, default=[], help="seeds of two and three dimensional programs")
+    cli.add_argument("--values", nargs="+", type=int, default=[], help="seeds of programs that copy and filter arrays")
+    cli.add_argument("--transfers", nargs="+", type=int, default=[], help="seeds of CPU loops between launches")
     cli.add_argument("--extended", action="store_true", help="also test Vulkan auto/reference and device modes")
     args = cli.parse_args()
     runs = observations = 0
-    for name, source in cases(args.seeds, args.shapes):
+    for name, source in cases(args.seeds, args.shapes, args.values, args.transfers):
         for target in args.targets:
             for options in variants(target, args.extended):
                 observations += check(name, source, target, options)

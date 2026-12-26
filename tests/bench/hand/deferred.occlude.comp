@@ -1,0 +1,28 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "deferred.scene.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D depths;
+layout(binding = 1) uniform sampler2D normals;
+layout(binding = 2, r32f) writeonly uniform image2D open;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy), size = imageSize(open);
+    float depth = texelFetch(depths, p, 0).r;
+    if (depth == 1) {
+        imageStore(open, p, vec4(1));
+        return;
+    }
+    vec3 n = texelFetch(normals, p, 0).xyz, world = worldOf(p, size, depth) + 0.02 * n;
+    vec3 t = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0, 1, 0) : vec3(1, 0, 0))), b = cross(n, t);
+    float turn = 0.3926991 * (p.x % 4 + 4 * (p.y % 4)), hidden = 0;
+    for (int i = 0; i < 32; ++i) {
+        float angle = 2.3999632 * i + turn, z = (i + 0.5) / 32, r = sqrt(1 - z * z), s = (i + 1) / 32.0;
+        vec3 to = 1.5 * s * s * (r * cos(angle) * t + r * sin(angle) * b + z * n);
+        vec4 q = camera * vec4(world + to, 1);
+        ivec2 texel = clamp(ivec2((q.xy / q.w * 0.5 + 0.5) * vec2(size)), ivec2(0), size - 1);
+        float before = q.w - distanceOf(texelFetch(depths, texel, 0).r);
+        if (before > 0.02) hidden += max(1 - before / 3, 0);
+    }
+    imageStore(open, p, vec4(1 - hidden / 32));
+}

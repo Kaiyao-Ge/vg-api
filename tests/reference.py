@@ -4,8 +4,10 @@ Only for finite, well-typed test programs. Deliberately independent of demo,
 compiler, generated C++ and the VG prelude. No fusion, storage plan or GPU.
 """
 from dataclasses import dataclass
+from contextlib import suppress
 from copy import deepcopy
-from itertools import product
+from functools import partial, reduce
+from itertools import combinations, product
 import math
 import operator
 import re
@@ -18,13 +20,15 @@ class Fault(Exception):
 
 class Parser:
     # A direct syntax tree. Keep calls and entire streams until evaluation.
-    precedence = {"==": 1, "!=": 1, "<": 2, ">": 2, "<=": 2, ">=": 2,
-                  "+": 3, "-": 3, "*": 4, "/": 4}
+    precedence = {"||": 1, "&&": 2, "|": 3, "^": 4, "&": 5, "==": 6, "!=": 6, "<": 7, ">": 7, "<=": 7, ">=": 7,
+                  "<<": 8, ">>": 8, "+": 9, "-": 9, "*": 10, "/": 10, "%": 10}
 
     def __init__(self, source):
-        self.records = {}
-        pattern = (r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
-                   r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|[-+*/<>=!]=|\S")
+        self.records, self.functions, self.kinds = {"mat3": [("vec3", c) for c in "xyz"]}, {}, {}
+        self.least = 1
+        self.hosted = set()
+        pattern = (r'"[^"\n]*"|' r"//[^\n]*|/\*[\s\S]*?\*/|[a-zA-Z_]\w*|"
+                   r"(?:\d+\.?\d*|\.\d+)(?:[Ee][+-]?\d+)?[fF]?|\+\+|--|&&|\|\||<<|>>|[-+*/%<>=!]=|\S")
         self.tokens = [w for w in re.findall(pattern, source) if not w.startswith(("//", "/*"))][::-1]
 
     def peek(self):
@@ -55,12 +59,23 @@ class Parser:
             rank = int(self.take()) if self.eat(",") else 1
             self.take(">")
             t += "[" + ","*(rank-1) + "]"
-        elif t not in ("int", "float", "bool", "void") and t not in self.records:
+        elif t in ("Image", "Images"):
+            axes = "[,]" if t == "Image" else "[,,]"
+            self.take("<")
+            t = self.kind() + ":" + (self.take() if self.eat(",") else "half") + axes
+            self.take(">")
+        elif t == "Depth":
+            t = "float:depth[,]"
+        elif t == "Mesh":
+            self.take("<")
+            t = "Mesh " + self.kind()
+            self.take(">")
+        elif t not in ("int", "float", "bool", "void", "vec2", "vec3", "vec4", "mat4", "string", "auto") and t not in self.records:
             raise NotImplementedError(t)
         return t
 
     def program(self):
-        globals_, functions = [], {}
+        globals_ = []
         while self.tokens:
             if self.eat("struct"):
                 name = self.take()
@@ -72,24 +87,39 @@ class Parser:
                 self.take(";")
                 self.records[name] = fields
                 continue
+            self.eat("const")  # A name for a value, like a global that nothing writes.
             if self.peek() not in ("gpu", "cpu"):
                 globals_.append(self.statement())
                 continue
-            self.take()
+            self.least = int(self.take() == "cpu")  # A temporary of a GPU function can be empty.
             result, name = self.kind(), self.take()
+            if self.least:
+                self.hosted.add(name)
+            if name == "operator":
+                name += self.take()
             self.take("(")
             params = []
             while self.peek() != ")":
                 params.append((self.kind(), self.eat("&"), self.take()))
+                self.kinds[params[-1][2]] = params[-1][0]
                 if not self.eat(","):
                     break
             self.take(")")
             self.result = result
-            functions[name] = params, result, self.block()
-        return globals_, functions
+            self.functions.setdefault(name, []).append((params, result, []))
+            self.functions[name][-1][2].extend(self.block())
+        return globals_, self.functions
 
     def expr(self, priority=0, expected=None):
         w = self.take()
+        if w == "{" and expected and expected.endswith("[]"):
+            items = []
+            while self.peek() != "}":
+                items.append(self.expr(expected=expected[:-2]))
+                if not self.eat(","):
+                    break
+            self.take("}")
+            return "list", expected[:-2], items
         if w == "{" and expected in self.records:
             self.tokens.append(w)
             w = expected
@@ -97,18 +127,26 @@ class Parser:
             node = self.expr()
             self.take(")")
         elif w == "-":
-            node = ("-", ("lit", 0), self.expr(5))
+            node = ("neg", self.expr(11))
+        elif w in ("!", "~"):
+            node = (w, self.expr(11))
         elif w[0].isdigit() or w.startswith("."):
             node = ("lit", int(w) if w.isdigit() else float(w.rstrip("fF")))
+        elif w in ("true", "false"):
+            node = ("lit", w == "true")
+        elif w.startswith('"'):
+            node = ("lit", w[1:-1].encode())
         elif w == "&":
-            node = ("borrow", self.expr(5))
+            node = ("borrow", self.expr(11))
         elif w in self.records or self.eat("("):
             if w in self.records:
                 self.take("{")
             end = "}" if w in self.records else ")"
+            choices = [self.records[w]] if w in self.records else [f[0] for f in self.functions.get(w, ())]
             args = []
             while self.peek() != end:
-                args.append(self.expr())
+                kinds = [c[len(args)][0] for c in choices if len(args) < len(c)]
+                args.append(self.expr(expected=next((k for k in kinds if k.endswith("]") or k in self.records), None)))
                 if not self.eat(","):
                     break
             self.take(end)
@@ -126,6 +164,9 @@ class Parser:
                     axis = None if self.peek() == ")" else int(self.take())
                     self.take(")")
                     node = ("len", node, axis)
+                elif field in ("level", "levels") and self.eat("("):
+                    node = (field, node, *([self.expr()] if field == "level" else []))
+                    self.take(")")
                 else:
                     node = ("field", node, field)
         while self.precedence.get(self.peek(), -1) >= priority:
@@ -153,9 +194,9 @@ class Parser:
         if self.peek() == ";":
             return "do", target
         op = self.take()
-        if op not in ("=", "+=", "-=", "*=", "/="):
+        if op not in ("=", "+=", "-=", "*=", "/=", "%="):
             raise SyntaxError(op)
-        return "write", target, op[:-1], self.expr()
+        return "write", target, op[:-1], self.expr(expected=self.kinds.get(target[1]) if target[0] == "var" else None)
 
     def statement(self):
         if self.peek() in ("while", "if"):
@@ -163,10 +204,17 @@ class Parser:
             self.take("(")
             test = self.expr()
             self.take(")")
-            return op, test, self.block()
+            body = self.block()
+            return op, test, body, self.block() if op == "if" and self.eat("else") else []
         parallel = self.eat("parallel")
         if self.eat("for"):
             self.take("(")
+            if parallel and self.eat("auto"):
+                name = self.take()
+                self.take(":")
+                source = self.expr()
+                self.take(")")
+                return "vertices", name, source, self.block()
             if parallel:
                 names = self.several(lambda: self.take("int") and self.take())
                 for part in (":", "range", "("):
@@ -180,8 +228,10 @@ class Parser:
             step = self.update()
             self.take(")")
             return "for", init, test, step, self.block()
-        if self.peek() in ("int", "float", "Array") or self.peek() in self.records:
+        if self.peek() in ("int", "float", "bool", "string", "Array", "Image", "Images", "Depth", "Mesh", "vec2", "vec3",
+                           "vec4", "mat4") or self.peek() in self.records:
             kind, name = self.kind(), self.take()
+            self.kinds[name] = kind
             if self.eat("="):
                 value = self.expr(expected=kind)
             elif kind.endswith("]"):
@@ -189,12 +239,14 @@ class Parser:
                 if self.eat("("):
                     sizes = self.several(self.expr)
                     self.take(")")
-                value = ("new", kind, sizes)
+                value = ("new", kind, sizes, self.least)
             else:
-                raise SyntaxError(name)
+                value = ("zero", kind)
             node = ("let", kind, name, value)
+        elif self.peek() in ("break", "continue"):
+            node = (self.take(),)
         elif self.eat("return"):
-            node = ("return", self.expr(expected=self.result))
+            node = ("return", self.expr(expected=self.result) if self.peek() != ";" else ("known", None))
         else:
             node = self.update()
         self.take(";")
@@ -202,6 +254,8 @@ class Parser:
 
 
 def number(x):
+    if isinstance(x, bytes):
+        return x
     if isinstance(x, float):
         x, = struct.unpack("f", struct.pack("f", x))
         if not math.isfinite(x):
@@ -211,16 +265,112 @@ def number(x):
     return x
 
 
+class Record(dict):
+    def __init__(self, kind, fields):
+        super().__init__(fields)
+        self.kind = kind
+
+
+def plain(kind):
+    """The type without the form in which an image stores it."""
+    base, bracket, axes = kind.partition("[")
+    return base.partition(":")[0] + bracket + axes
+
+
+def kind_of(x):
+    """The type of a value as a parameter would name it. Nothing is known of a stream with an error."""
+    if isinstance(x, tuple):
+        return "mat4" if isinstance(x[0], tuple) else f"vec{len(x)}"
+    if isinstance(x, (Failed, Fault)):
+        return ""
+    if isinstance(x, Array):
+        return plain(x.kind) + "[" + ","*(len(x.shape)-1) + "]"
+    if isinstance(x, Mesh):
+        return "Mesh " + x.vertices.kind
+    return x.kind if isinstance(x, Record) else {bytes: "string", str: "function"}.get(type(x), type(x).__name__)
+
+
+def spread(function, args):
+    """The size of the vectors that a function of floats takes one component at a time, else 0."""
+    kinds = {kind_of(x) for x in args} - {"int", "float"}
+    if len(kinds) == 1 and {function[1], *(plain(p[0]) for p in function[0])} == {"float"}:
+        kind = kinds.pop()
+        return int(kind[3]) if kind.startswith("vec") else 0
+    return 0
+
+
+def closest(functions, args):
+    """The function with the same types, else integers become floats, else each component, else auto."""
+    def rank(function):
+        if spread(function, args):
+            return 2
+        kinds = [(plain(param[0]), kind_of(x)) for param, x in zip(function[0], args)]
+        return max((0 if want == got else 1 if (want, got) == ("float", "int") else
+                    3 if want == "auto" or not got else 4 for want, got in kinds), default=0)
+
+    fitting = [f for f in functions if len(f[0]) == len(args) and rank(f) < 4]
+    return min(fitting, key=rank, default=None)
+
+
 def cast(kind, x):
-    if kind.endswith("]") or isinstance(x, dict):
+    if kind == "auto" or kind.endswith("]") or isinstance(x, (dict, Mesh, bytes, Fault)):
         return x
-    return number({"int": int, "float": float, "bool": bool}[kind](x))
+    if kind == "mat4":
+        return tuple(cast("vec4", column) for column in (x if isinstance(x, tuple) else (x,)*4))
+    kind, _, form = kind.partition(":")
+    if kind.startswith("vec"):
+        lanes = x if isinstance(x, tuple) else (x,) * int(kind[3])
+        return tuple(cast("float:" + form, v) for v in lanes)
+    return stored(form, number({"int": int, "float": float, "bool": bool}[kind](x)))
+
+
+def stored(form, x):
+    """Round one component to what the pixels of an image hold."""
+    if form == "half":
+        return struct.unpack("e", struct.pack("e", x))[0]
+    if form in ("unorm8", "srgb8"):
+        return number(math.floor(min(max(x, 0), 1)*255 + 0.5) / 255)
+    return x
+
+
+def swizzle(names):
+    return [next(g.index(c) for g in ("xyzw", "rgba", "stpq") if c in g) for c in names]
+
+
+def member(x, name):
+    if not isinstance(x, tuple):
+        return x[name]
+    lanes = tuple(x[i] for i in swizzle(name))
+    return lanes if len(lanes) > 1 else lanes[0]
+
+
+def replaced(x, name, value):
+    lanes = dict(zip(swizzle(name), value if isinstance(value, tuple) and name[1:] else (value,)*len(name)))
+    return tuple(lanes.get(k, old) for k, old in enumerate(x))
+
+
+def wrap(x):
+    return (x + 2**31) % 2**32 - 2**31
 
 
 def binary(op, a, b):
+    if op == "*" and isinstance(a, tuple) and isinstance(a[0], tuple):
+        if isinstance(b[0], tuple):
+            return tuple(binary("*", a, column) for column in b)
+        total, *rest = (binary("*", column, x) for column, x in zip(a, b, strict=True))
+        for part in rest:
+            total = binary("+", total, part)
+        return total
+    if isinstance(a, tuple) or isinstance(b, tuple):
+        n = len(a if isinstance(a, tuple) else b)
+        a, b = (v if isinstance(v, tuple) else (v,)*n for v in (a, b))
+        return tuple(binary(op, x, y) for x, y in zip(a, b, strict=True))
+    if op in ("<<", ">>") and not 0 <= b < 32:
+        raise ArithmeticError("shift count")
     ops = {"+": operator.add, "-": operator.sub, "*": operator.mul, "/": operator.truediv,
            "<": operator.lt, ">": operator.gt, "<=": operator.le, ">=": operator.ge,
-           "==": operator.eq, "!=": operator.ne}
+           "==": operator.eq, "!=": operator.ne, "&": operator.and_, "|": operator.or_, "^": operator.xor,
+           "<<": lambda x, n: wrap(x << n), ">>": operator.rshift, "%": lambda x, y: x - y*binary("/", x, y)}
     if isinstance(a, float) or isinstance(b, float):
         a, b = number(float(a)), number(float(b))
     elif op == "/":
@@ -233,12 +383,107 @@ class Array:
     kind: str
     items: list
     shape: tuple
+    levels: tuple = ()  # Smaller images after mipmaps().
+    capacity: float = None
+    place: bool = False  # Part of another image, so it keeps its size and format.
+
+    def __post_init__(self):
+        if self.capacity is None:
+            self.capacity = len(self.items)
+
+
+class Failed(Array):
+    """A stream whose computation has an error. Only a use of its elements, or of a length they decide, reports it."""
+    def __init__(self, kind, fault, sizes=None):
+        self.kind, self.fault, self.sizes, self.capacity, self.levels = kind, fault, sizes, 0, ()
+
+    @property
+    def items(self):
+        raise self.fault
+
+    @property
+    def shape(self):
+        if self.sizes is None:
+            raise self.fault
+        return self.sizes
+
+
+def layer(a, i):
+    if not 0 <= i < a.shape[0]:
+        raise Fault("E0201")
+    n = math.prod(a.shape[1:])
+    return Array(a.kind, a.items[i*n:(i+1)*n], a.shape[1:], tuple(layer(b, i) for b in a.levels))
+
+
+def level(a, k):
+    if not 0 <= k <= len(a.levels):
+        raise Fault("E0201")
+    a = a.levels[k-1] if k else a
+    return Array(a.kind, a.items.copy(), a.shape)
+
+
+def lerp(a, b, t):
+    return binary("+", binary("*", a, 1-t), binary("*", b, t))
+
+
+def sample(image, uv, level, edge):
+    """Weigh the four nearest pixels of the two nearest levels."""
+    def bilinear(a):
+        h, w = a.shape
+        x, y = uv[0]*w - 0.5, uv[1]*h - 0.5
+        col, row = math.floor(x), math.floor(y)
+        rows = [[a.items[edge(row+j, h)*w + edge(col+i, w)] for i in (0, 1)] for j in (0, 1)]
+        return lerp(*(lerp(*r, x-col) for r in rows), y-row)
+
+    levels = [image, *image.levels]
+    at = min(max(level, 0), len(levels)-1)
+    low = math.floor(at)
+    return lerp(bilinear(levels[low]), bilinear(levels[min(low+1, len(levels)-1)]), at-low)
+
+
+def cube(images, direction, level):
+    """The largest component selects the face. The filter stays inside it."""
+    n, h, w = images.shape
+    if n != 6 or h != w:
+        raise Fault("E0202")
+    x, y, z = direction
+    axis = max((2, 1, 0), key=lambda k: abs(direction[k]))
+    major = direction[axis]
+    s, t = ((-z, -y), (x, z), (x, -y))[axis] if major > 0 else ((z, -y), (x, -z), (-x, -y))[axis]
+    uv = tuple(number((v/abs(major) + 1)/2) for v in (s, t))
+    return sample(layer(images, 2*axis + (major < 0)), uv, level, lambda i, n: min(max(i, 0), n-1))
+
+
+def halve(a):
+    """Average blocks of 2 x 2 pixels. Sides must be even or 1."""
+    if len(a.shape) == 3:
+        parts = [halve(layer(a, i)) for i in range(a.shape[0])]
+        return Array(a.kind, [x for p in parts for x in p.items], (a.shape[0], *parts[0].shape))
+    h, w = a.shape
+    if any(n % 2 and n > 1 for n in (h, w)):
+        raise NotImplementedError("odd size")
+    items = []
+    for y, x in product(range(max(h//2, 1)), range(max(w//2, 1))):
+        block = [a.items[min(2*y+j, h-1)*w + min(2*x+i, w-1)] for j in (0, 1) for i in (0, 1)]
+        items.append(cast(a.kind, lerp(lerp(*block[:2], 0.5), lerp(*block[2:], 0.5), 0.5)))
+    return Array(a.kind, items, (max(h//2, 1), max(w//2, 1)))
+
+
+@dataclass(eq=False)
+class Mesh:
+    vertices: Array
 
 
 def extent(sizes, least=1):
     if min(sizes) < least or math.prod(sizes) >= 2**31:
         raise Fault("E0202")
     return math.prod(sizes)
+
+
+def known(x):
+    if isinstance(x, Fault):
+        raise x
+    return x
 
 
 def same(arrays):
@@ -251,8 +496,67 @@ class Returned(Exception):
     pass
 
 
+class Break(Exception):
+    pass
+
+
+class Continue(Exception):
+    pass
+
+
+def along(x, n):
+    return sum(a*b for a, b in zip(x, n))
+
+
+def bent(v, n, eta):
+    c = along(n, v)
+    k = 1 - eta*eta*(1 - c*c)
+    return tuple(0.0 if k < 0 else eta*a - (eta*c + math.sqrt(k))*b for a, b in zip(v, n))
+
+
+def smooth(low, high, x):
+    t = min(max((x - low)/(high - low), 0), 1)
+    return t*t*(3 - 2*t)
+
+
+def remainder(x, y):
+    r = number(x % y)
+    return 0.0 if r == y else r
+
+
+# Of numbers. Vectors use them for each component.
+FUNCTIONS = {"exp": math.exp, "sqrt": math.sqrt, "abs": abs, "floor": math.floor, "sin": math.sin, "cos": math.cos,
+             "tan": math.tan, "log": math.log, "log2": math.log2, "pow": math.pow,
+             "atan": lambda y, x=1.0: math.atan2(y, x), "radians": lambda x: x*number(math.pi/180), "min": min, "max": max,
+             "clamp": lambda x, low, high: min(max(x, low), high), "ceil": math.ceil, "asin": math.asin,
+             "acos": math.acos, "round": lambda x: math.floor(x + 0.5), "mod": remainder,
+             "fract": lambda x: min(x - math.floor(x), 1 - 2**-24), "sign": lambda x: (x > 0) - (x < 0),
+             "step": lambda edge, x: x >= edge, "mix": lambda a, b, t: a + (b - a)*t, "smoothstep": smooth}
+GEOMETRY = {"length": lambda v: math.hypot(*v), "distance": math.dist,
+            "normalize": lambda v: tuple(x/math.hypot(*v) for x in v),
+            "cross": lambda a, b: tuple(a[i]*b[j] - a[j]*b[i] for i, j in ((1, 2), (2, 0), (0, 1))),
+            "reflect": lambda v, n: tuple(x - 2*along(n, v)*y for x, y in zip(v, n)), "refract": bent}
+
+
+def turned(m, v):
+    """The product of a matrix with a vector or, column by column, with another matrix."""
+    if isinstance(v[0], tuple):
+        return tuple(turned(m, column) for column in v)
+    return tuple(number(along(row, v)) for row in zip(*m))
+
+
+def frame(n):
+    s = -1 if n[2] < 0 else 1
+    a = 1/(s + n[2])
+    x, y = (1 - s*a*n[0]*n[0], -s*a*n[0]*n[1], -s*n[0]), (-a*n[0]*n[1], s - a*n[1]*n[1], -n[1])
+    return tuple(map(number, x)), tuple(map(number, y)), n
+
+
+MATRIX = {"operator*": turned, "transpose": lambda m: tuple(zip(*m)), "tangentFrame": frame}
+
+
 def parts(value):
-    if isinstance(value, (dict, Array)):
+    if isinstance(value, (dict, Array, Mesh)):
         yield id(value)
     if isinstance(value, dict):
         for field in value.values():
@@ -260,8 +564,9 @@ def parts(value):
 
 
 class Machine:
-    def __init__(self, functions, frames, records):
+    def __init__(self, functions, frames, records, hosted):
         self.records = records
+        self.hosted, self.shader = hosted, False  # The functions of the CPU. Does GPU code run?
         self.readonly = set()
         self.borrowed = set()
         self.modified = []
@@ -272,29 +577,64 @@ class Machine:
         self.accesses = None
 
     def initial_lengths(self):
-        # For direct global definitions, the empty input state of a filter
-        # propagates through maps and scans, even with explicit capacity.
+        """An array without a declared length has room for every result, whatever its input holds at that time."""
         arrays = {k: a for k, (_, a) in self.globals.items() if isinstance(a, Array)}
-        sizes = {k: a.shape if a.items else None for k, a in arrays.items()}
+        sizes, flows, results = {(None, k): a.shape for k, a in arrays.items()}, [], ("filter", "map", "scan")
 
-        def length(expr):
-            op, name, *_ = expr
+        def key(function, name):
+            return (function, name) if (function, name) in sizes else (None, name)
+
+        def visit(function, node):
+            op, *args = node
+            if op == "let":
+                sizes[function, args[1]] = (0,)
+                flows.append(((function, args[1]), function, args[2]))
+            elif op == "write" and args[0][0] == "var":
+                flows.append((key(function, args[0][1]), function, args[2]))
+            elif op == "return":
+                flows.append(((function, ""), function, args[0]))
+            elif op == "call" and args[0] in self.functions:
+                for (_, _, name), arg in (pair for f in self.functions[args[0]] for pair in zip(f[0], args[1])):
+                    if arg[0] == "borrow":
+                        arg = arg[1]
+                        if arg[0] == "var":
+                            flows.append((key(function, arg[1]), args[0], ("var", name)))
+                    flows.append(((args[0], name), function, arg))
+            for x in node:
+                if x and isinstance(x, (tuple, list)):
+                    visit(function, x)
+
+        def length(function, expr):
+            op, *args = expr
             if op == "var":
-                return sizes.get(name)
-            if op == "call" and name == "filter":
-                return (0,)
-            if op == "call" and name in ("map", "scan"):
-                return length(expr[2][0])
+                return sizes.get(key(function, args[0]), (0,))
+            if op == "call" and args[0] in results:
+                return length(function, args[1][0])
+            if op == "call":
+                return sizes.get((args[0], ""), (0,))
+            if op == "new" and args[1] and all(n[0] == "lit" for n in args[1]):
+                return tuple(n[1] for n in args[1])
+            return (0,)
 
-        definitions = [(s[1][1], s[3]) for _, _, body in self.functions.values() for s in body
-                       if s[0] == "write" and s[1][0] == "var" and s[1][1] in arrays]
-        for _ in range(len(definitions)):
-            for key, expr in definitions:
-                if (n := length(expr)) is not None:
-                    sizes[key] = n
-        for key, a in arrays.items():
-            if sizes[key] and (sizes[key] == (0,) or not a.items):
-                a.shape = sizes[key]
+        for name, params, body in ((name, f[0], f[2]) for name, family in self.functions.items() for f in family):
+            sizes |= {(name, p): (0,) for _, _, p in params}
+            if body:
+                visit(name, body)
+        previous = None
+        while previous != sizes:
+            previous = sizes.copy()
+            for target, function, expr in flows:
+                sizes[target] = max(sizes.get(target, (0,)), length(function, expr))
+
+        def room(target):
+            """Results reach a variable directly or through a writable parameter."""
+            return max((length(f, x) if x[0] == "call" and f not in self.hosted else
+                        room((f, x[1])) if x[0] == "var" and f != target[0] and target[0] is None else (0,)
+                        for t, f, x in flows if t == target), default=(0,))
+
+        for name, a in arrays.items():
+            if not a.items:
+                a.shape = room((None, name))
                 a.items = [cast(a.kind, 0)] * math.prod(a.shape)
 
     def address(self, node, env, write=False):
@@ -311,11 +651,62 @@ class Machine:
         if write:
             if id(a) in self.readonly:
                 raise Fault("E0103")
+            if a.kind.endswith(":srgb8"):
+                raise Fault("E0102")
             if self.accesses is None:
                 self.modified.append(id(a))
             if self.accesses is not None and self.accesses.setdefault((a, i), self.lane) != self.lane:
                 raise Fault("E0203")
         return i
+
+    def part(self, node, env):
+        """A layer or a level of an image, with its numbers already known. Otherwise None."""
+        op, *args = node
+        if op == "item" and len(args[1]) == 1 or op == "level":
+            base = self.part(args[0], env) or args[0]
+            a = self.value(base, env)
+            if isinstance(a, Array) and ":" in a.kind and (op == "level" or len(a.shape) == 3):
+                return op, base, [("known", self.value(args[1][0] if op == "item" else args[1], env))]
+
+    def store(self, node, x, env):
+        """Put a changed part back into its image. An image without its smaller levels takes them from all layers."""
+        op, base, [(_, i)] = node
+        a = self.value(base, env)
+        if op == "level":
+            if i > len(a.levels):
+                raise Fault("E0201")
+            if i:
+                a.levels = (*a.levels[:i-1], x, *a.levels[i:])
+            else:
+                a.items = x.items
+        else:
+            a.levels = a.levels if x.levels else ()
+            for whole, layer in zip((a, *a.levels), (x, *x.levels)):
+                n = len(layer.items)
+                whole.items[i*n:(i+1)*n] = layer.items
+        if base[0] in ("item", "level"):
+            self.store(base, a, env)
+
+    def box(self, node):
+        """The layer and the level of a part, None for all of them."""
+        found = {}
+        while node[0] in ("item", "level"):
+            op, node, [(_, found[op])] = node
+        return found.get("item"), found.get("level")
+
+    def element(self, a, i):
+        return self.changes.get((a, i), a.items[i]) if self.accesses is not None else a.items[i]
+
+    def updated(self, kind, old, fields, value):
+        """A copy of old with one nested field or component replaced."""
+        if not fields:
+            return cast(kind, value)
+        name, *rest = fields
+        if isinstance(old, tuple):
+            part = "vec4" if kind == "mat4" else f"vec{len(name)}" if len(name) > 1 else "float"
+            return cast(kind, replaced(old, name, self.updated(part, member(old, name), rest, value)))
+        kind = next(t for t, k in self.records[kind] if k == name)
+        return Record(old.kind, old | {name: self.updated(kind, old[name], rest, value)})
 
     def value(self, node, env):
         op, *args = node
@@ -323,51 +714,107 @@ class Machine:
             return self.value(n, env)
         if op == "lit":
             return number(args[0])
+        if op == "known":
+            return args[0]
         if op == "borrow":
             raise Fault("E0103")
         if op == "var":
             name = args[0]
+            if name in env:
+                return known(env[name][1])
             if name in self.functions:
                 return name
-            if name in env:
-                return env[name][1]
             x = self.globals[name][1]
             if self.borrowed.intersection(parts(x)):
                 raise Fault("E0103")
             return x
         if op == "field":
-            return get(args[0])[args[1]]
+            base = get(args[0])
+            return base.vertices if isinstance(base, Mesh) else member(base, args[1])
         if op == "item":
-            a, _, i = self.address(node, env)
-            return self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
+            a, at = get(args[0]), list(map(get, args[1]))
+            if isinstance(a, bytes):
+                if not 0 <= at[0] < len(a):
+                    raise Fault("E0201")
+                return a[at[0]]
+            if len(at) < len(a.shape):
+                return layer(a, *at)
+            return self.element(a, self.check(a, at, False))
+        if op == "level":
+            k = args[1][0] if type(args[1]) is list else args[1]
+            return level(get(args[0]), get(k))
+        if op == "levels":
+            return 1 + len(get(args[0]).levels)
         if op == "new":
-            kind, sizes = args
+            kind, sizes, least = args
             t = kind.split("[")[0]
+            zero = self.zero(t)
             shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
-            n = extent(shape) if sizes else 0
-            zero = {k: cast(field, 0) for field,k in self.records[t]} if t in self.records else cast(t, 0)
-            return Array(t, [deepcopy(zero) for _ in range(n)], shape)
+            n = extent(shape, least) if sizes else 0
+            first = 1.0 if t == "float:depth" else zero
+            room = n if sizes else math.inf
+            if sizes and not least and sizes[0][0] == "len":
+                room = get(sizes[0][1]).capacity  # A temporary as long as another array has as much room.
+            return Array(t, [deepcopy(first) for _ in range(n)], shape, capacity=room)
+        if op == "zero":
+            return self.zero(args[0])
+        if op == "list":
+            kind, items = args
+            return Array(kind, [deepcopy(cast(kind, get(n))) for n in items], (len(items),))
+        if op == "!":
+            return not get(args[0])
+        if op == "~":
+            return ~get(args[0])
+        if op in ("&&", "||"):
+            return get(args[1]) if get(args[0]) == (op == "&&") else op == "||"
         if op == "select":
             return get(args[1] if get(args[0]) else args[2])
         if op == "len":
-            shape = get(args[0]).shape
-            return math.prod(shape) if args[1] is None else shape[args[1]]
+            a = get(args[0])
+            if isinstance(a, bytes):
+                return len(a)
+            return math.prod(a.shape) if args[1] is None else a.shape[args[1]]
         if op == "call":
             name, actual = args
+            if isinstance(env.get(name, ("", 0))[1], str):
+                name = env[name][1]  # A function passed as an argument.
             if name in self.records:
-                return {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)}
-            if name not in self.functions:
-                return self.call(name, [get(a) for a in actual])
-            values, saved, active = [], set(), set()
-            for (_, mut, _), arg in zip(self.functions[name][0],actual,strict=True):
-                if mut != (arg[0] == "borrow"):
+                return Record(name, {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)})
+            if name == "scatterAdd":
+                keys, values, bins = actual
+                if bins[0] != "borrow" or id(get(bins[1])) in self.readonly:
                     raise Fault("E0103")
-                start = len(self.modified)
+                return self.scatter(get(keys), get(values), get(bins[1]))
+            if name == "clear" and (part := self.part(actual[0], env)):
+                color = get(actual[1])
+                x = get(part)
+                self.changed(part, env)
+                self.call(name, [x, color])
+                return self.store(part, x, env)
+            if name not in self.functions:
+                read = self.captured if name in ("map", "filter") else self.value
+                return self.call(name, [read(a, env) for a in actual])
+            values, saved, active, places, boxes = [], set(), set(), [], []
+            read = self.captured if self.streams(name) else self.value
+            for arg in actual:
+                mut, start = arg[0] == "borrow", len(self.modified)
                 if mut:
                     arg = arg[1]
+                    if part := self.part(arg, env):
+                        x = self.value(part, env)
+                        x.place = True
+                        values.append(x)
+                        places.append((part, x))
+                        root = self.changed(part, env)
+                        self.modified.pop()
+                        if root in active - {box[0] for box in boxes}:
+                            raise Fault("E0103")
+                        active.add(root)
+                        boxes.append((root, *self.box(part)))
+                        continue
                     if arg[0] != "var" and not (arg[0] == "field" and arg[1][0] == "var"):
                         raise Fault("E0103")
-                x = get(arg)
+                x = read(arg, env)
                 if saved.intersection(self.modified[start:]):
                     raise Fault("E0103")
                 if mut:
@@ -376,54 +823,175 @@ class Machine:
                     active.update(parts(x))
                 else:
                     saved.update(parts(x))
-                values.append(x if mut else deepcopy(x))
+                # Within a parallel loop the callee only reads, and must see what this lane wrote.
+                values.append(x if mut or self.accesses is not None else deepcopy(x))
+            if any(all(None in pair or pair[0] == pair[1] for pair in zip(a, b)) for a, b in combinations(boxes, 2)):
+                raise Fault("E0103")
+            for part, x in places:  # A later argument may have written it.
+                now = self.value(part, env)
+                x.items, x.levels = now.items, now.levels
+            function = closest(self.functions[name], values)
+            if function and any(mut != (arg[0] == "borrow") for (_, mut, _), arg in zip(function[0], actual)):
+                raise Fault("E0103")
             self.modified.extend(active)
             outer = self.borrowed
             self.borrowed = outer | active
             result = self.call(name, values)
             self.borrowed = outer
+            for part, x in places:
+                with suppress(Fault):  # Writing another part has removed this level.
+                    self.store(part, x, env)
             return result
-        return binary(op, get(args[0]), get(args[1]))
+        if op == "neg":
+            x = get(args[0])
+            return self.call("operator-", [x]) if isinstance(x, Record) else binary("-", 0, x)
+        return self.binary(op, get(args[0]), get(args[1]))
+
+    def binary(self, op, a, b):
+        return self.call("operator" + op, [a, b]) if Record in (type(a), type(b)) else binary(op, a, b)
+
+    def changed(self, node, env):
+        """Note a change of the image that a part belongs to."""
+        while node[0] in ("item", "level"):
+            node = node[1]
+        a = id(self.value(node, env))
+        if a in self.readonly:
+            raise Fault("E0103")
+        self.modified.append(a)
+        return a
+
+    def streams(self, name):
+        """Is the result of this function a stream? Then its arguments belong to the stream."""
+        return any(kind == "auto" and body[0][0] == "return" and body[0][1][0] == "call" and (
+            body[0][1][1] in ("map", "filter", "scan", "sum")
+            or body[0][1][1] in self.functions and self.streams(body[0][1][1])) for _, kind, body in self.functions[name])
+
+    def captured(self, node, env):
+        """A value from the time of the call. An error in it matters only to an element that needs it."""
+        try:
+            return self.value(node, env)
+        except Fault as fault:
+            if fault.args[0] == "E0103":
+                raise
+            return fault
+
+    def zero(self, kind):
+        return Record(kind, {k: self.zero(t) for t, k in self.records[kind]}) if kind in self.records else cast(kind, 0)
+
+    def scatter(self, keys, values, bins):
+        self.modified.append(id(bins))
+        merged = bins.items.copy()
+        if isinstance(values, Array):
+            same([keys, values])
+        for i, key in enumerate(keys.items):
+            self.check(bins, [key], False)
+            merged[key] = binary("+", merged[key], values.items[i] if isinstance(values, Array) else values)
+        bins.items = merged
 
     def call(self, name, args):
-        if name in self.functions:
-            params, kind, body = self.functions[name]
+        if function := closest(self.functions.get(name, ()), args):
+            if size := spread(function, args):
+                return tuple(self.call(name, [number(float(x[i] if isinstance(x, tuple) else x)) for x in args])
+                             for i in range(size))
+            params, kind, body = function
             local = {key: (t, cast(t, x)) for (t,_,key), x in zip(params, args, strict=True)}
-            outer = self.readonly
+            if self.shader and name in self.hosted:
+                raise Fault("E0101")
+            outer, caller = self.readonly, self.shader
+            self.shader = name not in self.hosted
             self.readonly = {i for (_,mut,k) in params if not mut for i in parts(local[k][1])}
             try:
                 self.run(body, local)
             except Returned as ret:
-                return deepcopy(cast(kind, ret.args[0]))
+                if kind.endswith("]"):
+                    ret.args[0].items  # A stream ends here.
+                return deepcopy(cast(kind, ret.args[0])) if kind != "void" else None
             finally:
-                self.readonly = outer
+                self.readonly, self.shader = outer, caller
             return None
+        if name == "present":
+            return None
+        if name == "clear":
+            a, value = args
+            if id(a) in self.readonly:
+                raise Fault("E0103")
+            self.modified.append(id(a))
+            a.items, a.levels = [cast(a.kind, value)] * len(a.items), ()
+            return None
+        if name == "cube":
+            images, direction, *level = args
+            return cube(images, direction, float(level[0]) if level else 0.0)
+        if name in ("sample", "tile"):
+            image, uv, *level = args
+            edge = (lambda i, n: i % n) if name == "tile" else (lambda i, n: min(max(i, 0), n-1))
+            return sample(image, uv, float(level[0]) if level else 0.0, edge)
+        if name == "mipmaps":
+            levels = [args[0]]
+            while max(levels[-1].shape[-2:]) > 1:
+                levels.append(halve(levels[-1]))
+            return Array(args[0].kind, args[0].items, args[0].shape, tuple(levels[1:]))
         if name == "print":
             self.out.append(args[0])
             return None
         if name == "nextFrame":
             self.frames -= 1
             return self.frames >= 0
-        if name in ("int", "float"):
-            return cast(name, args[0])
+        if name in ("abs", "min", "max", "clamp") and args[-1:] and all(type(x) is int for x in args):
+            return wrap(FUNCTIONS[name](*args))
+        if name in FUNCTIONS and not isinstance(args[0], Array):
+            wide = max((len(a) for a in args if isinstance(a, tuple)), default=0)
+            rows = zip(*(a if isinstance(a, tuple) else (a,)*max(wide, 1) for a in args))
+            lanes = tuple(number(float(FUNCTIONS[name](*row))) for row in rows)
+            return lanes if wide else lanes[0]
+        if name in MATRIX:
+            columns = [tuple(a.values()) if isinstance(a, Record) else a for a in args]
+            result = MATRIX[name](*columns)
+            return Record("mat3", zip("xyz", result)) if len(result) == 3 and isinstance(result[0], tuple) else result
+        if name in GEOMETRY:
+            result = GEOMETRY[name](*args)
+            return tuple(map(number, result)) if isinstance(result, tuple) else number(result)
+        if name == "mat4":
+            return cast(name, tuple(args))
+        if name in ("int", "float", "vec2", "vec3", "vec4"):
+            lanes = tuple(v for a in args for v in (a if isinstance(a, tuple) else (a,)))
+            return cast(name, lanes if len(lanes) > 1 else lanes[0])
         if name == "filter":
             a, fn, *extra = args
-            items = [x for x in a.items if self.call(fn, [x, *extra])]
-            return Array(a.kind, items, (len(items),))
+            try:
+                items = [x for x in a.items if self.call(fn, [x, *map(known, extra)])]
+            except Fault as fault:
+                return Failed(a.kind, fault)
+            return Array(a.kind, items, (len(items),), capacity=len(a.items))
         if name in ("reshape", "flatten"):
             a, *shape = args
             shape = tuple(shape) or (len(a.items),)
             if name == "reshape" and extent(shape) != len(a.items):
                 raise Fault("E0202")
             return Array(a.kind, a.items, shape)
+        if name == "mesh":
+            vertices, *indices = args
+            if not vertices.items or any(len(a.items) % 3 for a in indices or args):
+                raise Fault("E0202")
+            for i in range(sum(len(a.items) for a in indices)):
+                self.check(vertices, [indices[0].items[i]], False)
+            return Mesh(Array(vertices.kind, vertices.items, vertices.shape))
         if name == "map":
             split = next(i for i, x in enumerate(args) if isinstance(x, str))
             fn, extra = args[split], args[split+1:]
-            shape = same(args[:split])
-            rows = zip(*(a.items for a in args[:split]))
-            return Array(self.functions[fn][1], [self.call(fn, [*xs, *extra]) for xs in rows], shape)
+            kind, shape = self.functions[fn][0][1] if len(self.functions[fn]) == 1 else "auto", None
+            try:
+                shape = args[0].shape
+                same(args[:split])
+                rows = zip(*(a.items for a in args[:split]))
+                items = [self.call(fn, [*xs, *map(known, extra)]) for xs in rows]
+            except Fault as fault:
+                return Failed(kind, fault, shape)
+            return Array(kind_of(items[0]) if kind == "auto" and items else kind, items, shape)
         if name == "max":
             return max(args[0].items)
+        if name == "dot" and not isinstance(args[0], Array):
+            pairs = zip(*args) if isinstance(args[0], tuple) else [args]
+            return reduce(partial(binary, "+"), (binary("*", *pair) for pair in pairs))
         if name in ("dot", "sum", "scan"):
             a = args[0]
             items = a.items
@@ -438,54 +1006,96 @@ class Machine:
             return Array(a.kind, prefix, a.shape) if name == "scan" else total
         raise NotImplementedError(name)
 
+    def replace(self, a, image):
+        if a.shape != image.shape:
+            raise Fault("E0202")
+        a.items, a.levels = [cast(a.kind, x) for x in image.items], ()
+
+    def loop(self, test, body, step, env):
+        while self.value(test, env):
+            try:
+                self.run(body, env)
+            except Break:
+                return
+            except Continue:
+                pass
+            self.run(step, env)
+
     def run(self, body, env):
         def get(n):
             return self.value(n, env)
         for op, *args in body:
             if op == "let":
                 kind, key, expr = args
-                env[key] = kind, deepcopy(cast(kind, get(expr)))
+                value = get(expr)
+                if isinstance(value, Array):
+                    value.items  # A stream ends here.
+                value = deepcopy(cast(kind, value))
+                if self.shader and isinstance(value, Array) and expr[0] != "new":
+                    value.capacity = math.inf  # This temporary has room for all that it gets.
+                env[key] = kind, value
             elif op == "return":
                 raise Returned(get(args[0]))
             elif op == "do":
                 get(args[0])
             elif op == "write":
                 dst, update, expr = args
-                if dst[0] == "item" or dst[0] == "field" and dst[1][0] == "item":
-                    field = dst[2] if dst[0] == "field" else None
-                    a, at, i = self.address(dst[1] if field else dst, env, True)
-                    old = self.changes.get((a,i), a.items[i]) if self.accesses is not None else a.items[i]
+                root, fields = dst, []
+                while root[0] == "field":
+                    root, fields = root[1], [root[2], *fields]
+                if part := self.part(dst, env):
+                    self.changed(part, env)
+                    image, x = get(expr), get(part)
+                    self.replace(x, image)
+                    self.store(part, x, env)
+                elif root[0] == "item":
+                    a, at, i = self.address(root, env, True)
+                    old = reduce(member, fields, self.element(a, i))
                     rhs = get(expr)
                     i = self.check(a, at, True)
-                    if field:
-                        kind = next(t for t,k in self.records[a.kind] if k == field)
-                        value = old | {field: cast(kind, binary(update, old[field], rhs) if update else rhs)}
-                    else:
-                        value = deepcopy(cast(a.kind, binary(update, old, rhs) if update else rhs))
+                    rhs = self.binary(update, old, rhs) if update else rhs
+                    value = deepcopy(self.updated(a.kind, self.element(a, i), fields, rhs))
                     if self.accesses is not None:
                         self.changes[a,i] = value
                     else:
                         a.items[i] = value
                 else:
-                    key = dst[1]
                     old = get(dst)
                     if id(old) in self.readonly:
                         raise Fault("E0103")
-                    scope = env if key in env else self.globals
                     rhs = get(expr)
-                    if isinstance(old, Array):
+                    if isinstance(old, Mesh):
                         self.modified.append(id(old))
-                        old.items, old.shape = deepcopy(rhs.items), rhs.shape
+                        old.vertices = deepcopy(rhs.vertices)
+                    elif isinstance(old, Array) and old.place:
+                        self.modified.append(id(old))
+                        self.replace(old, rhs)
+                    elif isinstance(old, Array):
+                        self.modified.append(id(old))
+                        # A GPU function writes the elements into its target. On the CPU the value replaces it.
+                        # A longer target of map or scan is an error (section 7) unless its length varies. Whether it
+                        # does depends on the whole program. This model does not know, and accepts every target.
+                        if not self.shader:
+                            old.capacity = rhs.capacity
+                        elif rhs.capacity > old.capacity:
+                            raise Fault("E0202")
+                        old.kind, old.items, old.shape, old.levels = rhs.kind, deepcopy(rhs.items), rhs.shape, rhs.levels
                     elif isinstance(old, dict):
-                        old.update(deepcopy(rhs))
+                        old.update(deepcopy(self.binary(update, old, rhs) if update else rhs))
                     elif dst[0] == "field":
                         base = get(dst[1])
                         if id(base) in self.readonly:
                             raise Fault("E0103")
-                        base[dst[2]] = binary(update, old, rhs) if update else rhs
+                        rhs = self.binary(update, old, rhs) if update else rhs
+                        if isinstance(base, tuple):
+                            self.run([("write", dst[1], "", ("known", replaced(base, dst[2], rhs)))], env)
+                        else:
+                            base[dst[2]] = rhs
                     else:
+                        key = dst[1]
+                        scope = env if key in env else self.globals
                         kind = scope[key][0]
-                        scope[key] = kind, cast(kind, binary(update, old, rhs) if update else rhs)
+                        scope[key] = kind, cast(kind, self.binary(update, old, rhs) if update else rhs)
             elif op == "parallel":
                 keys, counts, statements = args
                 counts = [get(n) for n in counts]
@@ -494,7 +1104,23 @@ class Machine:
                 for lane in product(*map(range, counts)):
                     self.lane = lane
                     self.changes = {}
-                    self.run(statements, env | {k: ("int", i) for k,i in zip(keys, lane, strict=True)})
+                    try:
+                        self.run(statements, env | {k: ("int", i) for k,i in zip(keys, lane, strict=True)})
+                    except Continue:
+                        pass
+                    pending.update(self.changes)
+                for (a,i), x in pending.items():
+                    a.items[i], a.levels = x, ()
+                self.accesses = None
+            elif op == "vertices":
+                name, source, statements = args
+                mesh = get(source[1])
+                if id(mesh) in self.readonly and any(s[0] == "write" and s[1][0] != "item" for s in statements):
+                    raise Fault("E0103")
+                self.accesses, self.changes, pending = {}, {}, {}
+                for self.lane, v in enumerate(mesh.vertices.items):
+                    self.changes = {}
+                    self.run(statements, env | {name: (mesh.vertices.kind, v)})
                     pending.update(self.changes)
                 for (a,i), x in pending.items():
                     a.items[i] = x
@@ -502,15 +1128,13 @@ class Machine:
             elif op == "for":
                 init, test, step, statements = args
                 self.run([init], env)
-                while get(test):
-                    self.run(statements, env)
-                    self.run([step], env)
+                self.loop(test, statements, [step], env)
             elif op == "if":
-                if get(args[0]):
-                    self.run(args[1], env)
+                self.run(args[1] if get(args[0]) else args[2], env)
             elif op == "while":
-                while get(args[0]):
-                    self.run(args[1], env)
+                self.loop(args[0], args[1], [], env)
+            elif op in ("break", "continue"):
+                raise Break if op == "break" else Continue
             else:
                 raise NotImplementedError(op)
 
@@ -519,11 +1143,12 @@ def evaluate(source, frames=1):
     """Return the ordered observations up to success or a required error."""
     parser = Parser(source)
     declarations, functions = parser.program()
-    machine = Machine(functions, frames, parser.records)
+    machine = Machine(functions, frames, parser.records, parser.hosted)
     try:
         machine.run(declarations, machine.globals)
         machine.initial_lengths()
         machine.call("main", [])
     except Fault as error:
-        return machine.out, error.args[0]
+        found = error.args[0]
+        return [] if found == "E0101" else machine.out, found  # The compiler reports this one.
     return machine.out, None

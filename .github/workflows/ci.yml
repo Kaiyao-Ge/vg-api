@@ -13,20 +13,22 @@ permissions:
 jobs:
   vg:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
 
       - name: Test the compiler
         run: |
-          python3 -m unittest \
-            tests.test_core.CoreTest tests.test_lifetime.FlowTest tests.test_access.AccessTest \
-            tests.test_movement.HostLoopTest tests.test_modules.ModuleTest tests.test_native \
-            tests.test_instances.InstanceTest tests.test_reductions.ReductionTest \
-            tests.test_filter.FilterTest tests.test_scan.ScanTest \
-            tests.test_demo.TypedTest tests.test_demo.MapTest \
-            tests.test_demo.LoopInferenceTest tests.test_demo.StreamGraphTest
-          for file in examples/*.vg; do
+          python3 -m pip install --target build/llvm llvmlite==0.48.0
+          python3 -m tests \
+            test_core.CoreTest test_lifetime.FlowTest test_access.AccessTest \
+            test_movement.HostLoopTest test_modules.ModuleTest test_native \
+            test_instances.InstanceTest test_reductions.ReductionTest \
+            test_filter.FilterTest test_scan.ScanTest \
+            test_demo.TypedTest test_demo.MapTest \
+            test_demo.LoopInferenceTest test_demo.StreamGraphTest
+          # The first micrograd draft is rejected on purpose.
+          for file in $(grep -rl "^cpu void main()" examples | grep -v micrograd/first); do
             python3 demo.py "$file" --dump-ir > /dev/null
             python3 demo.py "$file" --dump-ir --no-fuse > /dev/null
           done
@@ -35,38 +37,42 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
-          python3 -m pip install --target build/llvm llvmlite==0.48.0
-          python3 -m unittest tests.test_aot tests.test_targets tests.test_app tests.test_reference tests.test_diagnostics tests.test_differential
+          python3 -m tests test_aot test_build test_targets test_app test_reference test_diagnostics test_differential test_shapes
+          VG_TEST_TARGETS=native python3 -m tests test_lengths
 
       - name: Install Vulkan and build tools
         run: |
           sudo apt-get install -y --no-install-recommends \
-            libglm-dev libvulkan-dev glslc spirv-tools \
+            libglm-dev libvulkan-dev libx11-dev spirv-tools \
             mesa-vulkan-drivers vulkan-validationlayers
 
       - name: Run compute and offscreen graphics on llvmpipe
         env:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_LAYER_VALIDATE_SYNC: "1"
+          VG_VALIDATE: "1"
+          VG_TEST_STORAGE: mapped
         run: |
           python3 demo.py arrays.vg --device llvmpipe > arrays.log
           grep -x '84' arrays.log
-          VG_TEST_VULKAN=llvmpipe python3 -m unittest \
-            tests.test_version_storage.VulkanStorageTest \
-            tests.test_record_prefetch \
-            tests.test_reductions.ReductionGpuTest.test_signed_and_partial_groups \
-            tests.test_reductions.ReductionGpuTest.test_parameter_sum_reuses_active_partials \
-            tests.test_reductions.ReductionGpuTest.test_large_parameter_return \
-            tests.test_domains.DomainGpuTest.test_device_and_fixed_sum_in_one_entry \
-            tests.test_scan.ScanGpuTest.test_boundaries \
-            tests.test_movement.MovementTest.test_mapped_temporaries_wait_for_reuse \
-            tests.test_demo.DemoTest.test_sail_gpu
+          VG_TEST_VULKAN=llvmpipe python3 -m tests \
+            test_version_storage.VulkanStorageTest \
+            test_record_prefetch \
+            test_reductions.ReductionGpuTest.test_signed_and_partial_groups \
+            test_reductions.ReductionGpuTest.test_parameter_sum_reuses_active_partials \
+            test_reductions.ReductionGpuTest.test_large_parameter_return \
+            test_domains.DomainGpuTest.test_device_and_fixed_sum_in_one_entry \
+            test_scan.ScanGpuTest.test_boundaries \
+            test_movement.MovementTest.test_mapped_temporaries_wait_for_reuse \
+            test_demo.DemoTest.test_sail_gpu
           python3 demo.py lanterns.vg --device llvmpipe --headless --frames 1
           test -s build/vg/output/lanterns.png
           python3 demo.py feedback.vg --storage auto --device llvmpipe --headless --frames 3
           test -s build/vg/output/feedback.png
           python3 demo.py feedback.vg --storage mapped --device llvmpipe --headless --frames 3 --out build/mapped
           cmp build/vg/output/feedback.png build/mapped/feedback.png
+          python3 package.py build/package
+          env -i PATH= "$(command -v python3)" -B build/package/vg.py run examples/chain.vg --target native | grep -x 129
           cmake -S examples/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/thermal --target thermal
           build/thermal/thermal assets/heat.png --device llvmpipe --headless --frames 2 --out build/result
@@ -74,4 +80,26 @@ jobs:
           python3 vg.py run examples/thermal/viewer.vg -- assets/heat.png --device llvmpipe --headless --frames 2 --out build/viewer
           cmp build/result/heat.pgm build/viewer/heat.pgm
           cmp build/result/preview.png build/viewer/preview.png
-          VG_TEST_VULKAN=llvmpipe python3 -m unittest tests.test_targets.ThermalComputeTest tests.test_fluid tests.test_diagnostics tests.test_differential.DifferentialTest.test_generated_program
+          VG_TEST_VULKAN=llvmpipe python3 -m tests test_targets.ThermalComputeTest test_fluid test_differential
+          VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m tests test_shapes
+          VG_TEST_VULKAN=llvmpipe python3 -m tests \
+            test_composition test_indexed_updates test_ports test_record_returns \
+            test_storage.StorageTest test_storage.BindingGpuTest test_values test_versions \
+            test_overloads test_disjoint
+
+      - name: Draw on llvmpipe
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_VALIDATE_SYNC: "1"
+          VG_TEST_VULKAN: llvmpipe
+          VG_TEST_STORAGE: mapped
+        run: |
+          VG_OLD_LAYER=1 python3 -m tests test_basics test_draws test_images test_meshes \
+            test_scenes test_window
+
+      - name: Check every shader operation and fault report
+        env:
+          VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
+          VK_LAYER_VALIDATE_SYNC: "1"
+        run: |
+          VG_TEST_VULKAN=llvmpipe python3 -m tests test_spirv test_diagnostics

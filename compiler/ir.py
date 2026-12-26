@@ -9,28 +9,34 @@ class Type:
     rank: int = 1
 
     def __str__(self):
-        rank = f",{self.rank}" if self.rank > 1 else ""
-        return f"{self.name}<{self.element}{rank}>" if self.element else self.name
+        rank = f",{self.rank}" if self.rank > 1 and not self.image else ""
+        return f"{self.name}<{self.element}{rank}>" if self.element and self.name != "Depth" else self.name
 
     @property
     def array(self):
-        return self.name == "Array"
+        """A value with a shape. An image is one with two axes and its own storage. Images add a layer axis."""
+        return self.name in ("Array", "Image", "Images", "Depth")
 
     @property
     def image(self):
-        return self.name in ("Image", "depth")
+        return self.name in ("Image", "Images", "Depth")
+
+    @property
+    def value(self):
+        """Copied on assignment, but lazily: only when one side changes."""
+        return self.array or self.name == "Mesh"
 
     @property
     def resource(self):
-        return self.array or self.image or self.name == "Mesh"
+        return self.value
 
 
 I32, F32, BOOL, VOID = map(Type, ("i32", "f32", "bool", "void"))
-I64 = Type("i64")  # Host comparisons only.
+I64 = Type("@i64")  # Host comparisons only. No record can have this name.
 STRING = Type("string")
-DEPTH = Type("depth")
+DEPTH = Type("Depth", F32, 2)
 VEC2, VEC3, VEC4, MAT4 = map(Type, ("vec2", "vec3", "vec4", "mat4"))
-COLOR = Type("Image", VEC4)
+COLOR = Type("Image", VEC4, 2)
 VECTORS = {2: VEC2, 3: VEC3, 4: VEC4}
 SCALARS = {"int": I32, "float": F32}
 NUMERIC = SCALARS | {v.name: v for v in VECTORS.values()}
@@ -44,6 +50,7 @@ class Site:
     text: str
     function: str = ""
     expanded: tuple[str, ...] = ()
+    inside: str = ""  # The place in the library that this call reached.
 
     def label(self):
         owner = f" in {self.function}()" if self.function else ""
@@ -56,7 +63,8 @@ class Site:
         start = max(0, column - 64)
         code = text[start:start+128]
         detail = f"{self.label()}{reason}\n    {code}\n    {' ' * (column-start)}^"
-        return detail + "".join(f"\n  expanded from {s}" for s in reversed(self.expanded))
+        reached = f"\n  inside {self.inside}" if self.inside else ""
+        return detail + reached + "".join(f"\n  expanded from {s}" for s in reversed(self.expanded))
 
 
 def diagnostic(code, message, site):
@@ -108,6 +116,8 @@ class Function:
     result: Type = VOID
     external: tuple[str, ...] | None = None  # One access mode per parameter, empty for values.
     writable: frozenset[str] = frozenset()
+    provided: str = ""  # The name of an external function declared in lib/, which VG itself defines.
+    owner: str = ""  # The GPU entry whose arrays this helper reads.
 
     @property
     def entry(self):
@@ -121,8 +131,11 @@ class Mesh:
     path: str = ""
 
 
+PARTS = "layer", "level"  # Both name a place inside an image.
+
+
 def resource_name(value):
-    if value.op == "share":
+    if value.op in ("share", *PARTS):
         return resource_name(value.args[0])
     return value.name + (".vertices" if value.type.name == "Mesh" else "")
 
@@ -131,6 +144,64 @@ def arguments(params, args, scope):
     """Resolve all reference parameters in the caller's scope before entering the callee."""
     return {resource_name(p): scope.get(resource_name(a), resource_name(a))
             for p, a in zip(params, args) if p.type.resource}
+
+
+def helpers(program, *roots):
+    """Every helper that these statements call, callees first."""
+    result = {}
+
+    def visit(stmt):
+        for node in stmt.walk():
+            if node.op == "call" and node.name not in result:
+                fn = program.functions[node.name]
+                for child in fn.body:
+                    visit(child)
+                result[node.name] = fn
+
+    for root in roots:
+        visit(root)
+    return result
+
+
+def branches(node):
+    """Both bodies of an if. An else is its last statement."""
+    if node.body and node.body[-1].op == "else":
+        return node.body[:-1], node.body[-1].body
+    return node.body, ()
+
+
+def endings(body):
+    """The last statement of every path, None where a path has none."""
+    if body and body[-1].op == "if":
+        return [s for branch in branches(body[-1]) for s in endings(branch)]
+    return [body[-1] if body else None]
+
+
+def ends(body, *ops):
+    """Every path ends in one of these statements."""
+    return all(s and s.op in ops for s in endings(body))
+
+
+def step_first(body, step):
+    """Run the step of the enclosing loop before each continue that belongs to it."""
+    for s in body:
+        if s.op == "continue":
+            yield Op("block", body=(step, s))
+        else:
+            yield s if s.op in ("for", "while") else replace(s, body=tuple(step_first(s.body, step)))
+
+
+def assigned_variable(node):
+    """The variable that an assignment changes, perhaps only in one field or one part."""
+    target = node.args[0]
+    while target.op in ("member", *PARTS):
+        target = target.args[0]
+    return target
+
+
+def updates(loop):
+    """Does a loop over vertices change them?"""
+    return any(n.op == "assign" and assigned_variable(n) == loop.args[0] for n in loop.walk())
 
 
 def merge(uses, name, mode):
@@ -144,9 +215,10 @@ def merge(uses, name, mode):
 class Access:
     uses: dict = field(default_factory=dict)
     samples: dict[str, Site | None] = field(default_factory=dict)
+    pixels: dict[str, Site | None] = field(default_factory=dict)  # Images sampled or read by subscript.
+    cubes: dict[str, Site | None] = field(default_factory=dict)
     lengths: dict = field(default_factory=dict)
     ordered: bool = False
-    vertex_sample: bool = False
     writes_each: set = field(default_factory=set)
     conflicts: dict = field(default_factory=dict)
 
@@ -165,13 +237,18 @@ def inspect(root, functions):
 
     def visit(node, bindings):
         args = node.args
+        if node.op in ("load", "sample") and args[0].type.image:
+            image = resource_name(args[0])
+            access.pixels.setdefault(bindings.get(image, image), node.site)
+        if node.op == "load" and (args[0].type == DEPTH or args[0].op == "image"):
+            node = replace(node, op="sample")  # These images are always bound whole.
         if node.op in ("instance", "load", "store", "length"):
             key = args[0].name
             access.lengths[bindings.get(key, key)] = None
         if node.op == "axis":
-            return  # One axis reaches a kernel as an integer.
+            args = args[1:]  # One axis reaches a kernel as an integer.
         if node.op in ("clear", "present"):
-            name = args[0].name
+            name = resource_name(args[0])
             mark(bindings.get(name, name), "write" if node.op == "clear" else "read")
         elif node.op == "filter" and node.type != VOID:
             src = args[0].name
@@ -187,17 +264,21 @@ def inspect(root, functions):
         elif node.op in ("instance", "word", "reshape"):
             name = args[0].name
             mark(bindings.get(name, name), "read")
+        elif node.op == "build":
+            for src in args:
+                mark(bindings.get(src.name, src.name), "read")
+                access.lengths[bindings.get(src.name, src.name)] = None
         elif node.op == "length":
             name = args[0].name
             mark(bindings.get(name, name), "size")
         elif node.op == "checked_count" or (node.op == "valid" and args[0].type.array):
             mark(args[0].name, "read_write")
-        elif node.op in ("reserve", "owned") or (node.op == "claim" and len(args) == 3):
+        elif node.op in ("reserve", "owned", "merge") or (node.op == "claim" and len(args) == 3):
             mark(args[0].name, "read_write")
         elif node.op == "publish":
             for dst in args[:-1]:
                 mark(dst.name, "write")
-        elif node.op == "device_length":
+        elif node.op in ("device_length", "intact"):
             mark(args[0].name, "read")
         elif node.op == "indirect":
             src, dst = args
@@ -211,21 +292,21 @@ def inspect(root, functions):
         elif node.op == "global":
             mark(node.name, "read")
         elif node.op == "assign":
-            dest = args[0]
-            while dest.op == "member":
-                dest = dest.args[0]
+            dest = assigned_variable(node)
             if dest.op == "global" or dest.type.array:
-                mark(bindings.get(dest.name,dest.name), "write")
+                mark(bindings.get(dest.name,dest.name), "read_write" if node.args[0].op in PARTS else "write")
             args = args[1:]
         elif node.op in ("vertices", "coverage"):
             mesh = resource_name(args[1])
-            mark(bindings.get(mesh, mesh), "read_write" if node.op == "vertices" else "read")
-            for target in args[3:]:
+            mark(bindings.get(mesh, mesh), "read_write" if node.op == "vertices" and updates(node) else "read")
+            for target, tested in zip(attachments(node), args[3:]):
                 mark(bindings.get(target.name, target.name),
-                     "write" if node.name == "clear" else "read_write")
+                     "read" if tested.op == "in" else "write" if node.name == "clear" else "read_write")
         elif node.op == "sample":
-            image = args[0].name
+            image = resource_name(args[0])
             sampled.setdefault(bindings.get(image, image), node.site)
+            if node.name == "cube":
+                access.cubes.setdefault(bindings.get(image, image), node.site)
             mark(bindings.get(image, image), "read")
         elif node.op == "call" and node.name in functions:
             for arg in args:
@@ -240,12 +321,6 @@ def inspect(root, functions):
                         mark(key, mode)
                         access.lengths[key] = None
                 return
-            # Non-inlined shader helpers take real sampler arguments.
-            if fn.stage == "gpu" and not fn.entry:
-                for p in fn.params:
-                    if p.type.image:
-                        sampled.setdefault(actual[p.name], node.site)
-                        mark(actual[p.name], "read")
             key = node.name, tuple(actual.values())
             if key not in visited:
                 visited.add(key)
@@ -254,13 +329,21 @@ def inspect(root, functions):
             return
         for child in args:
             visit(child, bindings)
-        if node is root and node.op == "coverage":
-            access.vertex_sample = bool(sampled)
         for child in node.body:
             visit(child, bindings)
 
     visit(root, {})
     return access
+
+
+def attachments(loop):
+    """The images a draw uses as its target, without how it uses them."""
+    targets = loop.args[3:] if loop.op == "coverage" else ()
+    return tuple(t.args[0] if t.op in ("in", "smooth") else t for t in targets)
+
+
+def colors(loop):
+    return tuple(t for t in attachments(loop) if t.type.name not in ("Depth", "camera-depth"))
 
 
 def legacy_targets(body):
@@ -280,7 +363,7 @@ class Batch:
     loops: list[Op] = field(default_factory=list)
     resources: dict[str, str] = field(default_factory=dict)
     arrays: list[tuple[str, Type, str]] = field(default_factory=list)
-    output: str = ""
+    output: str = ""  # The image to show if nothing is presented.
     accesses: list[Access] = field(default_factory=list)
     # output -> (input, copy old contents). None compares extents at dispatch.
     versions: dict[str, tuple[str, bool | None]] = field(default_factory=dict)
@@ -289,10 +372,14 @@ class Batch:
     fast: int | None = None       # The variant to launch when all of its tests hold.
     tests: tuple[Op, ...] = ()
 
+    def origin(self, name):
+        """The array that this name stands for before the launch."""
+        return self.versions[name][0] if name in self.versions else name
+
     def storage_plan(self):
         for dst, (src, preserve) in self.versions.items():
             if preserve is None:
-                action = f"dynamic overwrite if extent == {src}.length(), otherwise preserve by copy"
+                action = f"dynamic overwrite if the range covers {src}, otherwise preserve by copy"
             elif preserve:
                 action = "preserve by copy (full coverage not proven)"
             else:
@@ -312,6 +399,11 @@ class Batch:
                          *(f"{modes[mode]}:{name}" for name, mode in self.resources.items())])
 
 
+def only(sizes):
+    """The one number in this set of sizes. None is a size that only the run knows."""
+    return next(iter(sizes)) if len(sizes) == 1 else None
+
+
 def temporary(reserved, arrays, name, capacity, kind):
     """Reserve a fresh typed name, optionally backed by an array."""
     base, suffix = name, 0
@@ -326,38 +418,70 @@ def temporary(reserved, arrays, name, capacity, kind):
 
 @dataclass
 class Program:
-    arrays: dict[str, tuple[Type, int]]
+    arrays: dict[str, tuple[Type, object]]  # The capacity is a number or, for a temporary, an expression of the CPU.
     values: dict[str, Op]
     functions: dict[str, Function]
     records: dict[str, dict[str, Type]] = field(default_factory=dict)
     meshes: dict[str, Mesh] = field(default_factory=dict)
     images: dict[str, str] = field(default_factory=dict)
-    initializers: dict[str, Op] = field(default_factory=dict)
     merge: bool = True
     eliminated: dict = field(default_factory=dict)
-    dynamic: set[str] = field(default_factory=set)
-    rebound: set[str] = field(default_factory=set)
-    dynamic_params: dict[str, set[str]] = field(default_factory=dict)
-    capacities: dict[tuple[str, str], int] = field(default_factory=dict)
+    # Both name an array by its function, or None if it is global.
+    lengths: set[tuple] = field(default_factory=set)  # A launch may have written the length.
+    capacities: dict[tuple, set] = field(default_factory=dict)  # Parameters and globals that are assigned another array.
     plan: list[Batch] = field(default_factory=list, init=False, repr=False)
     source: dict[str, Function] = field(default_factory=dict)
-    counts: dict[str, str] = field(default_factory=dict)
     fault: Op | None = None
-    domains: dict[str, dict[str, str]] = field(default_factory=dict)
+    entering: dict[str, tuple[Op, ...]] = field(default_factory=dict)  # What a function does before its launches.
     exports: dict[str, str] = field(default_factory=dict)
     files: set = field(default_factory=set)
     startup: tuple[Op, ...] = ()
     levels: dict[str, Op] = field(default_factory=dict)  # scan level -> scanned array
     count_only: set[str] = field(default_factory=set)
     reserved: set[str] = field(default_factory=set)
+    names: dict[str, str] = field(default_factory=dict)  # A temporary -> what a message calls it.
     sequential: dict[str, tuple[Op, Op, Op]] = field(default_factory=dict)
     target: str = ""
     sites: tuple[str, ...] = ()
     shapes: dict[str, tuple[int, ...]] = field(default_factory=dict)  # Global arrays with several axes.
-    axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> length of one axis.
+    formats: dict[str, str] = field(default_factory=dict)  # The Surface of each global image.
+    axes: dict[str, Op] = field(default_factory=dict)  # Hidden kernel integer -> axis at entry.
+    layout: object = None  # See codegen.Layout.
 
     def temporary(self, name, capacity, kind=Type("Array", I32)):
         return temporary(self.reserved, self.arrays, name, capacity, kind)
+
+    def room(self, name, a):
+        """The capacity of an array in this function, as a number or as an expression that each call evaluates."""
+        sizes = self.capacities.get((name if a in self.functions[name].params else None, a.name))
+        if sizes is None:
+            return self.arrays[a.name][1]
+        return only(sizes) or Op("capacity", I32, (a,))
+
+    def steps(self, name):
+        """All that a function does, with what the CPU prepares for its launches."""
+        return *self.entering.get(name, ()), *self.functions[name].body
+
+    def live(self, name):
+        """Arrays of this function whose length may exist only on the device."""
+        params = {p.name for p in self.functions[name].params}
+        return {a for owner, a in self.lengths if owner == name or owner is None and a not in params}
+
+    def changing(self, name):
+        """Arrays of this function whose length can differ between two launches."""
+        params = {p.name for p in self.functions[name].params}
+        others = {a for owner, a in self.capacities if owner is None}
+        return self.live(name) | others - params | {a for a, (_, n) in self.arrays.items() if isinstance(n, Op)}
+
+    def fixed(self, name):
+        """Global arrays that always have their declared length in this function."""
+        other = self.changing(name) | {p.name for p in self.functions[name].params}
+        return {a: info for a, info in self.arrays.items() if a not in other}
+
+    def packets(self, name):
+        """The length on the device of each array of a function that uses it."""
+        return {s.args[1].args[0]: s.args[0] for s in self.entering.get(name, ())
+                if s.op == "let" and s.args[1].op in ("grow", "packet")}
 
     @property
     def graphics(self):
@@ -385,60 +509,78 @@ class Program:
     def batches(self):
         return self.plan
 
-    def finalize(self):
+    def finalize(self, sequential=False):
         """Plan once, after all rewrites. Draws may share identical attachments."""
-        from .access import check_parallel, unchecked
+        from .access import check_parallel, stop_loops, unchecked
+        from .collectives import integer_sum, serial
         from .shapes import flatten
         from .versions import version_loop
         batches = []
         for name, fn in self.functions.items():
             if not fn.entry:
                 continue
-            attachments = ()
+            previous = ()
             for loop in fn.body:
                 targets = loop.args[3:] if loop.op == "coverage" else ()
-                if not self.merge or not targets or targets != attachments:
+                # Draws that share samples are one pass by definition.
+                if not targets or targets != previous or not self.merge and targets[0].op != "smooth":
                     batches.append(Batch(name))
-                attachments = targets
+                previous = targets
                 batch = batches[-1]
                 batch.loops.append(loop)
-                if loop.op == "coverage" and len(loop.args) == 5:
-                    batch.output = loop.args[3].name
+                if colors(loop) and (not name or targets[0].op == "image"):
+                    batch.output = colors(loop)[0].name
+        scopes = []
         for batch in batches:
             # Capture values by copy, but resolve array identities at the call site.
             params = self.functions[batch.function].params
             scope = {n: t for n, (t, _) in self.arrays.items()}
             scope.update((p.name, p.type) for p in params if p.type.array)
-            scope.update((n, Type("Array", I32)) for n in self.domains.get(batch.function, {}))
+            scope.update((n.name, n.type) for n in self.packets(batch.function).values())
             scope.update((n, dst.type) for n, dst in self.levels.items())
-            uses = {}
+            scopes.append(scope)
             for j, loop in enumerate(batch.loops):
                 access = inspect(loop, self.functions)
                 if loop.op == "parallel":
-                    check_parallel(loop, access, batch.function, params, self.arrays,
-                                   self.dynamic | self.rebound | self.levels.keys())
-                    if not loop.name:
-                        loop, access = version_loop(self, batch, loop, access, scope)
+                    check_parallel(self, loop, access, batch.function)
+                if loop.op in ("parallel", "scan"):
+                    loop, access = version_loop(self, batch, loop, access, scope)
+                if sequential and integer_sum(loop):
+                    loop = serial(self, loop)
+                    access = inspect(loop, self.functions)
                 sources = {n: a for n, (a, _) in batch.versions.items()} | batch.owners
                 sources = {n: Op("var", scope[a], name=a) for n, a in sources.items()}
                 batch.loops[j] = flatten(self, loop, params, sources)
                 batch.accesses.append(access)
+        fault = self.fault  # Now every check is known.
+        for name, fn in self.functions.items():
+            if fn.stage == "gpu" and not fn.entry:
+                body = Op("block", body=tuple(flatten(self, s) for s in fn.body))
+                self.functions[name] = replace(fn, body=stop_loops(body, fault).body)
+        for batch, scope in zip(batches, scopes):
+            uses = {}
+            params = {p for p in self.functions[batch.function].params if not p.type.resource}
+            batch.loops = [stop_loops(loop, fault, params) for loop in batch.loops]
+            for loop, access in zip(batch.loops, batch.accesses):
+                if fault and fault.name in self.effects(loop):
+                    scope[fault.name] = fault.type
+                    merge(access.uses, fault.name, "read")
                 for resource, mode in access.uses.items():
                     merge(uses, resource, mode)
+            drawn = {n.name for loop in batch.loops for n in attachments(loop)}
             for resource, mode in uses.items():
-                if resource in scope:
-                    batch.arrays.append((resource, scope[resource], mode))
-                elif (resource.endswith(".vertices") or resource in self.images
-                      or resource in self.initializers
-                      or any(p.type.image and p.name == resource for p in params)):
+                kind = scope.get(resource)
+                if mode == "size" and (resource in self.images or kind and kind.image):
+                    continue  # The size of an image reaches the shader as integers.
+                if kind and resource not in drawn:
+                    batch.arrays.append((resource, kind, mode))
+                    continue
+                if resource.endswith(".vertices") or resource in self.images or resource in scope:
                     batch.resources[resource] = mode
             first = batch.loops[0]
             if first.name == "clear":
-                for target in first.args[3:]:
+                for target in attachments(first):
                     batch.resources[target.name] = "write"
-        for name, fn in self.functions.items():
-            if fn.stage == "gpu" and not fn.entry:
-                self.functions[name] = replace(fn, body=tuple(flatten(self, s) for s in fn.body))
         for batch in batches[:]:
             loop, tests = unchecked(batch.loops[0])
             if tests:
@@ -454,8 +596,8 @@ class Program:
             lines.append(f"struct {name} " + ", ".join(f"{n}:{t}" for n, t in fields.items()))
         for name, mesh in self.meshes.items():
             lines.append(f"storage {name}: Mesh<{mesh.vertex}>({mesh.path or len(mesh.vertices)})")
-        lines.extend(f"storage {name}: {kind}({count})" for name, (kind, count) in self.arrays.items())
-        lines.extend(f"storage {name} = {init.dump()}" for name, init in self.initializers.items())
+        lines.extend(f"storage {name}: {kind}({count.dump() if isinstance(count, Op) else count})"
+                     for name, (kind, count) in self.arrays.items())
         lines.extend(f"global {name} = {init.dump()}" for name, init in self.values.items())
         for name, fn in self.functions.items():
             params = ", ".join(("&" if p.name in fn.writable else "") + p.dump() for p in fn.params)

@@ -1,28 +1,29 @@
-"""Shared expression and host emission, plus the Vulkan shader and plan writer."""
+"""C++ expressions and host code, plus the Vulkan plan writer."""
 from dataclasses import replace
+import itertools
 import json
 
-from .access import counted_range, dispatch_arrays
-from .shapes import axes
+from .access import dispatch_arrays
 from .host import array_uses, continuous, local_uses
-from .ir import BOOL, COLOR, F32, I32, I64, NUMERIC, STRING, VEC3, Op, diagnostic, resource_name
-from .layout import globals_data, layouts, mesh_data
-from .collectives import GROUP_SIZE
+from .ir import (BOOL, F32, I32, I64, MAT4, NUMERIC, PARTS, STRING, VEC3, Op, attachments, branches, colors, diagnostic,
+                 helpers, step_first)
+from .instructions import instruction
+from .layout import PUSH_BYTES, globals_data, layouts, mesh_data
+from .collectives import GROUP_SIZE, TILE
 from .native import wrapper
-from .streams import substitute
-from .vgtypes import WIDTH
+from .spirv import BUFFER, PUSH, compute_shader, fragment_shader, load_shaders, vertex_shader
+from .vgtypes import WIDTH, components
 
-HOST, KERNEL, GLSL = "host", "kernel", "glsl"
+HOST, KERNEL = "host", "kernel"
 NAMES = {kind.name: name for name, kind in NUMERIC.items()} | {
     "bool": "bool", "string": "std::string",
-    "mat4": "mat4", "void": "void", "ivec2": "ivec2", "depth": "sampler2D", "index": "Index"}
+    "mat4": "mat4", "void": "void", "@index": "Index"}
 ACCESS = {"read": "Read", "write": "Write", "read_write": "ReadWrite", "size": "Size"}
-QUALIFIER = {"read": "readonly ", "write": "writeonly ", "read_write": "", "size": "readonly "}
 
 
-def typename(kind, host=False):
-    if kind.image or kind.name == "Mesh":
-        return "Ref" if host else "sampler2D"
+def typename(kind):
+    if kind.name == "Mesh":
+        return "ArrayView"
     if kind.array:
         return f"Array<{typename(kind.element)}>"
     return NAMES.get(kind.name, "T_" + kind.name)
@@ -60,8 +61,9 @@ def host_access(node):
     if field:
         if not write:
             method = f"read<{typename(node.type)}>"
-        path = ("" if kind in WIDTH else "m_") + field
-        args.append(f"offsetof({typename(kind)}, {path})")
+        names = (("" if kind in WIDTH or kind == MAT4 else "m_") + field).split(".")
+        path = "".join(f"[{name}]" if name.isdigit() else f".{name}" for name in names)
+        args.append(f"offsetOf<{typename(kind)}>([](auto& v) -> auto& {{ return v{path}; }})")
     if base.site:
         if not field:
             if not write:
@@ -69,12 +71,6 @@ def host_access(node):
             args.append("0")
         args.append(origin(base))
     return f"vg.{method}({', '.join(args)})"
-
-
-def vector(node, fill=0):
-    """The device reports every subscript and extent through one three-axis signature."""
-    items = [emit(a, GLSL) for a in axes(node)]
-    return f"ivec3({', '.join(items + [str(fill)] * (3 - len(items)))})"
 
 
 def emit(node, language):
@@ -95,29 +91,31 @@ def emit(node, language):
     args = [emit(a, language) for a in node.args]
     if op == "slot":
         return "{}"
-    if op in ("allocate", "shadow"):
-        if node.type.array:
-            t = typename(node.type.element)
-            stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
+    if op == "allocate":
+        if node.type.image:
             rank = node.type.rank
-            size, hint = args[0], f", ArrayRole::Data, {args[rank]}" if len(args) > rank else ""
-            if rank > 1:
-                size = f"Index{{{', '.join(args[:rank])}}}, {origin(node)}"
-            elif node.site and node.args[0].op != "literal":
-                size = f"vg.capacity({size}, {origin(node)})"
-            return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
-        surface = "Shadow" if op == "shadow" else "Color" if node.type == COLOR else "Depth"
-        return f'vg.makeImage("{node.name}", Surface::{surface}, {args[0]})'
+            shape, form, initial = args[:rank], args[rank], args[rank+1:]
+            return (f'vg.image<{typename(node.type.element)}>("{node.name}", {form}, {{{", ".join(shape)}}}, '
+                    f"{', '.join([origin(node), *initial])})")
+        t = typename(node.type.element)
+        stride = "16" if node.type.element == VEC3 else f"sizeof({t})"
+        rank = node.type.rank
+        size, hint = args[0], f", ArrayRole::Data, {args[rank]}" if len(args) > rank else ""
+        if rank > 1:
+            size = f"Index{{{', '.join(args[:rank])}}}, {origin(node)}"
+        elif node.site and node.args[0].op != "literal":
+            size = f"vg.capacity({size}, {origin(node)})"
+        return f"vg.array<{t}, sizeof({t}), {stride}>({size}{hint})"
+    if op == "counted":
+        return f"{typename(node.type)}{{ArrayView{{{{}}, {args[0]}, 0, {{}}}}}}"
     if op in ("clear", "present"):
-        return f"vg.{op}({', '.join(args)})"
+        if op == "clear":
+            return f"vg.clear({args[0]}, {args[1]})"
+        return f"vg.present({args[0]}.view, {origin(node)})"
     if op in ("var", "global", "image", "mesh", "partials"):
         return "v_" + node.name
-    if op == "instance":
-        return f"{args[0]}[gl_InstanceIndex]"
-    if op == "input":
-        return "vgVertex"
-    if op in ("builtin_var", "discard"):
-        return node.name or "discard"
+    if op in ("builtin_var", "break", "continue"):
+        return node.name or op
     if op == "literal":
         if node.type == BOOL:
             return node.name
@@ -126,109 +124,109 @@ def emit(node, language):
             text = "".join(f"\\{b:03o}" for b in node.name.encode())
             return f'std::string("{text}")'
         if node.type in (I32, I64):
-            return str(int(node.name)) + ("LL" if node.type == I64 else "")
-        value = node.name.rstrip("fF")
-        return (value if any(c in value for c in ".eE") else value + ".0") + "f"
+            value = str(int(node.name)) + ("LL" if node.type == I64 else "")
+            if value == str(-2**31):
+                value = "-2147483647 - 1"  # C++ reads a sign as an operator, and 2147483648 is no int.
+        else:
+            value = node.name.rstrip("fF")
+            value = (value if any(c in value for c in ".eE") else value + ".0") + "f"
+        return f"({value})" if value[0] == "-" else value
     if op == "index":
         return f"Index{{{', '.join(args)}}}"
     if op == "range":
-        if language == HOST:
-            return f"vg.range(Index{{{', '.join(args)}}}, {origin(node)})"
-        return "(" + " * ".join(args) + ")"
+        return f"vg.range(Index{{{', '.join(args)}}}, {origin(node)})"
     if op == "reshape":
         view = f", Index{{{', '.join(args[1:])}}}, {origin(node)}" if args[1:] else ""
         return f"vg.reshape({args[0]}{view})"
+    if op == "build":
+        views = [a + ".view" for a in args] + ["ArrayView{}"] * (2 - len(args))
+        return f"vg.mesh({', '.join(views)}, {origin(node)})"
     if op == "length":
         return f"vg.length({args[0]})" if language == HOST else args[0] + ".length()"
     if op == "axis":
         return f"{args[0]}.length({node.name})"
     if op == "capacity":
         return args[0] + ".length()"
-    if op == "bounded":
-        return f"vg.bounded({args[0]})"
     if op == "packet":
         return f"vg.domain({args[0]})"
-    if op == "snapshot" and len(args) == 2:
+    if op == "grow":
+        return f"Array<int>{{vg.grow({args[0]}.view)}}"
+    if op == "fits":
+        limit = args[1] if node.name == "equal" else f"{{{args[1]}}}"
+        return f"vg.{'mapSize' if node.name == 'equal' else 'range'}({args[0]}, {limit}, {origin(node)})"
+    if op in ("distinct", *PARTS) or op == "snapshot" and len(args) == 2:
         args.append(origin(node))
-    if op in ("pack", "snapshot", "share"):
-        return f"vg.{op}({', '.join(args)})"
+    if op in ("pack", "snapshot", "share", "mipmaps", "levels", "apart", "distinct", *PARTS):
+        return f"vg.{op == 'share' and node.name or op}({', '.join(args)})"
     if op == "unshare":
         return f"{args[0]}.view.version.reset()"
     if op == "word":
-        return f"vg.word({args[0]})" if language == HOST else f"{args[0]}[{args[0]}.length() - 1]"
+        return f"vg.word({args[0]})"
     if op == "valid":
-        if language == KERNEL:
-            sub, size = node.args
-            extent = args[1] if size.op != "range" else emit(replace(size, op="index"), KERNEL)
-            return f"vgValid({args[0]}, {extent}, {node.name}, vgIteration, vgFrames)"
-        _, sub, size, *_ = node.args
-        if size.op != "range":
-            return f"vgValid({args[1]}, {args[2]}, {node.name})"
-        return f"vgValid({vector(sub)}, {vector(size, 1)}, {len(sub.args)}, {node.name})"
-    if op == "reserve":
-        if language == KERNEL:
-            return f"vgReserve({args[0]}, {args[1]}, vgIteration)"
-        return f"atomicCompSwap({args[0]}[{args[1]}], 0, vgIteration+1)"
+        _, size = node.args
+        extent = args[1] if size.op != "range" else emit(replace(size, op="index"), KERNEL)
+        return f"vgValid({args[0]}, {extent}, {node.name}, vgIteration, vgFrames)"
+    if op in ("reserve", "owned"):
+        return f"vg{op.capitalize()}({args[0]}, {args[1]}, vgIteration)"
     if op == "claim":
-        if language == KERNEL:
-            return f"vgClaim({', '.join(args)}, {node.name}, vgIteration, vgFrames)"
-        sub = node.args[2]
-        return f"vgClaim({args[1]}, {vector(sub)}, {len(axes(sub))}, {node.name})"
-    if op == "owned":
-        if language == KERNEL:
-            return f"vgOwned({args[0]}, {args[1]}, vgIteration)"
-        return f"(atomicAdd({args[0]}[{args[1]}], 0) == vgIteration+1)"
-    if op == "checked_count":
-        return f"vgCheckedCount({args[1]}, {node.name})"
+        return f"vgClaim({', '.join(args)}, {node.name}, vgIteration, vgFrames)"
     if op == "publish":
         *packets, n = args
-        if language == KERNEL:
-            return "; ".join(f"{a}.publish({n})" for a in packets)
-        # VkDispatchIndirectCommand followed by the exact element count.
-        groups = f"({n} == 0 ? 0 : 1 + ({n} - 1) / {GROUP_SIZE})"
-        return "; ".join(f"{packet}[{i}] = {v}" for packet in packets
-                         for i, v in enumerate((groups, 1, 1, n)))
-    if op in ("device_length", "indirect"):
-        if language == HOST:
-            return f"DeviceRange{{{args[0]}.view.storage->slot, {args[1]}.view.storage->slot}}"
-        return args[0] + "[3]"
+        return "; ".join(f"{a}.publish({n})" for a in packets)
+    if op == "indirect":
+        return f"DeviceRange{{{args[0]}.view.storage->slot, {args[1]}.view.storage->slot}}"
     if op == "member":
+        if node.type in WIDTH and node.args[0].type in WIDTH:
+            return f"swizzled<{', '.join(map(str, components(node.name)))}>({args[0]})"
+        if node.args[0].type == MAT4:
+            return f"{args[0]}[{node.name}]"
         prefix = "" if node.args[0].type in WIDTH else "m_"
         return f"{args[0]}.{prefix}{node.name}"
     if op in ("cast", "construct"):
-        if language != GLSL and node.type.name not in NAMES:
+        if node.type.name not in NAMES:
             return f"{typename(node.type)}{{{', '.join(args)}}}"
         return f"{typename(node.type)}({', '.join(args)})"
+    if op in ("!", "~"):
+        return f"({op}{args[0]})"
     if op == "neg":
         return f"(-{args[0]})"
     if op == "select":
         return f"({args[0]} ? {args[1]} : {args[2]})"
     if op == "sequence":
-        return f"([&]() {{ {block(node.body, HOST)} return {args[0]}; }}())"
-    if op in ("call", "builtin", "sample"):
+        return f"([&]() {{ {block(node.body, language)} return {args[0]}; }}())"
+    if op == "builtin" and node.name == "textLength":
+        return f"int({args[0]}.size())"
+    if op == "builtin" and node.name == "textAt":
+        return f"vg.textAt({', '.join(args)}, {origin(node)})"
+    if op in ("call", "builtin"):
         name = function_name(node.name) if op == "call" else node.name
-        if language != GLSL and op == "builtin" and node.type == F32:
-            name = {"exp": "expf", "sqrt": "sqrtf", "abs": "fabsf", "floor": "floorf"}.get(name, name)
+        if op == "builtin" and node.type not in WIDTH and (entry := instruction(node)):  # GLM has the vectors.
+            name = entry.cpp
         call = f"{name}({', '.join(args)})"
         if language == HOST and op == "call" and name != "print" and node.site:
             return f"vg.diag.call({json.dumps(node.site.label())}, [&]() {{ return {call}; }})"
         return call
     if op == "return":
         return "return " + args[0] if args else "return"
-    if op == "emit":
-        return f"vgOutput = vec4({args[0]}, 1.0)"
+    if op == "merge":
+        return f"{args[0]}[{args[1]}] += {args[2]}"
     if op in ("load", "store"):
         kind = node.args[0].type.element
         field = ("" if kind in WIDTH else "m_") + node.name if node.name else ""
         element = f"{args[0]}[{args[1]}]" + ("." + field if field else "")
         return element if op == "load" else f"{element} = {args[2]}"
+    if op == "assign" and node.args[0].type.image:
+        return f"vg.assign({args[0]}, {args[1]}, {origin(node)})"
     if op in ("let", "assign"):
-        prefix = typename(node.args[0].type, language != GLSL) + " " if op == "let" else ""
+        prefix = typename(node.args[0].type) + " " if op == "let" else ""
         return f"{prefix}{args[0]} = {args[1]}"
     if op == "for" and node.args[2].op in ("if", "block"):
-        # Guards turn a step into a statement. VG has no continue, so the
-        # step can run after the body's scope ends.
-        return f"for ({args[0]}; {args[1]};) {{\n{{\n{block(node.body, language)}\n}}\n{args[2]}\n}}"
+        # Guards turn a step into a statement, which runs after the body's scope ends.
+        body = block(step_first(node.body, node.args[2]), language)
+        return f"for ({args[0]}; {args[1]};) {{\n{{\n{body}\n}}\n{args[2]}\n}}"
+    if op == "if" and branches(node)[1]:
+        yes, no = (block(body, language) for body in branches(node))
+        return f"if ({args[0]}) {{\n{yes}\n}} else {{\n{no}\n}}"
     if op in ("for", "if", "while"):
         return f"{op} ({'; '.join(args)}) {{\n{block(node.body, language)}\n}}"
     if op == "block":
@@ -240,13 +238,12 @@ def block(body, language):
     return "\n".join(emit(s, language) + ("" if s.op in ("for", "if", "while") else ";") for s in body)
 
 
-def records(program, abi, cpu):
+def records(program, abi):
     lines = []
     for name, fields in program.records.items():
         lines.append(f"struct T_{name} {{")
         for field, kind in fields.items():
-            align = f"alignas({abi[kind].alignment}) " if cpu else ""
-            lines.append(f"    {align}{typename(kind)} m_{field};")
+            lines.append(f"    alignas({abi[kind].alignment}) {typename(kind)} m_{field};")
         lines.append("};")
     return "\n".join(lines)
 
@@ -257,102 +254,68 @@ def extents(program, name):
 
 
 def signature(name, fn):
-    host = fn.entry or fn.stage == "cpu"
     unused = set()
     if fn.stage == "cpu" and fn.external is None:
         unused = set(fn.params).difference(n for s in fn.body for n in s.walk())
     def param(p, i):
         mutable = p.name in fn.writable or fn.external and "write" in fn.external[i]
-        ty = typename(p.type, host)
+        ty = typename(p.type)
         if mutable:
             ty += "&"
-        elif p.type.array and fn.stage == "cpu":
+        elif p.type.value and fn.stage == "cpu":
             ty = f"const {ty}&"
         return ("[[maybe_unused]] " if p in unused else "") + f"{ty} v_{p.name}"
     params = ", ".join(param(p, i) for i,p in enumerate(fn.params))
-    return f"{typename(fn.result, host)} {function_name(name)}({params})"
+    return f"{typename(fn.result)} {function_name(name)}({params})"
 
 
-def helpers(program, *roots):
-    """Emit each helper once, only in shader stages that call it."""
-    result, active = {}, set()
-
-    def visit(stmt):
-        for node in stmt.walk():
-            name = node.name
-            if node.op != "call" or name in result:
-                continue
-            if name in active:
-                raise ValueError(f"Recursive GPU helper {name}")
-            active.add(name)
-            fn = program.functions[name]
-            for child in fn.body:
-                visit(child)
-            active.remove(name)
-            result[name] = fn
-
-    for root in roots:
-        visit(root)
-    return result
+def complete(loop):
+    """The loop runs over complete arrays, which must have equal lengths."""
+    return loop.name in ("map", "serial") or loop.op in ("reduce", "scan") or len(loop.args) > 2
 
 
-def helper_code(program, *roots):
-    result = helpers(program, *roots)
-    return "\n".join(f"{signature(n, fn)} {{\n{block(fn.body, GLSL)}\n}}"
-                     for n, fn in result.items())
-
-
-def extent(program, batch, loop):
-    _, count, *checks = loop.args
-    params = program.functions[batch.function].params
-    domains = program.domains.get(batch.function, {})
-    arrays = {k:v for k,v in program.arrays.items() if k not in program.rebound}
-    indexed = [batch.versions[n][0] if n in batch.versions else n
-               for n in dispatch_arrays(program, batch, loop)]
-    formals = {p.name for p in params if p.type.array}
-
-    def checked_size(name):
-        return f"vg.fixedLength(v_{name})" if name in formals else f"v_{name}.length()"
-
+def launch_size(program, batch, loop):
+    """The count of a launch, the arrays that must hold it (True asks for a fixed length) and its upper limit."""
+    count = loop.args[1]
+    formals = {p.name for p in program.functions[batch.function].params if p.type.array}
+    indexed = [batch.origin(n) for n in dispatch_arrays(program, batch, loop)]
     if count.op == "device_length":
         # The host knows the capacity. The shader reads the actual length,
         # so groups with no live elements still store the identity.
-        return f"std::min(v_{count.name}.length(), {GROUP_SIZE * GROUP_SIZE})"
+        return count, (), GROUP_SIZE * GROUP_SIZE
     if count.op == "indirect":
+        return count, (), None  # Every result has room for the capacity, and other accesses are checked one by one.
+    if complete(loop):
+        if loop.name == "serial":
+            return count, (), 1
+        if loop.op != "reduce":
+            return count, (), None
+        name = loop.body[-1].args[0].name
+        _, groups = program.fixed(batch.function).get(name, (None, 1))
+        return count, (), groups * GROUP_SIZE
+    return count, [(n, n in formals) for n in indexed], None
+
+
+def extent(program, batch, loop):
+    count, limits, most = launch_size(program, batch, loop)
+    sizes = {n: f"vg.fixedLength(v_{n})" if fixed else f"v_{n}.length()" for n, fixed in limits}
+    if count.op == "device_length":
+        size = f"v_{count.name}.length()"
+    elif count.op == "indirect":
         command = emit(count, HOST)
-        if not count.name:
-            return command  # The original range has per-access checks.
-        source = domains.get(count.args[0].name)
-        if loop.name in ("map", "serial") or loop.op == "scan":
-            # The shape pass checked all input extents and the result capacity.
-            return command
-        if source:
-            sizes = ", ".join(checked_size(n) for n in indexed if n != source)
-            if not sizes:
-                return command
-            return f"(vg.range(v_{source}.length(), {{{sizes}}}, {origin(loop)}), {command})"
-        # A captured variable-length source may only address a parameter
-        # if its full capacity fits. The actual count stays on the device.
-        others = [checked_size(n) for n in indexed if n in formals]
-        if others:
-            return f"(vg.range(v_{count.name}.length(), {{{', '.join(others)}}}, {origin(loop)}), {command})"
-        return command
-    if loop.name in ("map", "serial") or loop.op in ("reduce", "scan"):
+        return f"(vg.fit(v_{count.name}.view, {origin(loop)}), {command})" if count.name else command
+    elif complete(loop):
         def fixed_length(node):
             if node.op == "length":
                 return f"vg.fixedLength({emit(node.args[0], HOST)})"
             return emit(node, HOST)
 
         size = fixed_length(count)
-        for length in checks:
+        for length in loop.args[2:]:
             size = same_size(loop, size, length, fixed_length(length))
-        if loop.name == "serial":
-            return f"std::min({size}, 1)"
-        if loop.op == "reduce":
-            groups = arrays.get(loop.body[-1].args[0].name, (None, 1))[1]
-            return f"std::min({size}, {groups * GROUP_SIZE})"
-        return size
-    return range_size(count, indexed, params, arrays, checked_size, loop)
+    else:
+        return range_size(count, sizes.values(), loop)
+    return size if most is None else f"std::min({size}, {most})"
 
 
 def same_size(loop, size, length, value):
@@ -362,20 +325,10 @@ def same_size(loop, size, length, value):
     return f"(vg.sameShape({emit(a, HOST)}.view, {emit(b, HOST)}.view, {origin(loop)}), {size})"
 
 
-def range_size(count, indexed, params, arrays, checked_size, loop):
+def range_size(count, sizes, loop):
     if count.op == "range":
         return emit(count, HOST)
-    fixed = {name: length for name, (_, length) in arrays.items()}
-    for param in params:
-        fixed.pop(param.name, None)
-    n = int(count.name) if count.op == "literal" else None
-    if count.op == "length":
-        n = fixed.get(count.args[0].name)
-    for name in indexed:
-        if n is not None and name in fixed and n > fixed[name]:
-            raise ValueError(diagnostic("E0202", f"range({n}) exceeds {name} length {fixed[name]}", loop.site))
-    sizes = ", ".join(checked_size(name) for name in indexed)
-    return f"vg.range({emit(count, HOST)}, {{{sizes}}}, {origin(loop)})"
+    return f"vg.range({emit(count, HOST)}, {{{', '.join(sizes)}}}, {origin(loop)})"
 
 
 def conflict_checks(access, count):
@@ -391,7 +344,9 @@ def prepare_versions(batch, count, lengths=None):
             a, preserve = batch.versions[n]
             if preserve is None:
                 length = lengths[n] if lengths and n in lengths else f"v_{a}.length()"
-                test = f"{count} != {length}"
+                sides = batch.loops[0].args[1]
+                test = (f"{count} != {length}" if sides.op != "range" else
+                        " || ".join(f"{emit(x, HOST)} != v_{a}.length({k})" for k, x in enumerate(sides.args)))
             else:
                 test = str(preserve).lower()
             yield f"{typename(t)} v_{n}{{vg.successor(v_{a}.view, {test})}};"
@@ -402,17 +357,21 @@ def prepare_versions(batch, count, lengths=None):
                 size = f"({keys} <= {size}/2 ? 2*{keys} : {size})"
             yield f"auto v_{n} = vg.array<int,4,4>({size}, ArrayRole::Data, ArrayUse::Gpu);"
         elif "write" in mode:
-            yield f"vg.detach(v_{n}.view, {discard_test(batch, n, mode)});"
+            yield f"vg.detach(v_{n}.view, {discard_test(batch, n, mode, count)});"
+    for n, mode in batch.resources.items():
+        if n.endswith(".vertices") and "write" in mode:
+            yield f"vg.detach(v_{n.removesuffix('.vertices')});"
 
 
-def discard_test(batch, name, mode):
+def discard_test(batch, name, mode, total):
     if mode != "write" or name not in batch.accesses[0].writes_each:
         return "false"
     loop = batch.loops[0]
     count = loop.args[1]
     if count.op not in ("length", "literal", "range"):
         return "false"
-    extent = f"v_{count.args[0].name}.length()" if count.op == "length" else emit(count, KERNEL)
+    extent = (f"v_{count.args[0].name}.length()" if count.op == "length" else
+              total if count.op == "range" else emit(count, HOST))
     full = f"!v_{count.args[0].name}.view.length && " if count.op == "length" else ""
     return f"{full}{extent} == v_{name}.length()"
 
@@ -438,186 +397,87 @@ def level_loop(loop, dst):
 
 def commit_versions(batch):
     for n, (a, _) in batch.versions.items():
-        yield f"vg.commit(v_{a}.view, v_{n}.view);"
+        yield f"vg.assign(v_{a}.view, v_{n}.view);"
 
 
-def reduction_code(loop):
-    index, count = loop.args[:2]
-    dst, group, value = loop.body[-1].args
-    kind = typename(value.type)
-    identity = "0" if loop.name == "sum" else (
-        "(-2147483647 - 1)" if value.type == I32 else "uintBitsToFloat(0xff800000u)")
-
-    def combine(x, y):
-        return f"{x} + {y}" if loop.name == "sum" else f"max({x}, {y})"
-
-    # Inactive lanes contribute the identity and reach every workgroup barrier.
-    return f"""
-layout(local_size_x={GROUP_SIZE}) in;
-shared {kind} vgShared[{GROUP_SIZE}];
-void main() {{
-    int lane = int(gl_LocalInvocationIndex);
-    int {group.name} = int(gl_WorkGroupID.x);
-    {kind} acc = {identity};
-    for (int {index.name} = int(gl_GlobalInvocationID.x); {index.name} < {emit(count, GLSL)};
-         {index.name} += int(gl_NumWorkGroups.x) * {GROUP_SIZE}) {{
-        vgIteration = {index.name};
-        {block(loop.body[:-1], GLSL)}
-        acc = {combine("acc", emit(value, GLSL))};
-    }}
-    vgShared[lane] = acc;
-    barrier();
-    for (int step = {GROUP_SIZE // 2}; step > 0; step /= 2) {{
-        if (lane < step)
-            vgShared[lane] = {combine("vgShared[lane]", "vgShared[lane + step]")};
-        barrier();
-    }}
-    if (lane == 0)
-        {emit(dst, GLSL)}[{emit(group, GLSL)}] = vgShared[0];
-}}"""
+def fetched(batch):
+    """Images only read come from a sampler. The others are storage images."""
+    return [n for n, kind, mode in batch.arrays if kind.image and mode == "read"]
 
 
-def scan_code(loop):
-    index, count = loop.args[:2]
-    dst, _, value = loop.body[-1].args
-    kind = typename(value.type)
-    return f"""
-layout(local_size_x={GROUP_SIZE}) in;
-shared {kind} vgShared[{GROUP_SIZE}];
-void main() {{
-    int lane = int(gl_LocalInvocationIndex);
-    int size = {emit(count, GLSL)};
-    int {index.name} = int(gl_GlobalInvocationID.x);
-    {kind} item = 0;
-    if ({index.name} < size) {{
-        vgIteration = {index.name};
-        {block(loop.body[:-1], GLSL)}
-        item = {emit(value, GLSL)};
-    }}
-    vgShared[lane] = item;
-    barrier();
-    for (int step = 1; step < {GROUP_SIZE}; step *= 2) {{
-        {kind} delta = lane >= step ? vgShared[lane - step] : {kind}(0);
-        barrier();
-        vgShared[lane] += delta;
-        barrier();
-    }}
-    if ({index.name} < size)
-        {emit(dst, GLSL)}[{index.name}] = vgShared[lane];
-}}"""
+def named(batch, access):
+    """Undeclared targets, and a depth that the same draw tests, are found by name. Cubes are found by slot."""
+    return ([n for n in access.samples if n in batch.resources]
+            + [f"#{i}" for i, (n, *_) in enumerate(batch.arrays) if n in access.cubes])
 
 
-def prefetch_records(loop, access, records, abi):
-    """Overlap independent record loads while evaluating each iteration in order."""
-    if loop.op != "for" or loop.args[0].op != "let" or not (bounds := counted_range(loop)):
-        return
-    index, bound = bounds
-    if bound.op != "length" or int(loop.args[0].args[1].name) != 0:
-        return
-    array, = bound.args
-    kind = array.type.element
-    if kind.name not in records or abi[kind].size > 32 or access.uses.get(array.name) != "read":
-        return
-    item = Op("load", kind, (array, index))
-    nodes = [n for s in loop.body for n in s.walk()]
-    if (nodes.count(item) < 2 or any(s.op not in ("let", "assign") for s in loop.body)
-            or any(n.op in ("call", "valid", "select", "store") for n in nodes)):
-        return
-    # At most 256 bytes per invocation. Keep the original loop for the tail.
-    width = 8
-    cached = Op("builtin_var", kind, name="vgChunk[vgK]")
-    body = tuple(substitute(s, {item: cached}) for s in loop.body)
-    i, size, src = (emit(n, GLSL) for n in (index, bound, array))
-    return f"""{{
-int vgBase = 0;
-for (; vgBase <= {size} - {width}; vgBase += {width}) {{
-    {typename(kind)} vgChunk[{width}];
-    for (int vgK = 0; vgK < {width}; ++vgK) vgChunk[vgK] = {src}[vgBase + vgK];
-    for (int vgK = 0; vgK < {width}; ++vgK) {{
-        int {i} = vgBase + vgK;
-        {block(body, GLSL)}
-    }}
-}}
-for (int {i} = vgBase; {i} < {size}; ++{i}) {{
-    {block(loop.body, GLSL)}
-}}
-}}"""
+def loaded(loop):
+    """A smooth draw first loads its samples from the pixels of its targets."""
+    return attachments(loop) if loop.op == "coverage" and loop.args[3].op == "smooth" else ()
 
 
-def shader_code(loop, batch, header, index, shaders, sampler_base, program, access, abi):
-    var, source = loop.args[:2]
-    functions = helper_code(program, *loop.body)
-    if loop.op in ("reduce", "scan"):
-        kernel = scan_code if loop.op == "scan" else reduction_code
-        shaders[f"{index}.comp"] = header + functions + kernel(loop)
-        return "kernel " + (batch.function or "<static>")
-    if loop.op == "parallel":
-        iterator = emit(var, GLSL)
-        bound = "1" if loop.name == "serial" else emit(source, GLSL)
-        body = "\n".join(prefetch_records(s, access, program.records, abi) or block((s,), GLSL)
-                         for s in loop.body)
-        shaders[f"{index}.comp"] = header + functions + f"""
-layout(local_size_x={GROUP_SIZE}) in;
-void main() {{
-    int {iterator} = int(gl_GlobalInvocationID.x);
-    if ({iterator} >= {bound}) return;
-    vgIteration = {iterator};
-{body}
-}}"""
-        return "kernel " + (batch.function or "<static>")
+def tiled(batch, sampled):
+    """Neighbouring pixels are close in memory along both axes, neighbouring array elements only along rows."""
+    loop = batch.loops[0]
+    count = loop.args[1]
+    return (loop.op == "parallel" and not complete(loop) and count.op == "range" and len(count.args) == 2
+            and (bool(sampled) or any(kind.image for _, kind, _ in batch.arrays)))
 
-    vertex = typename(source.type.element)
-    qualifier = "readonly " if loop.op == "coverage" else ""
-    mesh = f"layout(std430, binding=0) {qualifier}buffer VgMesh {{ {vertex} vgVertices[]; }};"
-    if loop.op == "vertices":
-        shaders[f"{index}.comp"] = header + functions + f"""
-layout(local_size_x={GROUP_SIZE}) in;
-{mesh}
-void vgUpdate(inout {vertex} v_{var.name}) {{
-{block(loop.body, GLSL)}
-}}
-void main() {{
-    uint i = gl_GlobalInvocationID.x;
-    vgIteration = int(i);
-    if (i < vgVertices.length()) vgUpdate(vgVertices[i]);
-}}"""
-        return "compute " + source.name
 
+def places(program, base):
+    """Number the bindings of each batch: storage buffers, then sampled images, then storage images."""
+    slots = max((sum(not kind.image for _, kind, _ in b.arrays) for b in program.plan), default=0)
+    samplers = max((len(fetched(b)) + max(len(named(b, a)) for a in b.accesses) + len(loaded(b.loops[0]))
+                    for b in program.plan), default=0)
+    images = max(base + slots, 1)  # The runtime always has one storage buffer.
+    result = []
+    for batch in program.plan:
+        free = [itertools.count(n) for n in (base, images, images + samplers)]
+        result.append([(name, kind, mode, next(free[kind.image and 1 + (mode != "read")]))
+                       for name, kind, mode in batch.arrays])
+    stores = max((sum(kind.image and mode != "read" for _, kind, mode in b.arrays) for b in program.plan), default=0)
+    return result, slots, images, samplers, stores
+
+
+def drawn_targets(batch):
+    """The declared images a batch writes."""
+    loop = batch.loops[0]
+    return [t for t, use in zip(attachments(loop), loop.args[3:]) if t.op == "var" and use.op != "in"]
+
+
+def draw_row(loop, reads):
+    """One row of plan.txt: how colors blend, then the mesh, the targets and the images sampled."""
+    names = [t.name if use is t else f"{use.op}:{t.name}" for t, use in zip(attachments(loop), loop.args[3:])]
+    count = len(colors(loop))
+    blend = next(n.name for s in loop.body for n in s.walk() if n.op == "emit") or "color"
+    targets = [",".join(names[:count]), *(names[count:] or "-")] if count else names
+    shaded = len(loop.args[2].args) > 1
+    return [blend if count else "discard" if shaded else "depth", loop.args[1].name, *targets, *reads]
+
+
+def shader_code(program, batch, loop, push, index, shaders, images, rows, access, abi):
+    source = loop.args[1]
+    sampled = {name: i for i, name in enumerate(named(batch, access), images + len(fetched(batch)))}
+    if loop.op != "coverage":
+        tile = tiled(batch, sampled)
+        shaders[f"{index}.comp"] = compute_shader(program, rows, loop, push, access, sampled, abi, tile)
+        place = "compute " + source.name if loop.op == "vertices" else "kernel " + (batch.function or "<static>")
+        return " ".join([place, *["/{}x{}".format(*TILE)]*tile, *sampled])
     instances = next((n.args[0] for n in loop.args[2].walk() if n.op == "instance"), None)
     domain = ""
     if instances:
         slot = next(i for i, (n, _, _) in enumerate(batch.arrays) if n == instances.name)
         domain = f" @{slot}"
-    clip, *payload = loop.args[2].args
-    surface = typename(var.type)
-    varying = f"layout(location=0) out {surface} vgSurface;" if payload else ""
-    export = f"vgSurface = {emit(payload[0], GLSL)};" if payload else ""
-    shaders[f"{index}.vert"] = header + helper_code(program, loop.args[2]) + f"""
-{mesh}
-{varying}
-void main() {{
-    vgIteration = gl_VertexIndex;
-    vgRow = -2;
-    {vertex} vgVertex = vgVertices[gl_VertexIndex];
-    gl_Position = {emit(clip, GLSL)};
-    {export}
-}}"""
-    if not payload:
-        return f"depth {source.name} {loop.args[3].name}{domain}"
-
-    rgb, depth = loop.args[3:]
-    reads = list(access.samples)
-    samplers = "".join(f"layout(binding={i}) uniform sampler2D v_{name};\n"
-                       for i, name in enumerate(reads, sampler_base))
-    shaders[f"{index}.frag"] = header + samplers + functions + f"""
-layout(location=0) in {surface} v_{var.name};
-layout(location=0) out vec4 vgOutput;
-void main() {{
-    vgIteration = int(gl_FragCoord.x);
-    vgRow = int(gl_FragCoord.y);
-{block(loop.body, GLSL)}
-}}"""
-    return " ".join(["color", source.name, rgb.name, depth.name, *reads]) + domain
+    _, *payload = loop.args[2].args
+    if loop.args[2].name:
+        domain += " !" + loop.args[2].name
+    shaders[f"{index}.vert"] = vertex_shader(program, rows, loop, push, sampled, abi)
+    if payload:
+        shaders[f"{index}.frag"] = fragment_shader(program, rows, loop, push, sampled, abi)
+    if loaded(loop) and loop is batch.loops[0]:
+        first = images + len(fetched(batch)) + len(sampled)
+        shaders[f"{index}.load.vert"], shaders[f"{index}.load.frag"] = load_shaders(program, loop, first, abi)
+    return " ".join(draw_row(loop, sampled)) + domain
 
 
 def hidden_axes(program, loops):
@@ -627,62 +487,115 @@ def hidden_axes(program, loops):
     return {name: length for name, length in program.axes.items() if name in used}
 
 
+def used_meshes(program):
+    used = {n.name for fn in program.functions.values() for stmt in fn.body for n in stmt.walk()
+            if n.op == "mesh" and n not in fn.params}
+    return [n for n in program.meshes if n in used]
+
+
+def control_arrays(program):
+    """Arrays that hold dispatch packets."""
+    return {a.name for fn in program.functions.values() for step in fn.body
+            for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
+
+
+class Layout:
+    """Where a launch finds its values: globals, then the scalar parameters and hidden axes of its entry, then a ticket."""
+    def __init__(self, program):
+        self.types = layouts(program.records)
+        data, offsets = globals_data(program, self.types, None)
+        self.globals = {n: (*offsets[n], v.type) for n, v in program.values.items()}
+        self.hidden, self.entries, ends = {}, {}, {}
+        for name, fn in program.functions.items():
+            if not fn.entry:
+                continue
+            hidden = hidden_axes(program, [loop for b in program.plan if b.function == name for loop in b.loops])
+            places, end = self.globals.copy(), len(data)
+            for param in (*fn.params, *(Op("var", I32, name=n) for n in hidden)):
+                if param.type.resource:
+                    continue
+                layout = self.types[param.type]
+                end = layout.align(end)
+                places[param.name] = (end, layout.size, param.type)
+                end += layout.size
+            self.hidden[name], self.entries[name], ends[name] = hidden, places, end
+        # One extra word identifies this launch, even if the same inlined access runs repeatedly before the next observation.
+        # A launch that only reads the record cannot fail.
+        self.tickets = [ends[b.function] if program.fault and any(
+            n == program.fault.name and mode != "read" for n, _, mode in b.arrays) else None for b in program.plan]
+        self.size = max([len(data), *ends.values(), *(at + 4 for at in self.tickets if at is not None)])
+
+
+def assets(program, overrides=None):
+    """The plan, shaders, meshes and first values that the runtime loads."""
+    layout, abi = program.layout, program.layout.types
+    base = int(any(batch.loops[0].op in ("vertices", "coverage") for batch in program.plan))
+    bindings, slots, images, samplers, stores = places(program, base)
+    plan, shaders, index = [], {}, itertools.count()
+    if slots:
+        plan.append(f"arrays {slots}")
+    if any(kind.image for rows in bindings for _, kind, *_ in rows) or any(loaded(b.loops[0]) for b in program.plan):
+        plan.append(f"images {samplers} {stores}")
+    storage = PUSH if layout.size <= PUSH_BYTES else BUFFER
+    for batch, rows, ticket in zip(program.plan, bindings, layout.tickets):
+        push = [("v_" + n, t, at) for n, (at, _, t) in layout.entries[batch.function].items()]
+        if ticket is not None:
+            push.append(("vgTicket", I32, ticket))
+        for loop, access in zip(batch.loops, batch.accesses):
+            plan.append(shader_code(program, batch, loop, (storage, push), next(index), shaders, images, rows, access, abi))
+    meshes = {n: mesh_data(program.meshes[n], abi) for n in used_meshes(program)}
+    data, _ = globals_data(program, abi, overrides)
+    return plan, shaders, meshes, bytes(data).ljust(layout.size, b"\0")
+
+
 def lower(program, overrides=None):
-    if program.target == "cpu-ref":
-        from .compute import lower_compute
-        return lower_compute(program, overrides)
-    if program.target != "vulkan":
+    """All output of a program: its assets, then its host code."""
+    if not program.target:
         raise ValueError("Select a target before generating code")
-    abi = layouts(program.records)
-    data, offsets = globals_data(program, abi, overrides)
-    fields, init, methods = [records(program, abi, True)], [], []
+    files = assets(program, overrides) if program.target == "vulkan" else ([], {}, {}, b"")
+    return (*files, host_code(program, overrides))
+
+
+def host_code(program, overrides=None):
+    """C++ for cpu-ref and for modules that a C++ program includes. VG applications use aot.py."""
+    if program.target == "cpu-ref":
+        from .compute import host_code
+        return host_code(program, overrides)
+    layout, abi = program.layout, program.layout.types
+    fields, init, methods = [records(program, abi)], [], []
     site_table(program, fields, init)
-    use, written = array_uses(program)
-    controls = set(program.counts.values()) | {
-        a.name for fn in program.functions.values() for step in fn.body
-        for n in step.walk() if n.op == "publish" for a in n.args[:-1]}
+    use = array_uses(program)
+    controls = control_arrays(program)
     for name, (kind, length) in program.arrays.items():
-        layout = abi[kind.element]
+        if isinstance(length, Op):
+            continue  # Each call allocates it.
+        element = abi[kind.element]
+        fields.append(f"{typename(kind)} v_{name}{{}};")
+        if kind.image:
+            init.append(f'v_{name} = vg.image<{typename(kind.element)}>("{name}", '
+                        f"{program.formats[name]}, {extents(program, name)});")
+            continue
+        if name in program.count_only:
+            init.append(f"v_{name}.view.count = {length};")
+            continue
         role = "Control" if name in controls else "Data"
         if program.fault and name == program.fault.name:
             role = "Diagnostic"
-        fields.append(f"{typename(kind)} v_{name}{{}};")
-        init.append(f"v_{name} = vg.array<{typename(kind.element)}, {layout.size}, {layout.align(layout.size)}>"
+        init.append(f"v_{name} = vg.array<{typename(kind.element)}, {element.size}, {element.align(element.size)}>"
                     f"({extents(program, name)}, ArrayRole::{role}, ArrayUse::{use(None, name)});")
     if program.fault:
         init.append(f"vg.fault = v_{program.fault.name};")
         init.append("vg.write(vg.fault, 1, vg.maxItems);")
     for name, value in program.values.items():
-        offset, size = offsets[name]
+        offset, size, _ = layout.globals[name]
         fields.append(f"{typename(value.type)} v_{name}{{}};")
         init.append(f"vg.load<{offset}, {size}>(v_{name});")
 
     batches = program.plan
-    slots = max((len(b.arrays) for b in batches), default=0)
-    plan, shaders = [], {}
-    used = {n.name for fn in program.functions.values() for stmt in fn.body for n in stmt.walk()
-            if n.op == "mesh" and n not in fn.params}
-    meshes = {n: mesh_data(mesh, abi) for n, mesh in program.meshes.items() if n in used}
-    for n in meshes:
-        fields.append(f"Ref v_{n}{{}};")
-        init.append(f'v_{n} = vg.lookup("{n}.vertices");')
-    for n, value in program.initializers.items():
-        fields.append(f"Ref v_{n}{{}};")
-        init.append(f"v_{n} = {emit(value, HOST)};")
-    for n, counter in program.counts.items():
-        if n in program.eliminated:
-            # Range checks against formal parameters still use the upper bound.
-            kind, capacity = program.eliminated[n]
-            fields.append(f"{typename(kind)} v_{n}{{}};")
-            init.append(f"v_{n}.view.count = {capacity};")
-        init.append(f"v_{n}.view.length = std::make_shared<ArrayView>(v_{counter}.view);")
+    for n in used_meshes(program):
+        fields.append(f"ArrayView v_{n}{{}};")
+        init.append(f'v_{n} = vg.lookup("{n}");')
     one_frame = program.graphics and not program.interactive
-    if slots:
-        plan.append(f"arrays {slots}")
-    base = int(any(batch.loops[0].op in ("vertices", "coverage") for batch in batches))
-    shared = "#version 450\nint vgIteration = -1, vgRow = -1;\n" + records(program, abi, False) + "\n"
-    size, index = len(data), 0
-    variants = []
     for name, fn in program.functions.items():
         if not fn.entry:
             if fn.external is not None:
@@ -693,96 +606,33 @@ def lower(program, overrides=None):
                 methods.append(f"{signature(name, fn)} {{\n{start}{block(body, HOST)}\n}}")
             continue
         methods.append(signature(name, fn) + " {")
-        members = {n: v.type for n, v in program.values.items()}
-        params = offsets.copy()
-        end = len(data)
-        hidden = hidden_axes(program, [loop for b in batches if b.function == name for loop in b.loops])
-        for n, length in hidden.items():
+        for n, length in layout.hidden[name].items():
             methods.append(f"const int v_{n} = {emit(length, HOST)};")
-        for param in (*fn.params, *(Op("var", I32, name=n) for n in hidden)):
-            if param.type.resource:
-                continue
-            layout = abi[param.type]
-            end = layout.align(end)
-            members[param.name] = param.type
-            params[param.name] = (end, layout.size)
-            end += layout.size
-        size = max(size, end)
-        fields_decl = " ".join(f"{typename(t)} v_{n};" for n, t in members.items())
-        for n, (off, length) in params.items():
+        for n, (off, length, _) in layout.entries[name].items():
             methods.append(f"vg.store<{off}, {length}>(v_{n});")
-        for symbol, source in program.domains.get(name, {}).items():
-            methods.append(f"auto v_{symbol} = vg.domain(v_{source});")
+        methods.append(block(program.entering.get(name, ()), HOST))
         for batch_id, batch in enumerate(batches):
             if batch.function != name or batch.tests:
                 continue
-            args, buffers = [], []
-            for slot, (n, kind, access) in enumerate(batch.arrays, base):
+            args = []
+            cubes = {n: place for access in batch.accesses for n, place in access.cubes.items()}
+            for n, _, access in batch.arrays:
                 whole = ", true" if n in batch.accesses[0].writes_each else ""
-                args.append(f"{{v_{n}.view, AccessMode::{ACCESS[access]}{whole}}}")
-                buffers.append(f"layout(std430, binding={slot}) {QUALIFIER[access]}buffer "
-                               f"VgArray{slot} {{ {typename(kind.element)} v_{n}[]; }};\n")
-            decl = fields_decl
-            if program.fault and any(n == program.fault.name for n, _, _ in batch.arrays):
-                # One extra word identifies this invocation even if the same
-                # inlined access runs repeatedly before the next observation.
-                size = max(size, end + 4)
-                decl += f" layout(offset={end}) int vgTicket;"
+                view = f"vg.cube(v_{n}.view, {json.dumps(cubes[n].show())})" if n in cubes else f"v_{n}.view"
+                args.append(f"{{{view}, AccessMode::{ACCESS[access]}{whole}}}")
+            if layout.tickets[batch_id] is not None:
                 count = batch.loops[0].args[1]
                 place = emit(replace(count, op="index"), HOST) if count.op == "range" else ""
-                methods.append(f"vg.store<{end}, 4>(vg.ticket({place}));")
-                fault = "v_" + program.fault.name
-                buffers.append(f"""
-void vgReport(int kind, int site, ivec3 i, ivec3 n, int rank) {{
-    if (atomicCompSwap({fault}[0], 0, kind) == 0) {{
-        {fault}[2] = site;
-        {fault}[3] = i.x;
-        {fault}[4] = n.x;
-        {fault}[5] = vgIteration;
-        {fault}[6] = vgTicket;
-        {fault}[7] = vgRow;
-        {fault}[8] = i.y;
-        {fault}[9] = i.z;
-        {fault}[10] = n.y;
-        {fault}[11] = n.z;
-        {fault}[12] = rank;
-    }}
-}}
-bool vgValid(int i, int n, int site) {{
-    if (uint(i) < uint(n)) return true;
-    vgReport(1, site, ivec3(i), ivec3(n), 1);
-    return false;
-}}
-bool vgValid(ivec3 i, ivec3 n, int rank, int site) {{
-    if (all(lessThan(uvec3(i), uvec3(n)))) return true;
-    vgReport(1, site, i, n, rank);
-    return false;
-}}
-bool vgClaim(int old, ivec3 i, int rank, int site) {{
-    if (old == 0 || old == vgIteration+1) return true;
-    vgReport(3, site, i, ivec3(old-1), rank);
-    return false;
-}}
-int vgCheckedCount(int n, int site) {{
-    if (uint(n) <= uint({fault}[1])) return n;
-    vgReport(2, site, ivec3(n), ivec3({fault}[1]), 1);
-    return 0;
-}}
-""")
-            header = shared
-            if decl:
-                header += f"layout(push_constant, std430) uniform Args {{ {decl} }};\n"
+                methods.append(f"vg.store<{layout.tickets[batch_id]}, 4>(vg.ticket({place}));")
             count = "0"
             for loop, access in zip(batch.loops, batch.accesses):
                 if loop.op in ("parallel", "reduce", "scan"):
                     count = extent(program, batch, loop)
-                if access.conflicts or any(preserve is None for _, preserve in batch.versions.values()):
+                if (access.conflicts or loop.args[1].op == "range"
+                        or any(preserve is None for _, preserve in batch.versions.values())):
                     methods.append(f"const int vgCount{batch_id} = {count};")
                     count = f"vgCount{batch_id}"
                     methods.extend(conflict_checks(access, count))
-                plan.append(shader_code(loop, batch, header + "".join(buffers), index,
-                                        shaders, base + slots, program, access, abi))
-                index += 1
             # Bind only the active prefix for both launches, without changing
             # the shared scratch array. Schedule sees the actual storage used.
             finish = loop.op == "reduce" and loop.args[1].args[0].op == "partials"
@@ -804,65 +654,54 @@ int vgCheckedCount(int n, int site) {{
             if batch.fast:
                 quick = batches[batch.fast]
                 kernel = f"{' && '.join(emit(t, HOST) for t in quick.tests)} ? {batch.fast} : {kernel}"
-                variants.append((quick, header + "".join(buffers)))
-            refs = {n: n for n in program.initializers}
-            refs.update((resource_name(p), p.name) for p in fn.params if p.type.resource)
-            bindings = ", ".join(f'{{"{n}", v_{refs[n]}}}' for n in batch.resources if n in refs)
+            images = {n for n, (kind, _) in program.arrays.items() if kind.image}
+            images.update(p.name for p in fn.params if p.type.image)
+            drawn = ", ".join([f'{{"{n}", v_{n}.view}}' for n in batch.resources if n in images]
+                              + [f'{{"{n}", v_{m}}}' for n in batch.resources
+                                 if (m := n.removesuffix(".vertices")) != n])
+            methods.extend(f"vg.detach(v_{t.name});" for t in drawn_targets(batch))
             methods.append(f'vg.launch({kernel}, {count}, {{{", ".join(args)}}}, '
-                           f'{{{bindings}}}, "{name}");')
+                           f'{{{drawn}}}, "{name}");')
             methods.extend(commit_versions(batch))
             if level in program.levels:
                 methods.append("}" if loop.op == "scan" else "}}")
             if finish:
                 methods.append("}}")
         methods.append("}")
-    for index, (batch, header) in enumerate(variants, index):
-        plan.append(shader_code(batch.loops[0], batch, header, index, shaders, base + slots,
-                                program, batch.accesses[0], abi))
     host = None
-    if program.exports or "main" in program.functions or program.arrays or program.initializers:
+    if program.exports or "main" in program.functions or program.arrays:
         init.extend(emit(stmt, HOST) + ";" for stmt in program.startup)
         if "" in program.functions:
             methods.append("void main() { if (nextFrame()) fn_(); }")
-        host = "\n".join([*fields, "void vgInit() {", f"vg.checkSize({size});",
+        host = "\n".join([*fields, "void vgInit() {", f"vg.checkSize({layout.size});",
                           *init, "}", *methods]) + "\n"
     if program.exports:
-        host = module_header(program, host, written)
-    return plan, shaders, meshes, bytes(data).ljust(size, b"\0"), host
+        host = module_header(program, host)
+    return host
 
 
-def module_header(program, host, written):
+def module_header(program, host):
     """The public C++ signature is independent of the selected GPU storage policy."""
     methods = []
     for name, location in program.exports.items():
         fn = program.functions[name]
-        params, args, bindings = [], [], []
+        params, args, outputs, inputs = [], [], [], []
         for i, p in enumerate(fn.params):
             arg = "v_" + p.name
             if p.type.array:
-                const = "" if p.name in fn.writable else "const "
+                const, bindings = ("", outputs) if p.name in fn.writable else ("const ", inputs)
                 params.append("auto&& " + arg)
-                arg = f"call.bind<{const}{typename(p.type.element)}>({arg})"
-                bindings.append(f"auto arg{i} = {arg};")
+                bindings.append(f"auto& arg{i} = call.bind<{const}{typename(p.type.element)}>({arg});")
                 arg = f"arg{i}"
             else:
                 params.append(f"{typename(p.type)} {arg}")
             args.append(arg)
-        outputs = [i for i,p in enumerate(fn.params) if p.name in fn.writable]
-        for i in outputs:
-            bindings.append(f"call.output(arg{i});")
-            for j, p in enumerate(fn.params):
-                if j not in outputs and p.type == fn.params[i].type:
-                    bindings.append(f"if (arg{j}.view.storage == arg{i}.view.storage) arg{j} = frames.share(arg{i});")
-        call = f"impl.{function_name(name)}({', '.join(args)})"
-        if outputs:
-            call = f"call.run([&]() {{ return {call}; }}, " + ", ".join(f"arg{i}" for i in outputs) + ")"
         origin = json.dumps(f"{location} {name}")
         methods.append(f"""
   {typename(fn.result)} {name}({', '.join(params)}) {{
     return invoke({origin}, [&]([[maybe_unused]] Call& call) {{
-      {' '.join(bindings)}
-      return {call};
+      {' '.join(outputs + inputs)}
+      return impl.{function_name(name)}({', '.join(args)});
     }});
   }}""")
     includes = ""

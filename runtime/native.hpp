@@ -63,8 +63,8 @@ template<class T> struct Borrow {
     static_assert(std::is_same_v<T, int32_t> || std::is_same_v<T, float>);
     // Two distinct slots may share storage. A write may also detach a single slot.
     if (!slot) slot = &a.view;
-    for (auto [other, writable] : call.borrowed)
-      if (other == slot && (write || writable))
+    for (auto [other, written] : call.borrowed)
+      if (other == slot && (write || written))
         call.fail("overlapping arguments require read-only borrows", "E0302");
     call.borrowed.emplace_back(slot, write);
     data.resize(frames.length(a));

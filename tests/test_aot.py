@@ -5,6 +5,7 @@ import unittest
 
 import demo
 from compiler.frontend import analyze, specialize
+from .shaders import opcodes
 from .test_app import HAS_LLVM, build, run
 from .test_domains import SUM
 
@@ -50,7 +51,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(len(reductions), 2)
         _, shaders, _, _, host = demo.codegen.lower(ir)
         for i in reductions:
-            self.assertIn("barrier()", shaders[f"{i}.comp"])
+            self.assertIn("ControlBarrier", opcodes(shaders[f"{i}.comp"]))
         self.assertIn("vg.domain(v_x)", host)
         self.assertNotIn("vg.length(v_x)", host)
 
@@ -62,8 +63,8 @@ class NativeTest(unittest.TestCase):
                                ("micrograd/main",[36,33,.9033203125,.6265289])):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 exe = build(Path(folder), demo.EXAMPLES/(name+".vg"), "native")
-                self.assertEqual(list(exe.parent.iterdir()), [exe])
-                result = run(exe, "native", "cubic")
+                self.assertEqual([p.name for p in (exe.parent/"resources").iterdir()], ["app.o"])
+                result = run(exe, "native", *["cubic"]*(name == "micrograd/main"))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("VG native", result.stdout)
                 values = [float(x) for x in result.stdout.splitlines() if not x.startswith("VG ")]
