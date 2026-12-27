@@ -36,6 +36,8 @@ SEPARATE = {
     "backwards": (I, "f[m-1-i] = f[m-1-i] * 2 + f[2*m-i];"),
     "start from another array": (I, "f[o[d]+i] = f[o[d]+i] + f[o[d]+i+m];"),
     "start from a table": (I, "f[t[d,0]+i] += t[i,1];"),
+    "start from a long product": (I, "int h0 = d-2; " + "".join(f"int h{k+1} = h{k}*h{k}; " for k in range(7)) +
+                                  "f[h7+i] = f[h7+i] + 1;"),
     "start from a nested subscript": (I, "f[o[o[d]%9]+i] = 1; f[o[o[d]%9]+i] += i;"),
     "flat matrix": (YX, "f[y*w+x] = f[y*w+x] * 2 + x;"),
     "flat matrix of known size": ("int y, int x : range(4,5)", "f[y*5+x] = f[y*5+x] * 2 + x;"),

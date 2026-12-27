@@ -1,7 +1,6 @@
 #include "access.hpp"
 
 #include <set>
-#include <unordered_map>
 
 #include "instructions.hpp"
 #include "shapes.hpp"
@@ -360,8 +359,14 @@ std::optional<Form> Linear::term(Node x) const {
 }
 
 std::optional<Form> Linear::operator()(Node expr) const {
+  if (expr->type != I32) return {};
   Node x = resolve(expr);
-  if (x->type != I32) return {};
+  auto known = forms.find(x.at);
+  if (known == forms.end()) known = forms.emplace(x.at, split(x)).first;
+  return known->second ? known->second : term(expr);
+}
+
+std::optional<Form> Linear::split(Node x) const {
   auto size = constant && is(x, Length, Axis) ? constant(x) : std::nullopt;
   if (!size.value_or(0) && x->op == Literal) size = integer(x);
   if (size.value_or(0)) return Form{{Node{}, *size}};
@@ -379,8 +384,7 @@ std::optional<Form> Linear::operator()(Node expr) const {
     }
     if (form) return form;
   }
-  auto own = term(x);
-  return own ? own : term(expr);
+  return term(x);
 }
 
 namespace {
@@ -489,12 +493,26 @@ struct AccessCheck {
     return facts;
   }
 
-  Facts implied(const Facts& facts, Node test, bool holds) const {
-    test = linear.resolve(test);
-    if (test->op == Not) return implied(facts, test->args[0], !holds);
-    if (test->op == Select && same(test->args[holds ? 2 : 1], boolean(!holds)))
+  Facts implied(Facts facts, Node test, bool holds) const {
+    std::set<std::pair<const Op*, bool>> known;  // Later conditions can use one many times.
+    std::vector<std::pair<Node, bool>> unequal;  // Each can make a limit from any other condition stricter.
+    auto add = [&](auto& add, Node test, bool holds) -> void {
+      test = linear.resolve(test);
+      if (!known.insert({test.at, holds}).second) return;
+      if (test->op == Not) return add(add, test->args[0], !holds);
       // Both sides of a true && hold. Neither side of a false || does.
-      return implied(implied(facts, test->args[0], holds), test->args[holds ? 1 : 2], holds);
+      if (test->op == Select && same(test->args[holds ? 2 : 1], boolean(!holds)))
+        return add(add, test->args[0], holds), add(add, test->args[holds ? 1 : 2], holds);
+      if (test->op == (holds ? NotEqual : Equal)) unequal.push_back({test, holds});
+      else facts = learned(facts, test, holds);
+    };
+    add(add, test, holds);
+    for (auto& [test, holds] : unequal) facts = learned(facts, test, holds);
+    return facts;
+  }
+
+  // The facts that follow from one comparison.
+  Facts learned(const Facts& facts, Node test, bool holds) const {
     auto other = negated(test->op);
     if (!other) return facts;
     Code op = holds ? test->op : *other;
@@ -526,12 +544,12 @@ struct AccessCheck {
   }
 
   // Visit each operand of min, max and select that x can be equal to, with the facts that hold in that case. Returns
-  // false at the first visit that fails.
+  // false at the first visit that fails, or if one subscript needs too many. Their number can double at every level.
   using Visit = std::function<bool(Node, const Facts&)>;
-  static constexpr size_t mostChoices = 256;  // For one subscript.
-  size_t visited = 0;
-  bool choices(Node x, const Facts& facts, const Visit& visit) {
-    if (++visited > mostChoices) return false;  // Their number can double at every level.
+  static constexpr size_t mostVisits = 1024;
+  size_t visits = 0;
+  bool choices(Node x, const Facts& facts, const Visit& use) {
+    auto visit = [&](Node a, const Facts& known) { return ++visits <= mostVisits && use(a, known); };
     Node value = linear.resolve(x);
     if (limit(value))
       return choices(named(value->args[0]), facts, [&](Node a, const Facts& known) {
@@ -578,7 +596,7 @@ struct AccessCheck {
       return true;
     };
     auto at = axes(subscript), sides = axes(size);
-    visited = 0;
+    visits = 0;
     for (size_t k = 0; k < std::min(at.size(), sides.size()); ++k)
       if (!choices(at[k], facts, [&](Node value, const Facts& known) {
             auto [low, high] = inside(value, sides[k]);

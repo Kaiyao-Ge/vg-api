@@ -1,6 +1,7 @@
 #pragma once
 // Check user subscripts and derive access guarantees on the final loops.
 #include <functional>
+#include <unordered_map>
 
 #include "ir.hpp"
 
@@ -85,6 +86,7 @@ struct Linear {
   Set<Node> steady;  // Nothing writes these arrays.
   Table<int, Node> writes = {};
   Table<Node, Node> lets = {};  // An empty node for loop counters, and if sibling scopes give the name other values.
+  mutable std::unordered_map<const Op*, std::optional<Form>> forms = {};  // Later definitions can use one many times.
 
   Node resolve(Node x) const;
   // `term` keeps the expression as a single term. The call operator splits it into terms, but keeps a sum or product
@@ -92,6 +94,9 @@ struct Linear {
   // is in scope, and the call operator also for any type other than int. A proof that needs the integer then fails.
   std::optional<Form> term(Node x) const;
   std::optional<Form> operator()(Node expr) const;
+
+private:
+  std::optional<Form> split(Node x) const;
 };
 Linear linearForms(Node root, std::function<std::optional<int64_t>(Node)> constant = {}, const Set<Node>& steady = {});
 

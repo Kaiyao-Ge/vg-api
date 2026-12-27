@@ -3,6 +3,7 @@
 #include <map>
 #include <numeric>
 #include <ranges>
+#include <unordered_map>
 
 #include "access.hpp"
 #include "shapes.hpp"
@@ -42,13 +43,18 @@ void enclosed(Node node, const Loops& loops, auto& visit) {
   for (Node x : node->body) enclosed(x, inner, visit);
 }
 
+// Factors of one product, and terms of a product of two sums. Both can double with every definition. A row-major
+// subscript with four axes has products of four factors.
+constexpr size_t mostFactors = 8, mostTerms = 64;
+
 Maybe times(const Maybe& a, const Maybe& b) {
-  if (!a || !b) return {};
+  if (!a || !b || a->size() * b->size() > mostTerms) return {};
   Maybe total = Products{};
   for (auto& [x, j] : *a)
     for (auto& [y, k] : *b) {
       Factors both = x;
       both.insert(both.end(), y.begin(), y.end());
+      if (both.size() > mostFactors) return {};
       std::ranges::sort(both);
       total = combine<Factors>(total, Products{{both, j}}, k);
     }
@@ -197,11 +203,15 @@ bool disjoint(Node loop, Node array, const Set<Node>& steady, bool loads) {
   for (Node s : loop->body) enclosed(s, {}, visit);
 
   // Returns true if the value is proved to be the same in all iterations.
+  std::unordered_map<const Op*, bool> shared;
   auto common = [&](auto& common, Node x) -> bool {
     x = linear.resolve(x);
-    if (x->args.empty()) return is(x, Literal, Global) || (x->op == Var && !linear.lets.has(x) && !has(lanes, x));
-    return pure(x->op) && (x->op != Load || steady.has(x->args[0])) &&
-           std::ranges::all_of(x->args, [&](Node a) { return common(common, a); });
+    if (auto known = shared.find(x.at); known != shared.end()) return known->second;
+    const bool result = x->args.empty()
+        ? is(x, Literal, Global) || (x->op == Var && !linear.lets.has(x) && !has(lanes, x))
+        : pure(x->op) && (x->op != Load || steady.has(x->args[0])) &&
+              std::ranges::all_of(x->args, [&](Node a) { return common(common, a); });
+    return shared[x.at] = result;
   };
 
   // Returns true if two different iterations may touch the same element through the accesses a and b.
@@ -217,7 +227,9 @@ bool disjoint(Node loop, Node array, const Set<Node>& steady, bool loads) {
       if (is(term, Length, Axis)) limits.least.emplace(i, 0);
       return i;
     };
+    std::map<std::pair<const Op*, int>, Maybe> numbered;
     auto number = [&](auto& number, Node x, int side) -> Maybe {
+      if (auto known = numbered.find({x.at, side}); known != numbered.end()) return known->second;
       auto form = linear(x);
       if (!form) return {};
       Maybe total = Products{};
@@ -226,12 +238,12 @@ bool disjoint(Node loop, Node array, const Set<Node>& steady, bool loads) {
         if (t && t->op == Mul) {
           part = number(number, t->args[0], side);
           part = times(part, number(number, t->args[1], side));
-        } else if (t) {
-          part = Products{{{factor(t, side)}, 1}};
         }
+        // A product that is too long is one unknown.
+        if (t && (t->op != Mul || !part)) part = Products{{{factor(t, side)}, 1}};
         total = combine(total, part, k);
       }
-      return total;
+      return numbered[{x.at, side}] = total;
     };
 
     std::vector<Maybe> indices[2];

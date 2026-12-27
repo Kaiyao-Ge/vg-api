@@ -22,6 +22,7 @@ struct Formula {
 };
 
 struct Inliner {
+  static constexpr size_t most = 256;  // Nodes of one formula. They can double with every function that calls another.
   Table<Function>& functions;
   const Records& state;
   Table<Formula> formulas = {};
@@ -37,8 +38,7 @@ struct Inliner {
     auto all = walk(value);
     // The callee has its own copy of an array or of a record with arrays, so these are not inlined.
     auto plain = [&](Node n) { return isFormula(n) && !n->type->resource() && !state.has(n->type->name); };
-    if (!std::ranges::all_of(all, plain))
-      return result;
+    if (all.size() > most || !std::ranges::all_of(all, plain)) return result;
     result = {value, all, {}};
     certain(value, result.always);
     return result;

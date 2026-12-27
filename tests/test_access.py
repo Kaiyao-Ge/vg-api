@@ -108,6 +108,35 @@ class AccessTest(unittest.TestCase):
         self.assertGreater(some, few)
         self.assertEqual(many - some, some - few)
 
+    @each({"sum": ("@+@",), "difference": ("3*@-@",), "product": ("@*@",), "products of sums": ("(@+1)*(@+2)",),
+           "minimum": ("min(@,@+1)",), "nested minimum": ("min(i,@)",), "limits": ("max(0,min(1,@))",),
+           "equal operands": ("min(@,@)",), "limits of itself": ("min(@,max(@,1))",),
+           "choice": ("@>1 ? @ : @+1",), "remainder": ("(@+@)%7+1",)})
+    def test_definitions_do_not_double(self, _, value):
+        """The compiler analyses each local variable once, however often the next one uses it."""
+        chain = "".join(f" int x{k+1} = {value.replace('@', f'x{k}')};" for k in range(60))
+        for count, start in (("2", "a[i]"), ("2", "i"), ("p.length()+q.length()+r.length()+s.length()", "i")):
+            for use in ("b[i] = a[x60];", "b[x60] = i;", "for (int j=0; j<x60; ++j) b[(i+j)%2] = j;"):
+                products(f"""Array<int> a(2); Array<int> b(2);
+gpu void go(Array<int> p, Array<int> q, Array<int> r, Array<int> s) {{
+    parallel for (int i : range({count})) {{ int x0 = {start};{chain} {use} }}
+}}
+cpu void main() {{ go(a,a,a,a); print(b[0]); }}""")
+
+    def test_calls_do_not_double(self):
+        calls = "".join(f"gpu int f{k+1}(int x) {{ return f{k}(x) + f{k}(x); }}\n" for k in range(40))
+        products(f"""Array<int> b(2);
+gpu int f0(int x) {{ return x + 1; }}
+{calls}gpu void go() {{ parallel for (int i : range(2)) {{ b[i] = f40(i); }} }}
+cpu void main() {{ go(); print(b[0]); }}""")
+
+    @each({"and": ("@ && @",), "or": ("@ || @",), "not": ("!(@ && @)",), "choice": ("@ ? @ : false",)})
+    def test_conditions_do_not_double(self, _, value):
+        chain = "bool t0 = i > 0;" + "".join(f" bool t{k+1} = {value.replace('@', f't{k}')};" for k in range(60))
+        products(f"""Array<int> a(2); Array<int> b(2);
+gpu void go() {{ parallel for (int i : range(2)) {{ {chain} if (t60) b[i] = a[i-1]; }} }}
+cpu void main() {{ go(); print(b[0]); }}""")
+
     def test_snapshot_of_cross_lane_reads(self):
         for expr in ("data[3-i]", "data[data.length()-1-i]", "data[0]", "i>0 ? data[i-1] : 0",
                      "i<data.length()-1 ? data[i+1] : 0", "i<3 ? data[i+1] : 0"):
@@ -123,6 +152,15 @@ cpu void main() {{ update(); }}
         shaders = products(HELPERS).shaders
         self.assertEqual(calls(shaders["0.comp"]), [])
         self.assertEqual(set(calls(shaders["1.comp"])), {"vgReport"})
+
+    @each({"after the limit": ("if (j <= 2 && j >= 0 && j != 2) b[i] = a[j];",),
+           "before the limit": ("if (j != 2 && j <= 2 && j >= 0) b[i] = a[j];",),
+           "twice": ("bool open = j != 2; bool inside = open && j >= 0 && j <= 2; if (inside && open) b[i] = a[j];",)})
+    def test_unequal_makes_a_limit_stricter(self, _, body):
+        shaders = products(f"""Array<int> a(2); Array<int> b(2);
+gpu void go() {{ parallel for (int i : range(2)) {{ int j = b[i]; {body} }} }}
+cpu void main() {{ go(); }}""").shaders
+        self.assertEqual(calls(shaders["0.comp"]), [])
 
     def test_single_active_lane(self):
         code = """
