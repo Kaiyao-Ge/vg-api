@@ -504,7 +504,7 @@ void Parser::parse(const std::vector<std::string>& wanted) {
 Program Parser::bind(bool fuse) {
   checkRecursion(*this);
   checkBorrows(*this);
-  inlineCalls(functions, state);
+  inlineCalls(functions, reserved, state);
   // Fix the order of evaluation before bindValues splits CPU records into their fields.
   orderValues(functions, reserved, state);
   bindValues(*this);

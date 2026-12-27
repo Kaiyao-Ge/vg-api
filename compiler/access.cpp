@@ -326,6 +326,7 @@ Linear linearForms(Node root, std::function<std::optional<int64_t>(Node)> consta
 
 Node Linear::resolve(Node x) const {
   while (true) {
+    while (x->op == Sequence) x = x->args[0];  // Its variables are in `lets`.
     auto value = lets.find(x);
     auto count = value && *value ? writes.find(x) : nullptr;
     if (!value || !*value || (count && *count > 0)) return x;
@@ -566,11 +567,11 @@ struct AccessCheck {
     return {{needed.begin(), needed.end()}};
   }
 
-  // Both the check and the access evaluate the subscript. If it contains a check itself, store it in a variable first.
+  // Both the check and the access evaluate the subscript. If it contains a check or statements, store it in a variable first.
   // Otherwise the code would double at every level of nested subscripts.
   Node once(Node subscript, std::vector<Node>& before) {
     auto save = [&](Node i) {
-      if (!contains(i, Valid)) return i;
+      if (!contains(i, Valid, Sequence)) return i;
       if (!saved.has(i)) saved[i] = program.temporary("vgAt", {}, I32);  // Equal subscripts stay equal.
       before.push_back(make(Let, {saved[i], i}));
       return saved[i];

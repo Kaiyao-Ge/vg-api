@@ -292,6 +292,26 @@ cpu void main() {
 }
 """
 
+    parameters = """
+gpu float add(float x, float y) { return x + y; }
+gpu void run(Array<float> a, Array<float> b, Array<float>& c) {
+    Array<float> t = map(a, b, add);
+    Array<float> u = map(t, a, add);
+    c = map(u, b, add);
+    float total = sum(u);
+    parallel for (int i : range(1)) { c[i] = total; }
+}
+cpu void main() {
+    Array<float> p(65); Array<float> q(65); Array<float> r(65); Array<float> s(SIZE);
+    p[64] = 3; q[64] = 4; s[1] = 2;
+    run(p, q, &r); print(r[64]); print(r[0]);
+    run(p, q, &p); print(p[64]);
+    run(q, q, &q); print(q[64]);
+    run(r, r, &r); print(r[64]);
+    run(s, s, &s); print(s[0]); print(s[1]);
+}
+"""
+
     def test_add(self):
         source = """
 Array<float> a(65);
@@ -355,6 +375,13 @@ cpu void main() { run(); }
         observed = self.calls.replace("sum(t, a, &a);", "print(t[64]); sum(t, a, &a);")
         self.assertIn("t", parse(observed).arrays)
         self.assertEqual(len(parse(observed).plan), 2)
+
+    def test_value_parameters(self):
+        """An array passed by value keeps its contents, whatever its length is and whichever array the call passes."""
+        for size in ("65", "66"):  # With one length for all calls, the compiler knows it.
+            program = parse(self.parameters.replace("SIZE", size))
+            self.assertEqual(program.effects(program.plan[0].loops[0]), {"a": "read", "b": "read", "vg_u": "write"})
+            self.assertEqual(len(program.plan) + 1, len(parse(self.parameters.replace("SIZE", size), fuse=False).plan))
 
 
 class GraphicsIRTest(GpuTest):
@@ -631,6 +658,12 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
         reverse = source.replace("a[i] + b[i]", "a[i] + b[64 - i]")
         self.assertEqual(self.compute(reverse, arrays=4, dispatches=2), ["16"])
         self.assertEqual(self.compute(StreamGraphTest.join, arrays=3, dispatches=1), ["9"])
+
+    def test_value_parameters_gpu(self):
+        for size in ("65", "66"):
+            source = StreamGraphTest.parameters.replace("SIZE", size)
+            for fuse in (True, False):
+                self.assertEqual(self.compute(source, fuse=fuse), ["14", "10", "14", "16", "56", "6", "8"])
 
     def test_graph_calls_gpu(self):
         source = StreamGraphTest.calls

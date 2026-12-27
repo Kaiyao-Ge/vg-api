@@ -6,7 +6,7 @@ from .cases import each
 from .gpu import GpuTest
 from .programs import parse, products
 from .reference import evaluate
-from .shaders import opcodes
+from .shaders import calls, opcodes
 
 
 CROP = """
@@ -54,6 +54,28 @@ cpu void main() {
 }
 """
 
+HELPERS = """
+Array<int> a(65);
+Array<int> b(65);
+gpu int at(Array<int> x, int i) { int v = i+1 < x.length() ? x[i+1] : 0; return v*2 + x[i]; }
+gpu int both(Array<int> x, int i) { int l = at(x,i); int r = i > 0 ? at(x,i-1) : 0; return l*100 + r; }
+gpu void run(Array<int> x, Array<int>& y) {
+    parallel for (int i : range(x.length())) { int v = 1; y[i] = both(x,i) + v; }
+}
+gpu void shifted(Array<int> x, Array<int>& y, int k) {
+    parallel for (int i : range(x.length())) { y[i] = i % 2 == 0 ? at(x,i+k) : 0; }
+}
+cpu void main() {
+    for (int i = 0; i < 65; ++i) a[i] = i*i;
+    run(a,&b);
+    print(b[0]); print(b[64]);
+    shifted(a,&b,0);
+    print(b[64]);
+    shifted(a,&b,1);
+    print(b[0]);
+}
+"""
+
 NESTED = """
 Array<int> a(4); Array<int> b(4); Array<int,2> c(4,4);
 gpu void run(Images<float> m) { parallel for (int i : range(4)) { BODY } }
@@ -96,6 +118,11 @@ cpu void main() {{ update(); }}
 """
             with self.subTest(expr=expr):
                 self.assertIn("vgNext_data", parse(code).plan[0].versions)
+
+    def test_helpers_use_the_range_of_the_loop(self):
+        shaders = products(HELPERS).shaders
+        self.assertEqual(calls(shaders["0.comp"]), [])
+        self.assertEqual(set(calls(shaders["1.comp"])), {"vgReport"})
 
     def test_single_active_lane(self):
         code = """
@@ -271,6 +298,17 @@ cpu void main() {
         values, stats = self.run_program(code)
         self.assertEqual(values, [1000*(90+k)+k+3 for k in range(32)])
         self.assertLess(stats["arrays"], 10)
+
+    def test_errors_in_helpers(self):
+        """The message names the access in the helper, also if the helper is a part of the loop."""
+        values = [i*i for i in range(65)] + [0]
+        at = lambda i: values[i+1]*2 + values[i]
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.run_program(HELPERS)
+        output = caught.exception.stdout
+        expected = [at(0)*100 + 1, at(64)*100 + at(63) + 1, at(64)]
+        self.assertEqual([int(line) for line in output.splitlines() if line.lstrip("-").isdecimal()], expected)
+        self.assertRegex(output, r"E0201.*index 65, length 65[^$]*in at\(\)[^$]*iteration 64")
 
     def test_stencil(self):
         u = [0] * 257

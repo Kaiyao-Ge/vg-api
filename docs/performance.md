@@ -5,7 +5,7 @@
 ## What the compiler optimizes
 
 - It fuses some consecutive loops, `map` operations and reductions, which avoids intermediate arrays. See [Which steps are fused](#which-steps-are-fused).
-- It leaves out bounds checks that it can prove unnecessary. The remaining checks of a multidimensional loop can often be replaced by one comparison before the dispatch.
+- It leaves out bounds checks that it can prove unnecessary. If a loop calls a small function that only defines local variables and returns a value, the compiler puts the function into the loop, and proves its indices with the range and the conditions of the loop. The remaining checks of a multidimensional loop can often be replaced by one comparison before the dispatch.
 - It does not copy an array when the array is assigned or passed. When an array is modified while another variable still shares its contents, or while the loop still reads the old values, the array moves to new storage, and the old contents are copied first if they are needed. In all other cases the array is updated in place.
 - It uses indirect dispatches and indirect draws. Later GPU work can then directly use the lengths and scalars that the GPU has computed, and the CPU usually does not have to wait. For the exceptions, see [Which operations wait for the GPU](compute.md#which-operations-wait-for-the-gpu).
 - It merges adjacent draws that have the same target, and arranges synchronization according to the actual reads and writes.
@@ -28,7 +28,8 @@ Fused steps run in the same dispatch, and an intermediate array that only these 
 | Consecutive loops or `map` operations in a function, where the later one uses the results of the earlier one item by item. They use one-dimensional global arrays of the same fixed length directly, and each iteration reads and writes only its own element. Each loop writes only one array, uses the loop variable only as an index, uses each local variable only once, and contains no `if` and no inner loop | Yes |
 | Two adjacent GPU calls at the outermost level of `main`, outside loops and `if`, each with exactly one loop, where the two loops meet the conditions of the row above | Yes |
 | A `map` directly after a `filter`, where the input of the filter is a global array that is used directly, the function of the `map` uses only the element itself and global scalars, and no other code reads the elements of the filter result. Reading only its length does not prevent fusing | The `map` is fused into the last dispatch of the filter |
-| Separate statements, if at least one of the arrays that they read or write is a parameter | No. The exception is a series of `map` operations on the same array, for example `q = map(p, f); q = map(q, g);` |
+| Consecutive `map`, `sum`, `max`, `dot` or `scan` statements, where the later one uses the results of the earlier one item by item. They read one-dimensional arrays of the same length, which can include parameters passed by value, and write global arrays or local arrays of the function | Yes |
+| Separate statements, if one of them is a loop that reads or writes a parameter, or if one of them writes a writable parameter | No. The exception is a series of `map` operations on the same array, for example `q = map(p, f); q = map(q, g);` |
 | The later loop reads other elements, for example `s[i-1]` | No |
 | `sum(map(filter(a, p), f))` | The `map` is fused only with the `sum`. The filter result is still an array |
 | Several separate sums over the same array | No |

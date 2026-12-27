@@ -28,11 +28,6 @@ bool pure(Code op) {
 // Remove the bounds checks from an expression. Two loads with equal subscripts still give equal values, because both
 // give zero if the element does not exist.
 Node bare(Node node) {
-  if (node->op == Sequence) {
-    Table<Node, Node> lets;
-    for (Node let : node->body) lets[let->args[0]] = let->args[1];
-    return bare(substitute(node->args[0], lets));
-  }
   if (node->op == Select && node->args[0]->op == Valid) return bare(node->args[1]);
   return rebuilt(node, bare);
 }

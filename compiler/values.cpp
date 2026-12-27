@@ -72,6 +72,56 @@ struct Inliner {
   }
 };
 
+// Puts small functions that read elements into the parallel loops that call them. Their checks can then use the range
+// and the conditions of the loop.
+struct Reader {
+  static constexpr size_t most = 256;  // Nodes of one body.
+  const Table<Function>& functions;
+  Names& reserved;
+  const Records& state;
+  Table<std::vector<Node>> bodies = {};
+
+  // The body with the calls in it already replaced. It is empty if the call must stay.
+  const std::vector<Node>& body(string_view name) {
+    if (auto known = bodies.find(name)) return *known;
+    std::vector<Node> steps;
+    auto& fn = functions.at(name);
+    if (fn.stage == "gpu" && !fn.entry() && fn.writable.empty() && !fn.body.empty() && fn.body.back()->op == Return &&
+        std::ranges::all_of(Nodes(fn.body).drop(1), [](Node s) { return s->op == Let; }))
+      steps = each(fn.body, [&](Node s) { return rewrite(s); });
+    auto all = walk(steps);
+    if (all.size() > most || !contain(steps, Load) ||
+        std::ranges::any_of(all, [&](Node n) { return state.has(n->type->name); }))
+      steps.clear();
+    return bodies[name] = steps;
+  }
+
+  Node rewrite(Node node) {
+    node = rebuilt(node, [&](Node n) { return rewrite(n); });
+    if (node->op != Call || !functions.has(node->name)) return node;
+    auto steps = body(node->name);
+    if (steps.empty() || std::ranges::any_of(node->args, [](Node a) { return a->type->resource() && a->op != Var; }))
+      return node;
+    Table<Node, Node> values;
+    std::vector<Node> before;
+    auto& params = functions.at(node->name).params;
+    for (size_t i = 0; i < params.size(); ++i) {
+      Node value = node->args[i];
+      if (!is(value, Literal, Var)) {
+        value = var(value->type, fresh(reserved, params[i]->name));
+        before.push_back(make(Let, {value, node->args[i]}));
+      }
+      values[params[i]] = value;
+    }
+    for (Node n : walk(steps))
+      if (n->op == Let) values[n->args[0]] = var(n->args[0]->type, fresh(reserved, n->args[0]->name));
+    for (Node& s : steps) s = substitute(s, values);
+    before += Nodes(steps).drop(1);
+    Node result = steps.back()->args[0];
+    return before.empty() ? result : make(Sequence, node->type, {result}, {}, before);
+  }
+};
+
 struct Order {
   const Table<Function>& functions;
   Names& reserved;
@@ -134,9 +184,14 @@ struct Order {
 };
 }
 
-void inlineCalls(Table<Function>& functions, const Records& state) {
+void inlineCalls(Table<Function>& functions, Names& reserved, const Records& state) {
   Inliner inliner{functions, state};
   for (auto& [_, fn] : functions) fn.body = each(fn.body, [&](Node s) { return inliner.rewrite(s, fn.stage); });
+  Reader reader{functions, reserved, state};
+  for (auto& [_, fn] : functions)
+    if (fn.entry())
+      for (Node& s : fn.body)
+        if (s->op == Parallel) s = reader.rewrite(s);
 }
 
 void orderValues(Table<Function>& functions, Names& reserved, const Records& state) {

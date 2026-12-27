@@ -299,7 +299,7 @@ std::vector<size_t> groups(Nodes operations, const Arrays& arrays, const Set<>& 
       barrier = here + 1;
       continue;
     }
-    auto& length = arrays.at(inputs[0].first->name).second;
+    auto length = extentOf(inputs[0].first, arrays);
     if (size != length) barrier = here, size = length;
     for (auto& [_, producer] : inputs)
       if (producer > barrier) ends[producer - 1] = i;
@@ -446,10 +446,14 @@ void lowerStreams(Program& program) {
       }
       operations.push_back(node);
     }
+    // A parameter that is passed by value keeps its contents, so it shares no storage with an array that a step writes.
+    auto separate = arrays;
+    for (Node p : fn.params)
+      if (p->type->array() && !fn.writable.has(p->name)) separate[p->name] = {p->type, program.room(name, p)};
 
     std::vector<Steps> body;
     size_t start = 0;
-    for (size_t end : groups(operations, arrays, live)) {
+    for (size_t end : groups(operations, separate, live)) {
       auto statements = Nodes(fn.body).subspan(start, end - start);
       Steps steps(operations.begin() + start, operations.begin() + end);
       start = end;
