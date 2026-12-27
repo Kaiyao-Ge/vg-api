@@ -1,0 +1,57 @@
+// test_modules.py expects the places of the errors.
+import "../../../lib/system.vg"; import "../../../lib/input.vg";
+extern cpu int twice(int x, inout Array<int> a);
+struct Big {
+    int first;  // With these matrices, a Big takes more than a page of the stack.
+    mat4 a0; mat4 b0; mat4 c0; mat4 d0; mat4 e0; mat4 f0; mat4 g0; mat4 h0; mat4 i0; mat4 j0; mat4 k0; mat4 l0;
+    mat4 a1; mat4 b1; mat4 c1; mat4 d1; mat4 e1; mat4 f1; mat4 g1; mat4 h1; mat4 i1; mat4 j1; mat4 k1; mat4 l1;
+    mat4 a2; mat4 b2; mat4 c2; mat4 d2; mat4 e2; mat4 f2; mat4 g2; mat4 h2; mat4 i2; mat4 j2; mat4 k2; mat4 l2;
+    mat4 a3; mat4 b3; mat4 c3; mat4 d3; mat4 e3; mat4 f3; mat4 g3; mat4 h3; mat4 i3; mat4 j3; mat4 k3; mat4 l3;
+    mat4 a4; mat4 b4; mat4 c4; mat4 d4; mat4 e4; mat4 f4; mat4 g4; mat4 h4; mat4 i4; mat4 j4; mat4 k4; mat4 l4;
+    mat4 a5; mat4 b5; mat4 c5; mat4 d5; mat4 e5; mat4 f5; mat4 g5; mat4 h5; mat4 i5; mat4 j5; mat4 k5; mat4 l5; int last;
+};
+int calls = 0;
+Array<int> saved = {5,6};
+Array<Big> many(2);
+cpu int count(int x) { calls += x; saved[1] += x; return calls*100 + saved[1]; }
+cpu int inner(Array<int> a, int i) { return a[i]; }
+cpu int pick(Array<int> a, int i) {
+    Array<int> copy = a;
+    return inner(copy, i);
+}
+cpu int total(Array<int> a, int n) {
+    int s = 0;
+    for (int i=0; i<n; ++i) s += a[i];
+    return s;
+}
+gpu void gather(Array<int>& a, int k) { parallel for (int i : range(2)) a[i] = a[i+k]; }
+cpu int native(Array<int>& a, int x) { return twice(x, a); }
+cpu int words(int n) {
+    if (startsWith("vg" + intString(n), "vg-") == 1) fail("negative");
+    return parseInt(intString(n)) + 1;
+}
+cpu int big(int x) {
+    many[0].last = x;
+    Big b = many[0];
+    b.first = b.last + 1;
+    many[1] = b;
+    return many[1].first*100 + many[1].last;
+}
+extern cpu void lose(out Array<int> a, int bad);
+Array<int> shared = {1,2,3};
+cpu void share(Array<int> a) { shared = a; }
+cpu int first() { return shared[0]; }
+cpu void tryIt(Array<int>& a, int bad) { lose(a, bad); }
+gpu int plus(int x, int y) { return x + y; }
+gpu void zip(Array<int> a, Array<int> b, Array<int>& r) { r = map(a, b, plus); }
+gpu bool high(int x) { return x > 2; } gpu void keepHigh(Array<int> a, Array<int>& r) { r = filter(a, high); }
+cpu void shrink(Array<int>& a) { Array<int> old = a; keepHigh(old, &a); }
+gpu void addAll(Array<int>& a) { parallel for (int i : range(a.length())) a[i] += 1; }
+cpu void addEach(Array<int>& a) { for (int i=0; i<a.length(); ++i) a[i] += 1; }
+gpu void twofold(Array<int>& a) { Array<int> w(a.length()); Array<int> s = scan(a); w = map(a, s, plus); a = map(w, a, plus); }
+Array<int> few(4); gpu void flip(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = a[a.length()-1-i]; }
+cpu void vary(Array<int> a) { keepHigh(a, &few); flip(&few); }
+Array<int> keys = {1,0}; gpu void scatter(Array<int>& a) { parallel for (int i : range(a.length())) a[keys[i]] = i; }
+cpu int input(int code) { return 1000*keyDown(code) + windowWidth() + hasWindow(); }
+extern cpu void fail(int code);
+cpu void stop(int code) { fail(code); }

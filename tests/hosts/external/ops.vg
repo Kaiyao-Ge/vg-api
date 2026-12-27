@@ -1,0 +1,3 @@
+gpu void scale(Array<float> src, Array<float>& dst, float factor) {
+    parallel for (int i:range(src.length())) { dst[i]=factor*src[i]; }
+}

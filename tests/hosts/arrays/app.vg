@@ -1,0 +1,30 @@
+Array<int> saved(2);
+Array<int> row(2);
+cpu void copy(Array<int> a, Array<int>& b) { b = a; }
+cpu void keep(Array<int> a) { saved = a; }
+cpu void put(Array<int>& a, int v) { a[0] = v; }
+cpu int first() { return saved[0]; }
+cpu void keepPut(Array<int>& a, int v) { saved = a; a[0] = v; }
+cpu void exchange(Array<int>& a) { Array<int> t = a; a = saved; saved = t; }
+cpu void mirror(Array<int> a, Array<int>& b) { for (int i=0; i<b.length(); ++i) b[i] = a[a.length()-1-i]; }
+gpu void turn(Array<int>& b, Array<int> a) {
+    parallel for (int i : range(b.length())) b[i] = a[a.length()-1-i];
+}
+gpu bool good(int x) { return x > 2; }
+gpu void large(Array<int>& b) { b = filter(row, good); }
+cpu void pick(Array<int> a, Array<int>& b) { row = a; large(&b); }
+Array<int> source = {0,1,2,3,4,5,6,7};
+Array<int> chosen(8);
+gpu bool high(int x) { return x > 4; }
+gpu void choose() { chosen = filter(source, high); }
+cpu void select(Array<int>& a) { choose(); a = chosen; }
+gpu int added(Array<int> a) { return sum(a); }
+cpu int total(Array<int> a) { return added(a); }
+gpu int weigh(Array<int> a, int n) {
+    Array<int> kept = filter(a, good);
+    Array<int> twice(2*n);
+    parallel for (int i : range(kept.length())) twice[n+i] = kept[i];
+    return sum(twice);
+}
+cpu int heavy(Array<int> a, int n) { return weigh(a, n); }
+cpu void both(Array<int> a, Array<int>& b, Array<int>& c) { b = a; pick(a, &c); }

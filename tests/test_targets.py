@@ -116,7 +116,8 @@ def applications(target):
     folder = tempfile.TemporaryDirectory()  # Deleted when the process ends.
     root = Path(folder.name)
     without = ["-DVulkan_INCLUDE_DIR=OFF"]*(target != "vulkan")  # As on a computer without the SDK.
-    tools.cmake(PLATE.parent, root/"build", "thermal_compute", "-DVG_TARGET="+target, *without)
+    targets = "thermal_compute" + " thermal"*(target == "vulkan")  # test_modules.py runs the second one.
+    tools.cmake(PLATE.parent, root/"build", targets, "-DVG_TARGET="+target, *without)
     host = [root / "build" / ("thermal_compute" + tools.EXE)] + (["--device", DEVICE] if target == "vulkan" else [])
     return folder, host, build(root, PLATE.with_name("main.vg"), target)
 

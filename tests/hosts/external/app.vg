@@ -1,0 +1,92 @@
+import "ops.vg";
+int n=0;
+cpu int nextValue(int delta) { n+=delta; return n; }
+cpu int two(int a, int b) { return a*10+b; }
+Array<int> marks = {1,2};
+cpu int mark(Array<int>& a) { a[1]=9; return 1; }
+gpu void keep(Array<int>& a, int x) { parallel for (int i:range(1)) a[i]=x; }
+cpu int order() {
+    Array<int> old = marks;
+    keep(&old,marks[mark(&marks)]);
+    return two(two(nextValue(1),n),old[0]);
+}
+cpu void bump(Array<int>& a) { a[0]+=7; }
+gpu int sumOf(Array<int> a) { return sum(a); }
+cpu int total(Array<int> a) { return sumOf(a); }
+Array<float> seen(1);
+gpu void ramp(Image<float>& p) {
+    parallel for (int y, int x : range(p.length(0),p.length(1))) p[y,x] = 10*y+x;
+}
+gpu void look(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[1,2]; }
+gpu void lookUp(Images<float> m) { parallel for (int i : range(1)) seen[i] = cube(m,vec3(0,1,0)); }
+gpu void lookLayer(Images<float> m) { parallel for (int i : range(1)) seen[i] = m[i+1][9,18]; }
+cpu float sky(int layers) { Images<float> m(layers,2,2); clear(m,3); lookUp(m); return seen[0]; }
+Array<int> table = {4,-5,6};
+mat4 camera;
+struct Look { float near; mat4 view; };
+Array<Look> looks(1);
+Array<mat4> turns(2);
+cpu float columns() {
+    looks[0].view.y = vec4(1,2,3,4); looks[0].view.y.w += 1; turns[1].z.x = 6;
+    mat4 m = looks[0].view; m.x = m.y; m.x.zw = vec2(7,8);
+    return m.x.z*100 + looks[0].view.y.w*10 + turns[1].z.x - (turns[1]*m).x.x;
+}
+gpu float shade(vec3 v) { return mix(1,3,fract(v.x))+smoothstep(0,1,v.y)+step(0.5,v.z)+max(v.x,0); }
+cpu float basics(int k) {
+    string s = "abc"; bool late = false;
+    Array<int> list = {k,max(k,table[2]),abs(table[1])};
+    camera = perspective(vec3(0,0,2),vec3(0),1,1.5,1,9);
+    vec4 p = inverse(camera)*(camera*vec4(0.25,1,0.5,1));
+    for (int i=0; i<s.length(); ++i) late = late || s[i] == 99;
+    return late ? shade(vec3(p.x,p.y,p.z))+float(list[1]*10+list[2])+columns() : 0;
+}
+Image<vec4> paper(vec4(1));
+gpu void lookPaper(Image<vec4> c) { parallel for (int i : range(1)) seen[i] = c[0,0].x; }
+cpu float corner(int n) {
+    Image<vec4> page = paper;
+    clear(paper,vec4(0));
+    lookPaper(paper);
+    float black = seen[0];
+    lookPaper(page);
+    float white = seen[0];
+    Image<float> p(n+8,n+17);
+    Image<float> q = p;
+    ramp(&q);
+    look(p);
+    float before = seen[0];
+    Images<float> m(2,n+8,n+17);
+    m[1] = q;
+    m = mipmaps(m);
+    lookLayer(m);
+    float layer = seen[0];
+    Images<float> sky(6,1,2);
+    sky = mipmaps(sky);
+    clear(sky.level(1),3);
+    lookUp(sky.level(1));
+    return 100*before+layer+1000*seen[0]+white-black;
+}
+gpu void below(Image<float> a, Image<float>& b) {
+    parallel for (int y, int x : range(b.length(0),b.length(1))) b[y,x] = a[a.length(0)-1-y,x]+1;
+}
+cpu int second() { return 1; }
+cpu float pieces() {
+    Images<float> m(3,2,3);
+    m = mipmaps(m);
+    ramp(&m[second()].level(0));
+    Images<float> old = m;
+    below(m[1].level(0), &m.level(second()-1)[second()]);
+    m[2].level(0) = m[1].level(0);
+    clear(m[2].level(1), 5);
+    m[0].level(1) = m[2].level(second());
+    below(m[0].level(1), &m[1].level(1));
+    look(m[2].level(0));
+    float sum = seen[0];
+    look(old.level(second()-1)[second()]);
+    sum += 100*seen[0];
+    lookSmall(m[1].level(1));
+    return sum + 1000*seen[0] + 10000*m.levels();
+}
+gpu void lookSmall(Image<float> p) { parallel for (int i : range(1)) seen[i] = p[0,0]; }
+gpu void scatter(Array<int>& x, int k) {
+    parallel for(int i:range(1)) { x[0]=99; x[k]=77; }
+}

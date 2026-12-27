@@ -172,55 +172,22 @@ cpu void main() {
     def test_cpp_calls_vg_calls_native_and_failure_does_not_publish(self, target):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            (root/"CMakeLists.txt").write_text(f"""
-cmake_minimum_required(VERSION 3.25)
-project(bridge LANGUAGES CXX)
-add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
-add_executable(bridge main.cpp)
-vg_add_module(bridge ops.vg change)
-""")
-            (root/"ops.vg").write_text("""
-extern cpu float scale(inout Array<int> x, float k);
-cpu float change(Array<int>& data, float k) { return scale(data,k); }
-""")
-            (root/"main.cpp").write_text(r"""
-#include "vg_module.hpp"
-#include "vg_native.h"
-extern "C" int32_t vg_ext_scale(vg_context* ctx, int32_t* x, int32_t n, float k, float* result) {
-    for (int i=0; i<n; ++i) x[i] = int(x[i]*k);
-    if (k < 0) return vg_error(ctx, "bad scale");
-    *result = float(x[n-1]);
-    return 0;
-}
-int main() try {
-    vg::run({}, [](auto& m) {
-        auto a = m.array(std::vector<int>{3,4});
-        std::cout << m.change(a, 2.5f) << '\n';
-        try { m.change(a, -1); }
-        catch (const std::exception& e) { std::cout << e.what() << '\n'; }
-        std::cout << "retained=" << m.values(a)[0] << '\n';
-    });
-} catch (const std::exception& e) {
-    std::cerr << e.what() << '\n';
-    return 1;
-}
-""")
-            out = root/target
-            tools.cmake(root, out, "bridge", "-DVG_TARGET="+target)
-            log = subprocess.check_output([out/("bridge"+tools.EXE)], text=True)
+            module = Path(shutil.copytree(tools.host("bridge", target).with_suffix(".vg"), root/"bridge.vg"))
+            log = subprocess.check_output([tools.host("bridge", target), module], text=True)
             self.assertIn("10\n", log)
             self.assertIn("VG E0301  extern scale: bad scale", log)
-            self.assertIn("ops.vg:3:", log)
+            self.assertIn("app.vg:2:", log)
             self.assertIn("retained=7", log)
-            self.check_other_modules(root, out, target)
+            self.check_other_modules(root, module, target)
 
-    def check_other_modules(self, root, out, target):
+    def check_other_modules(self, root, module, target):
         """The same host runs a newer module if its functions have the same signatures."""
+        program = tools.host("bridge", target)
         def run(code, target=target):
             (root/"newer.vg").write_text(code)
             subprocess.run([tools.VG, "module", root/"newer.vg", "--target", target, "--export", "change",
-                            "--out", out/"bridge.vg"], check=True)
-            return subprocess.run([out/("bridge"+tools.EXE)], capture_output=True, text=True)
+                            "--out", module], check=True)
+            return subprocess.run([program, module], capture_output=True, text=True)
 
         extern = "extern cpu float scale(inout Array<int> x, float k);"
         change = "cpu float change(Array<int>& data, float k) { return scale(data,k); }"
@@ -231,7 +198,7 @@ int main() try {
         self.assertIn("20\n", result.stdout)
         self.assertIn("change: VG E0201", result.stdout)
         self.assertIn("newer.vg:3:", result.stdout)
-        self.assertNotIn("ops.vg", result.stdout)
+        self.assertNotIn("app.vg", result.stdout)
         for name, code in {
             "result": extern + "cpu int change(Array<int>& data, float k) { scale(data,k); return 1; }",
             "parameter": extern + "cpu float change(Array<int>& data, int k) { return scale(data,k); }",

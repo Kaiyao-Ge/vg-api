@@ -1,0 +1,2 @@
+extern cpu float scale(inout Array<int> x, float k);
+cpu float change(Array<int>& data, float k) { return scale(data,k); }

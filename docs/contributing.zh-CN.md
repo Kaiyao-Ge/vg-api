@@ -33,6 +33,8 @@ python -m tests test_shapes.ShapesTest -j 4
 
 打开 GPU 的时间比大多数测试程序的运行时间还长。所以每个测试进程只启动一个编译器和一个启动器，它们保持运行，依次处理这个进程的所有程序（`tests/serve/`），调用的函数与 `vg` 和 `launchers/vulkan` 相同。其中一个崩溃时，当前测试失败，下一个测试会重新启动它。验证层在关闭 GPU 时才报告没有销毁的对象，所以这种消息出现在全部测试的最后，不指明是哪个测试。检查命令行、成品程序和 C++ 工程的测试仍然启动真正的程序。
 
+测试中调用 VG 的 C++ 程序放在 `tests/hosts/`。它们和 VG 一起编译，连接启动器使用的同一份运行时，所以运行时只编译一次。有三个测试会在用 `add_subdirectory` 加入 VG 的工程里重新编译运行时：编译 [thermal](../examples/simulation/thermal/main.cpp) 例子的 `test_targets.ThermalComputeTest`、使用 Visual C++ 的测试，以及修改导入文件的测试。
+
 ## 参考实现和差分测试
 
 `tests/reference.py` 是标量和数组子集的解释器，与编译器分开实现。差分测试用它生成随机程序的正确结果，再与各目标比较：

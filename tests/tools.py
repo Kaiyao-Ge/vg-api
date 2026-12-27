@@ -36,12 +36,17 @@ def cmake(source, folder, targets, *options, env=None):
 
 
 def build():
-    """Bring build/vg up to date."""
-    cmake(HERE, HERE / "build/cmake", "install serve")
+    """Bring build/vg and the C++ programs of the tests up to date."""
+    cmake(HERE, HERE / "build/cmake", "install serve tests/hosts/all")
 
 
 def launcher(target):
     return TOOLS / f"launchers/{target}{EXE}"
+
+
+def host(name, target):
+    """Returns the path of a C++ program from tests/hosts."""
+    return HERE / f"build/cmake/tests/hosts/{name}_{target}{EXE}"
 
 
 # These do the work of many processes in one. Opening the device for Vulkan and loading LLVM take most of a short test.

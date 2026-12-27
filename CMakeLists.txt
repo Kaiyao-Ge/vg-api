@@ -150,6 +150,10 @@ if(TARGET vulkan)
   add_dependencies(serve serve_vulkan)
 endif()
 
+# The C++ programs of the tests link the runtimes above. Their modules come from the compiler of this build.
+set(VG_COMPILER "$<TARGET_FILE:vg>")
+add_subdirectory(tests/hosts EXCLUDE_FROM_ALL)
+
 # Everything that a user needs: cmake --install FOLDER --prefix dist --component package, after the same without it.
 install(DIRECTORY lib examples docs assets DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL
   PATTERN "*.cpp" EXCLUDE PATTERN CMakeLists.txt EXCLUDE PATTERN site EXCLUDE)
