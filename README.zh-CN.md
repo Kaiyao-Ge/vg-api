@@ -128,7 +128,7 @@ cpu void main() {
 
 第一条打印 `84`，后两条打开窗口。这三条都使用显卡。电脑上没有支持 Vulkan 1.3 的显卡时，执行第一条并加上 `--target native`。[安装说明](docs/install.zh-CN.md)列出了各系统需要的运行库，以及从源码编译的方法。
 
-编写和运行 VG 程序只需要 `vg` 命令，调用 C 或 C++ 函数时还需要相应的编译器。`.\vg build` 生成的文件夹可以复制到使用相同操作系统的电脑上运行，Linux 上还需要 libpng。
+编写和运行 VG 程序只需要 `vg` 命令，调用 C 或 C++ 函数时还需要相应的编译器。`.\vg build` 生成的文件夹可以复制到使用相同操作系统的电脑上运行。
 
 | 目标 | `gpu` 函数在哪里运行 | 需要 |
 |---|---|---|
@@ -156,7 +156,7 @@ cpu void main() {
 
 VG 是实验性项目，语法和规则在正式版之前可能改变。目前的限制：
 
-- 处理器须为 x86-64，系统为 Windows 或 Linux。使用 `vulkan` 目标时，显卡须支持 Vulkan 1.3。
+- 处理器须为 x86-64，系统为 Windows 10 或更新版本，或 Linux。供下载的 Linux 版可以在 Ubuntu 18.04 及更新版本上运行。使用 `vulkan` 目标时，显卡须支持 Vulkan 1.3。
 - 数值类型只有 32 位的 `int` 和 `float`，以及 `float` 的向量和 4×4 矩阵。
 - `native` 目标在单个线程上运行，只支持计算，`gpu` 函数中不能使用向量和矩阵。
 - 光线追踪、几何着色器、曲面细分和网格着色器尚未支持。
@@ -170,5 +170,5 @@ VG 按 [MIT 许可证](LICENSE)发布。下列内容来自他人，保留各自�
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) 改写自 Andrej Karpathy 的 micrograd。
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) 移植自 Pavel Dobryakov 的 WebGL Fluid Simulation。
 - 构建时使用 llvmlite 附带的 LLVM，它的许可随发布包一起安装。
-- 从 Releases 下载的 Windows 版还包含 libpng、zlib、Vulkan-Hpp 和 MinGW-w64 运行库，Linux 版还包含 Vulkan-Hpp。它们的许可在包内的 `licenses/` 中。
+- 从 Releases 下载的版本还包含 libpng、zlib 和 Vulkan-Hpp，Windows 版另外包含 MinGW-w64 运行库。它们的许可在包内的 `licenses/` 中。
 - `assets/coffee.png` 是 Rachel Michetti 拍摄的照片，取自 [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html)，以 CC0 发布。

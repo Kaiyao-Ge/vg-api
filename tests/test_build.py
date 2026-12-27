@@ -565,6 +565,14 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(result.stdout.splitlines()[:-1], expected)
             self.assertRegex(result.stdout, r"VG native frames=\d\n$")
 
+    def test_a_missing_driver_is_named(self):
+        env = os.environ | {"VK_DRIVER_FILES": "none", "VK_ICD_FILENAMES": "none"}
+        with tempfile.TemporaryDirectory() as folder:
+            result = execute([tools.VG, "run", tools.example("arrays.vg"), "--out", folder],
+                             capture_output=True, encoding="utf8", env=env)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stderr, "No Vulkan driver was found for a GPU. Install the driver of the GPU.\n")
+
     def test_no_build_tools_are_started(self):
         with tempfile.TemporaryDirectory() as folder:
             env = dict(os.environ, PATH="")

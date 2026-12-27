@@ -33,7 +33,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 .\vg run scale.vg --native scale.c --target native
 ```
 
-结果为 `42`。这里需要本机的 C 和 C++ 编译器，可以用环境变量 `CC` 和 `CXX` 指定。
+结果为 `42`。这里需要本机的 C 和 C++ 编译器，可以用环境变量 `CC` 和 `CXX` 指定。使用 C++ 文件时，C++ 编译器须支持 C++20，GCC 从版本 10 开始支持。在 Ubuntu 20.04 上安装 `g++-10` 并设置 `CXX=g++-10`。Ubuntu 18.04 的软件包中没有这样的编译器，但可以使用 C 文件。
 
 | VG 形参 | C 函数得到 |
 |---|---|

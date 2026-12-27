@@ -33,7 +33,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 .\vg run scale.vg --native scale.c --target native
 ```
 
-The result is `42`. This needs a C and C++ compiler on your machine. You can select them with the environment variables `CC` and `CXX`.
+The result is `42`. This needs a C and C++ compiler on your machine. You can select them with the environment variables `CC` and `CXX`. For C++ files, the C++ compiler must support C++20, which GCC does from version 10 on. On Ubuntu 20.04, install `g++-10` and set `CXX=g++-10`. The packages of Ubuntu 18.04 do not include such a compiler, but C files work there.
 
 | VG parameter | What the C function receives |
 |---|---|

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(vg VERSION 0.1.0 LANGUAGES CXX)
+project(vg VERSION 0.1.1 LANGUAGES CXX)
 set(VG_TARGET "vulkan" CACHE STRING "Where the gpu functions of a C++ project run (vulkan or native)")
 
 function(vg_options target)
@@ -19,13 +19,12 @@ endfunction()
 add_library(vg_native OBJECT EXCLUDE_FROM_ALL runtime/compute.cpp)
 target_compile_definitions(vg_native PUBLIC VG_COMPUTE)
 set(runtimes native)
-# FindVulkan also searches for shader compilers.
+# The headers are enough. The launcher loads Vulkan when it opens a device.
 find_path(Vulkan_INCLUDE_DIR vulkan/vulkan.hpp HINTS "$ENV{VULKAN_SDK}/Include")
-find_library(Vulkan_LIBRARY NAMES vulkan-1 vulkan HINTS "$ENV{VULKAN_SDK}/Lib")
-if(Vulkan_INCLUDE_DIR AND Vulkan_LIBRARY)
+if(Vulkan_INCLUDE_DIR)
   add_library(vg_vulkan OBJECT EXCLUDE_FROM_ALL runtime/render.cpp)
   target_include_directories(vg_vulkan SYSTEM PUBLIC "${Vulkan_INCLUDE_DIR}")
-  target_link_libraries(vg_vulkan PUBLIC "${Vulkan_LIBRARY}")
+  target_link_libraries(vg_vulkan PUBLIC ${CMAKE_DL_LIBS})
   list(APPEND runtimes vulkan)
 endif()
 foreach(target ${runtimes})
@@ -72,9 +71,10 @@ list(REMOVE_ITEM sources "${PROJECT_SOURCE_DIR}/compiler/vg.cpp")
 add_library(compiler STATIC ${sources})
 target_compile_definitions(compiler PUBLIC _GLIBCXX_ASSERTIONS)
 target_link_libraries(compiler PUBLIC ${CMAKE_DL_LIBS})
+find_package(Threads REQUIRED)
 add_executable(vg compiler/vg.cpp)
 target_compile_definitions(vg PRIVATE VG_VERSION="${PROJECT_VERSION}")
-target_link_libraries(vg PRIVATE compiler)
+target_link_libraries(vg PRIVATE compiler Threads::Threads)
 vg_options(compiler)
 vg_options(vg)
 if(MINGW)
@@ -113,7 +113,7 @@ foreach(target ${runtimes})
 endforeach()
 if(WIN32)
   # Some MinGW .a files are import libraries even under -static. Bundle
-  # their transitive DLLs, leaving the system loader and drivers to Windows.
+  # their transitive DLLs, leaving the libraries of the system to Windows.
   install(TARGETS ${runtimes}
     RUNTIME_DEPENDENCIES
       PRE_INCLUDE_REGEXES "^([Ll]ib)?[Pp][Nn][Gg]" "^([Ll]ib)?[Zz](lib|[-0-9.])"

@@ -10,14 +10,24 @@ VG 支持 Windows 和 Linux（包括 WSL），处理器须为 x86-64。可以下
 
 | 文件 | 系统 | 还需要 |
 |---|---|---|
-| `vg-windows-x64.zip` | Windows | [Microsoft Visual C++ 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)，LLVM 依赖它。多数 Windows 已经带有 |
-| `vg-linux-x64.tar.gz` | Ubuntu 24.04，或带有 glibc 2.38、GCC 13.2 运行库或更新版本的系统 | libpng 1.6。使用显卡时还需要 Vulkan 加载库，打开窗口时还需要 libX11 |
+| `vg-windows-x64.zip` | Windows 10 或更新版本 | [Microsoft Visual C++ 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)，LLVM 依赖它。多数 Windows 已经带有 |
+| `vg-linux-x64.tar.gz` | Ubuntu 18.04 或更新版本，或带有 glibc 2.27 或更新版本的其他系统 | libstdc++ 和 zlib，LLVM 依赖它们。多数系统已经带有。使用显卡时还需要 Vulkan 加载库，打开窗口时还需要 libX11 |
 
-在 Ubuntu 24.04 上安装这些库：
+在 Ubuntu 上使用显卡和打开窗口时，安装这些库：
 
 ```sh
-sudo apt-get install libpng16-16t64 libvulkan1 libx11-6
+sudo apt-get install libvulkan1 libx11-6
 ```
+
+`native` 目标只使用 CPU，在上述系统上都能运行。`vulkan` 目标取决于显卡驱动：
+
+| 系统 | 支持 Vulkan 1.3 的驱动 |
+|---|---|
+| Windows | 显卡厂商的新版驱动 |
+| Ubuntu 22.04 或更新版本 | NVIDIA 驱动 510 或更新版本。AMD 和 Intel 使用 `mesa-vulkan-drivers` 包 |
+| Ubuntu 18.04 和 20.04 | NVIDIA 驱动 510 或更新版本。这两个版本的 AMD 和 Intel 驱动不支持 Vulkan 1.3 |
+
+每次发布都在 Ubuntu 18.04、20.04、22.04、24.04 和 26.04 上试运行。22.04 及更新版本还用 llvmpipe 试运行计算和绘制，llvmpipe 在 CPU 上运行 Vulkan。Ubuntu 18.04 和 20.04 上的 NVIDIA 显卡尚未测试。
 
 程序没有代码签名，第一次启动时 Windows 可能显示安全提示。
 
@@ -75,7 +85,7 @@ cmake --install build/cmake --prefix dist
 cmake --install build/cmake --prefix dist --component package
 ```
 
-`dist/vg/` 包含编译器、运行时、标准库、示例和文档，可以复制到其他机器上使用。那台机器需要的运行库与下载的版本相同。Linux 上，它的 glibc 和 GCC 运行库还不能比编译 VG 的机器旧。
+`dist/vg/` 包含编译器、运行时、标准库、示例和文档，可以复制到其他机器上使用。那台机器需要的运行库与下载的版本相同。Linux 上还需要 libpng，并且它的 glibc 和 GCC 运行库不能比编译 VG 的机器旧。脚本 `.github/linux-package.sh` 在 Ubuntu 18.04 的容器中生成供下载的版本，并把 libpng 和 GCC 运行库装进程序。
 
 ## 常见问题
 
@@ -83,5 +93,7 @@ cmake --install build/cmake --prefix dist --component package
 |---|---|
 | CMake 提示 `LLVM is missing` | 先执行第一条 `pip` 命令 |
 | 运行时提示 `launchers/vulkan` 不存在 | 编译时没有找到 Vulkan。安装 Vulkan SDK 后重新执行两条 `cmake` 命令 |
-| 电脑上缺少支持 Vulkan 1.3 的显卡 | 用 `--target native` 运行计算程序。Linux 上可以安装 Mesa 的 llvmpipe，加 `--device llvmpipe` 在 CPU 上绘制 |
+| 程序提示 `Vulkan is missing` 或 `No Vulkan driver was found` | 安装显卡驱动，Linux 上还要安装 Vulkan 加载库 |
+| 程序提示显卡只有 Vulkan 1.2 或更旧的版本 | 安装更新的驱动。电脑上有另一块显卡时，用 `--device` 选择它 |
+| 电脑上缺少支持 Vulkan 1.3 的显卡 | 用 `--target native` 运行计算程序。Ubuntu 22.04 或更新版本上可以安装 llvmpipe（`mesa-vulkan-drivers` 包），加 `--device llvmpipe` 在 CPU 上绘制 |
 | 找到多块显卡，用错了一块 | 加 `--device` 和名称的一部分，例如 `-- --device RTX` |

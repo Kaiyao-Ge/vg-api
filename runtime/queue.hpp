@@ -1,11 +1,11 @@
 #pragma once
 // Record jobs into command buffers, submit them and wait for them. Callers say which job a new one depends on.
-#include <vulkan/vulkan.hpp>
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
+#include "vk.hpp"
 
 // One serial per logical job, one timeline signal per submitted group. A job
 // keeps its own descriptor slot even when several share a command buffer.

@@ -56,11 +56,12 @@ main.vg ──► 编译器 build/vg/vg ──┬─► app.o        CPU 代码�
 | `images`、`pipelines`、`launch`、`render` | 图像、管线、派发和绘制 |
 | `schedule`、`plan` | 读取 `plan.txt`，执行其中的步骤 |
 | `diagnostics` | 收集 GPU 上的错误并定位到源码 |
+| `vk` | 加载 Vulkan 库 |
 | `window`、`presenter` | Windows 和 X11 窗口、显示、离屏输出 |
 | `loader`、`aot` | 装载 `app.o`，提供生成代码调用的函数 |
 | `session`、`native` | C++ 模块接口、`extern cpu` 函数的接口 |
 
-`native` 目标的启动器不链接 Vulkan。
+`native` 目标的启动器不使用 Vulkan。`vulkan` 目标的启动器在打开显卡时加载它。
 
 ## 目录
 

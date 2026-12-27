@@ -1,21 +1,13 @@
 #pragma once
 // Choose a GPU, create the Vulkan device and allocate its memory. GpuQueue submits the work, and ArrayStore and
 // ImagePool decide what to keep.
-#ifdef _WIN32
-#define VK_USE_PLATFORM_WIN32_KHR
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#endif
-#define VULKAN_HPP_NO_STRUCT_CONSTRUCTORS
-#include <vulkan/vulkan.hpp>
 #include <cmath>
 #include <cstdlib>
 #include <map>
 #include <optional>
 #include "arrays.hpp"
 #include "backend.hpp"
+#include "vk.hpp"
 #include "window.hpp"
 
 constexpr uint32_t width = 1440, height = 1080;
@@ -50,14 +42,23 @@ struct Device {
 
   explicit Device(const vg::Options& options)
       : live(options.mode == vg::Mode::Window), computeOnly(options.mode == vg::Mode::Compute) {
+    loadVulkan();
     vk::ApplicationInfo app{.pApplicationName = "VG", .apiVersion = VK_API_VERSION_1_3};
     const char* surfaceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, AppWindow::extension};
-    instance = vk::createInstanceUnique({.pApplicationInfo = &app,
-                                         .enabledExtensionCount = live ? 2u : 0u,
-                                         .ppEnabledExtensionNames = surfaceExtensions});
+    std::vector<vk::PhysicalDevice> gpus;
+    try {
+      instance = vk::createInstanceUnique({.pApplicationInfo = &app,
+                                           .enabledExtensionCount = live ? 2u : 0u,
+                                           .ppEnabledExtensionNames = surfaceExtensions});
+      VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
+      gpus = instance->enumeratePhysicalDevices();
+    } catch (const vk::SystemError& e) {
+      if (e.code() != vk::Result::eErrorIncompatibleDriver && e.code() != vk::Result::eErrorInitializationFailed) throw;
+      throw std::runtime_error("No Vulkan driver was found for a GPU. Install the driver of the GPU.");
+    }
     if (live) surface = window.open(*instance, options.width, options.height);
     std::string found;
-    for (auto choice : instance->enumeratePhysicalDevices()) {
+    for (auto choice : gpus) {
       const std::string name = choice.getProperties().deviceName.data();
       found += (found.empty() ? "" : ", ") + name;
       if (name.find(options.device) == std::string::npos) continue;
@@ -68,6 +69,11 @@ struct Device {
     if (!gpu)
       throw std::runtime_error("No GPU has " + options.device + " in its name. Vulkan found: " +
                                (found.empty() ? "none" : found));
+    const auto properties = gpu.getProperties();
+    if (properties.apiVersion < VK_API_VERSION_1_3)
+      throw std::runtime_error(std::string(properties.deviceName.data()) + " has Vulkan 1." +
+                               std::to_string(VK_API_VERSION_MINOR(properties.apiVersion)) +
+                               " and VG needs 1.3. Install a newer driver or choose another GPU with --device.");
     auto queues = gpu.getQueueFamilyProperties();
     auto find = [&](vk::QueueFlags needed) {
       for (family = 0; family < queues.size(); ++family)
@@ -78,8 +84,8 @@ struct Device {
     // A program without draws can still clear, copy and scale images, which takes graphics commands.
     if (!find(vk::QueueFlagBits::eCompute | vk::QueueFlagBits::eGraphics) && computeOnly)
       find(vk::QueueFlagBits::eCompute);
-    if (family == queues.size() || gpu.getProperties().apiVersion < VK_API_VERSION_1_3)
-      throw std::runtime_error("Need Vulkan 1.3 and a compatible queue");
+    if (family == queues.size())
+      throw std::runtime_error("This GPU has no compatible queue");
     auto formats =
         vk::FormatFeatureFlagBits::eDepthStencilAttachment | vk::FormatFeatureFlagBits::eSampledImage;
     if (!computeOnly &&
@@ -119,7 +125,7 @@ struct Device {
     }
     queue = dev.getQueue(family, 0);
     profile = std::getenv("VG_PROFILE") && queues[family].timestampValidBits;
-    limits = gpu.getProperties().limits;
+    limits = properties.limits;
   }
 
   std::optional<uint32_t> memoryType(uint32_t types, vk::MemoryPropertyFlags flags) const {

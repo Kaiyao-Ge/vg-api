@@ -556,6 +556,35 @@ vg_add_module(app app.vg count pick total gather native words big share first tr
 
 
 class ExternalTest(GpuTest):
+    def test_a_second_vulkan_instance_leaves_the_first_one_usable(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.25)
+project(client LANGUAGES CXX)
+add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
+add_executable(app main.cpp)
+target_compile_features(app PRIVATE cxx_std_20)
+target_include_directories(app PRIVATE $<TARGET_PROPERTY:vg_vulkan,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(app PRIVATE ${{CMAKE_DL_LIBS}})
+""")
+            (root / "main.cpp").write_text("""
+#include "vk.hpp"
+int main() {
+  loadVulkan();
+  const char* surface = VK_KHR_SURFACE_EXTENSION_NAME;
+  auto open = [&](uint32_t extensions) {
+    auto instance = vk::createInstanceUnique({.enabledExtensionCount = extensions,
+                                              .ppEnabledExtensionNames = &surface});
+    VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
+    return instance;
+  };
+  const auto window = open(1), compute = open(0);
+  return VULKAN_HPP_DEFAULT_DISPATCHER.vkDestroySurfaceKHR ? 0 : 1;
+}
+""")
+            subprocess.run([build_app(root, root / "build", backend="vulkan")], check=True)
+
     def test_cpp_owns_data_and_reuses_one_runtime(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

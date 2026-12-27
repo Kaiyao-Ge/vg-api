@@ -128,7 +128,7 @@ Download the archive for Windows or Linux from the [Releases](https://github.com
 
 The first one prints `84`. The other two open a window. All three use the GPU. If the computer has no GPU that supports Vulkan 1.3, run the first one with `--target native`. [Installation](docs/install.md) lists the libraries that each system needs and describes how to compile VG from source.
 
-You need only the `vg` command to write and run VG programs. Programs that call C or C++ functions also need the corresponding compiler. The folder that `.\vg build` produces can be copied to another computer with the same operating system and run there. On Linux, that computer also needs libpng.
+You need only the `vg` command to write and run VG programs. Programs that call C or C++ functions also need the corresponding compiler. The folder that `.\vg build` produces can be copied to another computer with the same operating system and run there.
 
 | Target | Where `gpu` functions run | Requires |
 |---|---|---|
@@ -156,7 +156,7 @@ After you install Doxygen and run `cmake -S . -B build/cmake` again, `cmake --bu
 
 VG is an experimental project. The syntax and the rules may change before the first stable release. The current limits are:
 
-- The processor must be x86-64 and the system must be Windows or Linux. The `vulkan` target requires a GPU that supports Vulkan 1.3.
+- The processor must be x86-64 and the system must be Windows 10 or later, or Linux. The Linux download runs on Ubuntu 18.04 and later. The `vulkan` target requires a GPU that supports Vulkan 1.3.
 - The only numeric types are 32-bit `int` and `float`, and vectors and 4×4 matrices of `float`.
 - The `native` target runs on a single thread and supports compute only. Its `gpu` functions cannot use vectors or matrices.
 - Ray tracing, geometry shaders, tessellation and mesh shaders are not supported yet.
@@ -170,5 +170,5 @@ VG is released under the [MIT License](LICENSE). The following parts come from o
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) is adapted from micrograd by Andrej Karpathy.
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) is ported from WebGL Fluid Simulation by Pavel Dobryakov.
 - The build uses the LLVM that comes with llvmlite. Its license is installed with the package.
-- The Windows download from Releases also contains libpng, zlib, Vulkan-Hpp and the MinGW-w64 runtime, and the Linux download also contains Vulkan-Hpp. Their licenses are in the folder `licenses/` of the package.
+- The downloads from Releases also contain libpng, zlib and Vulkan-Hpp, and the Windows download also contains the MinGW-w64 runtime. Their licenses are in the folder `licenses/` of the package.
 - `assets/coffee.png` is a photograph by Rachel Michetti, taken from [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html) and released under CC0.

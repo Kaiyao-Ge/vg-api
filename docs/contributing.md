@@ -74,11 +74,11 @@ GitHub Actions builds and tests VG for pushes to `main` and for pull requests. I
 
 ## Releases
 
-The version is in the `project` line of `CMakeLists.txt`, and the release notes are in `.github/release.md`. After both are committed to `main`, first run Release by hand on the Actions page of GitHub. It makes the archives for Windows and Linux and tries them in an environment without build tools. If it succeeds, push a tag whose name is `v` followed by the version:
+The version is in the `project` line of `CMakeLists.txt`, and the release notes are in `.github/release.md`. After both are committed to `main`, first run Release by hand on the Actions page of GitHub. It makes the archives for Windows and Linux and tries them without build tools on Windows Server 2022 and 2025 and on the Ubuntu versions from 18.04 to 26.04. If it succeeds, push a tag whose name is `v` followed by the version:
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 GitHub Actions makes the archives again and creates a draft of the release. The Windows machines of GitHub have no GPU. Before publishing, therefore unpack the archive of the draft on a Windows computer with a GPU and run the three commands of [Checking the installation](install.md#checking-the-installation). Then publish the draft on the Releases page.

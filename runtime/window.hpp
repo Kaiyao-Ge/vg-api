@@ -123,7 +123,8 @@ struct AppWindow {
     x->XSetWMProtocols(display, handle, &closing, 1);
     const VkXlibSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR, nullptr, 0, display, handle};
     VkSurfaceKHR surface{};
-    if (vkCreateXlibSurfaceKHR(instance, &info, nullptr, &surface) != VK_SUCCESS)
+    const auto create = PFN_vkCreateXlibSurfaceKHR(instance.getProcAddr("vkCreateXlibSurfaceKHR"));
+    if (create(instance, &info, nullptr, &surface) != VK_SUCCESS)
       throw std::runtime_error("Cannot create X11 surface");
     x->XMapWindow(display, handle);
     return vk::UniqueSurfaceKHR(surface, instance);

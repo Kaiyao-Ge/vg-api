@@ -63,13 +63,13 @@ Each output folder belongs to only one program or module. The file `vg-files.txt
 - Programs are distinguished by the source file name without its extension. Two programs that are both called `main.vg` replace each other. Use `--out` to separate them.
 - If the folder belongs to a program with another name, or has contents but no list, the build reports an error and does not change any file. Choose another folder with `--out`, or empty this one.
 - If a build fails, the original files are restored. If a build was forcibly terminated, build once more.
-- To distribute a program, copy the whole folder. The executable file reads its code from `resources/` next to it. VG does not have to be installed on the target machine. The operating system must be the same, and a program that uses the GPU also needs a GPU driver. The PNG and zlib dynamic libraries that Windows needs are already in the folder. Linux uses the libpng of the system.
+- To distribute a program, copy the whole folder. The executable file reads its code from `resources/` next to it. VG does not have to be installed on the target machine. The operating system must be the same, and a program that uses the GPU also needs a GPU driver and, on Linux, the Vulkan loader. The PNG and zlib dynamic libraries that Windows needs are already in the folder. On Linux, the downloaded version of VG has libpng inside its programs, and a version compiled from source uses the libpng of the system.
 
 ## Environment variables
 
 | Variable | Effect |
 |---|---|
-| `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC |
+| `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC, and the C++ compiler must support C++20 |
 | `VG_PROFILE=1` | At the end of the program, also prints GPU times and frame intervals, see [Performance and storage](performance.md#measuring) |
 
 ## Exit codes

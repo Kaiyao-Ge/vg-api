@@ -56,11 +56,12 @@ The intermediate representation (`ir.hpp`) describes only typed computation. It 
 | `images`, `pipelines`, `launch`, `render` | Images, pipelines, dispatches and draws |
 | `schedule`, `plan` | Read `plan.txt` and execute its steps |
 | `diagnostics` | Collect errors on the GPU and locate them in the source code |
+| `vk` | Load the Vulkan library |
 | `window`, `presenter` | Windows and X11 windows, display, headless output |
 | `loader`, `aot` | Load `app.o` and provide the functions that the generated code calls |
 | `session`, `native` | Interface of C++ modules, interface of `extern cpu` functions |
 
-The launcher of the `native` target is not linked against Vulkan.
+The launcher of the `native` target does not use Vulkan. The launcher of `vulkan` loads it when it opens the GPU.
 
 ## Directories
 

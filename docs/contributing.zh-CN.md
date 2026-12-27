@@ -74,11 +74,11 @@ GitHub Actions 对 `main` 的推送和合并请求构建并测试 VG。它使用
 
 ## 发布
 
-版本号写在 `CMakeLists.txt` 的 `project` 一行，发布说明写在 `.github/release.md`。两者提交到 `main` 之后，先在 GitHub 的 Actions 页面手动运行 Release。它生成 Windows 和 Linux 的压缩包，并在没有构建工具的环境中试运行。成功后推送名称为 `v` 加版本号的标签：
+版本号写在 `CMakeLists.txt` 的 `project` 一行，发布说明写在 `.github/release.md`。两者提交到 `main` 之后，先在 GitHub 的 Actions 页面手动运行 Release。它生成 Windows 和 Linux 的压缩包，并在没有构建工具的 Windows Server 2022、2025 和 Ubuntu 18.04 到 26.04 上试运行。成功后推送名称为 `v` 加版本号的标签：
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 GitHub Actions 重新生成压缩包，并创建 Release 草稿。GitHub 的 Windows 机器没有显卡，所以发布之前要在有显卡的 Windows 电脑上解压草稿中的压缩包，执行[检查安装](install.zh-CN.md#检查安装)中的三条命令。然后在 Releases 页面发布。

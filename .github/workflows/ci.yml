@@ -90,7 +90,8 @@ jobs:
           VG_TEST_VULKAN=llvmpipe python3 -m tests \
             test_composition test_indexed_updates test_ports test_record_returns \
             test_storage.StorageTest test_storage.BindingGpuTest test_values test_versions \
-            test_overloads test_disjoint test_build
+            test_overloads test_disjoint test_build \
+            test_modules.ExternalTest.test_a_second_vulkan_instance_leaves_the_first_one_usable
 
       - name: Draw on llvmpipe
         env:

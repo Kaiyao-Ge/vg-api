@@ -525,23 +525,23 @@ struct Generator {
     std::vector<Vals> m;
     for (auto& column : parts(matrix)) m.push_back(parts(column));
     auto without = [](std::vector<int> all, int x) { return std::erase(all, x), all; };
-    auto minor = [&](auto& minor, const std::vector<int>& rows, const std::vector<int>& columns) -> Val {
+    auto det = [&](auto& det, const std::vector<int>& rows, const std::vector<int>& columns) -> Val {
       Val total;
       for (size_t k = 0; k < columns.size(); ++k) {
         Val term = m[columns[k]][rows[0]];
         if (rows.size() > 1)
-          term = b.op("fmul", term, minor(minor, {rows.begin() + 1, rows.end()}, without(columns, columns[k])));
+          term = b.op("fmul", term, det(det, {rows.begin() + 1, rows.end()}, without(columns, columns[k])));
         total = k ? b.op(k % 2 ? "fsub" : "fadd", total, term) : term;
       }
       return total;
     };
     const std::vector<int> all{0, 1, 2, 3};
-    const Val scale = b.op("fdiv", real(1), minor(minor, all, all));
+    const Val scale = b.op("fdiv", real(1), det(det, all, all));
     Vals columns;
     for (int c : all) {
       Vals column;
       for (int r : all) {
-        const Val value = minor(minor, without(all, c), without(all, r));
+        const Val value = det(det, without(all, c), without(all, r));
         column.push_back(b.op("fmul", scale, (r + c) % 2 ? b.negative(value) : value));
       }
       columns.push_back(joined(inner(matrix.kind), column));
