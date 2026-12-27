@@ -210,25 +210,23 @@ Node materialize(Nodes steps, const Arrays& arrays, const Set<>& live, const Set
   }
 
   // Only arrays with storage outside the group have a length to give. Known lengths were compared before.
-  // A live result takes the length of the inputs. If it is one of them, its old length gives the count.
+  // A live result takes the length of the inputs.
   Set<Node> old, grown, bounds;
   for (auto& edge : edges)
     for (auto& [a, version] : edge.inputs)
       if (!version) old.add(a);
   for (Node s : steps)
     if (live.has(s->args[0]->name) && s->op != Reduce) grown.add(s->args[0]);
-  auto both = std::ranges::find_if(steps, [&](Node s) { return old.has(s->args[0]) && grown.has(s->args[0]); });
-  bounds.add(both == steps.end() ? steps[0]->args[1] : (*both)->args[0]);
-  Node compared = last;  // An error names the step whose inputs differ.
+  bounds.add(steps[0]->args[1]);
+  Node compared = last;  // An error names the step whose lengths this launch compares.
   for (Node s : steps) {
     auto parts = domain(s);
     auto differs = [&](Node a) {
       return live.has(a->name) || extentOf(a, arrays) != extentOf(parts[0], arrays);
     };
     if (!std::ranges::any_of(parts, differs)) continue;
-    compared = s;
     for (Node a : parts)
-      if (old.has(a) || (!grown.has(a) && !removed.has(a))) bounds.add(a);
+      if ((old.has(a) || (!grown.has(a) && !removed.has(a))) && bounds.add(a)) compared = s;
   }
   Steps args{index};
   for (Node a : bounds) args.push_back(make(Length, I32, {a}));
@@ -289,6 +287,13 @@ std::vector<size_t> groups(Nodes operations, const Arrays& arrays, const Set<>& 
   int barrier = 0, compared = 0;  // The last step that compares lengths at run time, counted from one.
   Size size;
   auto edges = streamEdges(operations);
+  // Without storage, the result of a map has no length to compare. One of the inputs must stand for it.
+  auto comparable = [&](Node map) {
+    Node to = map->args[0];
+    return dynamic.has(to->name) || std::ranges::any_of(domain(map).skip(1), [&](Node a) {
+      return extentOf(a, arrays) == extentOf(to, arrays);
+    });
+  };
   for (size_t i = 0; i < operations.size(); ++i) {
     Node step = operations[i], prev = i ? operations[i - 1] : Node{};
     const int here = int(i);
@@ -306,7 +311,7 @@ std::vector<size_t> groups(Nodes operations, const Arrays& arrays, const Set<>& 
       if (prev && only(prev->args[0]) && !same(to, prev->args[0]) && (i < 2 || ends[i - 2] != i - 1) &&
           // Scatter may write a different index before another lane reads it.
           ((prev->op == Filter && step->op == Map && !same(prev->args[1], to) && arrays.has(prev->args[1]->name)) ||
-           (prev->op == Map && is(step, Reduce, Scan))))
+           (prev->op == Map && is(step, Reduce, Scan) && comparable(prev))))
         ends[i - 1] = i;
       barrier = here + 1;
       continue;
@@ -345,6 +350,19 @@ Arrays knownArrays(const Program& program, const Function& fn) {
   return result;
 }
 
+// The known arrays, and the parameters of a GPU function that are passed by value. These keep their contents, so they
+// share no storage with an array that a step writes. Their shapes are unknown, and joined steps compare only numbers of
+// elements.
+Arrays separateArrays(const Program& program, string_view name) {
+  auto& fn = program.functions.at(name);
+  auto result = knownArrays(program, fn);
+  if (!fn.entry()) return result;
+  for (Node p : fn.params)
+    if (p->type->array() && p->type->rank == 1 && !fn.writable.has(p->name))
+      result[p->name] = {p->type, program.room(name, p)};
+  return result;
+}
+
 // All surviving callers, helper bodies and fusion intervals share one liveness check.
 //
 // A parameter belongs to the caller, and is not the global array of the same name.
@@ -356,10 +374,9 @@ std::pair<Set<Node>, Set<Node>> internalArrays(const Table<Function>& functions,
       if (!has(fn.params, array)) found.add(array);
     };
     auto observe = [&](auto& observe, Node node) -> void {
-      if (node->op == Length) return note(lengths, node->args[0]);
-      if (node->type->array()) note(visible, node);
-      for (Nodes list : {node->args, node->body})
-        for (Node child : list) observe(observe, child);
+      if (is(node, Length, Axis)) note(lengths, node->args[0]);
+      else if (node->type->array()) note(visible, node);
+      for (Node child : operands(node) + node->body) observe(observe, child);
     };
     std::vector<Steps> region;
     if (auto known = regions.find(name)) region = *known;
@@ -457,12 +474,8 @@ void lowerStreams(Program& program) {
   for (auto& [name, fn] : program.functions) {
     if (!fn.entry() && fn.stage != "cpu") continue;
     auto arrays = knownArrays(program, fn);
+    auto separate = separateArrays(program, name);
     auto live = program.live(name);
-    // A parameter that is passed by value keeps its contents, so it shares no storage with an array that a step writes.
-    // Its shape is unknown, and joined steps compare only numbers of elements.
-    auto separate = arrays;
-    for (Node p : fn.entry() ? fn.params : std::vector<Node>())
-      if (p->type->array() && p->type->rank == 1 && !fn.writable.has(p->name)) separate[p->name] = {p->type, program.room(name, p)};
 
     auto fused = [&](Nodes body, bool runs) {
       Steps operations;
@@ -513,7 +526,7 @@ void lowerStreams(Program& program) {
 
   for (auto& [name, fn] : program.functions) {
     if (!fn.entry()) continue;
-    auto arrays = knownArrays(program, fn);
+    auto arrays = separateArrays(program, name);  // The lengths that `groups` has compared.
     auto live = program.live(name);
     Set<Node> hidden;
     for (Node a : removed)
@@ -550,13 +563,6 @@ void lowerStreams(Program& program) {
           }
         }
       } else if (streams(first)) {
-        for (Node s : Nodes(steps).drop(1)) {
-          Node to = s->args[0], source = s->args[1];
-          // The launch cannot compare the length of a result without storage.
-          if (hidden.has(to) && !live.has(to->name) && extentOf(source, arrays) != extentOf(to, arrays))
-            entering.push_back(make(Fits, {make(Capacity, I32, {source}), make(Capacity, I32, {to})}, "equal", {},
-                                    s->site));
-        }
         out.push_back(materialize(steps, arrays, live, hidden));
       } else {
         out.push_back(first);

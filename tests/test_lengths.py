@@ -3,6 +3,7 @@ import unittest
 
 from .cases import each
 from .differential import launched, mismatch, observe
+from .gpu import GpuTest
 from .programs import parse
 from .reference import evaluate
 from .test_app import APPLICATIONS
@@ -449,9 +450,10 @@ LONGER = LAUNCHES + """Array<int> h(8);
 gpu void go() { h = map(a,inc); }
 gpu void into(Array<int> x, Array<int>& y) { y = map(x,inc); }
 cpu void main() { BODY }"""
+PICKED = "gpu void pick() { r = filter(q,low); } Array<int> r(4); Array<int> q(4); Array<int> t(4); "
 
 
-class LengthTest(unittest.TestCase):
+class LengthTest(GpuTest):
     # The interpreter does not model which arrays have a varying length.
     @each({
         "fixed": (LONGER.replace("BODY", "go(); show(h);"), ([], "E0202")),
@@ -469,6 +471,21 @@ cpu void main() { sel(3); run(a); show(b); int m = 3; Array<int> r(m); run(r); }
             for options in ({}, {"fuse": False}):
                 with self.subTest(target=target, options=options):
                     self.assertEqual(observe(source, target, options), expected)
+
+    @each({"map and scan": ("t = map(a,inc); r = scan(t);", "Array<int> a(n);"),
+           "map of two and scan": ("t = map(b,a,add); r = scan(t);", "Array<int> a(4); Array<int> b(n);"),
+           "map of two": ("r = map(b,a,add);", "Array<int> a(4); Array<int> b(n);")})
+    def test_earlier_error(self, _, code, arrays):
+        """A launch compares lengths, not the function that starts it."""
+        values, error = self.report(f"""Array<int> r(4); Array<int> c(4); Array<int> k(4); Array<int> t(4); Array<int> q(4);
+gpu int inc(int x) {{ return x + 1; }}
+gpu int add(int x, int y) {{ return x + y; }}
+gpu bool low(int x) {{ return x < 3; }}
+gpu void other() {{ r = filter(q, low); }}
+gpu void run(Array<int> a, Array<int> b, int far) {{ parallel for (int i : range(3)) c[i] = b[k[i]+far]; {code} }}
+cpu void go(int n, int far) {{ {arrays} print(1); run(a,{'b' if 'b(' in arrays else 'a'},far); print(r[0]); }}
+cpu void main() {{ other(); go(4,0); go(3,9); }}""")
+        self.assertIn("E0201  Array index out of bounds (index 9, length 3)", error)
 
     @each(CAPACITIES)
     def test_capacity_of_a_call(self, name, functions, body, values=None):
@@ -501,6 +518,36 @@ gpu void f() {
 cpu void main() { f(); }"""
         with self.assertRaisesRegex(ValueError, "E0202  <source>:5:16 .*The length of y must be known before the GPU"):
             parse(source)
+
+    @each({
+        "first map": ("Array<int> r(4); Array<int> q(4); Array<int> z(3);",
+                      "Array<int> t = map(a,b,add); r = map(t,a,add);", 0, ("", "run(r,r);")),
+        "second map": ("Array<int> r(5); Array<int> q(4); Array<int> z(4);",
+                       "Array<int> t = map(a,b,add); r = map(t,a,add);", 1, ("run(r,r);",)),
+        "map of selections": ("Array<int> r(8); Array<int> q(8); Array<int> z(8); Array<int> x(8); Array<int> y(8); Array<int> t(8);",
+                              "x = filter(a,low); y = filter(b,odd); t = map(x,y,add); r = scan(t);", 2),
+        "scan of a map": (PICKED + "Array<int> z(3);",
+                          "t = map(a,b,add); r = scan(t);", 0, ("", "pick();")),
+        "scan into an input": (PICKED + "Array<int> z(4);",
+                               "t = map(a,r,add); r = scan(t);", 0, ("pick();",)),
+        "sum of selections": ("Array<int> r(8); Array<int> q(8); Array<int> z(8); Array<int> x(8); Array<int> y(8); Array<int> t(8);",
+                              "x = filter(a,low); y = filter(b,odd); t = map(x,y,add); s = sum(t);", 2),
+    })
+    def test_position(self, _, arrays, code, step, earlier=("",)):
+        """The error names the statement whose lengths differ, also if one launch runs several statements."""
+        lines = code.replace("; ", ";\n")
+        source = f"""{arrays} int s;
+gpu bool low(int x) {{ return x < 3; }}
+gpu bool odd(int x) {{ return x % 2 == 1; }}
+gpu int add(int x, int y) {{ return x + y; }}
+gpu void run(Array<int> a, Array<int> b) {{
+{lines}
+}}
+cpu void main() {{ for (int i=0; i<q.length(); ++i) {{ q[i] = i; if (i < z.length()) z[i] = i; }} EARLIER print(0); run(q,z); print(1); }}"""
+        for call in earlier:  # With other lengths.
+            values, error = self.report(source.replace("EARLIER", call))
+            self.assertEqual(values, (0,))
+            self.assertRegex(error, rf"^E0202  .*\n  <source>:{6 + step}:")
 
     def test_compare_once(self):
         """Compared arrays share the checked count, in any order."""

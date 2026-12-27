@@ -212,8 +212,11 @@ std::optional<bool> covers(const Program& program, string_view name, Node count,
   // Never read back a count just for this.
   if (is(count, Indirect, DeviceLength)) return count->op == Indirect && count->name == a->name;
   auto fixed = program.fixed(name);
+  auto live = program.live(name);
   auto known = [&](Node side) -> std::optional<int64_t> {
     if (side->op == Literal) return int64_t(constant(side).number);
+    if (side->op == Length && has(program.functions.at(name).params, side->args[0]) && !live.has(side->args[0]->name))
+      return program.room(name, side->args[0]).number;
     auto array = is(side, Length, Axis) ? fixed.find(side->args[0]->name) : nullptr;
     if (!array) return {};
     auto sides = program.shapes.find(side->args[0]->name);

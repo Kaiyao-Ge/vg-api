@@ -68,6 +68,15 @@ std::vector<Node> directAccesses(Node loop) {
   return result;
 }
 
+bool mayFail(const Program& program, Nodes nodes) {
+  auto fails = [](Nodes nodes) {
+    return std::ranges::any_of(walk(nodes), [](Node n) {
+      return n->op == Valid || (n->op == Sample && n->name == "cube") || (n->op == Var && n->type == DEPTH);
+    });
+  };
+  return fails(nodes) || std::ranges::any_of(helpers(program, nodes), [&](auto& helper) { return fails(helper.second.body); });
+}
+
 std::vector<string_view> dispatchArrays(const Program& program, const Batch& batch, Node loop) {
   Node count = loop->args[1];
   if (is(count, Range, Indirect) || (count->op == Length && program.live(batch.function).has(count->args[0]->name)))

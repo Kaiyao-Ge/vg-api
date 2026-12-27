@@ -17,9 +17,10 @@ bool movable(Node expr) {
   return std::ranges::all_of(walk(expr), [](Node n) {
     // The launch may report an error, and a division by zero must not come first.
     if (is(n, Div, Mod)) return n->type != I32 || (n->args[1]->op == Literal && integer(n->args[1]) > 0);
+    if (n->op == Builtin) return !among(n->name, "nextFrame", "textAt");  // One ends the frame, the other can fail.
     return is(n, Var, Global, Literal, Cast, Neg, Not, BitNot, Add, Sub, Mul, BitAnd, BitOr, BitXor, ShiftLeft,
-              ShiftRight, Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual, Select, Member, Construct, Builtin,
-              Length, Axis);
+              ShiftRight, Less, LessEqual, Greater, GreaterEqual, Equal, NotEqual, Select, Member, Construct, Length,
+              Axis);
   });
 }
 
@@ -32,13 +33,11 @@ bool readsOld(Node loop, const Table<Node, Node>& bindings) {
     return std::ranges::any_of(written, [&](Node w) { return !same(w, a) && same(bindings.get(w, w), array); });
   };
   auto visit = [&](auto& visit, Node node) -> bool {
-    if (is(node, Length, Axis)) return false;
     if (is(node, For, While))  // The next pass reads what this one has written.
       for (Node n : walk(node))
         if (n->op == Store) written.add(n->args[0]);
-    for (Nodes list : {node->args, node->body})
-      for (Node n : list)
-        if (visit(visit, n)) return true;
+    for (Node n : operands(node) + node->body)
+      if (visit(visit, n)) return true;
     if (node->op == Store) written.add(node->args[0]);
     return node->type->array() && node->op == Var && alias(node);
   };
@@ -57,7 +56,7 @@ struct Group {
   Set<Node> renewed = {};          // The arrays that move to new storage, because the loop still reads old elements.
   const Site* site = nullptr;      // The call that an error names.
   bool checked = false;            // A subscript can still fail.
-  bool natural = true;             // The range is certainly not negative.
+  bool natural = false;            // The launch certainly accepts the range.
 };
 
 struct Joiner {
@@ -81,6 +80,18 @@ struct Joiner {
     auto a = known(n->args[0]), b = known(n->args[1]);
     if (!a || !b) return {};
     return n->op == Add ? *a + *b : *a * *b;
+  }
+
+  // Returns true if no axis of this range is negative and an int holds the number of elements. A launch then accepts it,
+  // unless the device has a lower limit.
+  bool natural(Node count) const {
+    auto sides = axes(count);
+    if (is(sides[0], Length, Axis) && (sides.size() == 1 || same(count, shape(sides[0]->args[0])))) return true;
+    int64_t total = 1;
+    return std::ranges::all_of(sides, [&](Node n) {
+      auto side = known(n);
+      return side && *side >= 0 && !__builtin_mul_overflow(total, *side, &total) && total <= INT32_MAX;
+    });
   }
 
   // Returns true if the CPU knows this value. It may have to wait for any other value, such as an int that holds the
@@ -142,9 +153,10 @@ struct Joiner {
     for (Node n : walk(loop->body))
       if (n->op == Let) rename(n->args[0]);
 
-    Node count = loop->args[1];
+    Node count = loop->args[1], range = substitute(count, outer);
+    group.ranges = axes(range), group.natural = natural(range);
     auto holds = [&](Node test) { return require(group.tests, substitute(test, outer)); };
-    if (is(count, Literal, Length))
+    if (group.natural && group.ranges.size() == 1)
       for (Node n : directAccesses(loop))
         if (!holds(make(LessEqual, BOOL, {count, make(Length, I32, n->args.first(1))}))) return {};
     for (Node length : loop->args.skip(2)) {
@@ -161,11 +173,7 @@ struct Joiner {
       if (std::ranges::all_of(tests, holds)) group.loop = plain;
       else group.tests = before;
     }
-    for (Node n : axes(count)) {
-      group.ranges.push_back(substitute(n, outer));
-      group.natural &= is(n, Literal, Length, Axis);
-    }
-    group.checked = contains(group.loop, Valid);
+    group.checked = mayFail(program, {group.loop});
     group.loop = substitute(replace(group.loop, {.args = group.loop->args.first(2), .name = ""}), inner);
     for (Node n : walk(group.loop)) {
       if (n->op != Store || group.renewed.has(n->args[0])) continue;
@@ -182,6 +190,11 @@ struct Joiner {
     if (next.checked && (group.checked || !group.natural)) return false;
     // The old and the new storage of all these arrays would exist at the same time.
     if (!group.renewed.empty() && !next.renewed.empty()) return false;
+    auto before = program.effects(group.loop), after = program.effects(next.loop);
+    // The CPU would compute the next range after the writes of these loops.
+    for (Node n : next.ranges)
+      for (auto& [key, mode] : program.effects(n))
+        if (mode != "size" && writes(before.get(key))) return false;
     auto lanes = axes(group.loop->args[0]), own = axes(next.loop->args[0]);
     if (lanes.size() != own.size()) return false;
     auto tests = group.tests;
@@ -195,7 +208,7 @@ struct Joiner {
     auto body = each(next.loop->body, [&](Node s) { return substitute(s, index); });
     Node loop = replace(group.loop, {.body = group.loop->body + Nodes(body)});
 
-    auto before = program.effects(group.loop), after = program.effects(next.loop), uses = program.effects(loop);
+    auto uses = program.effects(loop);
     auto renewed = group.renewed;
     renewed.add(next.renewed);
     Set<Node> arrays;

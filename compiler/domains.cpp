@@ -447,26 +447,19 @@ void bindLengths(Program& program) {
       int common = sources.begin()->first;
       const bool hosted = !source && (!to || !live.has(to->name));
       if (sources.size() > 1 && !hosted) {
-        if (source || std::ranges::any_of(sources, [&](auto& s) { return counts.has(s.first); })) {
-          std::vector<Node> lengths;
-          for (auto& [e, size] : sources) {
-            auto count = counts.find(e);
-            lengths.push_back(count ? make(DeviceLength, I32, {*count}) : bind(bind, size));
-          }
-          Node n = lengths[0];
-          for (Node other : Nodes(lengths).skip(1))
-            n = make(CheckedCount, I32, {faultBuffer(program), n, other}, {}, {}, loop->site);
-          auto [count, check] = publishCount(program, n);
-          counts[common = ++last] = count;
-          for (auto& [_, e] : extents)
-            if (sources.has(e)) e = common;
-          out.push_back(check);
-        } else {
-          std::vector<Node> rooms;
-          for (auto& [_, size] : sources) rooms.push_back(make(Capacity, I32, size->args));
-          for (Node room : Nodes(rooms).skip(1))
-            before.push_back(make(Fits, {rooms[0], room}, "equal", {}, loop->site));
+        std::vector<Node> lengths;
+        for (auto& [e, size] : sources) {
+          auto count = counts.find(e);
+          lengths.push_back(count ? make(DeviceLength, I32, {*count}) : bind(bind, size));
         }
+        Node n = lengths[0];
+        for (Node other : Nodes(lengths).skip(1))
+          n = make(CheckedCount, I32, {faultBuffer(program), n, other}, {}, {}, loop->site);
+        auto [count, check] = publishCount(program, n);
+        counts[common = ++last] = count;
+        for (auto& [_, e] : extents)
+          if (sources.has(e)) e = common;
+        out.push_back(check);
       }
       publish();
       if (to) extents[to] = common;

@@ -16,15 +16,13 @@ struct Accesses {
 Accesses accesses(const Program& program, Node loop, Node array, Nodes nodes) {
   Accesses result;
   auto visit = [&](auto& visit, Node n) -> void {
-    if (is(n, Length, Axis)) return;
     if (is(n, Load, Store) && same(n->args[0], array) && same(n->args[1], loop->args[0]) && n->name.empty()) {
       ++result.own;
       for (Node x : n->args.skip(2)) visit(visit, x);
       return;
     }
     result.other |= same(n, array) || (n->op == Call && capturedReads(program, n).has(array->name));
-    for (Nodes list : {n->args, n->body})
-      for (Node x : list) visit(visit, x);
+    for (Node x : operands(n) + n->body) visit(visit, x);
   };
   for (Node n : nodes) visit(visit, n);
   return result;
@@ -104,15 +102,14 @@ struct Readers {
   // The parts of an expression run from left to right, and its statements before them. It reads the arrays that it
   // names after all of them, as in s[f(&s)].
   void read(string_view name, Node node, Arrays& live) {
-    if (is(node, Length, Axis, Capacity)) return;
     if (node->op == Call && program.functions.has(node->name)) return call(name, node, live, false);
     auto add = [&](Node n) {
       if (n->type->array() && n->op == Var) live.add(flow.variable(name, n->name));
     };
     add(node);
-    for (Node n : node->args) add(n);
-    for (Nodes list : {node->args, node->body})
-      for (size_t i = list.size(); i--;) read(name, list[i], live);
+    const auto parts = operands(node), steps = node->body + parts;
+    for (Node n : parts) add(n);
+    for (size_t i = steps.size(); i--;) read(name, steps[i], live);
   }
 
   void call(string_view name, Node node, Arrays& live, bool statement) {
@@ -267,9 +264,11 @@ struct Readers {
         auto [own, other] = accesses(program, loop, a, body.skip(i + 1));
         unread = !own && !other;
       }
-      // The launch still reports a range that exceeds the array.
-      if (!unread || !(joined.has(name) || whole(name, loop, a))) result.push_back(s);
-      else if (contains(s->args[2], Valid, Call))  // It may report an error.
+      // The launch still reports a range that exceeds an array.
+      auto safe = [&](Node access) { return joined.has(name) || whole(name, loop, access->args[0]); };
+      if (!unread || !safe(s)) result.push_back(s);
+      else if (mayFail(program, s->args.skip(2)) ||
+               !std::ranges::all_of(directAccesses(replace(loop, {.body = Nodes{s}})), safe))
         result.push_back(make(Let, {program.temporary(a->name, {}, a->type->element), s->args[2]}, {}, {}, s->site));
     }
     Node changed = replace(loop, {.body = result});

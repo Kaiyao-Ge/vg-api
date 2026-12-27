@@ -16,7 +16,7 @@ void bindScalars(Program& program);
 // Before its launches, an entry gives each result of variable length a length that the launches can write.
 //
 // A launch over complete arrays requires equal lengths. The host compares the lengths that it knows. On Vulkan, if
-// only the device knows one of them, a separate launch compares them and publishes the common count, or zero if they
-// differ.
+// only the device knows one of them or the length of the result, a separate launch compares them and publishes the
+// common count, or zero if they differ.
 void bindLengths(Program& program);
 }

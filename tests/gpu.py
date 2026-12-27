@@ -4,6 +4,7 @@ import io
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -42,6 +43,20 @@ class GpuTest(unittest.TestCase):
     def run_program(self, source, storage=STORAGE, **options):
         _, values, stats = self.execute(source, storage, **options)
         return values, stats
+
+    def report(self, source, targets=("vulkan", "native")):
+        """Run a program that fails. Returns what it prints and the error, which depend on neither target nor fusion."""
+        found = set()
+        for target in targets:
+            for fuse in (True, False):
+                with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), \
+                        self.assertRaises(subprocess.CalledProcessError) as failed:
+                    tools.render(source, Path(tmp), self.device if target == "vulkan" else "", target=target, fuse=fuse)
+                before, error = failed.exception.stdout.split("VG E", 1)
+                values = tuple(int(s) for s in before.splitlines() if re.fullmatch(r"-?\d+", s))
+                found.add((values, "E" + error.replace("GPU array", "Array").strip()))
+        self.assertEqual(len(found), 1, found)
+        return found.pop()
 
     def compute(self, source, *, dispatches=None, waits=None, arrays=None, fuse=True,
                 indirect=None, reads=None, reference=False):

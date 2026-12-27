@@ -189,6 +189,14 @@ Table<string_view> arguments(Nodes params, Nodes args, const Table<string_view>&
   return result;
 }
 
+std::vector<Node> operands(Node node) {
+  if (!is(node, Length, Axis, Capacity)) return {node->args.begin(), node->args.end()};
+  std::vector<Node> result = node->args.skip(1) + Nodes();
+  Node array = node->args[0];
+  for (; is(array, Member, Layer, Level); array = array->args[0]) result = array->args.skip(1) + result;
+  return array->args.empty() && array->op != Call ? result : Nodes{array} + result;
+}
+
 Table<Function> helpers(const Program& program, Nodes roots) {
   Table<Function> result;
   auto visit = [&](auto& visit, Nodes nodes) -> void {
@@ -256,7 +264,7 @@ Access inspect(Node root, const Table<Function>& functions) {
       access.pixels.add(bound(resourceName(args[0])), node->site);
     if (op == Load && args[0]->type == DEPTH) op = Sample;  // A depth image is always bound whole.
     if (among(op, Instance, Load, Store, Length)) measured(args[0]->name);
-    if (op == Axis) args.erase(args.begin());  // A kernel receives an axis as an integer and does not access the array.
+    if (op == Axis) args = operands(node);  // A kernel receives an axis as an integer and does not access the array.
     if (among(op, Clear, Present)) {
       mark(resourceName(args[0]), op == Clear ? "write" : "read");
     } else if (op == Filter && node->type != VOID) {

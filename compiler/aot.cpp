@@ -297,7 +297,7 @@ struct Generator {
       }
       case Packet: return rt("domain", POINTER, {expr(a[0])});
       case Grow: return rt("grow", POINTER, {expr(a[0])});
-      case Fits: return rtAt("range", NONE, exprs(a) + Vals{whole(name == "equal")}, node);
+      case Fits: return rtAt("range", NONE, exprs(a) + Vals{whole(0)}, node);
       case Pack: return rt("pack", POINTER, {b.cast("bitcast", expr(a[0]), WHOLE)});
       case Word: return b.cast("bitcast", rt("word", WHOLE, {expr(a[0])}), kind);
       case Index: {

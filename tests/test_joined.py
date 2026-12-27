@@ -1,5 +1,4 @@
 """Loops of GPU functions that follow each other share a launch, if no iteration needs what another one writes."""
-import re
 import subprocess
 import tempfile
 import unittest
@@ -51,6 +50,14 @@ PLACES = {
     "value of the CPU": ("twice(a,&b); int m = k*2; add(a,&c,m+1); add(b,&b,m);", 1),
     "value that depends on a loop": ("twice(a,&b); int m = b[1]; add(a,&c,m);", 2),
 }
+# The loop NEXT comes first.
+WRITTEN = """Array<int> w(4); Array<int> b(4); Array<int> c(4);
+gpu void go() {
+    NEXT
+    parallel for (int i : range(w[0])) { if (i < w.length()) w[i] = 1; }
+    parallel for (int i : range(w[0])) { if (i < b.length()) b[i] = 5; }
+}
+cpu void main() { w[0] = 4; go(); print(w[0]); print(b[0]); print(b[2]); }"""
 ADD = "gpu void add(Array<int> u, Array<int>& v, int k) { parallel for (int i : range(u.length())) v[i] = u[i] + k; }\n"
 # The names of the caller are those of the loops.
 NAMES = """gpu void spot(Array<int,2>& v, int row, int column) {
@@ -65,6 +72,59 @@ cpu void draw(int x, int y, Array<int,2>& w) {
 }
 cpu void main() { Array<int,2> w(3,4); draw(2,1,&w); for (int i=0; i<12; ++i) print(w[i/4,i%4]); }
 """
+# The program, its number of launches and what it prints. A function that computes a range from an array launches a
+# shader for this first.
+RANGES = {
+    "written": (WRITTEN.replace("NEXT", ""), 2 + 2, [1, 5, 0]),
+    "written by the second of three": (WRITTEN.replace("NEXT", "parallel for (int i : range(w[0])) if (i < 4) c[i] = i;"),
+                                       2 + 2, [1, 5, 0]),
+    "written by another call": ("""Array<int> w(4); Array<int> b(4);
+gpu void one(Array<int>& v) { parallel for (int i : range(v[0])) { if (i < v.length()) v[i] = 1; } }
+gpu void two(Array<int> v, Array<int>& u) { parallel for (int i : range(v[0])) { if (i < u.length()) u[i] = 5; } }
+cpu void main() { w[0] = 4; one(&w); two(w,&b); print(w[0]); print(b[0]); print(b[2]); }""", 2 + 2, [1, 5, 0]),
+    "not written": ("""Array<int> w(4); Array<int> b(4); Array<int> c(4);
+gpu void go() {
+    parallel for (int i : range(w[0])) { if (i < 4) c[i] = i; }
+    parallel for (int i : range(w[0])) { if (i < 4) b[i] = c[i] + 5; }
+}
+cpu void main() { w[0] = 3; go(); print(w[0]); print(b[2]); print(b[3]); }""", 1 + 1, [3, 7, 0]),
+}
+# A statement between two calls, and the number of launches. The first call must not see its effect.
+BETWEEN = {
+    "length of a string": ("int k = s.length();", 1),
+    "function without a check": ("int k = max(2, abs(-3));", 1),
+    "time of the frame": ("int k = seconds() < 0.0 ? 0 : 1;", 1),
+    "next frame": ("int k = nextFrame() ? 1 : 1;", 2),
+}
+CUBE = """Images<vec4> m(5,4,4); Array<int> a(4); Array<int> b(4); Array<float> c(4);
+gpu float look(int i) { return cube(m, vec3(1.0,float(i),0.0)).x; }
+gpu void f() { parallel for (int i : range(4)) b[i] = FIRST; }
+gpu void g() { parallel for (int i : range(4)) c[i] = look(i); }
+cpu void main() {
+    f();
+    g();
+    print(b[2]); print(c[0]);
+}"""
+# Both ranges fail.
+FAILING = """const int n = -1;
+Array<int> a(2000); Array<int,3> b(2,2,2); Array<int,3> c(2,2,2);
+gpu void f() { parallel for (int x, int y, int z : range(RANGE)) if (x<2 && y<2 && z<2) b[x,y,z] = 1; }
+gpu void g() { parallel for (int x, int y, int z : range(RANGE)) if (x<2 && y<2 && z<2) c[x,y,z] = a[b[x,y,z]+1]; }
+cpu void main() {
+    f();
+    g();
+    print(b[1,1,1]); print(c[1,1,1]);
+}"""
+HELPERS = """Array<int> a(4); Array<int> b(4); Array<int> c(4);
+gpu int right(int i) { if (i < 0) return 0; return a[i+1]; }
+gpu int left(int i) { if (i > 10) return 0; return a[i-1]; }
+gpu void f() { parallel for (int i : range(4)) b[i] = FIRST; }
+gpu void g() { parallel for (int i : range(4)) c[i] = SECOND; }
+cpu void main() {
+    f();
+    g();
+    print(b[0]); print(c[0]);
+}"""
 # Both calls contain the same variables of the helper.
 HELPER = """Array<int> a(65); Array<int> b(65); Array<int> c(65); Array<int> d(65); Array<int> e(65);
 gpu int mix(Array<int> x, Array<int> y, int i) { int v = y[i]; return (v*2 + x[i]*v) % 1009; }
@@ -174,18 +234,75 @@ cpu void main() { Array<int> a(9); Array<int> b(9); run(&a,&b,4); run(&b,&a,9); 
            "both": ("next(a,&c); next(b,&b);",)})
     def test_error(self, _, body):
         """The error names the call that it comes from, and what ran before it is visible."""
-        source = program("print(41); " + body + " print(42);", True)
-        reports = set()
-        for target in ("vulkan", "native"):
-            for fuse in (True, False):
-                with tempfile.TemporaryDirectory() as tmp, self.assertRaises(subprocess.CalledProcessError) as error:
-                    tools.render(source, Path(tmp), self.device if target == "vulkan" else "", target=target, fuse=fuse)
-                output = error.exception.stdout
-                self.assertIn("\n41\n", "\n" + output)
-                self.assertNotIn("\n42\n", output)
-                reports.add(re.sub("GPU array", "Array", output[output.index("VG E"):]).strip())
-        self.assertEqual(len(reports), 1, reports)
-        self.assertRegex(reports.pop(), r"E0201.*index 9, length 9[^$]*in next\(\)[^$]*in run\(\)[^$]*in main\(\)")
+        values, error = self.report(program("print(41); " + body + " print(42);", True))
+        self.assertEqual(values, (41,))
+        self.assertRegex(error, r"E0201.*index 9, length 9[^$]*in next\(\)[^$]*in run\(\)[^$]*in main\(\)")
+
+    @each({"both": ("right(i)", "left(i)", "E0201  Array index out of bounds (index 4, length 4)", ":2:", ":7:5"),
+           "second": ("i", "left(i)", "E0201  Array index out of bounds (index -1, length 4)", ":3:", ":8:5"),
+           "first": ("right(i)", "i", "E0201  Array index out of bounds (index 4, length 4)", ":2:", ":7:5")})
+    def test_error_in_a_helper(self, _, first, second, message, access, call):
+        """A helper that stays a function has checks of its own. The first loop that fails reports its call."""
+        _, error = self.report(HELPERS.replace("FIRST", first).replace("SECOND", second))
+        for part in (message, access, "called from ", call + " in main()"):
+            self.assertIn(part, error)
+
+    @each({"both": ("a[b[i]+5]", "E0201  Array index out of bounds (index 5, length 4)", ":6:5"),
+           "second": ("i", "E0202  cube expects six square images, got [5, 4, 4]", ":7:5")})
+    def test_error_of_a_cube(self, _, first, message, call):
+        _, error = self.report(CUBE.replace("FIRST", first), ["vulkan"])
+        self.assertIn(message, error)
+        self.assertIn(call + " in main()", error)
+
+    def test_error_of_a_depth_image(self):
+        _, error = self.report("""Depth z(1.0); Array<int> b(4); Array<float> c(4);
+gpu float look() { return sample(z, vec2(0.5,0.5)); }
+gpu void f() { parallel for (int i : range(4)) b[i] = i; }
+gpu void g() { parallel for (int i : range(4)) c[i] = look(); }
+cpu void main() {
+    f();
+    g();
+    print(b[2]); print(c[1]);
+}""", ["vulkan"])
+        self.assertIn("E0102  Cannot read z, which has four samples per pixel", error)
+        self.assertIn(":7:5 in main()", error)
+
+    @each({"sum": ("a.length()+1",), "product": ("2*n",), "axis": ("m.length(0)",)})
+    def test_error_of_a_short_array(self, _, count):
+        _, error = self.report(f"""const int n = 4;
+Array<int> a(7); Array<int,2> m(8,2); Array<int> b(8); Array<int> c(5);
+gpu void f() {{ parallel for (int i : range({count})) b[i] = i; }}
+gpu void g() {{ parallel for (int i : range({count})) c[i] = i; }}
+cpu void main() {{ f(); g(); print(b[1]); print(c[2]); print(a[0]); print(m[0,0]); }}""")
+        self.assertRegex(error, r"E0202  GPU range exceeds array length \(count 8, length 5\)[^$]* in g\(\)")
+
+    @each({"negative": ("n,2,2", "Negative range length (shape [-1, 2, 2])"),
+           "too large": ("a.length(),a.length(),a.length()", "Element count exceeds")})
+    def test_error_of_a_range(self, _, sides, message):
+        _, error = self.report(FAILING.replace("RANGE", sides))
+        self.assertIn(message, error)
+        self.assertIn(":6:5 in main()", error)
+
+    def test_error_of_an_argument(self):
+        """The CPU computes an argument after the earlier calls, if this can fail."""
+        for place in ("int k = s[2]; go(&a,n,k);", "go(&a,n,s[2]);"):
+            _, error = self.report('''gpu void go(Array<int>& a, int n, int k) { parallel for (int i : range(n)) if (i < a.length()) a[i] += k; }
+cpu void main() { Array<int> a(3); string s = "a"; int n = -1; go(&a,n,0); PLACE print(a[0]); }'''.replace("PLACE", place))
+            self.assertIn("E0202", error)
+
+    @each(BETWEEN)
+    def test_between(self, _, statement, launches):
+        source = LOOPS + f'''{ADD}cpu void main() {{
+    Array<int> a(9); Array<int> b(9); string s = "abc"; twice(a,&b); {statement} add(b,&a,k); print(a[1]);
+}}'''
+        values, stats = self.run_program(source)
+        self.assertEqual(stats["dispatches"], launches)
+        self.assertEqual(self.run_program(source, fuse=False)[0], values)
+
+    @each(RANGES)
+    def test_range(self, _, source, launches, expected):
+        self.assertEqual(evaluate(source)[0], expected)
+        self.compare(source, launches)
 
     def test_division(self):
         """A division between two launches runs after the first one, which reports an error here."""

@@ -185,6 +185,9 @@ bool among(const auto& value, const auto&... others) { return ((value == others)
 // The roots and all their descendants in preorder. The operands of a node come before its statements.
 std::vector<Node> walk(Nodes roots);
 inline std::vector<Node> walk(Node root) { return walk(Nodes{root}); }
+// What the evaluation of a node evaluates first. A length does not read the contents of its array, but it evaluates what
+// selects the array: a call, or the index of a layer.
+std::vector<Node> operands(Node node);
 bool has(Nodes list, Node node);
 // Returns true if the roots or their descendants contain a node that is structurally equal to this one.
 bool occurs(Node node, Nodes roots);

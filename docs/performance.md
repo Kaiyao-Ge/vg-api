@@ -55,8 +55,9 @@ The first two calls become one loop. Each iteration runs both bodies one after t
 
 - Each GPU call contains exactly one `parallel for` or `map`, or the loops follow each other in the same GPU function. They do not use images or arrays with a variable length. A `map` over a multidimensional array is fused with other `map` operations, but not with a multidimensional `parallel for`.
 - The ranges are equal in every dimension. If they are array lengths that the compiler does not know, the program compares them before the dispatch, and runs the loops separately if they differ. Loops in the same GPU function are fused only if the compiler knows that their ranges are equal.
+- The range of a later loop does not depend on data that an earlier loop writes. A range is computed when its loop starts, so `range(a[0])` reads `a[0]` after the earlier loops have written it.
 - No iteration reads or writes an element that another iteration writes. After `b[i] = …`, a later loop can use `b[i]`, but not `b[i-1]`.
-- At most one of the loops contains an index that has to be checked while it runs. Otherwise the program could report a different error than without fusing. If the range is an `int` variable, as in `range(n)`, the indices are usually checked while the loop runs, because the GPU may have computed the variable. A range such as `range(b.length())` avoids this.
+- At most one of the loops contains an index that has to be checked while it runs, including the indices in the functions that it calls. Otherwise the program could report a different error than without fusing. If the range is an `int` variable, as in `range(n)`, the indices are usually checked while the loop runs, because the GPU may have computed the variable. A range such as `range(b.length())` avoids this.
 - At most one of the loops moves an array to new storage because it still reads the old values. Otherwise the old and the new contents of several arrays would take memory at the same time.
 - One dispatch contains at most 16 loops and 12 arrays. With more large arrays in one loop, programs for the `native` target became slower in our measurements.
 

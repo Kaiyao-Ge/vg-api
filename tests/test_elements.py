@@ -81,9 +81,9 @@ cpu void main() {{
 }}"""
 
 
-def stored(source, array, **options):
-    """Whether a joined loop stores this array."""
-    loops = [batch for batch in parse(source, **options).plan if batch.function.startswith("fused_")]
+def stored(source, array, names="fused_", **options):
+    """Whether a joined loop, or one of another function, stores this array."""
+    loops = [batch for batch in parse(source, **options).plan if batch.function.startswith(names)]
     assert loops
     return any(name == array and "write" in mode for batch in loops for name, _, mode in batch.arrays)
 
@@ -102,6 +102,64 @@ class ElementsTest(GpuTest):
         source = program(body, read)
         self.assertEqual(stored(source, "s"), kept)
         self.compare(source)
+
+    @each({"call": ("print(get().data.length());", [22, 4]), "side of a call": ("print(get().table.length(1));", [22, 5]),
+           "layer": ("print(m[s[1]-20].length());", [9]), "side of a layer": ("print(m[s[1]-20].length(1));", [3]),
+           "field": ("print(shared.data.length());", [4])})
+    def test_length_of(self, name, body, expected):
+        """A length needs no contents, but the CPU reads what selects the array."""
+        source = f"""struct State {{ Array<int> data; Array<int,2> table; }};
+Array<int> s(4); Array<int> b(4); Array<int,2> t(4,5); Images<float> m(2,3,3);
+gpu void f() {{ parallel for (int i : range(4)) {{ s[i] = 20 + i; b[i] = i; }} }}
+cpu State get() {{ print(s[2]); return State{{b,t}}; }}
+cpu void main() {{ State shared = State{{b,t}}; f(); print(b[1]); {body} }}"""
+        self.assertEqual(self.run_program(source)[0], [1] + expected)
+        self.assertEqual(self.run_program(source, fuse=False)[0], [1] + expected)
+        self.assertEqual(stored(source, "s", names="f"), name != "field")
+
+    @each({"length": ("length()",), "side": ("length(1)",)})
+    def test_missing_layer(self, _, size):
+        for code in ("parallel for (int i : range(3)) { a[i] = 3; b[i] = 4; }", "a = map(x,three); b = map(a,three);"):
+            values, error = self.report(f"""Array<int> x(3); Array<int> a(3); Array<int> b(3); Images<float> m(2,3,3);
+gpu int three(int x) {{ return 3; }}
+gpu void f() {{ {code} }}
+cpu void main() {{ print(1); f(); print(m[a[0]].{size}); print(b[0]); }}""", ["vulkan"])
+            self.assertEqual(values, (1,))
+            self.assertIn("E0201  Array index out of bounds (index 3, length 2)", error)
+
+    @each({"in the loop": ("cube(m, vec3(1.0,float(i),0.0)).x",), "in a helper": ("look(m,i)",)})
+    def test_missing_side(self, _, value):
+        """The launch checks the images of `cube`, even if nobody reads the result."""
+        values, error = self.report(f"""Array<float> s(4); Array<int> b(4);
+gpu float look(Images<vec4> m, int i) {{ return cube(m, vec3(1.0,float(i),0.0)).x; }}
+gpu void f(Images<vec4> m) {{ parallel for (int i : range(4)) {{ s[i] = {value}; b[i] = i; }} }}
+cpu void go(int n) {{ Images<vec4> m(n,4,4); f(m); print(b[2]); }}
+cpu void main() {{ go(6); go(5); }}""", ["vulkan"])
+        self.assertEqual(values, (2,))
+        self.assertIn("E0202  cube expects six square images, got [5, 4, 4]", error)
+
+    @each({"global": ("look()",), "argument": ("sample(m, vec2(0.5,0.5))",)})
+    def test_four_samples(self, _, value):
+        """The launch refuses a depth image with four samples per pixel, even if nobody reads the result."""
+        values, error = self.report(f"""Depth z(1.0); Array<float> s(4); Array<int> b(4);
+gpu float look() {{ return sample(z, vec2(0.5,0.5)); }}
+gpu void f(Depth m) {{ parallel for (int i : range(4)) {{ s[i] = {value}; b[i] = i; }} }}
+cpu void main() {{ print(7); f(z); print(b[2]); }}""", ["vulkan"])
+        self.assertEqual(values, (7,))
+        self.assertIn("E0102  Cannot read z, which has four samples per pixel", error)
+
+    @each({"element": ("x[i]",), "sum": ("x[i] + 2*x[i]",), "helper": ("twice(x,i)",), "branch": ("i < 3 ? x[i] : 0",)})
+    def test_short_input(self, _, value):
+        """The launch compares the length of an input, even if nobody reads the result."""
+        source = f"""gpu int twice(Array<int> x, int i) {{ return 2*x[i]; }}
+gpu void f(Array<int> x, Array<int>& s, Array<int>& b) {{
+    parallel for (int i : range(s.length())) {{ s[i] = {value}; b[i] = i; }}
+}}
+cpu void run(int n) {{ Array<int> x(n); Array<int> s(4); Array<int> b(4); f(x,&s,&b); print(b[3]); }}
+cpu void main() {{ run(4); run(2); }}"""
+        values, error = self.report(source)
+        self.assertEqual(values, (3,))
+        self.assertRegex(error, "E0202  GPU range exceeds" if value.startswith("x") else "E0201")
 
     def test_exports(self):
         """Another export that runs later can read a global array."""

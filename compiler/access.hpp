@@ -8,6 +8,10 @@ namespace vg {
 // The unconditional accesses whose subscript is the index of the launch. Only they require the array to be at least as
 // long as the launch.
 std::vector<Node> directAccesses(Node loop);
+// Returns true if these parts of a loop, or the functions that they call, contain a check that can fail: of a subscript,
+// of the images of `cube`, or whether a depth image has one sample per pixel. The host makes the checks for direct
+// accesses.
+bool mayFail(const Program& program, Nodes nodes);
 // The arrays that must be at least as long as the launch, because of their direct accesses. Arrays with a live length
 // are left out: each access has its own check, or the length is the dispatch count.
 std::vector<string_view> dispatchArrays(const Program& program, const Batch& batch, Node loop);
