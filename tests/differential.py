@@ -390,6 +390,88 @@ def generate_transfers(seed, sizes=(5, 40, 300, 1000)):
     return re.sub(r"\bW\b", str(w), re.sub(r"\bN\b", str(n), source))
 
 
+CALLS = """OUTSIDE
+gpu int at(Array<int> x, int i) { int s = x[i]; return s*s % 101; }
+gpu int at(Array<int,2> x, int y, int i) { int s = x[y,i]; return s*s % 101; }
+gpu void fill(Array<int>& v, int k) { parallel for (int i : range(v.length())) { v[i] = i*k % 53; } }
+gpu void fill(Array<int,2>& v, int k) {
+    parallel for (int y, int x : range(v.length(0), v.length(1))) { v[y,x] = (y*11 + x*k) % 53; }
+}
+gpu void beyond(Array<int> u, Array<int>& v) { parallel for (int i : range(u.length())) { v[i] = u[i+1]; } }
+FUNCTIONS
+cpu void show(Array<int> x) { for (int i=0; i<x.length(); ++i) print(x[i]); }
+cpu void trial(int k) {
+    INSIDE
+    fill(&a,3+k); fill(&b,5); fill(&d,7); fill(&p,2); fill(&q,3+k); fill(&g,5);
+    BODY
+    show(a); show(b); show(c); show(d); show(flatten(p)); show(flatten(q)); show(flatten(o)); show(flatten(g));
+}
+cpu void main() {
+    trial(1);
+    trial(6);
+}
+"""
+
+
+def generate_calls(seed):
+    """Calls of GPU functions that follow each other. Their ranges, their arrays and the elements that they read vary,
+    so some of the loops can share a launch and others must not."""
+    r = random.Random(seed)
+    n, h, w = r.choice((1, 7, 64, 129)), r.randint(1, 9), r.randint(1, 9)
+    other = seed%4 == 2  # Give the last array of each kind another length or shape. No loop may leave its arrays.
+
+    def function(name, grid):
+        kind, index, first, last = (("Array<int,2>", "int y, int i", "y", ",i") if grid else
+                                    ("Array<int>", "int i", "i", ""))
+        at, length = first + last, "length(0)" if grid else "length()"
+        read = r.choice([f"u[{at}]"]*3 + [
+            f"v[{at}]", f"({first} > 0 ? u[{first}-1{last}] : k)", f"({first} > 0 ? v[{first}-1{last}] : 1)",
+            f"({first}+1 < u.{length} ? u[{first}+1{last}] : 2)", f"at(u,{at})", f"at(v,{at})"])
+        value = f"({read}*{r.randint(1, 5)} + {r.choice([f'u[{at}]', f'v[{at}]', 'k', first])}) % 1009"
+        body = r.choice([f"v[{at}] = {value};"]*3 + [
+            f"v[{at}] += {value};", f"if (({first}+k)%3 > 0) v[{at}] = {value};",
+            f"v[v.{length}-1-{first}{last}] = {value};", f"v[{at}] = k; v[{at}] += {value};",
+            f"int s = {value}; for (int j=0; j<3; ++j) s += j*k; v[{at}] = s;",
+            f"int s = {value}; v[{at}] = s; v[{at}] += s%7;"])
+        whole = "v" if other else r.choice("uvv")
+        size = f"{whole}.length(0), {whole}.length(1)" if grid else f"{whole}.length()"
+        return f"gpu void {name}({kind} u, {kind}& v, int k) {{ parallel for ({index} : range({size})) {{ {body} }} }}"
+
+    kinds = [r.random() < 0.4 for _ in range(r.randint(5, 8))]
+    functions = [function(f"f{i}", grid) for i, grid in enumerate(kinds)]
+
+    def calls(count, *scalars):
+        made = []
+        for _ in range(count):
+            f = r.randrange(len(kinds))
+            u, v = (r.choice("pqog" if kinds[f] else "abcd") for _ in range(2))
+            if other and (v in "dg" or u == "g"):
+                u = v = "g" if kinds[f] else "d"
+            made.append(f"f{f}({u},&{v},{r.choice(['k', '2', 'k*3+1', *scalars])});")
+        return " ".join(made)
+
+    def step(i):
+        x, y = r.sample("abc", 2)
+        few = r.randint(2, 5)
+        return r.choice([
+            calls(few), calls(few), f"for (int t=0; t<{r.randint(0, 4)}; ++t) {{ {calls(few, 't', 'k+t')} }}",
+            f"if (k > {r.randint(0, 6)}) {{ {calls(few)} }} else {{ {calls(2)} }}",
+            f"for (int t=0; t<4; ++t) {{ {calls(1, 't')} if (t == {r.randint(0, 3)}) break; {calls(few, 't')} }}",
+            f"{calls(1)} print({x}[{n-1}]); {calls(1)}", f"{calls(2)} {x} = {y}; {calls(2)}",
+            f"{calls(1)} int m{i} = k*2; {calls(2, f'm{i}')}"])
+
+    body = [step(i) for i in range(r.randint(4, 8))]
+    if seed%8 == 7:  # Only this loop leaves its array.
+        body.insert(r.randrange(len(body)), f"{calls(1)} beyond(a,&c); {calls(1)}")
+    sizes = [n, n, n, n + other]
+    sides = [(h, w)]*3 + [(w, h) if other else (h, w)]
+    arrays = " ".join([f"Array<int> {x}({size});" for x, size in zip("abcd", sizes)] +
+                      [f"Array<int,2> {x}({y},{z});" for x, (y, z) in zip("pqog", sides)])
+    outside, inside = r.choice([(arrays, ""), ("", arrays)])
+    source = CALLS.replace("OUTSIDE", outside).replace("INSIDE", inside).replace("FUNCTIONS", "\n".join(functions))
+    return source.replace("BODY", "\n    ".join(body))
+
+
 def variants(target, extended):
     yield {}
     yield {"fuse": False}
@@ -478,7 +560,7 @@ def check(name, source, target, options):
     return len(expected[0])
 
 
-def cases(seeds, shapes=(), values=(), transfers=()):
+def cases(seeds, shapes=(), values=(), transfers=(), calls=()):
     for seed in seeds:
         yield "seed" + str(seed), generate(seed)
     for seed in shapes:
@@ -487,6 +569,8 @@ def cases(seeds, shapes=(), values=(), transfers=()):
         yield "values" + str(seed), generate_values(seed)
     for seed in transfers:
         yield "transfers" + str(seed), generate_transfers(seed)
+    for seed in calls:
+        yield "calls" + str(seed), generate_calls(seed)
     from .test_access import HEAT, STEP
     from .test_composition import RETURNS
     from .test_domains import SUM, ZIP
@@ -522,10 +606,11 @@ def main():
     cli.add_argument("--shapes", nargs="+", type=int, default=[], help="seeds of two and three dimensional programs")
     cli.add_argument("--values", nargs="+", type=int, default=[], help="seeds of programs that copy and filter arrays")
     cli.add_argument("--transfers", nargs="+", type=int, default=[], help="seeds of CPU loops between launches")
+    cli.add_argument("--calls", nargs="+", type=int, default=[], help="seeds of GPU calls that follow each other")
     cli.add_argument("--extended", action="store_true", help="also test Vulkan auto/reference and device modes")
     args = cli.parse_args()
     runs = observations = 0
-    for name, source in cases(args.seeds, args.shapes, args.values, args.transfers):
+    for name, source in cases(args.seeds, args.shapes, args.values, args.transfers, args.calls):
         for target in args.targets:
             for options in variants(target, args.extended):
                 observations += check(name, source, target, options)

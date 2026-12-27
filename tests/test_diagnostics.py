@@ -157,7 +157,7 @@ class DiagnosticTest(unittest.TestCase):
         source = STEP + MAIN.split("\n", 1)[1]
         for target in ("native", "vulkan"):
             loop = parse(source, target=target).functions["step"].body[0]
-            valid, = (n for n in loop.walk() if n.op == "valid" and n.args[-2].op == "+")
+            valid, = (n for n in loop.walk() if n.op == "valid" and any(a.op == "+" for a in n.args))
             self.assertEqual((valid.site.line, valid.site.column), (3, 27))
             self.assertEqual(valid.site.function, "step")
         self.assertEqual(analyze(source).functions["step"].body, analyze("\n" + source).functions["step"].body)

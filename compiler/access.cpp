@@ -55,10 +55,16 @@ static std::vector<std::pair<Node, Path>> accesses(Node loop) {
   return result;
 }
 
+// Returns false for an access in a function that the loop calls. Its error names the position there, so it always has a
+// check of its own.
+static bool inLoop(Node node, Node loop) {
+  return !node->site || !loop->site || node->site->function == loop->site->function;
+}
+
 std::vector<Node> directAccesses(Node loop) {
   std::vector<Node> result;
   for (auto& [node, path] : accesses(loop))
-    if (path.empty() && same(node->args[1], loop->args[0])) result.push_back(node);
+    if (path.empty() && same(node->args[1], loop->args[0]) && inLoop(node, loop)) result.push_back(node);
   return result;
 }
 
@@ -147,13 +153,13 @@ static std::optional<std::pair<int64_t, int64_t>> lanes(const Path& path, Node i
   return {{first, tail}};
 }
 
-std::pair<Node, std::vector<Node>> unchecked(Node loop) {
+std::pair<Node, std::vector<Node>> unchecked(Node loop, size_t first) {
   Set<Node> tests;
   auto visit = [&](auto& visit, Node n) -> Node {
     auto change = [&](Node x) { return visit(visit, x); };
     if (is(n, If, Select) && n->args[0]->op == Valid)
       // A device scalar cannot select a shader on the host.
-      if (auto needed = n->args[0]->args.skip(3); !needed.empty() && !contain(needed, Load, Word, DeviceLength)) {
+      if (auto needed = n->args[0]->args.skip(first); !needed.empty() && !contain(needed, Load, Word, DeviceLength)) {
         for (Node test : needed) tests.add(test);
         return n->op == Select ? change(n->args[1]) : make(Block, {}, {}, each(n->body, change));
       }
@@ -432,7 +438,7 @@ struct AccessCheck {
   bool leaves = false;  // What follows such a statement in the same body may never run.
   // Of one launch:
   Linear linear = {};
-  Node index = {}, count = {}, direct = {};
+  Node loop = {}, index = {}, count = {}, direct = {};
   std::optional<int64_t> size = {};
 
   std::optional<int64_t> fixed(Node a) const {
@@ -511,7 +517,10 @@ struct AccessCheck {
   // Visit each operand of min, max and select that x can be equal to, with the facts that hold in that case. Returns
   // false at the first visit that fails.
   using Visit = std::function<bool(Node, const Facts&)>;
+  static constexpr size_t mostChoices = 256;  // For one subscript.
+  size_t visited = 0;
   bool choices(Node x, const Facts& facts, const Visit& visit) {
+    if (++visited > mostChoices) return false;  // Their number can double at every level.
     Node value = linear.resolve(x);
     if (limit(value))
       return choices(named(value->args[0]), facts, [&](Node a, const Facts& known) {
@@ -546,7 +555,7 @@ struct AccessCheck {
       std::vector<Form> left;
       residuals(left, *goal, all);
       if (std::ranges::any_of(left, [](auto& f) { return constant(f) && coefficient(f, Node{}) >= 0; })) return true;
-      if (subscript->op != Index || !index) return false;
+      if (!index) return false;
       std::erase_if(left, [&](auto& f) {
         return constant(f) || !std::ranges::all_of(f, [&](auto& x) { return hosted(x.first); });
       });
@@ -558,6 +567,7 @@ struct AccessCheck {
       return true;
     };
     auto at = axes(subscript), sides = axes(size);
+    visited = 0;
     for (size_t k = 0; k < std::min(at.size(), sides.size()); ++k)
       if (!choices(at[k], facts, [&](Node value, const Facts& known) {
             auto [low, high] = inside(value, sides[k]);
@@ -567,8 +577,8 @@ struct AccessCheck {
     return {{needed.begin(), needed.end()}};
   }
 
-  // Both the check and the access evaluate the subscript. If it contains a check or statements, store it in a variable first.
-  // Otherwise the code would double at every level of nested subscripts.
+  // Both the check and the access evaluate the subscript. If it contains a check or statements, store it in a variable
+  // first. Otherwise the code would double at every level of nested subscripts.
   Node once(Node subscript, std::vector<Node>& before) {
     auto save = [&](Node i) {
       if (!contains(i, Valid, Sequence)) return i;
@@ -624,12 +634,13 @@ struct AccessCheck {
 
   Node element(Node node, const Facts& facts, bool guarded) {
     Node a = node->args[0], subscript = node->args[1];
-    if (!guarded && direct && same(subscript, direct) && compared(a)) return node;
+    const bool own = !loop || inLoop(node, loop);
+    if (own && !guarded && direct && same(subscript, direct) && compared(a)) return node;
     auto n = fixed(a);
     const auto lanes = size.value_or(0);
     auto form = affine(subscript, index);
     // A runtime range may be empty, even when a constant subscript is invalid.
-    if (form && (lanes || !form->first) && !guarded && !leaves && (lanes || !index)) {
+    if (own && form && (lanes || !form->first) && !guarded && !leaves && (lanes || !index)) {
       auto [low, high] = std::minmax({form->second, form->second + form->first * ((lanes ? lanes : 1) - 1)});
       if (low < 0 || (n.value_or(0) && high >= *n)) {
         fail("E0201", join(name, ": index out of bounds for ", program.names.get(a->name, a->name), " (indices ", low,
@@ -659,7 +670,7 @@ struct AccessCheck {
     if (!fn.entry()) linear = forms(make(Block, {}, {}, fn.body));
     std::vector<Node> steps;
     for (Node step : fn.body) {
-      index = count = direct = {}, size = {};
+      loop = index = count = direct = {}, size = {};
       leaves &= !fn.entry();
       if (fn.entry()) linear = forms(step);
       Facts facts;
@@ -672,7 +683,7 @@ struct AccessCheck {
           if (Node side = visit(n, facts); side->op == Select)
             steps.push_back(single({make(Let, {make(BuiltinVar, I32, {}, "vgSide"), side})}));
         step = replace(step, {.args = Nodes{step->args[0], anyLayer(step->args[1])} + step->args.skip(2)});
-        index = step->args[0], count = step->args[1];
+        loop = step, index = step->args[0], count = step->args[1];
         auto lanes = axes(index), counts = axes(count);
         for (size_t k = 0; k < std::min(lanes.size(), counts.size()); ++k) facts = assume(facts, lanes[k], counts[k]);
         if (is(count, Literal, Length)) direct = index;

@@ -4,8 +4,8 @@
 
 ## What the compiler optimizes
 
-- It fuses some consecutive loops, `map` operations and reductions, which avoids intermediate arrays. See [Which steps are fused](#which-steps-are-fused).
-- It leaves out bounds checks that it can prove unnecessary. If a loop calls a small function that only defines local variables and returns a value, the compiler puts the function into the loop, and proves its indices with the range and the conditions of the loop. The remaining checks of a multidimensional loop can often be replaced by one comparison before the dispatch.
+- It fuses consecutive loops, `map` operations and reductions, which saves dispatches and intermediate arrays. See [Which steps are fused](#which-steps-are-fused).
+- It leaves out bounds checks that it can prove unnecessary. If a loop calls a small function that only defines local variables and returns a value, the compiler puts the function into the loop, and proves its indices with the range and the conditions of the loop. The remaining checks of a loop can often be replaced by one comparison before the dispatch.
 - It does not copy an array when the array is assigned or passed. When an array is modified while another variable still shares its contents, or while the loop still reads the old values, the array moves to new storage, and the old contents are copied first if they are needed. In all other cases the array is updated in place.
 - It uses indirect dispatches and indirect draws. Later GPU work can then directly use the lengths and scalars that the GPU has computed, and the CPU usually does not have to wait. For the exceptions, see [Which operations wait for the GPU](compute.md#which-operations-wait-for-the-gpu).
 - It merges adjacent draws that have the same target, and arranges synchronization according to the actual reads and writes.
@@ -20,21 +20,45 @@ There is one line for each dispatch, with its source location and the arrays tha
 
 ## Which steps are fused
 
-Fused steps run in the same dispatch, and an intermediate array that only these steps use takes no storage. The compiler considers fusing only if the later step uses the results of the earlier step item by item. Two unrelated loops are not fused, even if they have the same length.
+Fused steps run in the same dispatch. The compiler looks at steps that follow each other in the same function body, in the same body of a CPU loop, or in the same branch, and fuses them in two ways. If a later step uses the results of an earlier one item by item, both become one calculation. After that, neighboring loops over the same range become one loop.
+
+If the CPU reads or modifies an array between two GPU calls, for example with `print(a[0])` or `b = a`, the calls are not fused.
+
+### Steps that use results item by item
+
+An intermediate array that only the fused steps use takes no storage.
 
 | Code | Fused |
 |---|---|
 | `map`, `sum`, `max`, `dot` or `scan` takes the result of `map` directly, for example `sum(map(a, f))` | Yes |
 | Consecutive loops or `map` operations in a function, where the later one uses the results of the earlier one item by item. They use one-dimensional global arrays of the same fixed length directly, and each iteration reads and writes only its own element. Each loop writes only one array, uses the loop variable only as an index, uses each local variable only once, and contains no `if` and no inner loop | Yes |
-| Two adjacent GPU calls at the outermost level of `main`, outside loops and `if`, each with exactly one loop, where the two loops meet the conditions of the row above | Yes |
+| Adjacent GPU calls in a CPU function, each with exactly one loop, where the loops meet the conditions of the row above | Yes |
 | A `map` directly after a `filter`, where the input of the filter is a global array that is used directly, the function of the `map` uses only the element itself and global scalars, and no other code reads the elements of the filter result. Reading only its length does not prevent fusing | The `map` is fused into the last dispatch of the filter |
 | Consecutive `map`, `sum`, `max`, `dot` or `scan` statements, where the later one uses the results of the earlier one item by item. They read one-dimensional arrays of the same length, which can include parameters passed by value, and write global arrays or local arrays of the function | Yes |
-| Separate statements, if one of them is a loop that reads or writes a parameter, or if one of them writes a writable parameter | No. The exception is a series of `map` operations on the same array, for example `q = map(p, f); q = map(q, g);` |
-| The later loop reads other elements, for example `s[i-1]` | No |
+| Separate statements, if one of them is a loop that reads or writes a parameter, or if one of them writes a writable parameter | No, but the rules for loops over the same range can apply. The exception is a series of `map` operations on the same array, for example `q = map(p, f); q = map(q, g);` |
 | `sum(map(filter(a, p), f))` | The `map` is fused only with the `sum`. The filter result is still an array |
 | Several separate sums over the same array | No |
 
 Filters and scans work in blocks. The greater the length, the more levels of blocks and the more dispatches there are. A reduction needs one dispatch if the capacity of its input is at most 128 items, and two if it is larger. The capacity of a filter result is the length before the filter. A `map` in front of a scan or a reduction is fused into its first dispatch. A `map` in front of a filter is dispatched separately.
+
+### Loops over the same range
+
+```cpp
+for (int t = 0; t < 100; ++t) {
+    diffuse(now, &next);   // Computes next[y,x] from now[y,x] and its neighbors.
+    heat(&next, x, y);     // Changes next[y,x].
+    diffuse(next, &now);   // Reads the neighbors in next, so it needs a dispatch of its own.
+}
+```
+
+The first two calls become one loop. Each iteration runs both bodies one after the other, so every round takes two dispatches instead of three. The arrays that the loops write keep their storage. The conditions are:
+
+- Each GPU call contains exactly one `parallel for` or `map`, or the loops follow each other in the same GPU function. They do not use images or arrays with a variable length.
+- The ranges are equal in every dimension. If they are array lengths that the compiler does not know, the program compares them before the dispatch, and runs the loops separately if they differ. Loops in the same GPU function are fused only if the compiler knows that their ranges are equal.
+- No iteration reads or writes an element that another iteration writes. After `b[i] = …`, a later loop can use `b[i]`, but not `b[i-1]`.
+- At most one of the loops contains an index that has to be checked while it runs. Otherwise the program could report a different error than without fusing. If the range is an `int` variable, as in `range(n)`, the indices are usually checked while the loop runs, because the GPU may have computed the variable. A range such as `range(b.length())` avoids this.
+- At most one of the loops moves an array to new storage because it still reads the old values. Otherwise the old and the new contents of several arrays would take memory at the same time.
+- One dispatch contains at most 16 loops and 16 arrays.
 
 ## Writing faster programs
 

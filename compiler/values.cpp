@@ -109,7 +109,7 @@ struct Reader {
       Node value = node->args[i];
       if (!is(value, Literal, Var)) {
         value = var(value->type, fresh(reserved, params[i]->name));
-        before.push_back(make(Let, {value, node->args[i]}));
+        before.push_back(make(Let, {value, node->args[i]}, {}, {}, node->site));
       }
       values[params[i]] = value;
     }
@@ -118,7 +118,7 @@ struct Reader {
     for (Node& s : steps) s = substitute(s, values);
     before += Nodes(steps).drop(1);
     Node result = steps.back()->args[0];
-    return before.empty() ? result : make(Sequence, node->type, {result}, {}, before);
+    return before.empty() ? result : make(Sequence, node->type, {result}, {}, before, node->site);
   }
 };
 

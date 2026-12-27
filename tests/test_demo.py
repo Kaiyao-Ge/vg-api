@@ -109,15 +109,16 @@ cpu void main() {
         self.assertEqual(len(parse(self.source, fuse=False).plan), 2)
 
     def test_boundaries(self):
-        for change in [
-            self.source.replace("add(&b,1);", "print(b[64]); add(&b,1);"),
-            self.source.replace("add(&b,1);", "b[0] = 3; add(&b,1);"),
-            self.source.replace("return x + k;", "return x + a[0];"),
-            self.source.replace("add(&b,1);", "add(&a,1);"),
-            self.source.replace("add(&b,1);", "add(&b,a[0]);"),
+        # The loops can share a launch if each iteration reads what it wrote itself, also without a single expression.
+        for launched, old, new in [
+            (2, "add(&b,1);", "print(b[64]); add(&b,1);"),
+            (2, "add(&b,1);", "b[0] = 3; add(&b,1);"),
+            (2, "add(&b,1);", "add(&b,a[0]);"),
+            (1, "return x + k;", "return x + a[0];"),
+            (1, "add(&b,1);", "add(&a,1);"),
         ]:
-            with self.subTest(change=change):
-                self.assertEqual(len(parse(change).plan), 2)
+            with self.subTest(new=new):
+                self.assertEqual(len(parse(self.source.replace(old, new)).plan), launched)
 
     def test_nested(self):
         code = """
@@ -204,19 +205,19 @@ class LoopInferenceTest(unittest.TestCase):
         self.assertEqual(parse(loop, fuse=False).plan[0].loops[0].name, "")
 
     def test_loop_dependencies(self):
-        for before, after in [
-            ("scratch[j]", "scratch[64 - j]"),
-            ("scratch[j]", "scratch[0]"),
-            ("scratch[i] =", "scratch[64 - i] ="),
-            ("scratch[i] =", "if (i > 0) scratch[i] ="),
-            ("scratch[i] =", "a[i] = 3; scratch[i] ="),
-            ("range(a.length())", "range(64)"),
-            ("range(scratch.length())", "range(64)"),
-            ("return x * 2", "return x * b[0]"),
+        for launched, before, after in [
+            (2, "scratch[j]", "scratch[64 - j]"),
+            (2, "scratch[j]", "scratch[0]"),
+            (2, "scratch[i] =", "scratch[64 - i] ="),
+            (1, "scratch[i] =", "if (i > 0) scratch[i] ="),
+            (1, "scratch[i] =", "a[i] = 3; scratch[i] ="),
+            (2, "range(a.length())", "range(64)"),
+            (2, "range(scratch.length())", "range(64)"),
+            (2, "return x * 2", "return x * b[0]"),
         ]:
             with self.subTest(after=after):
                 program = parse(self.source.replace(before, after))
-                self.assertEqual(len(program.plan), 2)
+                self.assertEqual(len(program.plan), launched)
                 self.assertIn("scratch", program.arrays)
 
     def test_live_output_still_fuses(self):
@@ -355,16 +356,16 @@ cpu void main() { run(); }
         program = parse(observed)
         self.assertEqual(list(program.arrays), ["a", "b", "c", "result"])
         self.assertEqual(len(program.plan), 1)
-        for change in ("b[64 - i]", "b[0]", "b[i] + a[0]"):
+        for change in ("b[64 - i]", "b[0]", "b[i] + a[0]"):  # The loop is not a map, but it can share the launch.
             with self.subTest(change=change):
                 blocked = parse(self.graph.replace("a[i] + b[i]", "a[i] + " + change))
-                self.assertEqual(len(blocked.plan), 2)
+                self.assertEqual(len(blocked.plan), 1)
                 self.assertIn("c", blocked.arrays)
         with self.assertRaisesRegex(ValueError, "exceeds b"):
             products(self.graph.replace("b(65)", "b(64)"))
-        # Two unrelated writes with the same extent do not form a dependency.
+        # Two unrelated writes with the same extent share a launch too.
         disjoint = self.join.replace("    result = map(x, y, add);", "")
-        self.assertEqual(len(parse(disjoint).plan), 2)
+        self.assertEqual(len(parse(disjoint).plan), 1)
 
     def test_call_aliases(self):
         program = parse(self.calls)
@@ -656,7 +657,7 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
         observed = source.replace("print(result", "print(c[64]); print(result")
         self.assertEqual(self.compute(observed, arrays=4, dispatches=1), ["7", "32"])
         reverse = source.replace("a[i] + b[i]", "a[i] + b[64 - i]")
-        self.assertEqual(self.compute(reverse, arrays=4, dispatches=2), ["16"])
+        self.assertEqual(self.compute(reverse, arrays=4, dispatches=1), ["16"])
         self.assertEqual(self.compute(StreamGraphTest.join, arrays=3, dispatches=1), ["9"])
 
     def test_value_parameters_gpu(self):
@@ -664,6 +665,24 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
             source = StreamGraphTest.parameters.replace("SIZE", size)
             for fuse in (True, False):
                 self.assertEqual(self.compute(source, fuse=fuse), ["14", "10", "14", "16", "56", "6", "8"])
+
+    def test_position_of_unequal_lengths(self):
+        """Fused steps report the statement whose inputs have different lengths."""
+        for line in (4, 5, 6):
+            t, u, v = (f"{x}, q, add" if at == line else f"{x}, twice" for at, x in ((4, "p"), (5, "t"), (6, "u")))
+            source = f"""float total = 0; gpu float add(float x, float y) {{ return x + y; }}
+gpu float twice(float x) {{ return x*2; }}
+gpu void run(Array<float> p, Array<float> q) {{
+    Array<float> t = map({t});
+    Array<float> u = map({u});
+    Array<float> v = map({v});
+    total = sum(v);
+}}
+cpu void main() {{ Array<float> a(65); Array<float> b(66); run(b,b); run(a,a); print(total); run(a,b); }}"""
+            with self.subTest(line=line), self.assertRaises(subprocess.CalledProcessError) as error:
+                self.compute(source)
+            self.assertRegex(error.exception.stdout,
+                             rf"0\s+VG E0202.*equal array lengths \(65 vs 66\)\s+<source>:{line}:")
 
     def test_graph_calls_gpu(self):
         source = StreamGraphTest.calls

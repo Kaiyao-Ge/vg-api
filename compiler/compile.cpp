@@ -3,6 +3,7 @@
 #include "access.hpp"
 #include "aot.hpp"
 #include "codegen.hpp"
+#include "join.hpp"
 #include "logical.hpp"
 #include "native.hpp"
 #include "parser.hpp"
@@ -23,7 +24,7 @@ Program compile(string_view input, Place end, const Options& options) {
   parser.parse(options.exports);
   auto program = parser.bind(options.fuse);
   if (end >= Place::Access) checkProgram(program, options.reference);
-  if (end >= Place::Streams) lowerStreams(program);
+  if (end >= Place::Streams) lowerStreams(program), joinLoops(program);
   if (end >= Place::Logical) share(program);
   if (end >= Place::Target) program = adapt(std::move(program), options.target, options.reference);
   if (end >= Place::Plan) finalize(program, options.reference && program.target == "vulkan");

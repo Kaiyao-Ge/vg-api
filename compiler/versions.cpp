@@ -7,6 +7,18 @@
 #include "streams.hpp"
 
 namespace vg {
+Set<> capturedReads(const Program& program, Node call) {
+  Set<> result;
+  auto fn = call->op == Call ? program.functions.find(call->name) : nullptr;
+  if (!fn) return result;
+  std::vector<Node> args;
+  for (size_t i = 0; i < fn->params.size(); ++i)
+    args.push_back(fn->params[i]->type->resource() ? call->args[i] : fn->params[i]);
+  for (auto& [k, mode] : program.effects(replace(call, {.args = args})))
+    if (mode.starts_with("read")) result.add(k);
+  return result;
+}
+
 namespace {
 bool part(Node node) { return is(node, Layer, Level); }
 
@@ -24,19 +36,6 @@ Set<> changes(string_view name, const Table<Function>& functions) {
   for (Node s : functions.at(name).body)
     for (auto [key, mode] : inspect(s, functions).uses)
       if (writes(mode)) result.add(key.ends_with(".vertices") ? key.substr(0, key.size() - 9) : key);
-  return result;
-}
-
-// Exclude the caller's own argument expressions, whose loads are already visible.
-Set<> capturedReads(const Program& program, Node call) {
-  Set<> result;
-  auto fn = call->op == Call ? program.functions.find(call->name) : nullptr;
-  if (!fn) return result;
-  std::vector<Node> args;
-  for (size_t i = 0; i < fn->params.size(); ++i)
-    args.push_back(fn->params[i]->type->resource() ? call->args[i] : fn->params[i]);
-  for (auto& [k, mode] : program.effects(replace(call, {.args = args})))
-    if (mode.starts_with("read")) result.add(k);
   return result;
 }
 

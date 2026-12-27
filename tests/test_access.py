@@ -310,6 +310,30 @@ cpu void main() {
         self.assertEqual([int(line) for line in output.splitlines() if line.lstrip("-").isdecimal()], expected)
         self.assertRegex(output, r"E0201.*index 65, length 65[^$]*in at\(\)[^$]*iteration 64")
 
+    def test_length_in_helpers(self):
+        """A helper that reads x[i] reports its own error. A loop that never runs reports none."""
+        source = """Array<int> a(10); Array<int> b(20);
+gpu int get(Array<int> x, int i) { return x[i]; }
+gpu void run(Array<int> x, Array<int>& y, int n) { parallel for (int i : range(n)) { y[i] = get(x,i); } }
+gpu void all() { parallel for (int i : range(20)) { b[i] = get(a,i) + 1; } }
+cpu void main() { a[9] = 4; run(a,&b,10); print(b[9]); if (a[9] == 5) all(); print(b[9]); LAST }"""
+        self.assertEqual(self.run_program(source.replace("LAST", ""))[0], [4, 4])
+        for last, function in (("run(a,&b,11);", "run"), ("all();", "all")):
+            with self.subTest(last=last), self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.run_program(source.replace("LAST", last))
+            self.assertRegex(caught.exception.stdout, r"4\s+4\s+VG E0201.*index 1\d, length 10[^$]*in get\(\)[^$]*"
+                                                      r"iteration 1\d[^$]*in main\(\)")
+
+    def test_chosen_subscripts(self):
+        """The number of possible subscripts doubles at every level."""
+        steps = "".join(f"int a{k+1} = lo(a{k},b{k}); int b{k+1} = hi(a{k},b{k}); " for k in range(30))
+        code = f"""Array<int> a(65); Array<int> b(65);
+gpu int lo(int i, int j) {{ return a[i] < a[j] ? i : j; }}
+gpu int hi(int i, int j) {{ return a[i] < a[j] ? j : i; }}
+gpu void run() {{ parallel for (int i : range(65)) {{ int a0 = i; int b0 = 64-i; {steps}b[i] = a[a30]; }} }}
+cpu void main() {{ for (int i=0; i<65; ++i) a[i] = i*7%65; run(); print(b[3]); print(b[40]); }}"""
+        self.assertEqual(self.run_program(code)[0], [21, 20])
+
     def test_stencil(self):
         u = [0] * 257
         u[0], u[128] = 4096, 65536

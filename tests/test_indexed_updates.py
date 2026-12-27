@@ -205,7 +205,7 @@ cpu void main() { int n = 4; Array<int> b(n); for (int i=0; i<n; ++i) b[i] = 3-i
     def test_plan(self):
         for target in ("native", "vulkan"):
             with self.subTest(target=target):
-                row, mul, scatter, mix, sparse, advance = parse(SOURCE, target=target).plan
+                row, mul, scatter, mix, sparse, advance, *_ = parse(SOURCE, target=target).plan
                 self.assertEqual(list(advance.owners.values()), ["ticks"])
                 for batch in (row, mul):
                     self.assertFalse(batch.versions or batch.owners)

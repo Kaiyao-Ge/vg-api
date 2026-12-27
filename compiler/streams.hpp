@@ -24,5 +24,9 @@ Function expanded(Program& program, string_view name, const Site* site);
 // The arrays and values that these steps write before their last use of this name. True marks a write that can change
 // the length.
 Table<bool> overwritten(Nodes steps, string_view name);
+// A free name for a function that does the work of these calls.
+string_view fusedName(const Table<Function>& functions, Nodes calls);
+// Removes those of the named functions that no other function calls and that C++ cannot call.
+void dropUncalled(Table<Function>& functions, const Set<>& exports, Set<> names);
 void lowerStreams(Program& program);
 }

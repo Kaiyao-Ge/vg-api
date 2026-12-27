@@ -39,7 +39,7 @@ class TextTest(unittest.TestCase):
                     self.assertEqual([path.name for path in out.iterdir()], [f"{place}.ir"])
                     self.assertIn(part, (out / f"{place}.ir").read_text(encoding="utf8"))
 
-    @each({"vulkan": ({}, {"plan.txt", "globals.bin", "meshes.bin", "0.comp.spv"}),
+    @each({"vulkan": ({}, {"plan.txt", "globals.bin", "meshes.bin", "0.comp.spv", "1.comp.spv"}),
            "native": ({"target": "native"}, set()),
            "module": ({"target": "native", "exports": ["run"]}, {"module.d", "vg_module.hpp", "vg_native.h"})})
     def test_products(self, name, options, names):

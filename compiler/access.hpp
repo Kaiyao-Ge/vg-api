@@ -21,7 +21,8 @@ std::optional<std::pair<int64_t, int64_t>> affine(Node expr, Node index);
 bool overwrites(Node loop, Node array, Nodes readers = {});
 // Drop every check that host comparisons can cover. Return the loop and those comparisons.
 // A check without such a comparison stays. If a comparison fails, the original loop runs with every check.
-std::pair<Node, std::vector<Node>> unchecked(Node loop);
+// The comparisons start at this argument of a check. On Vulkan, `adapt` puts the fault buffer in front of the others.
+std::pair<Node, std::vector<Node>> unchecked(Node loop, size_t first = 3);
 // Reports an error if two lanes certainly store into the same element, or if a constant range exceeds the length of an
 // array. If the count is only known at launch, records in `access` the smallest count that conflicts, and the host
 // checks it before the launch. Other overlaps are not reported here: versionLoop tracks the writers at run time if the

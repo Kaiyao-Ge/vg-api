@@ -7,6 +7,8 @@ namespace vg {
 // name do not change the value of the other. Local arrays that a function returns and arguments that the call cannot
 // change are not marked.
 void shareValues(Program& program);
+// The arrays that a called function reads. This leaves out what the arguments of the call read themselves.
+Set<> capturedReads(const Program& program, Node call);
 // Every lane reads the contents from before the launch, except for its own stores. If a lane may read an element that
 // another lane stores, the stores go to a new version of the array. If two lanes may store into the same element, an
 // owner array tracks the writers at run time.

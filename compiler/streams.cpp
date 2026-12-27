@@ -80,6 +80,21 @@ Table<bool> overwritten(Nodes steps, string_view name) {
   return found;
 }
 
+string_view fusedName(const Table<Function>& functions, Nodes calls) {
+  std::string name = "fused";
+  for (Node c : calls) name += join("_", c->name);
+  while (functions.has(name)) name += "_next";
+  return keep(name);
+}
+
+void dropUncalled(Table<Function>& functions, const Set<>& exports, Set<> names) {
+  for (auto& [_, fn] : functions)
+    for (Node n : walk(fn.body))
+      if (n->op == Call) names.erase(n->name);
+  for (auto name : names)
+    if (!exports.has(name)) functions.erase(name);
+}
+
 namespace {
 using Steps = std::vector<Node>;  // Several stream operations of one launch, or one statement.
 using Arrays = Table<Array>;
@@ -91,11 +106,13 @@ bool pointwise(Node expr, const Program& program) {
 }
 
 Size extentOf(Node array, const Arrays& arrays) {
-  // A parameter's length is equal to itself, even when its value is unknown.
   auto known = arrays.find(array->name);
   if (!known) return {.node = array};
   auto& size = known->second;
-  return size.node && size.node->op == Capacity ? Size{.node = size.node->args[0]} : size;
+  if (!size.node || size.node->op != Capacity) return size;
+  // A parameter's length is equal to itself, even when its value is unknown.
+  Node source = size.node->args[0];
+  return same(source, array) ? Size{.node = source} : extentOf(source, arrays);
 }
 
 // Lift only whole-array loops where all reads and the store use this index.
@@ -121,7 +138,8 @@ Node inferMap(Node loop, const Arrays& arrays, const Program& program, const Tab
   for (auto& [r, _] : reads)
     if (!r->name.empty() || !same(r->args[1], index)) return {};
   expr = substitute(expr, reads);
-  if (occurs(index, {expr}) || !pointwise(expr, program)) return {};
+  // A helper with variables of its own is like a loop with them.
+  if (occurs(index, {expr}) || contains(expr, Sequence) || !pointwise(expr, program)) return {};
 
   // Bind before proving coverage. A legal prefix write is not a map.
   auto bound = [&](Node a) { return bindings.get(a, a); };
@@ -201,23 +219,25 @@ Node materialize(Nodes steps, const Arrays& arrays, const Set<>& live, const Set
     if (live.has(s->args[0]->name) && s->op != Reduce) grown.add(s->args[0]);
   auto both = std::ranges::find_if(steps, [&](Node s) { return old.has(s->args[0]) && grown.has(s->args[0]); });
   bounds.add(both == steps.end() ? steps[0]->args[1] : (*both)->args[0]);
+  Node compared = last;  // An error names the step whose inputs differ.
   for (Node s : steps) {
     auto parts = domain(s);
     auto differs = [&](Node a) {
-      auto known = arrays.find(a->name);
-      return !known || live.has(a->name) || known->second != arrays.at(parts[0]->name).second;
+      return live.has(a->name) || extentOf(a, arrays) != extentOf(parts[0], arrays);
     };
-    if (std::ranges::any_of(parts, differs))
-      for (Node a : parts)
-        if (old.has(a) || (!grown.has(a) && !removed.has(a))) bounds.add(a);
+    if (!std::ranges::any_of(parts, differs)) continue;
+    compared = s;
+    for (Node a : parts)
+      if (old.has(a) || (!grown.has(a) && !removed.has(a))) bounds.add(a);
   }
   Steps args{index};
   for (Node a : bounds) args.push_back(make(Length, I32, {a}));
   const bool total = is(last, Reduce, Scan);
-  return make(total ? last->op : Parallel, args, total ? last->name : "map", body, last->site);
+  return make(total ? last->op : Parallel, args, total ? last->name : "map", body, compared->site);
 }
 
-void checkLengths(Node node, const Arrays& arrays, const Table<std::vector<int64_t>>& shapes) {
+// Returns false if two of the lengths certainly differ. This is an error if the step `runs` in every execution.
+bool equalLengths(Node node, const Arrays& arrays, const Table<std::vector<int64_t>>& shapes, bool runs) {
   Set<std::vector<int64_t>> sizes;
   std::string names;
   for (Node a : domain(node)) {
@@ -227,7 +247,9 @@ void checkLengths(Node node, const Arrays& arrays, const Table<std::vector<int64
     if (known && shape) sizes.add(*shape);
     else if (known && !known->second.node) sizes.add({known->second.number.value_or(-1)});
   }
-  if (sizes.size() > 1) fail("E0202", join(name(node->op), " requires equal lengths for ", names), node->site);
+  if (sizes.size() > 1 && runs)
+    fail("E0202", join(name(node->op), " requires equal lengths for ", names), node->site);
+  return sizes.size() < 2;
 }
 
 // Resolve a stream operation without moving any CPU work onto the GPU.
@@ -247,15 +269,12 @@ Node streamAt(Node s, const Arrays& arrays, const Program& program, bool fuse) {
 }
 
 Node fusedCall(Table<Function>& functions, Nodes calls, const Steps& steps) {
-  // Main's arrays are globals. Capture only the scalar/value locals by value.
+  // The arrays are globals. Capture only the scalar/value locals by value.
   Set<Node> params;
   for (Node n : walk(steps))
     if (n->op == Var && !n->type->array()) params.add(n);
-  std::string name = "fused";
-  for (Node c : calls) name += join("_", c->name);
-  while (functions.has(name)) name += "_next";
   Steps args(params.begin(), params.end());
-  Node call = make(Call, args, name, {}, calls[0]->site);
+  Node call = make(Call, args, fusedName(functions, calls), {}, calls[0]->site);
   auto& fn = functions[call->name];
   fn.stage = "gpu", fn.params = args, fn.body = steps;
   return call;
@@ -267,7 +286,7 @@ Node fusedCall(Table<Function>& functions, Nodes calls, const Steps& steps) {
 std::vector<size_t> groups(Nodes operations, const Arrays& arrays, const Set<>& dynamic) {
   std::vector<size_t> ends;
   for (size_t i = 0; i < operations.size(); ++i) ends.push_back(i);
-  int barrier = 0;
+  int barrier = 0, compared = 0;  // The last step that compares lengths at run time, counted from one.
   Size size;
   auto edges = streamEdges(operations);
   for (size_t i = 0; i < operations.size(); ++i) {
@@ -300,7 +319,10 @@ std::vector<size_t> groups(Nodes operations, const Arrays& arrays, const Set<>& 
       continue;
     }
     auto length = extentOf(inputs[0].first, arrays);
-    if (size != length) barrier = here, size = length;
+    const bool compares = std::ranges::any_of(parts, [&](Node a) { return extentOf(a, arrays) != length; });
+    // One launch reports only one position, so it can compare the lengths of only one step.
+    if (size != length || (compares && compared > barrier)) barrier = here, size = length;
+    if (compares) compared = here + 1;
     for (auto& [_, producer] : inputs)
       if (producer > barrier) ends[producer - 1] = i;
     if (step->op != Map) barrier = here + 1;  // A scan/reduction must complete before its consumers.
@@ -433,55 +455,57 @@ void lowerStreams(Program& program) {
   Set<> replaced;
   Table<Function> helpers;
   for (auto& [name, fn] : program.functions) {
-    if (!fn.entry() && name != "main") continue;
+    if (!fn.entry() && fn.stage != "cpu") continue;
     auto arrays = knownArrays(program, fn);
     auto live = program.live(name);
-    Steps operations;
-    for (Node s : fn.body) {
-      Node node = streamAt(s, arrays, program, fuse);
-      if (node) {
-        const bool variable = std::ranges::any_of(domain(node), [&](Node a) { return live.has(a->name); });
-        if (!variable && node->op != Filter) checkLengths(node, arrays, program.shapes);
-        if (!fuse || !pointwise(node->args.back(), program) || (variable && is(s, Parallel, Call))) node = {};
-      }
-      operations.push_back(node);
-    }
     // A parameter that is passed by value keeps its contents, so it shares no storage with an array that a step writes.
     auto separate = arrays;
-    for (Node p : fn.params)
+    for (Node p : fn.entry() ? fn.params : std::vector<Node>())
       if (p->type->array() && !fn.writable.has(p->name)) separate[p->name] = {p->type, program.room(name, p)};
 
-    std::vector<Steps> body;
-    size_t start = 0;
-    for (size_t end : groups(operations, separate, live)) {
-      auto statements = Nodes(fn.body).subspan(start, end - start);
-      Steps steps(operations.begin() + start, operations.begin() + end);
-      start = end;
-      if (statements.size() == 1) {
-        body.push_back({standalone(statements[0], steps[0])});
-      } else if (fn.entry()) {
-        body.push_back(steps);
-      } else {
-        for (Node s : statements) replaced.add(s->name);
-        Node call = fusedCall(functions, statements, steps);
-        regions[call->name] = {steps};
-        body.push_back({call});
+    auto fused = [&](Nodes body, bool runs) {
+      Steps operations;
+      for (Node s : body) {
+        Node node = streamAt(s, arrays, program, fuse);
+        if (node) {
+          const bool variable = std::ranges::any_of(domain(node), [&](Node a) { return live.has(a->name); });
+          const bool equal = variable || node->op == Filter || equalLengths(node, arrays, program.shapes, runs);
+          if (!fuse || !equal || (variable && is(s, Parallel, Call)) || !pointwise(node->args.back(), program))
+            node = {};
+        }
+        operations.push_back(node);
       }
-    }
-    if (fn.entry()) {
-      regions[name] = body;
-    } else {
-      Steps calls;
-      for (auto& group : body) calls.push_back(group[0]);
-      functions[name].body = calls;
-    }
+      std::vector<Steps> result;
+      size_t start = 0;
+      for (size_t end : groups(operations, separate, live)) {
+        auto statements = body.subspan(start, end - start);
+        Steps steps(operations.begin() + start, operations.begin() + end);
+        start = end;
+        if (statements.size() == 1) {
+          result.push_back({standalone(statements[0], steps[0])});
+        } else if (fn.entry()) {
+          result.push_back(steps);
+        } else {
+          for (Node s : statements) replaced.add(s->name);
+          Node call = fusedCall(functions, statements, steps);
+          regions[call->name] = {steps};
+          result.push_back({call});
+        }
+      }
+      return result;
+    };
+    // The statements of a loop or a branch form a list of their own.
+    auto calls = [&](auto& calls, Nodes body, bool runs) -> Steps {
+      auto inner = each(body, [&](Node s) { return replace(s, {.body = calls(calls, s->body, false)}); });
+      Steps result;
+      for (auto& group : fused(inner, runs)) result.push_back(group[0]);
+      return result;
+    };
+    if (fn.entry()) regions[name] = fused(fn.body, true);
+    else functions[name].body = calls(calls, fn.body, name == "main");
   }
 
-  for (auto& [_, fn] : functions)
-    for (Node n : walk(fn.body))
-      if (n->op == Call) replaced.erase(n->name);
-  for (auto name : replaced) functions.erase(name);
-
+  dropUncalled(functions, program.exports, replaced);
   program.functions = std::move(functions);
   Set<Node> removed, counts;
   if (fuse) std::tie(removed, counts) = internalArrays(program.functions, regions);

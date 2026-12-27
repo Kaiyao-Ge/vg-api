@@ -722,7 +722,7 @@ class SpirvTest(unittest.TestCase):
         for headers, expected in ((never, [loop]), (before, [flag, flag, loop]), (within, [flag, loop, flag])):
             for header in headers:
                 with self.subTest(header):
-                    module, = products("""struct P { int k; int j; };
+                    module, *_ = products("""struct P { int k; int j; };
 Array<int> a(4); Array<int> b(4); int g = 3;
 gpu int at(int i) { return a[i]; }
 gpu void run(int n) {
