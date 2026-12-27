@@ -56,7 +56,7 @@ A program does not say where its arrays are stored. By default, the runtime choo
 
 When the CPU reads the elements of an array in GPU memory one by one, the first read transfers only the bytes that it needs. A later read of a part that has not been read back yet transfers up to 64 KiB at once. For arrays of at most 64 MiB, once there have been so many of these transfers that reading back the whole array would have cost less, the runtime reads back the whole array at once. Consecutive writes by the CPU are combined into uploads of at most 64 KiB each.
 
-Arrays that are no longer used return to an array pool, and later arrays reuse their storage. The pool keeps at most 8 free blocks and at most 4 MiB in total.
+Arrays that are no longer used return to an array pool, and later arrays reuse their storage. While a program runs, the pool keeps at most 64 free blocks and at most 64 MiB in total. Temporary arrays that are created in a loop are therefore usually not allocated again in every round. With the `native` target, the pool keeps at most 8 free blocks and at most 4 MiB in total.
 
 ## Measuring
 

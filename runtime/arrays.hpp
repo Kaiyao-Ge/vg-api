@@ -22,6 +22,8 @@ class ArrayStore {
   static constexpr size_t block = 65536;  // Vulkan updates at most this much with one command.
   static constexpr size_t submit = 8 * block, command = block / 4;  // One takes as long as copying these bytes.
   static constexpr size_t mostWhole = size_t(64) << 20;  // The CPU copies larger arrays only in short ranges.
+  // While the program runs. A loop then finds the storage of its last round again.
+  static constexpr IdleBudget running{size_t(64) << 20, 64};
   using Usage = vk::BufferUsageFlagBits;
   using Factory = std::function<Buffer(size_t, vk::BufferUsageFlags, bool)>;
   struct Allocation {
@@ -122,7 +124,7 @@ class ArrayStore {
     } else {
       size_t capacity = bytes, waiting = 0;
       for (const auto& a : pool)
-        if (&a != grow && a.view.storage.use_count() == 1)
+        if (&a != grow && a.view.storage.use_count() == 1 && !jobs.ready(a.view.storage->access.bound))
           waiting += a.buffer.bytes;
       if (waiting > waitingBytes) {
         jobs.wait(jobs.issued);
@@ -132,8 +134,17 @@ class ArrayStore {
         capacity = std::max(bytes, std::min(limit, 2 * grow->buffer.capacity));
         release(*grow);
       }
-      auto storage = make(capacity, Usage::eStorageBuffer | Usage::eIndirectBuffer | Usage::eIndexBuffer |
-                                    Usage::eTransferSrc | Usage::eTransferDst, local);
+      auto create = [&] {
+        return make(capacity, Usage::eStorageBuffer | Usage::eIndirectBuffer | Usage::eIndexBuffer |
+                              Usage::eTransferSrc | Usage::eTransferDst, local);
+      };
+      Buffer storage;
+      try {
+        storage = create();
+      } catch (const vk::OutOfDeviceMemoryError&) {
+        trim(nullptr, {0, 0});
+        storage = create();
+      }
       if (!storage.buffer) {
         if (policy == "auto" && local)
           return allocate(n, stride, role, ArrayUse::Host);
@@ -379,8 +390,7 @@ public:
   size_t size() const { return allocations - releases; }
 
   // Only completed, unreferenced storage counts against the idle cache.
-  void trim(const Allocation* reserved = nullptr) {
-    IdleBudget budget;
+  void trim(const Allocation* reserved = nullptr, IdleBudget budget = running) {
     for (auto& a : pool) {
       const auto& ref = a.view.storage;
       if (&a == reserved || ref.use_count() != 1 || !jobs.ready(ref->access.bound))

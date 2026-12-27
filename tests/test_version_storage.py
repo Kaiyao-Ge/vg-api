@@ -308,12 +308,8 @@ cpu void main() {
                         self.assertEqual(stats["dispatches"], 3 * rounds)
                         self.assertGreater(stats["array_reuses"], 0)
                         counts[rounds] = stats["array_allocations"]
-                    # Below the 4 MiB idle budget the entire set survives. Above it
-                    # at least two of the three temporaries must still be reused.
-                    if unit == 25000:
-                        self.assertEqual(counts[12], counts[2])
-                    else:
-                        self.assertLessEqual(counts[12] - counts[2], 12 - 2)
+                    # The free blocks of a round stay within the budget, so no later round allocates.
+                    self.assertEqual(counts[12], counts[2])
 
     def test_temporaries_of_repeated_sizes_share_storage(self):
         source = f'import "{(tools.LIB/"system.vg").as_posix()}";' + """

@@ -66,6 +66,7 @@ enum class ArrayUse { Host, Gpu, Shared, Overwrite };
 // allocation waits for these jobs, so that the storage can be freed.
 constexpr size_t waitingBytes = size_t(512) << 20;
 
+// The unused storage that a pool keeps for later arrays.
 struct IdleBudget {
   size_t bytes = 4 * 1024 * 1024, slots = 8;
   bool keep(size_t size) {

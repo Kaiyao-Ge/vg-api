@@ -106,6 +106,6 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
     device.queue.waitIdle();
     throw;
   }
-  arrays.trim();
+  arrays.trim(nullptr, {});
   report(options, device, plan, jobs, arrays, pipelines, images, presenter, counts, began);
 }
