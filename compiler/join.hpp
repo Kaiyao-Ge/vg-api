@@ -9,5 +9,7 @@ namespace vg {
 //
 // If the compiler does not know that the ranges are equal, or that all subscripts are valid, the CPU compares the
 // lengths first. If a comparison fails, the original calls run, and report the same errors as without this pass.
-void joinLoops(Program& program);
+//
+// Returns the new functions. Their launches certainly stay within the arrays.
+Set<> joinLoops(Program& program);
 }

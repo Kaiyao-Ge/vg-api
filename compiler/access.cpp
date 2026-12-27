@@ -161,7 +161,9 @@ std::pair<Node, std::vector<Node>> unchecked(Node loop, size_t first) {
       // A device scalar cannot select a shader on the host.
       if (auto needed = n->args[0]->args.skip(first); !needed.empty() && !contain(needed, Load, Word, DeviceLength)) {
         for (Node test : needed) tests.add(test);
-        return n->op == Select ? change(n->args[1]) : make(Block, {}, {}, each(n->body, change));
+        if (n->op == Select) return change(n->args[1]);
+        auto body = each(n->body, change);
+        return body.size() == 1 ? body[0] : make(Block, {}, {}, body);
       }
     return replace(n, {.args = each(n->args, change), .body = each(n->body, change)});
   };

@@ -9,6 +9,9 @@ namespace vg {
 void shareValues(Program& program);
 // The arrays that a called function reads. This leaves out what the arguments of the call read themselves.
 Set<> capturedReads(const Program& program, Node call);
+// Returns whether this range visits every element of the array, or false if only the device knows the count. Returns
+// std::nullopt if the compiler does not know the sides. The host then compares them before the launch.
+std::optional<bool> covers(const Program& program, string_view name, Node count, Node array);
 // Every lane reads the contents from before the launch, except for its own stores. If a lane may read an element that
 // another lane stores, the stores go to a new version of the array. If two lanes may store into the same element, an
 // owner array tracks the writers at run time.

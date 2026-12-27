@@ -400,11 +400,13 @@ gpu void fill(Array<int,2>& v, int k) {
 gpu void beyond(Array<int> u, Array<int>& v) { parallel for (int i : range(u.length())) { v[i] = u[i+1]; } }
 FUNCTIONS
 cpu void show(Array<int> x) { for (int i=0; i<x.length(); ++i) print(x[i]); }
+cpu int add(int x, int y, int z) { return x*100 + y*10 + z; }
+STEPS
 cpu void trial(int k) {
     INSIDE
     fill(&a,3+k); fill(&b,5); fill(&d,7); fill(&p,2); fill(&q,3+k); fill(&g,5);
     BODY
-    show(a); show(b); show(c); show(d); show(flatten(p)); show(flatten(q)); show(flatten(o)); show(flatten(g));
+    AFTER
 }
 cpu void main() {
     trial(1);
@@ -415,7 +417,8 @@ cpu void main() {
 
 def generate_calls(seed):
     """Calls of GPU functions that follow each other. Their ranges, their arrays and the elements that they read vary,
-    so some of the loops can share a launch and others must not."""
+    so some of the loops can share a launch and others must not. Some calls stand in an expression that also reads an
+    array. Some programs read only a few of the arrays at the end."""
     r = random.Random(seed)
     n, h, w = r.choice((1, 7, 64, 129)), r.randint(1, 9), r.randint(1, 9)
     other = seed%4 == 2  # Give the last array of each kind another length or shape. No loop may leave its arrays.
@@ -435,10 +438,11 @@ def generate_calls(seed):
             f"int s = {value}; v[{at}] = s; v[{at}] += s%7;"])
         whole = "v" if other else r.choice("uvv")
         size = f"{whole}.length(0), {whole}.length(1)" if grid else f"{whole}.length()"
-        return f"gpu void {name}({kind} u, {kind}& v, int k) {{ parallel for ({index} : range({size})) {{ {body} }} }}"
+        return (f"gpu void f{name}({kind} u, {kind}& v, int k) {{ parallel for ({index} : range({size})) {{ {body} }} }}\n"
+                f"cpu int g{name}({kind} u, {kind}& v, {kind}& w, int k) {{ f{name}(u,&v,k); f{name}(v,&w,k); return k%5; }}")
 
     kinds = [r.random() < 0.4 for _ in range(r.randint(5, 8))]
-    functions = [function(f"f{i}", grid) for i, grid in enumerate(kinds)]
+    functions = [function(i, grid) for i, grid in enumerate(kinds)]
 
     def calls(count, *scalars):
         made = []
@@ -450,6 +454,21 @@ def generate_calls(seed):
             made.append(f"f{f}({u},&{v},{r.choice(['k', '2', 'k*3+1', *scalars])});")
         return " ".join(made)
 
+    def value(*scalars):
+        """A call that writes two arrays and returns a number."""
+        f = r.randrange(len(kinds))
+        names = "pqo" if kinds[f] else "abc"
+        v, w = r.sample(names, 2)
+        return f"g{f}({r.choice(names)},&{v},&{w},{r.choice(scalars)})"
+
+    def mixed(*scalars):
+        """An expression with calls and reads in any order."""
+        parts = [value("k", "2", *scalars), value("k", "3", *scalars), f"{r.choice('abc')}[{n-1}]%7",
+                 f"{r.choice('pqo')}[0,{w-1}]%5"]
+        x, y, z = r.sample(parts, 3)
+        return r.choice([f"{x} + {y}*2 - {z}", f"({x} > 1 ? {y} : {z})", f"({x} > 1 && {y} < 4 ? 1 : 0)",
+                         f"add({x}, {y}, {z})"])
+
     def step(i):
         x, y = r.sample("abc", 2)
         few = r.randint(2, 5)
@@ -458,7 +477,11 @@ def generate_calls(seed):
             f"if (k > {r.randint(0, 6)}) {{ {calls(few)} }} else {{ {calls(2)} }}",
             f"for (int t=0; t<4; ++t) {{ {calls(1, 't')} if (t == {r.randint(0, 3)}) break; {calls(few, 't')} }}",
             f"{calls(1)} print({x}[{n-1}]); {calls(1)}", f"{calls(2)} {x} = {y}; {calls(2)}",
-            f"{calls(1)} int m{i} = k*2; {calls(2, f'm{i}')}"])
+            f"{calls(1)} int m{i} = k*2; {calls(2, f'm{i}')}",
+            f"{calls(1)} int m{i} = {mixed()}; {calls(1)} print(m{i});",
+            f"if ({mixed()} > 1) {{ {calls(2)} }}",
+            f"for (int t=0; {value('t')} < {r.randint(1, 4)}; ++t) {{ {calls(2, 't')} }}",
+            f"int m{i} = 3; while (m{i} > 0 && {mixed(f'm{i}')} < 9) {{ --m{i}; {calls(2)} }}"])
 
     body = [step(i) for i in range(r.randint(4, 8))]
     if seed%8 == 7:  # Only this loop leaves its array.
@@ -468,8 +491,19 @@ def generate_calls(seed):
     arrays = " ".join([f"Array<int> {x}({size});" for x, size in zip("abcd", sizes)] +
                       [f"Array<int,2> {x}({y},{z});" for x, (y, z) in zip("pqog", sides)])
     outside, inside = r.choice([(arrays, ""), ("", arrays)])
-    source = CALLS.replace("OUTSIDE", outside).replace("INSIDE", inside).replace("FUNCTIONS", "\n".join(functions))
-    return source.replace("BODY", "\n    ".join(body))
+    after = [f"show({x});" for x in "abcd"] + [f"show(flatten({x}));" for x in "pqog"]
+    if seed%2:
+        after = r.sample(after, 3)
+        after[0] = "if (k > 3) " + after[0]
+        after.append(f"print({mixed()});")  # Nothing after this expression reads an array.
+    steps = ""
+    if inside and seed%3:  # The arrays belong to the caller.
+        params = ", ".join([f"Array<int>& {x}" for x in "abcd"] + [f"Array<int,2>& {x}" for x in "pqog"])
+        steps = f"cpu void steps({params}, int k) {{\n    " + "\n    ".join(body) + "\n}"
+        body = [f"steps({', '.join('&' + x for x in 'abcdpqog')}, k);"]
+    parts = {"OUTSIDE": outside, "INSIDE": inside, "FUNCTIONS": "\n".join(functions), "STEPS": steps,
+             "BODY": "\n    ".join(body), "AFTER": " ".join(after)}
+    return re.sub("|".join(parts), lambda m: parts[m[0]], CALLS)
 
 
 def variants(target, extended):

@@ -51,14 +51,32 @@ for (int t = 0; t < 100; ++t) {
 }
 ```
 
-The first two calls become one loop. Each iteration runs both bodies one after the other, so every round takes two dispatches instead of three. The arrays that the loops write keep their storage. The conditions are:
+The first two calls become one loop. Each iteration runs both bodies one after the other, so every round takes two dispatches instead of three. The conditions are:
 
-- Each GPU call contains exactly one `parallel for` or `map`, or the loops follow each other in the same GPU function. They do not use images or arrays with a variable length.
+- Each GPU call contains exactly one `parallel for` or `map`, or the loops follow each other in the same GPU function. They do not use images or arrays with a variable length. A `map` over a multidimensional array is fused with other `map` operations, but not with a multidimensional `parallel for`.
 - The ranges are equal in every dimension. If they are array lengths that the compiler does not know, the program compares them before the dispatch, and runs the loops separately if they differ. Loops in the same GPU function are fused only if the compiler knows that their ranges are equal.
 - No iteration reads or writes an element that another iteration writes. After `b[i] = …`, a later loop can use `b[i]`, but not `b[i-1]`.
 - At most one of the loops contains an index that has to be checked while it runs. Otherwise the program could report a different error than without fusing. If the range is an `int` variable, as in `range(n)`, the indices are usually checked while the loop runs, because the GPU may have computed the variable. A range such as `range(b.length())` avoids this.
 - At most one of the loops moves an array to new storage because it still reads the old values. Otherwise the old and the new contents of several arrays would take memory at the same time.
-- One dispatch contains at most 16 loops and 16 arrays.
+- One dispatch contains at most 16 loops and 12 arrays. With more large arrays in one loop, programs for the `native` target became slower in our measurements.
+
+### Arrays that are not read afterwards
+
+```cpp
+for (int t = 0; t < 100; ++t) {
+    spot(&warm, x+t, y);          // Writes warm[y,x].
+    mix(now, warm, &next);        // Reads warm[y,x] and now[y,x], and writes next[y,x].
+    diffuse(next, &now);
+}
+```
+
+After the first two calls are fused, each iteration writes `warm[y,x]` and then reads it. The compiler keeps this value in a local variable and writes it to the array at the end of the iteration, only once even if it changes several times. If no code reads the contents of `warm` afterwards, this write is left out as well. `warm` then takes no memory, and `warm.length(0)` can still be used. If the only assignment is inside an `if`, the array is always written.
+
+The same rule applies to loops that are not fused, with two more conditions. The compiler must know that the range of the loop equals the lengths of the array in every dimension, and the loop must also write another array that is still needed.
+
+The compiler follows the calls to find later reads, including those in a branch, in the next round of a loop, and in other exported functions. If one of them could run, the array is written as usual. For example, with `print(warm[0,0])` after the loop, every round writes `warm`. The number of dispatches stays the same.
+
+The earlier write can also be left out if a later loop fills the whole array before the read. The compiler must know that the range of this later loop equals the lengths of the array in every dimension, and that each iteration writes a whole element.
 
 ## Writing faster programs
 
@@ -80,6 +98,8 @@ A program does not say where its arrays are stored. By default, the runtime choo
 | `mixed`, `mixed-reverse` | New arrays alternate between `mapped` and `device`. This is meant for tests. `mixed-reverse` starts with `device` |
 
 When the CPU reads the elements of an array in GPU memory one by one, the first read transfers only the bytes that it needs. A later read of a part that has not been read back yet transfers up to 64 KiB at once. For arrays of at most 64 MiB, once there have been so many of these transfers that reading back the whole array would have cost less, the runtime reads back the whole array at once. Consecutive writes by the CPU are combined into uploads of at most 64 KiB each.
+
+With the `vulkan` target, an array gets its storage when a dispatch uses it for the first time, or when the CPU first writes one of its elements. A length above the limit of the device is still reported when the array is created.
 
 Arrays that are no longer used return to an array pool, and later arrays reuse their storage. While a program runs, the pool keeps at most 64 free blocks and at most 64 MiB in total. Temporary arrays that are created in a loop are therefore usually not allocated again in every round. With the `native` target, the pool keeps at most 8 free blocks and at most 4 MiB in total.
 

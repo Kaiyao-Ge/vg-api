@@ -459,9 +459,10 @@ void lowerStreams(Program& program) {
     auto arrays = knownArrays(program, fn);
     auto live = program.live(name);
     // A parameter that is passed by value keeps its contents, so it shares no storage with an array that a step writes.
+    // Its shape is unknown, and joined steps compare only numbers of elements.
     auto separate = arrays;
     for (Node p : fn.entry() ? fn.params : std::vector<Node>())
-      if (p->type->array() && !fn.writable.has(p->name)) separate[p->name] = {p->type, program.room(name, p)};
+      if (p->type->array() && p->type->rank == 1 && !fn.writable.has(p->name)) separate[p->name] = {p->type, program.room(name, p)};
 
     auto fused = [&](Nodes body, bool runs) {
       Steps operations;

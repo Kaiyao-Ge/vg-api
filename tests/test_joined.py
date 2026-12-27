@@ -114,6 +114,22 @@ class JoinedTest(GpuTest):
     def test_helper_variables(self):
         self.compare(HELPER, 4)
 
+    def test_inner_jumps(self):
+        """A jump inside an inner loop or to the next iteration does not leave the joined loop."""
+        self.compare(LOOPS + """gpu void count(Array<int> u, Array<int>& v) {
+    parallel for (int i : range(v.length())) { int s = 0; for (int k=0; k<5; ++k) { if (k == u[i]) break; s += k; } v[i] = s; }
+}
+gpu void odd(Array<int> u, Array<int>& v) {
+    parallel for (int i : range(v.length())) { int s = u[i]; for (int k=0; k<4; ++k) { if (k == 1) continue; s += k; } v[i] = s; }
+}
+gpu void some(Array<int> u, Array<int>& v) {
+    parallel for (int i : range(v.length())) { if (u[i] == 5) continue; v[i] = u[i] + 1; }
+}
+cpu void main() {
+    Array<int> a(9); Array<int> b(9); Array<int> c(9); Array<int> d(9); for (int i=0; i<9; ++i) a[i] = i;
+    some(a,&d); count(a,&b); odd(b,&c); some(c,&d); show(b); show(c); show(d);
+}""", 1)
+
     def test_lengths_at_run_time(self):
         """The same call joins its loops only when the lengths are equal."""
         for n, launches in ((9, 1), (12, 2)):
@@ -132,6 +148,20 @@ cpu void main() {
     run(&p,&q); run(&p,&r);
     show(flatten(p)); show(flatten(q)); show(flatten(r));
 }""", 2 + 1)
+
+    def test_map_shapes(self):
+        """A map reports different shapes, even if the numbers of elements are equal."""
+        start = """gpu int inc(int x) { return x + 1; }
+Array<int,2> m(3,4); Array<int,2> out(3,4);
+gpu void up(Array<int,2> a, Array<int,2>& b) { b = map(a,inc); }
+gpu void go(Array<int,2> a) { m = map(a,inc); out = map(m,inc); }
+cpu void main() { Array<int,2> a(SHAPE); """
+        for body, launches in (("up(a,&m); up(m,&out); print(out[0,3]); }", 1), ("go(a); print(out[0,3]); }", 2)):
+            with self.subTest(body=body):
+                self.compare(start.replace("SHAPE", "3,4") + body, launches)
+                with self.assertRaises(subprocess.CalledProcessError) as failed:
+                    self.run_program(start.replace("SHAPE", "4,3") + body)
+                self.assertIn("E0202  map requires equal array shapes ([4, 3] vs [3, 4])", failed.exception.output)
 
     def test_prefix(self):
         """A loop over the first elements stays a launch of its own. The GPU may have computed n, so nothing waits."""

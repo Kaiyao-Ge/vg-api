@@ -14,6 +14,7 @@ struct Buffer {
 };
 
 // One allocation per live object. All aliases see the same pending writes.
+// An array gets memory when a launch first binds it or the CPU first writes an element. Its length needs none.
 // A new device array counts as zero unless it is allocated with Overwrite. It is cleared only when a command needs it.
 // The CPU keeps a copy of one contiguous range per device array, so a CPU loop over elements needs few transfers.
 class ArrayStore {
@@ -30,6 +31,7 @@ class ArrayStore {
     ArrayView view;
     Buffer buffer;
     std::byte* mapped = nullptr;
+    ArrayUse use = ArrayUse::Gpu;
     bool zero = true;
     std::vector<std::byte> known{};  // CPU copy of the bytes from offset on, valid for this writer.
     size_t offset = 0;
@@ -84,48 +86,69 @@ class ArrayStore {
   ArrayView allocate(int n, size_t stride, ArrayRole role, ArrayUse use) {
     if (n < 0 || size_t(n) > limit / stride)
       throw std::runtime_error("VG E0202  Array exceeds device storage buffer limit");
+    // An array that never got memory leaves an entry that only the pool still holds.
+    auto free = std::ranges::find_if(pool, [](const Allocation& a) {
+      return !a.buffer.buffer && a.view.storage.use_count() <= 1;
+    });
+    if (free == pool.end())
+      free = pool.emplace(free);
+    *free = {};
+    free->view = {std::make_shared<Storage>(size_t(free - pool.begin()), "array"), n, stride, role};
+    free->use = use;
+    free->zero = use != ArrayUse::Overwrite;
+    return free->view;
+  }
+
+  // Gives the array memory: the smallest unused buffer that is large enough, or a new one.
+  void provide(Allocation& a) {
+    if (a.buffer.buffer)
+      return;
     // Mixed policies alternate between device and mapped memory with every allocation.
     // The auto policy keeps large shared arrays in device memory, because CPU loops access them in long ranges.
-    const bool overwrite = use == ArrayUse::Overwrite;
+    const bool overwrite = a.use == ArrayUse::Overwrite;
     // A device without device-only memory uses mapped buffers from the start, so that trim() below spares a
     // reusable one.
-    const bool local = policy == "auto" ? hasDeviceOnly && role != ArrayRole::Diagnostic &&
-        (overwrite || use == ArrayUse::Gpu || (use == ArrayUse::Shared && size_t(n) * stride >= 65536)) : nextDevice;
+    const bool local = policy == "auto" ? hasDeviceOnly && a.view.role != ArrayRole::Diagnostic &&
+        (overwrite || a.use == ArrayUse::Gpu || (a.use == ArrayUse::Shared && a.bytes() >= 65536)) : nextDevice;
     if (policy.starts_with("mixed"))
       nextDevice = !nextDevice;
-    const size_t bytes = std::max(n, 1) * stride;  // An empty array also needs a buffer.
+    const size_t bytes = std::max(a.view.count, 1) * a.view.stride;  // An empty array also needs a buffer.
     Allocation *best = nullptr, *grow = nullptr;
     size_t pending = 0;
-    for (auto& a : pool) {
-      if (a.view.storage.use_count() != 1 || (a.mapped == nullptr) != local)
+    for (auto& b : pool) {
+      if (!b.buffer.buffer || b.view.storage.use_count() != 1 || (b.mapped == nullptr) != local)
         continue;
-      auto prior = a.view.storage->access.lastUse;
-      if (a.buffer.capacity < bytes) {
+      auto prior = b.view.storage->access.lastUse;
+      if (b.buffer.capacity < bytes) {
         // Growing frees the buffer, so even jobs that only bind it have to be complete.
-        if (jobs.ready(a.view.storage->access.bound) && (!grow || grow->buffer.capacity < a.buffer.capacity))
-          grow = &a;
+        if (jobs.ready(b.view.storage->access.bound) && (!grow || grow->buffer.capacity < b.buffer.capacity))
+          grow = &b;
         continue;
       }
       // The GPU clears a device buffer after its previous users. The CPU clears a mapped buffer immediately, so its
       // previous users must be complete.
-      if (a.mapped && !overwrite && !jobs.ready(prior)) {
+      if (b.mapped && !overwrite && !jobs.ready(prior)) {
         if (++pending < pendingLimit)
           continue;
         jobs.wait(prior);
       }
-      if (!best || a.buffer.capacity < best->buffer.capacity)
-        best = &a;
+      if (!best || b.buffer.capacity < best->buffer.capacity)
+        best = &b;
     }
     // Spare the chosen buffer when trimming. Buffers larger than the idle budget can then still alternate between
     // consecutive dispatches.
     trim(best ? best : grow);
     if (best) {
       ++reuses;
+      std::swap(a.buffer, best->buffer);
+      std::swap(a.mapped, best->mapped);
+      a.view.storage->access = best->view.storage->access;  // The queue still waits for the previous users.
+      *best = {};
     } else {
       size_t capacity = bytes, waiting = 0;
-      for (const auto& a : pool)
-        if (&a != grow && a.view.storage.use_count() == 1 && !jobs.ready(a.view.storage->access.bound))
-          waiting += a.buffer.bytes;
+      for (const auto& b : pool)
+        if (&b != grow && b.view.storage.use_count() == 1 && !jobs.ready(b.view.storage->access.bound))
+          waiting += b.buffer.bytes;
       if (waiting > waitingBytes) {
         jobs.wait(jobs.issued);
         trim(grow);
@@ -142,37 +165,28 @@ class ArrayStore {
       try {
         storage = create();
       } catch (const vk::OutOfDeviceMemoryError&) {
+        jobs.wait(jobs.issued);
         trim(nullptr, {0, 0});
         storage = create();
       }
       if (!storage.buffer) {
-        if (policy == "auto" && local)
-          return allocate(n, stride, role, ArrayUse::Host);
-        throw std::runtime_error("No compatible non-host-visible device memory for VG arrays");
+        if (policy != "auto" || !local)
+          throw std::runtime_error("No compatible non-host-visible device memory for VG arrays");
+        a.use = ArrayUse::Host;
+        return provide(a);
       }
-      size_t slot = 0;
-      while (slot < pool.size() && pool[slot].view.storage)
-        ++slot;
-      if (slot == pool.size())
-        pool.emplace_back();
-      best = &pool[slot];
-      best->view.storage = std::make_shared<Storage>(slot, "array");
-      best->buffer = std::move(storage);
+      std::swap(a.buffer, storage);
       if (!local) {
-        best->mapped = static_cast<std::byte*>(dev.mapMemory(*best->buffer.memory, 0, VK_WHOLE_SIZE));
+        a.mapped = static_cast<std::byte*>(dev.mapMemory(*a.buffer.memory, 0, VK_WHOLE_SIZE));
         ++mapped;
       }
       ++allocations;
-      bytesHeld += best->buffer.bytes;
+      bytesHeld += a.buffer.bytes;
       peak = std::max(peak, bytesHeld);
     }
-    auto& a = *best;
-    if (a.mapped && !overwrite)
+    if (a.mapped && a.zero)
       std::memset(a.mapped, 0, bytes);
-    a.view = {a.view.storage, n, stride, role};
-    replace(a);
-    a.zero = !overwrite;
-    return a.view;
+    forget(a);
   }
 
   uint64_t transfer(Allocation& a, AccessMode mode, auto&& record) {
@@ -196,6 +210,7 @@ class ArrayStore {
   }
 
   void flush(Allocation& a) {
+    provide(a);
     if (a.mapped || (!a.zero && !a.dirty()))
       return;
     // The pending CPU writes need not cover the whole array. The first flush clears only the bytes outside them.
@@ -231,6 +246,7 @@ class ArrayStore {
 
   void write(const ArrayView& v, size_t at, std::span<const std::byte> src) {
     auto& a = current(v);
+    provide(a);
     if (a.mapped) {
       jobs.wait(v.storage->access.lastUse);
       std::memcpy(a.mapped + at, src.data(), src.size());
@@ -321,6 +337,7 @@ class ArrayStore {
 
   void snapshot(const ArrayView& src, const ArrayView& dst, size_t offset) {
     flush(pool.at(src.storage->slot));
+    provide(pool.at(dst.storage->slot));
     replace(pool.at(dst.storage->slot));
     schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {},
                     [&](uint64_t dependency, auto&&) {
@@ -364,8 +381,9 @@ public:
       const auto& v = arg.view;
       if (v.image())
         continue;
+      auto& a = pool.at(v.storage->slot);
+      provide(a);
       if (arg.access != AccessMode::Size) {
-        auto& a = pool.at(v.storage->slot);
         // The old contents can be discarded only if no other parameter uses the same array.
         if (arg.writesEach && arg.access == AccessMode::Write && count && *count == v.count &&
             !v.length && !a.mapped && std::none_of(args.begin(), args.end(), [&](const auto& other) {
@@ -393,7 +411,7 @@ public:
   void trim(const Allocation* reserved = nullptr, IdleBudget budget = running) {
     for (auto& a : pool) {
       const auto& ref = a.view.storage;
-      if (&a == reserved || ref.use_count() != 1 || !jobs.ready(ref->access.bound))
+      if (&a == reserved || !a.buffer.buffer || ref.use_count() != 1 || !jobs.ready(ref->access.bound))
         continue;
       if (!budget.keep(a.buffer.bytes)) release(a);
     }

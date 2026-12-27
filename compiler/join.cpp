@@ -8,8 +8,9 @@
 
 namespace vg {
 namespace {
-// In one launch. Devices limit the number of buffers that a shader can use, and the analysis compares all accesses.
-constexpr size_t mostArrays = 16, mostLoops = 16;
+// In one launch. The analysis compares all accesses. A CPU slows down if a loop runs through more large arrays at once
+// than its caches and prefetchers follow (measured: 12 arrays are as fast as separate loops, 16 take 2.7 times as long).
+constexpr size_t mostArrays = 12, mostLoops = 16;
 
 // Returns true if the CPU can evaluate the expression before a launch that precedes it.
 bool movable(Node expr) {
@@ -65,7 +66,8 @@ struct Joiner {
   const Function fn = program.functions.at(name);
   const Table<Array> fixed = program.fixed(name);
   const Set<> live = program.live(name);
-  Set<> joined = {};  // The functions that some calls no longer need.
+  Set<> joined = {};   // The functions that some calls no longer need.
+  Set<> created = {};  // The functions that launch several loops as one.
 
   std::optional<int64_t> known(Node n) const {
     if (n->op == Literal) return integer(n);
@@ -120,7 +122,7 @@ struct Joiner {
     for (auto& [key, mode] : program.effects(loop))
       if (unknown.has(key) || (writes(mode) && program.values.has(key))) return {};
     for (Node n : walk(loop))
-      if (is(n, Return, Break, Continue, Publish) || (n->type->resource() && n->type->name != "Array")) return {};
+      if (is(n, Return, Publish) || (n->type->resource() && n->type->name != "Array")) return {};
 
     Group group{.steps = {step}, .site = step->site};
     Table<Node, Node> outer, inner;
@@ -145,8 +147,14 @@ struct Joiner {
     if (is(count, Literal, Length))
       for (Node n : directAccesses(loop))
         if (!holds(make(LessEqual, BOOL, {count, make(Length, I32, n->args.first(1))}))) return {};
-    for (Node length : loop->args.skip(2))
-      if (!holds(make(Equal, BOOL, {count, length}))) return {};
+    for (Node length : loop->args.skip(2)) {
+      // A map requires equal shapes.
+      auto sides = [](Node n) { return axes(n->op == Length ? shape(n->args[0]) : n); };
+      auto expected = sides(count), found = sides(length);
+      if (expected.size() != found.size()) return {};
+      for (size_t k = 0; k < found.size(); ++k)
+        if (!holds(make(Equal, BOOL, {expected[k], found[k]}))) return {};
+    }
     group.loop = loop;
     if (auto [plain, tests] = unchecked(loop, 2); !tests.empty()) {
       auto before = group.tests;
@@ -224,6 +232,7 @@ struct Joiner {
       program.capacities[{title, p->name}] = group.sizes.at(p);
     }
     program.functions[title] = program.source[title] = made;
+    created.add(title);
     Node call = make(Call, args, title, {}, group.site);
     if (group.tests.empty()) return call;
     Node test;
@@ -260,19 +269,20 @@ struct Joiner {
 };
 }
 
-void joinLoops(Program& program) {
-  if (!program.merge) return;
+Set<> joinLoops(Program& program) {
+  Set<> joined, created;
+  if (!program.merge) return created;
   auto functions = program.functions;
-  Set<> joined;
   for (auto& [name, fn] : functions) {
     if (!fn.entry() && fn.stage != "cpu") continue;
     Joiner joiner{program, name};
     program.functions[name].body = joiner.statements(fn.body);
-    joined.add(joiner.joined);
+    joined.add(joiner.joined), created.add(joiner.created);
     if (!joiner.joined.empty()) program.source[name] = program.functions[name];
   }
   dropUncalled(program.functions, program.exports, joined);
   for (auto name : joined)
     if (!program.functions.has(name)) program.entering.erase(name);
+  return created;
 }
 }

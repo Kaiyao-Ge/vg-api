@@ -657,7 +657,7 @@ cpu void main() { offset[0] = 2; move(); print(result[0]); }
         observed = source.replace("print(result", "print(c[64]); print(result")
         self.assertEqual(self.compute(observed, arrays=4, dispatches=1), ["7", "32"])
         reverse = source.replace("a[i] + b[i]", "a[i] + b[64 - i]")
-        self.assertEqual(self.compute(reverse, arrays=4, dispatches=1), ["16"])
+        self.assertEqual(self.compute(reverse, arrays=3, dispatches=1), ["16"])
         self.assertEqual(self.compute(StreamGraphTest.join, arrays=3, dispatches=1), ["9"])
 
     def test_value_parameters_gpu(self):

@@ -3,6 +3,7 @@
 #include "access.hpp"
 #include "collectives.hpp"
 #include "shapes.hpp"
+#include "streams.hpp"
 #include "versions.hpp"
 
 namespace vg {
@@ -72,9 +73,25 @@ void finalize(Program& program, bool sequential) {
       for (auto& [resource, mode] : batch.accesses[j].uses) merge(uses, resource, mode);
       for (Node n : attachments(loop)) drawn.add(n->name);
     }
+    auto live = program.live(batch.function);
     for (auto& [resource, mode] : uses) {
       auto kind = scope.find(resource);
-      if (mode == "size" && kind && (*kind)->image()) continue;  // The size of an image reaches the shader as integers.
+      // The size of an image reaches the shader as integers. So does the length of an array that the shader does not
+      // access, because an array needs memory only when a launch binds it.
+      if (mode == "size" && kind && (*kind)->image()) continue;
+      if (mode == "size" && kind && program.target == "vulkan" && !live.has(resource)) {
+        Node length = make(Length, I32, {var(*kind, resource)});
+        auto lengths = batch.lengths;
+        lengths[length] = hidden(program, length);
+        if (std::ranges::none_of(batch.loops, [&](Node loop) {
+              // The host compares the other lengths.
+              if (is(loop, Parallel, Reduce, Scan)) loop = replace(loop, {.args = loop->args.first(2)});
+              return program.effects(substitute(loop, lengths)).has(resource);
+            })) {
+          batch.lengths = lengths;
+          continue;
+        }
+      }
       if (kind && !drawn.has(resource)) batch.arrays.push_back({resource, *kind, mode});
       else if (kind || resource.ends_with(".vertices")) batch.resources[resource] = mode;
     }

@@ -206,27 +206,38 @@ std::pair<std::vector<Node>, Node> reserveWriter(Program& program, Node owner, N
   return {{make(Let, {slot, first}), make(Let, {old, reserve}),
            make(While, {retry}, {}, {make(Assign, {slot, advance}), make(Assign, {old, reserve})})}, old};
 }
+}
 
-// Returns whether this range visits every element of the array, or false if only the device knows the count. Returns
-// std::nullopt if the compiler does not know the sides. The host then compares them before the launch.
 std::optional<bool> covers(const Program& program, string_view name, Node count, Node a) {
   // Never read back a count just for this.
   if (is(count, Indirect, DeviceLength)) return count->op == Indirect && count->name == a->name;
   auto fixed = program.fixed(name);
-  std::vector<int64_t> known;
-  if (auto array = fixed.find(a->name)) {
-    auto sides = program.shapes.find(a->name);
-    known = sides ? *sides : std::vector{array->second.number.value()};
-  }
+  auto known = [&](Node side) -> std::optional<int64_t> {
+    if (side->op == Literal) return int64_t(constant(side).number);
+    auto array = is(side, Length, Axis) ? fixed.find(side->args[0]->name) : nullptr;
+    if (!array) return {};
+    auto sides = program.shapes.find(side->args[0]->name);
+    if (side->op == Axis) return sides ? std::optional(sides->at(side->name[0] - '0')) : std::nullopt;
+    return array->second.number;
+  };
+  auto total = [&](Nodes list) {
+    std::optional<int64_t> result = 1;
+    for (Node side : list) result = result && known(side) ? std::optional(*result * *known(side)) : std::nullopt;
+    return result;
+  };
   auto counts = axes(count), sides = axes(shape(a));
+  if (counts.size() != sides.size()) {  // A map visits all elements of a multidimensional array in one dimension.
+    auto n = total(counts), size = total(sides);
+    return n && size ? std::optional(*n == *size) : std::nullopt;
+  }
   std::optional<bool> result = true;
-  for (size_t k = 0; k < std::min(counts.size(), sides.size()); ++k) {
+  for (size_t k = 0; k < counts.size(); ++k) {
     if (same(counts[k], sides[k])) continue;
-    if (known.empty() || counts[k]->op != Literal) result.reset();
-    else if (int64_t(constant(counts[k]).number) != known.at(k)) return false;
+    auto n = known(counts[k]), size = known(sides[k]);
+    if (!n || !size) result.reset();
+    else if (*n != *size) return false;
   }
   return result;
-}
 }
 
 std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, const Access& access,

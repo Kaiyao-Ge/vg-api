@@ -296,6 +296,7 @@ struct Batch {
   Table<std::pair<string_view, std::optional<bool>>> versions;
   Table<string_view> owners;      // ownership buffer -> array whose writers each dispatch checks
   Table<string_view> sparseKeys;  // owner -> immutable keys
+  Table<Node, Node> lengths;      // array length -> the integer that the shader gets instead
   std::optional<int> fast;        // The variant to launch when all of its tests hold.
   std::vector<Node> tests;
 

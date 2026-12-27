@@ -14,22 +14,23 @@ Node shape(Node array) {
   return make(Range, I32, sides);
 }
 
+Node hidden(Program& program, Node value) {
+  for (auto& [name, known] : program.axes)
+    if (same(known, value)) return make(Global, I32, {}, name);
+  auto name = program.temporary("vgAxis", {}, I32)->name;
+  program.axes[name] = value;
+  return make(Global, I32, {}, name);
+}
+
 Node flatten(Program& program, Node node, Nodes params, const Table<Node>& sources) {
   Node index = node->args.empty() ? node : node->args[0];
   std::vector<Node> counts;
 
-  auto hidden = [&](Node value) {
-    for (auto& [name, known] : program.axes)
-      if (same(known, value)) return make(Global, I32, {}, name);
-    auto name = program.temporary("vgAxis", {}, I32)->name;
-    program.axes[name] = value;
-    return make(Global, I32, {}, name);
-  };
   auto extent = [&](Node a, int k) {
     if (auto source = sources.find(a->name)) a = *source;
     auto sides = program.shapes.find(a->name);
     if (!has(params, a) && sides && !program.capacities.has({{}, a->name})) return number(sides->at(k));
-    return hidden(make(Axis, I32, {a}, show(k)));
+    return hidden(program, make(Axis, I32, {a}, show(k)));
   };
   auto visit = [&](auto& visit, Node n) -> Node {
     auto change = [&](Node x) { return visit(visit, x); };
@@ -58,7 +59,7 @@ Node flatten(Program& program, Node node, Nodes params, const Table<Node>& sourc
 
   if (index->op != Index) return visit(visit, node);
   // The body may overwrite an element that a count is loaded from, so the count is read before the launch.
-  for (Node n : axes(node->args[1])) counts.push_back(contains(n, Load) ? hidden(n) : visit(visit, n));
+  for (Node n : axes(node->args[1])) counts.push_back(contains(n, Load) ? hidden(program, n) : visit(visit, n));
   std::vector<Node> prefix;
   Node rest = lane();
   for (size_t k = counts.size(); --k;) {

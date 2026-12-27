@@ -4,6 +4,7 @@
 #include "collectives.hpp"
 #include "files.hpp"
 #include "spirv.hpp"
+#include "streams.hpp"
 
 namespace vg {
 static bool contains(const Program& program, auto test) {
@@ -141,6 +142,8 @@ static std::string shaderCode(const Program& program, const Batch& batch, Node l
                               std::map<std::string, std::string>& files) {
   int first = places.images + int(std::ranges::count_if(batch.arrays, fetched));
   for (auto name : named(batch, access)) interface.images[name] = first++;
+  const bool begins = loop.at == batch.loops[0].at;
+  loop = substitute(loop, batch.lengths);
   if (loop->op != Coverage) {
     const bool tile = tiled(batch, !interface.images.empty());
     files[join(index, ".comp.spv")] = computeShader(program, interface, loop, access, abi, tile);
@@ -160,7 +163,7 @@ static std::string shaderCode(const Program& program, const Batch& batch, Node l
   if (!exported->name.empty()) row += join(" !", exported->name);
   files[join(index, ".vert.spv")] = vertexShader(program, interface, loop, abi);
   if (exported->args.size() > 1) files[join(index, ".frag.spv")] = fragmentShader(program, interface, loop, abi);
-  if (!loaded(loop).empty() && loop.at == batch.loops[0].at)
+  if (!loaded(loop).empty() && begins)
     std::tie(files[join(index, ".load.vert.spv")], files[join(index, ".load.frag.spv")]) =
         loadShaders(program, loop, first, abi);
   return row;
@@ -208,7 +211,8 @@ Launches::Launches(const Program& program) : types(layouts(program.records)) {
     if (!fn.entry()) continue;
     std::vector<Node> loops, params = fn.params;
     for (auto& batch : program.plan)
-      if (batch.function == name) loops.insert(loops.end(), batch.loops.begin(), batch.loops.end());
+      if (batch.function == name)
+        for (Node loop : batch.loops) loops.push_back(substitute(loop, batch.lengths));
     hidden[name] = hiddenAxes(program, loops);
     for (auto& [axis, _] : hidden[name]) params.push_back(var(I32, axis));
     auto& places = entries[name] = globals;
