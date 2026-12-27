@@ -1,0 +1,34 @@
+name: Report a problem / 报告问题
+description: The installation fails, or a program does not compile or does not do what you expect. / 无法安装、程序无法编译，或结果与预期不同。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: You can write in English or Chinese. / 可以用中文或英文填写。
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened, and what did you expect? / 发生了什么，你预期的结果是什么？
+      description: If a picture is wrong, add a screenshot. / 画面不对时请附上截图。
+    validations:
+      required: true
+  - type: textarea
+    id: program
+    attributes:
+      label: Program / 程序
+      description: The shortest program that shows the problem, or the name of an example. / 能重现问题的最短程序，或示例的名称。
+      render: cpp
+  - type: textarea
+    id: output
+    attributes:
+      label: Command and complete output / 命令和完整输出
+      description: If the program runs on the GPU, the first line names it. / 用显卡运行时，第一行有显卡名称。
+      render: text
+  - type: input
+    id: system
+    attributes:
+      label: Version and system / 版本和系统
+      description: The output of `vg --version`, the operating system, and whether you downloaded VG or compiled it. / `vg --version` 的输出、操作系统，以及 VG 是下载的还是自己编译的。
+      placeholder: VG 0.1.0, Windows 11, downloaded
+    validations:
+      required: true

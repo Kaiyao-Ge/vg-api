@@ -1,0 +1,24 @@
+name: A program that I cannot write in VG / 我想写但写不出来的程序
+description: Something that is impossible, too long or unclear in VG. A CUDA kernel or a shader is enough. / 用 VG 写不出来、写起来太长或不知道怎么写的程序。只贴一段 CUDA 或着色器代码也可以。
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: You can write in English or Chinese. / 可以用中文或英文填写。
+  - type: textarea
+    id: goal
+    attributes:
+      label: What should the program do? / 程序要做什么？
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Existing code / 已有的代码
+      description: CUDA, GLSL, HLSL, C++ or pseudocode. Paste only code that may be public. / CUDA、GLSL、HLSL、C++ 或伪代码。请只贴可以公开的代码。
+      render: text
+  - type: textarea
+    id: attempt
+    attributes:
+      label: Where does VG get in the way? / VG 在哪里不好用？
+      description: Your attempt in VG with the error message, or what you would like to write. You can leave this empty. / 你用 VG 写的代码和错误信息，或者你希望能怎样写。可以不填。
