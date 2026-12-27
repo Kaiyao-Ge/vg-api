@@ -11,15 +11,10 @@
 #include "native.hpp"
 #include "streams.hpp"
 #include "text.hpp"
+#include "vg.hpp"
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#endif
-
-#ifdef __MINGW32__
-extern "C" {
-int _dowildcard = 0;  // "*.txt" stays an argument, as on Linux.
-}
 #endif
 
 namespace fs = std::filesystem;
@@ -318,19 +313,11 @@ static int run(const std::vector<std::string>& words) try {
   return 3;
 }
 
-#ifdef _WIN32
-int wmain(int argc, wchar_t** argv) {
-#else
-int main(int argc, char** argv) {
-#endif
+int vg::command(const std::vector<std::string>& words) {
   struct Work {
-    std::vector<std::string> words = {};
+    const std::vector<std::string>& words;
     int code = 3;
-  } work;
-  for (int i = 1; i < argc; ++i) {
-    auto word = fs::path(argv[i]).u8string();
-    work.words.emplace_back(word.begin(), word.end());
-  }
+  } work{words};
   // Run in a thread with a large stack, because the passes recurse over expressions.
   pthread_attr_t deep;
   pthread_attr_init(&deep);

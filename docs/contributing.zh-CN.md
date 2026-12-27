@@ -24,12 +24,14 @@ python -m tests test_shapes.ShapesTest -j 4
 
 | 环境变量 | 作用 |
 |---|---|
-| `VG_TEST_VULKAN` | 运行 GPU 测试的设备，写名称的一部分，例如 `RTX`、`llvmpipe` |
+| `VG_TEST_VULKAN` | 运行 GPU 测试的设备，写名称的一部分，例如 `RTX`、`llvmpipe`。Windows 上默认是 `RTX`；Linux 上不设置时，许多测试不测 Vulkan |
 | `VG_TEST_TARGETS` | 只测试列出的目标，例如 `native` |
 | `VG_TEST_STORAGE` | 数组的存储位置。llvmpipe 没有独立的显存，使用 `mapped` |
 | `VG_TEST_ALL_FRAMES` | 设为 `1` 时检查长动画的每一帧 |
 
 在 Windows 上，GPU 测试默认打开 Vulkan 验证层和同步检查，任何报告都算失败。
+
+打开 GPU 的时间比大多数测试程序的运行时间还长。所以每个测试进程只启动一个编译器和一个启动器，它们保持运行，依次处理这个进程的所有程序（`tests/serve/`），调用的函数与 `vg` 和 `launchers/vulkan` 相同。其中一个崩溃时，当前测试失败，下一个测试会重新启动它。验证层在关闭 GPU 时才报告没有销毁的对象，所以这种消息出现在全部测试的最后，不指明是哪个测试。检查命令行、成品程序和 C++ 工程的测试仍然启动真正的程序。
 
 ## 参考实现和差分测试
 

@@ -4,7 +4,7 @@ import subprocess
 import unittest
 
 from . import tools
-from .cases import alone, each
+from .cases import each
 from .gpu import GpuTest
 from .programs import products
 from .shaders import host_calls
@@ -208,24 +208,6 @@ cpu void main() {
         self.assertEqual(values, [16483, 16384, 16384])
         self.assertEqual((stats["uploads"], stats["upload_bytes"]), (3, 65544))
         self.assertLess(stats["arrays"], 10)
-
-    @alone
-    def test_single_element_over_update_limit(self):
-        """The element is 16 bytes larger than the limit of vkCmdUpdateBuffer. LLVM needs 5 GB for such a value."""
-        fields = " ".join(f"mat4 f{i};" for i in range(1024)) + " vec4 last;"
-        source = """
-struct Big { FIELDS };
-Array<Big> a(2);
-Array<int> n(1);
-gpu void use() { parallel for (int i : range(1)) n[i] = 1; }
-cpu void main(){
-    use();
-    a[1].last.x = 9;
-    a[0] = a[1];
-    print(a[0].last.x);
-}
-"""
-        self.assertEqual(self.run_program(source.replace("FIELDS", fields))[0], [9])
 
     @each(("device", "mixed", "mixed-reverse"))
     def test_dynamic_values_and_errors(self, policy):

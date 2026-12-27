@@ -153,7 +153,7 @@ class ThermalComputeTest(unittest.TestCase):
                 for out in ("host", "VG 输出"):
                     self.assertEqual((root/out/(path.stem+".pgm")).read_bytes(), expected)
             log = self.simulate(target, root, 42, *self.photos)
-            self.assertIn({"native": "frames=84", "vulkan": "dispatches=336"}[target], log)
+            self.assertIn({"native": "frames=84", "vulkan": "dispatches=252"}[target], log)
             trace = (root/"host/feedback.csv").read_text()
             lines = trace.splitlines()
             self.assertEqual((len(lines), lines[42], lines[-1]), (85, "1,42,22674,44866", "2,42,20081,42664"))

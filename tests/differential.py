@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 import re
 import subprocess
+import sys
 import tempfile
 
 from . import tools
@@ -540,7 +541,7 @@ def observe(source, target, options):
             code = found[1]
         if re.search(r"VUID-|SYNC-HAZARD|Validation Error", text):
             raise RuntimeError(text)
-        if code is None and ("Vulkan:" if target == "vulkan" else "VG native") not in text:
+        if code is None and ("dispatches=" if target == "vulkan" else "VG native") not in text:
             raise RuntimeError("No execution evidence for " + target + "\n" + text)
         values = []
         for line in text.splitlines():
@@ -650,6 +651,7 @@ def main():
                 observations += check(name, source, target, options)
                 runs += 1
         print(name, "ok", runs, "runs", observations, "observations", flush=True)
+    sys.exit(tools.stop() or None)
 
 
 if __name__ == "__main__":

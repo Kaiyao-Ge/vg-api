@@ -55,9 +55,11 @@ static void report(const vg::Options& options, const Device& device, const Plan&
             << ", readback=" << (live ? 0 : shown.width * shown.height * 4) << " B\n";
 }
 
-void vg::execute(const std::filesystem::path& module, const Options& options,
-                 const std::function<void(Frames&)>& program) {
-  Device device(options);
+std::shared_ptr<Device> openDevice(const vg::Options& options) { return std::make_shared<Device>(options); }
+
+void execute(Device& device, const std::filesystem::path& module, const vg::Options& options,
+             const std::function<void(Frames&)>& program) {
+  device.allocated = 0;
   GpuQueue jobs(device.dev, device.queue, device.family, device.profile);
   Plan plan(module);
   auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local) { return device.buffer(size, usage, local); };
@@ -108,4 +110,9 @@ void vg::execute(const std::filesystem::path& module, const Options& options,
   }
   arrays.trim(nullptr, {});
   report(options, device, plan, jobs, arrays, pipelines, images, presenter, counts, began);
+}
+
+void vg::execute(const std::filesystem::path& module, const Options& options,
+                 const std::function<void(Frames&)>& program) {
+  ::execute(*openDevice(options), module, options, program);
 }

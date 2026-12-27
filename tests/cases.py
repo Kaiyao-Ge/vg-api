@@ -1,4 +1,4 @@
-"""Turn tables into tests, and mark the tests that must run alone."""
+"""Turn tables into tests."""
 from functools import wraps
 import re
 
@@ -23,9 +23,3 @@ class each:
 
     def bind(self, entry, values):
         return wraps(self.test)(lambda case: self.test(case, entry, *values))
-
-
-def alone(test):
-    """Run this test after all others, without other tests in parallel. It needs most of the GPU or the memory."""
-    test.alone = True
-    return test

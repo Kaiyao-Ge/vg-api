@@ -1,5 +1,6 @@
-"""Run the compiler and the launchers of build/vg. Nothing opens a window unless a test asks for one."""
-from contextlib import contextmanager
+"""Run the compiler and the launchers of build/vg. Nothing here opens a window."""
+from contextlib import contextmanager, suppress
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -21,9 +22,9 @@ def example(name):
     return next(EXAMPLES.glob("*/" + name))
 
 
-def cmake(source, folder, target, *options, env=None):
-    """Build this target of a project."""
-    commands = [["--build", folder, "--target", target]]
+def cmake(source, folder, targets, *options, env=None):
+    """Build these targets of a project."""
+    commands = [["--build", folder, "--target", *targets.split()]]
     if not folder.exists():
         commands.insert(0, ["-S", source, "-B", folder, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", *options])
     for command in commands:
@@ -36,7 +37,53 @@ def cmake(source, folder, target, *options, env=None):
 
 def build():
     """Bring build/vg up to date."""
-    cmake(HERE, HERE / "build/cmake", "install")
+    cmake(HERE, HERE / "build/cmake", "install serve")
+
+
+def launcher(target):
+    return TOOLS / f"launchers/{target}{EXE}"
+
+
+# These do the work of many processes in one. Opening the device for Vulkan and loading LLVM take most of a short test.
+SERVERS = {VG: TOOLS / f"serve_compiler{EXE}", launcher("vulkan"): TOOLS / f"launchers/serve_vulkan{EXE}"}
+servers = {}  # By program and environment.
+valid = set()  # The hashes of the shaders that spirv-val accepts.
+
+
+def start(command, folder=None, text=b""):
+    """Run a command in this folder with this input. Returns the process with all its output."""
+    options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+    if command[0] not in SERVERS:
+        return subprocess.run(command, cwd=folder, input=text, **options)
+    key = SERVERS[command[0]], *sorted(os.environ.items())
+    if key not in servers:
+        # Otherwise the validation layer reports an error at most ten times per process.
+        env = {**os.environ, "VK_LAYER_ENABLE_MESSAGE_LIMIT": "0"}
+        servers[key] = subprocess.Popen(key[:1], stdin=subprocess.PIPE, env=env, **options)
+    server = servers[key]
+    texts = [os.fsencode(folder or os.getcwd()), text, *map(os.fsencode, command[1:])]
+    with suppress(OSError):  # It crashed after its last command. The loop below finds its end.
+        server.stdin.write(b"%d\n" % len(texts) + b"".join(b"%d\n%b" % (len(t), t) for t in texts))
+        server.stdin.flush()
+    output = bytearray()
+    while not (end := re.search(rb"\0(\d+)\r?\n\Z", output[-16:])):
+        more = server.stdout.read1()
+        if not more:  # It crashed. The next command starts another one.
+            del servers[key]
+            return subprocess.CompletedProcess(command, server.wait(), output)
+        output += more
+    return subprocess.CompletedProcess(command, int(end[1]), output[:-len(end[0])])
+
+
+def stop():
+    """End the servers. Returns what goes wrong then: the validation layer reports leaks when a device closes."""
+    text = ""
+    while servers:
+        _, server = servers.popitem()
+        text += server.communicate()[0].decode(errors="replace")
+        if server.returncode:
+            text += f"{server.args[0]} ended with {server.returncode}\n"
+    return text
 
 
 def emit(source, out, *options, source_path=None, exports=(), fuse=True, reference=False, target="vulkan"):
@@ -45,17 +92,18 @@ def emit(source, out, *options, source_path=None, exports=(), fuse=True, referen
     command = [VG, "emit", source if named else "-", "--out", out, "--target", target, *options]
     command += ["--no-fuse"] * (not fuse) + ["--reference"] * reference
     command += ["--export", *exports] if exports else []
-    run = subprocess.run(command, input=b"" if named else source.encode(), capture_output=True,
-                         cwd=source_path and source_path.parent)
-    message = run.stderr.decode().replace("\r\n", "\n").rstrip("\n")
+    run = start(command, source_path and source_path.parent, b"" if named else source.encode())
+    message = run.stdout.decode().replace("\r\n", "\n").rstrip("\n")
     if run.returncode == 1:
         raise ValueError(message)
     if run.returncode:
         raise RuntimeError(f"The compiler ended with {run.returncode}: {message}")
-    # Check all shaders in parallel.
-    checks = [subprocess.Popen(["spirv-val", "--target-env", "vulkan1.3", file]) for file in Path(out).glob("*.spv")]
+    # Check all new shaders in parallel. Many programs have the same shaders of the library.
+    files = {sha256(file.read_bytes()).digest(): file for file in Path(out).glob("*.spv")}
+    checks = [subprocess.Popen(["spirv-val", "--target-env", "vulkan1.3", files[k]]) for k in files.keys() - valid]
     if any([check.wait() for check in checks]):
         raise RuntimeError("spirv-val refuses a shader")
+    valid.update(files)
 
 
 @contextmanager
@@ -72,10 +120,6 @@ def library(prelude=(LIB / "prelude.vg").read_text(encoding="utf8")):
             VG = own
 
 
-def launcher(target):
-    return TOOLS / f"launchers/{target}{EXE}"
-
-
 def save_png(path, w, h, rgba, depth=8):
     def chunk(tag, data):
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
@@ -85,14 +129,14 @@ def save_png(path, w, h, rgba, depth=8):
                      chunk(b"IDAT", zlib.compress(data)) + chunk(b"IEND", b""))
 
 
-def render(source, out, device="", *, storage="mapped", frames=None, window=False, target="vulkan", **options):
+def render(source, out, device="", *, storage="mapped", frames=None, target="vulkan", **options):
     """Compile into this folder, run there, print the output of the program and return the last picture, if any."""
     emit(source, out, target=target, **options)
     target = target if (out / "plan.txt").exists() else "native"  # The program has no GPU functions.
-    command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage, *["--headless"] * (not window)]
+    command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage, "--headless"]
     command += ["--frames", str(frames)] if frames else []
-    run = subprocess.run(command, cwd=out, encoding="utf8", errors="surrogateescape",
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    run = start(command, out)
+    run.stdout = run.stdout.decode("utf8", "surrogateescape").replace("\r\n", "\n")
     print(run.stdout, end="")
     run.check_returncode()
     if re.search("VUID-|SYNC-HAZARD|Validation Error", run.stdout):

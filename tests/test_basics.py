@@ -1,5 +1,6 @@
 """Small conveniences of the language: integer limits, literals, bools, continue, matrices, lists and text."""
 from contextlib import redirect_stdout
+from functools import cache
 import io
 from itertools import product
 from pathlib import Path
@@ -826,12 +827,13 @@ gpu void run() { USES } cpu void main() { run(); }"""
         kinds = ("gpu int NAME(int x) { return x; }", "gpu auto NAME(auto x) { return x; }", "struct NAME { int x; };",
                  "gpu int NAME(Array<int> x) { parallel for (int i : range(1)) b[i] = x[i]; return 5; }",
                  "gpu Array<int> NAME(Array<int> x) { return filter(x,pos); }")
+        compiled = cache(products)  # Names that are not in uses have the same program to compare with.
         for name in ("sum", "scan", "map", "dot", "max", "publish", "merge", "range", "length", "filter", "dst", "key",
                      "lane", "exclusive", "scatterAdd", "vgSum", "vgCompact"):
             text = source.replace("USES", " ".join(use for k, use in uses.items() if k != name))
             for kind in kinds if name != "filter" else kinds[:4]:
                 with self.subTest(name, kind=kind):
-                    own, other = (products(text.replace("OWN", kind.replace("NAME", new)))
+                    own, other = (compiled(text.replace("OWN", kind.replace("NAME", new)))
                                   for new in (name, "other"))
                     self.assertEqual(own, other)
 

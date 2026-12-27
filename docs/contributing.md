@@ -24,12 +24,14 @@ The first command runs all tests. The other two run only the given modules or cl
 
 | Environment variable | Effect |
 |---|---|
-| `VG_TEST_VULKAN` | The device for the GPU tests, given as a part of its name, for example `RTX` or `llvmpipe` |
+| `VG_TEST_VULKAN` | The device for the GPU tests, given as a part of its name, for example `RTX` or `llvmpipe`. The default is `RTX` on Windows. On Linux, many tests leave out Vulkan if it is not set |
 | `VG_TEST_TARGETS` | Test only the listed targets, for example `native` |
 | `VG_TEST_STORAGE` | Where arrays are stored. llvmpipe has no separate GPU memory, so use `mapped` for it |
 | `VG_TEST_ALL_FRAMES` | Set to `1` to check every frame of long animations |
 
 On Windows, the GPU tests turn on the Vulkan validation layers and synchronization validation by default. Any message counts as a failure.
+
+Opening a GPU takes longer than most test programs run. So each test process starts one compiler and one launcher that stay open and handle its programs one after the other (`tests/serve/`). They call the same functions as `vg` and `launchers/vulkan`. If one of them crashes, the current test fails and the next test starts a new one. The validation layer reports objects that were never destroyed only when the GPU is closed, so such a message appears at the end of the run and does not name the test. Tests of the command line, of finished programs and of C++ projects start the real programs.
 
 ## Reference implementation and differential testing
 
