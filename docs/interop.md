@@ -106,14 +106,14 @@ cmake --build build
 .\build\app.exe
 ```
 
-The result is `12`. `VG_ROOT` is a VG repository that is already [built](install.md#compiling-from-source). The downloaded version cannot replace it, because it does not contain the CMake files and the C++ sources of the runtime. Add `-DVG_TARGET=native` to run the same module on the CPU. You can compile the host program with GCC or MSVC.
+The result is `12`. `VG_ROOT` is a VG repository that is already [built](install.md#compiling-from-source). The downloaded version cannot replace it, because it does not contain the CMake files and the C++ sources of the runtime. Add `-DVG_TARGET=native` to run the same module on the CPU. You can compile the host program with GCC, MSVC or Apple Clang. On a [development Mac](install.md#macos), set `VG_ROOT` to your local repository path and run `./build/app`. For a window, call `vg::run` on the main thread.
 
 ### Parameters and return values
 
 - An exported function can be a `cpu` function or a `gpu void` entry point. The parameters are `int`, `float` and one-dimensional arrays of them. The return value is a scalar or `void`.
 - Pass arrays as `std::vector` or `std::span`. Read-only parameters accept constants. Writable parameters are written back before the function returns.
 - An array must not be empty. The same array can be a read-only argument and one writable argument at the same time. The read-only side keeps the contents from before the call. Ranges that overlap partially are an error.
-- When VG reports an error, it throws `std::runtime_error`. After you catch it, you can continue to use the same module.
+- When VG reports an error, it throws `std::runtime_error`. After you catch it, you can continue to use the same module. A failed call leaves writable host spans unchanged. Earlier changes to VG globals and external side effects can persist.
 
 ### Keeping arrays across calls
 
@@ -125,7 +125,7 @@ for (int i = 0; i < 100; ++i) sim.warm(field, 1);
 std::vector<float> result = sim.values(field);  // reads back
 ```
 
-`sim.array<float>(n)` creates `n` zeros.
+`sim.array<float>(n)` creates `n` zeros. Each `vg::run` initializes its own globals. Two active sessions can call the same module in turn, but a resident array belongs to the session that created it.
 
 ### Options
 
@@ -145,6 +145,6 @@ If the module needs to draw, call the exported drawing function in `while (sim.n
 ### Notes
 
 - `vg_add_module` uses the compiler in `build/vg/`, so build VG first.
-- At run time, the program reads `<target name>.vg/` in the build folder. Do not delete it.
+- At run time, the program reads `<target name>.vg/` in the build folder. Keep the program library and data together there. Before starting the host again, you can replace the module with one built for the same target and with the same exported and reachable external signatures. Rebuild the host if the interface changes.
 - The C++ project defines `extern cpu` functions directly. For their signatures, see the generated `vg_native.h`.
 - One CMake target uses one module. A module can import several `.vg` files.

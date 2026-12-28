@@ -307,9 +307,9 @@ cpu void main() {
     def test_changing_sizes_wait_for_memory(self):
         """Every round needs a larger array, so none can be used again while its job runs."""
         values, stats = self.run_program("""
-gpu void fill(Array<int>& a) { parallel for (int i : range(a.length())) a[i] = i; }
+gpu void fill(Array<vec4>& a) { parallel for (int i : range(a.length())) a[i] = vec4(float(i)); }
 cpu void main() {
-    for (int k = 0; k < 10; ++k) { Array<int> a(33554432+k); fill(&a); }
+    for (int k = 0; k < 10; ++k) { Array<vec4> a(7864320+k); fill(&a); }
     print(1);
 }""")
         self.assertEqual(values, [1])
@@ -337,10 +337,15 @@ cpu void main(){
 """
         values, stats = self.run_program(source, "auto")
         self.assertEqual(values, [sum(range(16384))])
-        self.assertGreaterEqual(stats["device_arrays"], 2)
-        self.assertEqual((stats["downloads"], stats["download_bytes"]), (1, 65536))
+        separate = stats["device_only_memory"]
+        if separate:
+            self.assertGreaterEqual(stats["device_arrays"], 2)
+        else:
+            self.assertEqual(stats["device_arrays"], 0)
+            self.assertEqual(stats["mapped_arrays"], stats["arrays"])
+        self.assertEqual((stats["downloads"], stats["download_bytes"]), (separate, 65536*separate))
         sparse = source.replace("readRow(alias)", "alias[1]")
         for n, downloaded in ((16383, 0), (16384, 4)):
             values, stats = self.run_program(sparse.replace("row(16384)", f"row({n})"), "auto")
             self.assertEqual(values, [1])
-            self.assertEqual(stats["download_bytes"], downloaded)
+            self.assertEqual(stats["download_bytes"], downloaded*separate)

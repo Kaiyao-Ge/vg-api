@@ -1,4 +1,4 @@
-"""Prebuilt launchers, the objects they load and the folders of finished programs."""
+"""Prebuilt launchers, the libraries they load and the folders of finished programs."""
 from functools import partial
 import json
 import os
@@ -19,6 +19,7 @@ from .test_app import APPLICATIONS, build, run
 
 run = partial(run, timeout=60)
 execute = partial(subprocess.run, timeout=60)
+CODE = "resources/" + tools.PROGRAM
 
 
 class RunnerTest(unittest.TestCase):
@@ -179,7 +180,7 @@ class OutputTest(unittest.TestCase):
     def test_publish(self):
         with tempfile.TemporaryDirectory() as folder:
             source, out = Path(folder) / "app.vg", Path(folder) / "out"
-            manifest, stage, code = out / "vg-files.txt", out / "vg-files.new", out / "resources/app.o"
+            manifest, stage, code = out / "vg-files.txt", out / "vg-files.new", out / CODE
             program, busy = out / ("app" + tools.EXE), ". Is it in use or read-only? Another folder can be chosen with --out"
             source.write_text(WALK)
 
@@ -239,7 +240,7 @@ class OutputTest(unittest.TestCase):
                 code.parent.chmod(0o755)
             publish()
             self.assertEqual(files(out).keys(), native.keys())
-            self.assertNotEqual(code.read_bytes(), native["resources/app.o"])
+            self.assertNotEqual(code.read_bytes(), native[CODE])
             manifest.unlink()
             publish(error="Choose another")
             shutil.rmtree(out)
@@ -253,7 +254,7 @@ class OutputTest(unittest.TestCase):
             self.assertIn("Choose another", result.stderr)
             out.unlink()
             for built in False, True:
-                for name in "", manifest.name, "app.o":  # A file or a folder of the user.
+                for name in "", manifest.name, tools.PROGRAM:  # A file or a folder of the user.
                     with self.subTest(name, built=built):
                         shutil.rmtree(out, ignore_errors=True)
                         out.mkdir()
@@ -274,13 +275,13 @@ class OutputTest(unittest.TestCase):
             publish()  # A stopped build may leave these files.
 
     def waiting(self, source, out):
-        """Start a build that waits for app.o, which this test has open. Its main file is gone then."""
+        """Start a build that waits for the program library, which this test has open. Its main file is gone then."""
         job = subprocess.Popen([tools.VG, "build", source, "--target", "native", "--out", out],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         while (out / "app.exe").exists() and job.poll() is None:
             time.sleep(.01)
         self.assertIsNone(job.poll())
-        self.assertTrue((out / "vg-files.new/old/resources/app.o").exists())
+        self.assertTrue((out / "vg-files.new/old" / CODE).exists())
         return job
 
     @unittest.skipUnless(os.name == "nt", "Only Windows waits for a file that is in use")
@@ -293,10 +294,10 @@ class OutputTest(unittest.TestCase):
             source.write_text(WALK)
             mine = out / "resources/mine.txt"
             mine.write_text("mine")
-            with (out / "resources/app.o").open("rb"), self.waiting(source, out) as job:
+            with (out / CODE).open("rb"), self.waiting(source, out) as job:
                 job.kill()
             self.assertFalse((out / "app.exe").exists())
-            self.assertIn("resources/app.o", (out / "vg-files.txt").read_text().splitlines())
+            self.assertIn(CODE, (out / "vg-files.txt").read_text().splitlines())
             shutil.copytree(out / "vg-files.new", other / "vg-files.new")  # Killed before it wrote its first list.
             for place in out, other:
                 result = vg("build", source, "native", place)
@@ -313,7 +314,7 @@ class OutputTest(unittest.TestCase):
             self.assertEqual(vg("build", source, "native", out).returncode, 0)
             before = files(out)
             source.write_text(WALK.replace("print(total)", "print(total+1)"))
-            with (out / "resources/app.o").open("rb") as code, self.waiting(source, out) as job:
+            with (out / CODE).open("rb") as code, self.waiting(source, out) as job:
                 with (out / "vg-files.txt").open("rb"):
                     code.close()
                     error = job.communicate(timeout=60)[1]
@@ -337,8 +338,10 @@ class OutputTest(unittest.TestCase):
                 out = out / ("a" * (229 - len(str(out))))
             else:
                 import resource
+                # Let the linker write the program library, then fail while publishing the larger launcher.
+                limit = tools.launcher("native").stat().st_size - 1
                 options = {"restore_signals": False,  # With the signal ignored, the write only fails.
-                           "preexec_fn": lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (9999, 9999))}
+                           "preexec_fn": lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))}
             result = execute([tools.VG, "build", source, "--out", out], capture_output=True, **options)
             self.assertEqual(result.returncode, 1)
             self.assertEqual(list(out.iterdir()), [])
@@ -367,14 +370,14 @@ class OutputTest(unittest.TestCase):
             module(source=other)
             (out / "mine.txt").write_text("mine")
             module("native")
-            self.assertEqual(files(out).keys(), {"app.o", "module.d", "vg_module.hpp", "vg_native.h", "vg-files.txt",
+            self.assertEqual(files(out).keys(), {tools.PROGRAM, "module.d", "vg_module.hpp", "vg_native.h", "vg-files.txt",
                                                  "mine.txt"})
             source.write_text(code.replace("= i;", "= i + 1;"))
             if os.name == "nt":
                 with (out / "vg_module.hpp").open("rb"):
                     module("native", "vg_module.hpp. Is it in use or read-only?")
             else:
-                self.assertFalse(os.access(out / "app.o", os.X_OK))
+                self.assertFalse(os.access(out / tools.PROGRAM, os.X_OK))
 
     def test_a_pattern_is_no_file(self):
         """The C library of MinGW would expand the pattern to file names."""
@@ -507,18 +510,73 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(values, [-3, 1, -8, 5, 1, 4.5, 3.75, .5, 2, .001, 32])
 
-    def test_object_and_launcher_agree(self):
-        abi = int(re.search(r"VG_ABI (\d+)", (tools.HERE / "runtime/symbols.def").read_text())[1]).to_bytes(4, "little")
+    def test_library_and_launcher_agree(self):
+        abi = int(re.search(r"VG_ABI (\d+)", (tools.HERE / "runtime/symbols.def").read_text())[1])
         with tempfile.TemporaryDirectory() as folder:
             exe = self.program(folder, "native", "cpu void main() { print(1); }")
-            code = exe.parent / "resources/app.o"
-            data = code.read_bytes()
-            at = data.index(abi + bytes(8))  # vg_abi, then usesArguments and defaultMode.
-            for other in (data[:at] + b"\xff" + data[at+1:], data.replace(b"vg_print_i32", b"vg_print_old")):
-                code.write_bytes(other)
-                self.assertIn("different VG versions", run(exe, "native").stderr)
+            code = exe.parent / CODE
+
+            def rejected(message):
+                result = run(exe, "native")
+                self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertIn("Build it again" if message.startswith(("different", "Wrong")) else tools.PROGRAM,
+                              result.stderr)
+
+            # Use real libraries. Patching bytes of a signed Mach-O image can kill the process before VG runs.
+            other = Path(folder) / "other.cpp"
+            for symbol, version, size, message in (
+                    ("vg_program", abi-1, "sizeof(vg::Descriptor)", "different VG versions"),
+                    ("vg_program", abi, "8", "different VG versions"),
+                    ("unrelated", abi, "sizeof(vg::Descriptor)", "has no symbol vg_program")):
+                other.write_text(f"""#include "program.hpp"
+extern "C" {{
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
+extern const vg::Descriptor {symbol} = {{{version}, {size}}};
+}}
+""")
+                code.unlink()
+                execute([os.environ.get("CXX", "g++" if os.name == "nt" else "c++"), "-std=c++20",
+                         "-dynamiclib" if sys.platform == "darwin" else "-shared", "-I", tools.HERE / "runtime",
+                         other, "-o", code], check=True)
+                rejected(message)
             code.unlink()
-            self.assertIn("Cannot read the application code", run(exe, "native").stderr)
+            tools.emit(tools.example("arrays.vg"), code.parent)
+            rejected("Wrong VG application target")
+            code.unlink()
+            rejected("Cannot load")
+
+    @unittest.skipUnless("vulkan" in APPLICATIONS, "requires a GPU")
+    def test_rebuild_in_a_running_launcher(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, out = root / "again.vg", root / "raw"
+            launcher = tools.launcher("vulkan")
+            command = [launcher, "--raw", out, "--headless", "--device", os.environ.get("VG_TEST_VULKAN", "")]
+            server = None
+            for value, factor, padding in ((7, 2, 0), (11, 3, 4), (7, 2, 0)):
+                src.write_text("\n"*padding + f"""int initial = {value};
+Array<int> a(1);
+gpu void fill() {{ parallel for (int i : range(1)) a[i] = initial * {factor}; }}
+cpu void main() {{
+    fill(); print(a[0]); print({value+1});
+    int bad = 3; print(a[bad]);
+}}
+""")
+                tools.emit(src, out)
+                result = tools.start(command)
+                text = result.stdout.decode()
+                self.assertEqual(result.returncode, 1, text)
+                self.assertEqual([int(n) for n in text.splitlines() if n.isdigit()], [value*factor, value+1], text)
+                self.assertIn("VG E0201", text)
+                self.assertIn(f"again.vg:{6+padding}:", text)
+                self.assertNotRegex(text, "VUID-|SYNC-HAZARD|Validation Error")
+                current = tools.servers[tools.server_key(tools.SERVERS[launcher])]
+                if server is not None:
+                    self.assertIs(current, server)
+                server = current
 
     def test_arguments_reach_the_program(self):
         with tempfile.TemporaryDirectory() as folder:

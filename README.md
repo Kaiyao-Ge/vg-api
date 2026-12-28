@@ -4,7 +4,7 @@
 
 VG is an experimental programming language in which compute and graphics are written in the same program. You mark where code runs with `cpu` and `gpu`. The compiler and the runtime decide where arrays are stored, when data is transferred and how work is synchronized.
 
-The default target is `vulkan`: VG compiles the compute and drawing code for the GPU to SPIR-V and runs it on the GPU through Vulkan. CPU code can also call a `gpu` function directly if the function contains no parallel loop and no whole-array operation. It then runs on the CPU. VG supports Windows and Linux.
+The default target is `vulkan`: VG compiles the compute and drawing code for the GPU to SPIR-V and runs it on the GPU through Vulkan. CPU code can also call a `gpu` function directly if the function contains no parallel loop and no whole-array operation. It then runs on the CPU. VG supports Windows and Linux. There is also a [developer preview for Apple silicon](docs/install.md#macos).
 
 [Installation](docs/install.md) · [VS Code](docs/editor.md) · [Tutorial](docs/tutorial.md) · [How programs are compiled](docs/process.md) · [Documentation](docs/index.md) ([web version](https://kaiyao-ge.github.io/vg-api/)) · [Examples](examples/README.md) · [Language specification](docs/spec.zh-CN.md) (in Chinese)
 
@@ -169,7 +169,7 @@ After you install Doxygen and run `cmake -S . -B build/cmake` again, `cmake --bu
 
 VG is an experimental project. The syntax and the rules may change before the first stable release. The current limits are:
 
-- The processor must be x86-64 and the system must be Windows 10 or later, or Linux. The Linux download runs on Ubuntu 18.04 and later. The `vulkan` target requires a GPU that supports Vulkan 1.3.
+- The downloads are for x86-64 processors running Windows 10 or later, or Linux. The Linux download runs on Ubuntu 18.04 and later. The `vulkan` target requires a GPU that supports Vulkan 1.3.
 - The only numeric types are 32-bit `int` and `float`, and vectors and 4×4 matrices of `float`.
 - The `native` target runs on a single thread and supports compute only. Its `gpu` functions cannot use vectors or matrices.
 - Ray tracing, geometry shaders, tessellation and mesh shaders are not supported yet.
@@ -182,6 +182,6 @@ VG is released under the [MIT License](LICENSE). The following parts come from o
 - [examples/compute/cuda-samples](examples/compute/cuda-samples/LICENSE) is adapted from the NVIDIA CUDA Samples.
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) is adapted from micrograd by Andrej Karpathy.
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) is ported from WebGL Fluid Simulation by Pavel Dobryakov.
-- VG uses LLVM 22.1.8 to generate CPU code. The package includes its license.
+- Windows and Linux builds use LLVM 22.1.8 for CPU code. Windows links with LLD and Linux with mold. Their licenses are in `llvm/licenses/`.
 - The compiler archives also contain libpng, zlib and Vulkan-Hpp, and the Windows archive also contains the MinGW-w64 runtime. Their licenses are in the folder `licenses/` of the package.
 - `assets/coffee.png` is a photograph by Rachel Michetti, taken from [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html) and released under CC0.

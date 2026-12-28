@@ -1,12 +1,6 @@
-// Runtime and libc functions that generated code may call. The launcher gets services from vg_native.def.
-// Raise the version whenever a signature or its meaning changes.
-#define VG_ABI 16
-#ifndef VG
-#define VG(name)
-#endif
-#ifndef LIBC
-#define LIBC(name)
-#endif
+// One slot per runtime service, in the same order on every target.
+// Raise the version whenever the layout, a signature or its meaning changes.
+#define VG_ABI 17
 VG(vg_mark)
 VG(vg_release)
 VG(vg_enter)
@@ -80,33 +74,6 @@ VG(vg_launch)
 VG(vg_begin)
 VG(vg_borrow)
 VG(vg_end)
-#ifdef VG_COMPUTE
-VG(vg_address)
-#endif
-// LLVM adds calls of its own, such as sincosf for a sine beside a cosine.
-LIBC(sinf)
-LIBC(cosf)
-LIBC(sincosf)
-LIBC(tanf)
-LIBC(atanf)
-LIBC(atan2f)
-LIBC(expf)
-LIBC(exp2f)
-LIBC(logf)
-LIBC(log2f)
-LIBC(powf)
-LIBC(ldexpf)
-LIBC(fmodf)
-LIBC(floorf)
-LIBC(sqrtf)
-LIBC(fminf)
-LIBC(fmaxf)
-LIBC(memcpy)
-LIBC(memmove)
-LIBC(memset)
-LIBC(strcmp)
-#ifdef _WIN32
-VG(___chkstk_ms)
-#endif
+VG_NATIVE_ONLY(vg_address)
 #undef VG
-#undef LIBC
+#undef VG_NATIVE_ONLY

@@ -152,6 +152,7 @@ struct Spot {
   uint32_t variable;
   Storage storage;
   Words path = {};
+  bool padded = false;  // The array element has an explicit tail in storage.
 };
 using Arm = std::function<uint32_t()>;
 using Fragment = std::function<void()>;
@@ -319,13 +320,26 @@ struct Module {
 
   void buffer(string_view label, Type kind, int binding, string_view mode) {
     auto& layout = abi.at(kind);
-    const uint32_t array = declare("TypeRuntimeArray", {type(kind, true)});
+    // A packed vec3 followed by a float can lower the native alignment of a translated record.
+    // Make its trailing padding explicit so that field access and whole-record copies use the same stride.
+    uint32_t padded = 0;
+    if (auto fields = records.find(kind->name);
+        fields && layout.offsets.back() + abi.at(fields->rows.back().second).size < layout.size &&
+        std::ranges::any_of(*fields, [](auto& field) { return field.second == VEC3; })) {
+      Words types;
+      for (auto& [_, field] : *fields) types.push_back(type(field, true));
+      auto offsets = layout.offsets;
+      types.push_back(type(I32));
+      offsets.push_back(layout.size - 4);
+      padded = structure(types, offsets);
+    }
+    const uint32_t array = declare("TypeRuntimeArray", {padded ? padded : type(kind, true)});
     if (kind == MAT4) matrices.insert(array);
     mark({DECORATE, array, STRIDE, uint32_t(layout.align(layout.size))});
     std::vector<Words> decorations{{SET, 0}, {BINDING, uint32_t(binding)}};
     if (mode != "read_write") decorations.push_back({mode == "write" ? WRITEONLY : READONLY});
     const uint32_t name = variable(structure({array}, {0}, label), BUFFER, label, decorations);
-    shared[label] = {name, BUFFER, {constantOf(I32, 0)}};
+    shared[label] = {name, BUFFER, {constantOf(I32, 0)}, padded != 0};
   }
 
   // A storage image is declared without a format. This needs capability 56 for writes and 55 for reads.
@@ -435,7 +449,18 @@ struct Module {
     return op("AccessChain", declare("TypePointer", {spot.storage, kind}), all);
   }
 
+  Spot memberOf(Spot spot, uint32_t field) {
+    spot.path.push_back(constantOf(I32, field));
+    return spot;
+  }
+
   uint32_t read(Type kind, const Spot& spot) {
+    if (spot.padded && spot.path.size() == 2) {
+      Words parts;
+      for (auto& [_, field] : records.at(kind->name))
+        parts.push_back(read(field, memberOf(spot, uint32_t(parts.size()))));
+      return op("CompositeConstruct", kind, parts);
+    }
     const bool stored = among(spot.storage, BUFFER, PUSH);
     const uint32_t form = type(kind, stored), from = pointer(form, spot), value = op("Load", form, {from});
     return stored && records.has(kind->name) ? op("CopyLogical", kind, {value}) : value;
@@ -456,6 +481,13 @@ struct Module {
       run("Store", {pointer(type(F32), slot), part});
     }
     if (!lanes.empty()) return;
+    if (spot.padded && spot.path.size() == 2) {
+      for (uint32_t i = 0; auto& [_, field] : records.at(kind->name)) {
+        const auto part = op("CompositeExtract", field, {value, i});
+        run("Store", {pointer(type(field), memberOf(spot, i++)), part});
+      }
+      return;
+    }
     const uint32_t form = spot.storage == OUTPUT ? varyings(kind) : type(kind, spot.storage == BUFFER);
     if (form != type(kind) && records.has(kind->name)) value = op("CopyLogical", form, {value});
     run("Store", {pointer(form, spot), value});
@@ -841,7 +873,9 @@ struct Module {
     auto nodes = walk(parts);
     auto intact = std::ranges::find_if(nodes, [](Node n) { return n->op == Intact; });
     if (intact != nodes.end()) share(INTACT, type(BOOL), PRIVATE);
-    for (auto& [name, fn] : helpers) calls[name] = function(name, fn.result, fn.params, [&] { region(fn.body); });
+    // Drivers may translate OpName into a function name. Keep it out of namespaces such as metal::level.
+    for (auto& [name, fn] : helpers)
+      calls[name] = function(text("vg_fn_", name), fn.result, fn.params, [&] { region(fn.body); });
     const uint32_t main = function("main", VOID, {}, [&] {
       if (intact != nodes.end()) run("Store", {shared.at(INTACT).variable, untouched((*intact)->args[0])});
       body();

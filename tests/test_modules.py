@@ -138,7 +138,7 @@ int main() {{
         result = subprocess.run(["g++", "-std=c++20", "-fsyntax-only", "-I", tools.HERE / "runtime",
                                  self.root / "out/vg_module.hpp"], capture_output=True, encoding="utf8",
                                 errors="replace")
-        self.assertEqual(re.findall("error: #error (.*)", result.stderr), [
+        self.assertEqual(re.findall(r'error: (?:#error )?("vg: .*")', result.stderr), [
             f'"vg: {name} is a macro in this program, give the export another name"' for name in ("EOF", "stdin")])
 
     def test_a_changed_import_compiles_the_module_again(self):
@@ -148,32 +148,47 @@ cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
 add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
-vg_add_module(app app.vg scale)
+vg_add_module(app app.vg scale first second)
 """)
         self.put("main.cpp", """
 #include "vg_module.hpp"
+extern "C" int32_t vg_ext_one(vg_context*, int32_t* result) { *result = 11; return 0; }
+extern "C" int32_t vg_ext_two(vg_context*, int32_t* result) { *result = 22; return 0; }
 int main(int, char** argv) {
-    vg::run({.device=argv[1]}, [](vg::Module& m) { std::cout << m.scale(3) << '\\n'; });
+    vg::run({.device=argv[1]}, [](vg::Module& m) {
+        std::cout << m.scale(3) << " " << m.first() << " " << m.second() << '\\n';
+    });
 }
 """)
-        self.put("app.vg", """import "ops.vg";
+        scale = """import "ops.vg";
 cpu int scale(int x) { Array<int> a(1); a[0] = x; apply(&a); return a[0]; }
-""")
+"""
+        first = "extern cpu int one(); cpu int first() { return 100 + one(); }"
+        second = "extern cpu int two(); cpu int second() { return 200 + two(); }"
+        self.put("app.vg", scale + first + second)
         for target in APPLICATIONS:
             folder = self.root / target
-            def check(value):
-                tools.cmake(self.root, folder, "app", f"-DVG_TARGET={target}")
+            def check(value, pair="111 222"):
                 p = subprocess.run([folder / ("app" + tools.EXE), DEVICE or ""], text=True, capture_output=True)
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
-                self.assertIn(str(value), p.stdout.splitlines())
+                self.assertIn(f"{value} {pair}", p.stdout.splitlines())
+            def rebuild(value):
+                tools.cmake(self.root, folder, "app", f"-DVG_TARGET={target}")
+                check(value)
+
             for factor in (5, 7):
                 self.put("ops.vg", "gpu void apply(Array<int>& a) { parallel for (int i : range(1)) "
                          f"a[i] *= {factor}; }}")
-                check(3 * factor)
+                rebuild(3 * factor)
             if target == "vulkan":
                 (folder / "app.vg/0.comp.spv").unlink()
-                check(21)
+                rebuild(21)
+            # Same signatures and different slot orders. Keep the host compiled above.
+            self.put("new.vg", scale + second.replace("200", "400") + first.replace("100", "300"))
+            subprocess.run([tools.VG, "module", self.root / "new.vg", "--target", target, "--export",
+                            "second", "first", "scale", "--out", folder / "app.vg"], check=True)
+            check(21, "311 422")
 
     def test_module_diagnostics_preserve_import_location(self):
         self.put("sub.vg", "\ncpu void api(Array<vec3> a){}")
@@ -197,6 +212,14 @@ def msvc():
     return dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
 
 
+def host_output(run):
+    # MoltenVK 1.4.2 advertises portability_subset, removed from the 1.4.370 registry.
+    # Validation can insert this warning in the middle of a line. Keep the complete log for error checks.
+    return re.sub(r"Validation Warning: \[ WARNING-CreateDevice-extension-not-found \] \| MessageID = 0x297ec5be\n"
+                  r"vkCreateDevice\(\): [^\n]* VK_KHR_portability_subset is not a known extension string\.[^\n]*\n\n",
+                  "", run.stdout)
+
+
 class HostArrayTest(unittest.TestCase):
     """A host array has the value semantics of the language in every kind of storage."""
 
@@ -208,13 +231,12 @@ class HostArrayTest(unittest.TestCase):
                                        text=True, capture_output=True)
                     self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                     self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
-                    lines = [line for line in p.stdout.splitlines() if ": " in line and "Vulkan" not in line]
+                    lines = [line for line in host_output(p).splitlines() if ": " in line and "Vulkan" not in line]
                     self.assertEqual(len(lines), 32, p.stdout)
                     self.assertFalse([line for line in lines if len(set(line.split(": ")[1:])) > 1])
 
 
-SESSION = """count: 107
-pick: pick: VG E0201  Array index out of bounds (index 4, length 4)
+SESSION = """pick: pick: VG E0201  Array index out of bounds (index 4, length 4)
   app.vg:17:45 in inner()
   called from app.vg:20:12 in pick()
 pick: pick: VG E0201  Array index out of bounds (index 4, length 4)
@@ -245,7 +267,6 @@ words: words: VG E0301  extern fail: negative
   called from app.vg:30:54 in words()
 words: 42
 big: 504
-count: 309
 lose: tryIt: VG E0301  extern lose: lost
   called from app.vg:44:42 in tryIt()
 shared: 17 19 17
@@ -289,14 +310,15 @@ add_subdirectory(hosts)
 """)
                 tools.cmake(root, root / "build", app.stem, "-DCMAKE_CXX_COMPILER=cl", env=env)
                 app = root / "build/hosts" / app.name
-            if os.name == "nt":  # The frame of big needs more than one page of the stack.
-                self.assertIn(b"___chkstk_ms", (app.with_suffix(".vg") / "app.o").read_bytes())
             p = subprocess.run([app, DEVICE or ""], text=True, capture_output=True)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
-            lines = [line for line in p.stdout.replace("GPU array", "Array").splitlines() if not line.startswith("    ")]
-            self.assertEqual("\n".join(lines) + "\n", "left 101 right 201\n"
-                             "session 1 1640\n" + SESSION + "session 2 1440\n" + SESSION)
+            lines = [line for line in host_output(p).replace("GPU array", "Array").splitlines()
+                     if not line.startswith("    ")]
+            self.assertEqual("\n".join(lines) + "\n", "left 101 right 201\nA B A 107 107 208\n"
+                             "foreign: pick: Array belongs to another VG session\n"
+                             "session 1 1640\n" + SESSION + "session 2 1440\n" + SESSION +
+                             "B A 208 309 18\nA 410\n")
 
 
 class ExternalTest(GpuTest):

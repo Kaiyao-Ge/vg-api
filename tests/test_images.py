@@ -807,9 +807,13 @@ cpu void main() { Images<float> m(6,4,4); clear(m,2); Image<float> a(4,4); clear
 
     def test_limits(self):
         # Both counts fit an int. No device has an image axis this long.
-        for source in (step("", size="40000,50000"), step("a[y,x] = 1.0;", ramp=False, size="1,2000000"),
-                       step("if (x+y == 0) a[0,0] = 1.0;", span="600000,1")):
+        for source in (step("", size="40000,50000"), step("a[y,x] = 1.0;", ramp=False, size="1,2000000")):
             self.assertEqual(observe(source, "vulkan", {}), ([], "E0202"))
+        # Each workgroup covers eight rows. Some GPUs can dispatch more than 65535 groups in Y.
+        body = "if (x+y == 0) a[0,0] = 1.0;"
+        _, limits = self.run_program(step(body, span="1,1"))
+        expected = ([1, 1, 2, 10, 11, 12], None) if limits["max_groups_y"] >= 75000 else ([], "E0202")
+        self.assertEqual(observe(step(body, span="600000,1"), "vulkan", {}), expected)
 
     def test_tiles(self):
         """Two-dimensional loops that use an image run in tiles, all others in rows."""

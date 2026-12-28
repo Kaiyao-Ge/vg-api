@@ -1,0 +1,22 @@
+LIBRARY ucrtbase.dll
+EXPORTS
+  sinf
+  cosf
+  tanf
+  atanf
+  atan2f
+  expf
+  exp2f
+  logf
+  log2f
+  powf
+  ldexp
+  fmodf
+  floorf
+  sqrtf
+  fminf
+  fmaxf
+  memcpy
+  memmove
+  memset
+  strcmp

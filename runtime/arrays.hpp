@@ -171,7 +171,7 @@ class ArrayStore {
       }
       if (!storage.buffer) {
         if (policy != "auto" || !local)
-          throw std::runtime_error("No compatible non-host-visible device memory for VG arrays");
+          throw std::runtime_error("No compatible device memory for VG arrays");
         a.use = ArrayUse::Host;
         return provide(a);
       }
@@ -422,7 +422,7 @@ public:
 
   void report() const {
     std::cout << "storage=" << policy << " mapped_arrays=" << mapped
-              << " device_arrays=" << size() - mapped
+              << " device_arrays=" << size() - mapped << " device_only_memory=" << hasDeviceOnly
               << " pool_bytes=" << bytesHeld << " peak_pool_bytes=" << peak
               << " array_allocations=" << allocations << " array_reuses=" << reuses
               << " array_releases=" << releases << " zero_bytes=" << cleared

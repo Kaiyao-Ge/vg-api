@@ -81,11 +81,14 @@ class ApplicationTest(unittest.TestCase):
             root = Path(folder)
             src, hook = root/"app.vg", root/"hook.c"
             src.write_text(launched("extern cpu int answer(); cpu void main() { print(answer()); }"))
-            for value in (11, 22):
+            # Rebuild in place, then change directories without restarting the launcher.
+            service = tools.SERVERS[tools.launcher("vulkan")]
+            server = None
+            for name, value in (("one", 11), ("one", 22), ("one", 11), ("two", 22)):
                 hook.write_text(f'''#include "vg_native.h"
 int32_t vg_ext_answer(vg_context* ctx, int32_t* result) {{ *result = {value}; return 0; }}
 ''')
-                out = root / str(value)
+                out = root / name
                 subprocess.run([tools.VG, "build", src, "--target", "vulkan", "--native", hook, "--out", out],
                                check=True)
                 path = out / "resources" if value == 11 else "resources"
@@ -94,6 +97,10 @@ int32_t vg_ext_answer(vg_context* ctx, int32_t* result) {{ *result = {value}; re
                 self.assertEqual(p.returncode, 0, p.stdout)
                 self.assertNotRegex(p.stdout, b"VUID-|SYNC-HAZARD|Validation Error")
                 self.assertIn(str(value).encode(), p.stdout.splitlines())
+                current = tools.servers[tools.server_key(service)]
+                if server is not None:
+                    self.assertIs(server, current)
+                server = current
 
     def test_binary_float_files(self):
         with tempfile.TemporaryDirectory() as folder:

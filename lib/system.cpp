@@ -49,6 +49,8 @@ int32_t vg_lib_fail(vg_context* c, const char* message) {
 int32_t vg_lib_platform(vg_context*, const char** result) {
 #ifdef _WIN32
   *result = "windows";
+#elif defined(__APPLE__)
+  *result = "macos";
 #else
   *result = "linux";
 #endif

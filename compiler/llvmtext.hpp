@@ -169,11 +169,13 @@ struct Builder {
   Val insert(Val to, Val value, int i) {
     return add(to.kind, join("insertvalue ", show(to), ", ", show(value), ", ", i));
   }
-  Val call(const Symbol& callee, const std::vector<Val>& args) {
-    auto line = join("call ", show(callee.address()), "(");
+  Val call(Val callee, const std::vector<Val>& args) {
+    auto line = join("call ", show(callee), "(");
     for (auto separator = ""; auto& arg : args) line += separator + show(arg), separator = ", ";
     return add(callee.kind, line + ")");
   }
+
+  Val call(const Symbol& callee, const std::vector<Val>& args) { return call(callee.address(), args); }
 
   static std::string label(const Region& block) { return join("label %\"", block.name, "\""); }
   void branch(const Region& to) { last("br " + label(to)); }

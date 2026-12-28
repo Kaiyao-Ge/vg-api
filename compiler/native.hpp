@@ -16,6 +16,12 @@ std::string symbol(string_view name, const Function& fn);
 // The signatures of all exports and extern functions. The host and the module both store this text, and the runtime
 // compares the two.
 std::string signatures(const Program& program);
-// The C++ class of a module. Its functions are in app.o.
+// Stable slots for the generated header, program descriptor and indirect calls.
+struct Interface {
+  std::vector<string_view> exports;
+  std::vector<std::string> imports;
+  explicit Interface(const Program& program);
+};
+// The C++ class of a module.
 std::string moduleHeader(const Program& program);
 }

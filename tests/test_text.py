@@ -43,7 +43,7 @@ class TextTest(unittest.TestCase):
            "native": ({"target": "native"}, set()),
            "module": ({"target": "native", "exports": ["run"]}, {"module.d", "vg_module.hpp", "vg_native.h"})})
     def test_products(self, name, options, names):
-        self.assertEqual(products(CHECKED, **options).files.keys(), {"app.o", "app.ll"} | names)
+        self.assertEqual(products(CHECKED, **options).files.keys(), {tools.PROGRAM, "app.ll"} | names)
 
 
 if __name__ == "__main__":

@@ -66,7 +66,7 @@ class NativeTest(unittest.TestCase):
                                ("micrograd/main",[36,33,.9033203125,.6265289])):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
                 exe = build(Path(folder), tools.example(name + ".vg"), "native")
-                self.assertEqual([p.name for p in (exe.parent/"resources").iterdir()], ["app.o"])
+                self.assertEqual([p.name for p in (exe.parent/"resources").iterdir()], [tools.PROGRAM])
                 result = run(exe, "native", *["cubic"]*(name == "micrograd/main"))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("VG native", result.stdout)
@@ -78,16 +78,19 @@ class NativeTest(unittest.TestCase):
     def test_damaged_code(self):
         with tempfile.TemporaryDirectory() as folder:
             tools.emit("cpu void main() { print(7); }", folder, target="native")
-            path = Path(folder)/"app.o"
+            path = Path(folder) / tools.PROGRAM
             code = path.read_bytes()
             command = [tools.launcher("native"), "--raw", folder]
             self.assertIn("7\n", subprocess.check_output(command, text=True))
-            for size in (*range(100, len(code), len(code)//16), len(code) - 1):
-                with self.subTest(size=size):
-                    path.write_bytes(code[:size])
+            # A truncated loadable image can kill the process on first page fault. Use malformed headers.
+            for data in (b"", code[:4], b"not a shared library"):
+                with self.subTest(data=data):
+                    path.unlink()
+                    path.write_bytes(data)
                     result = subprocess.run(command, capture_output=True, text=True)
                     self.assertEqual((result.returncode, result.stdout), (1, ""))
-                    self.assertIn("The application code is damaged", result.stderr)
+                    self.assertIn("Cannot load", result.stderr)
+                    self.assertIn(tools.PROGRAM, result.stderr)
 
     def test_dynamic_sum_and_fault(self):
         with tempfile.TemporaryDirectory() as folder:

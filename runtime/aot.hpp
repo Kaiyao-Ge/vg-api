@@ -1,32 +1,43 @@
 #pragma once
-// The C++ side of a compiled program: load app.o and call its functions. loader.hpp maps the object file, and
-// aot.cpp defines the functions that generated code calls.
+// The library must outlive Frames, whose diagnostics refer to its source locations.
 #include "native.hpp"
+#include "program.hpp"
 
 namespace vg {
-class ObjectCode;
+class Library;
 struct State;
 
-// Reads app.o from folder. externs returns the address of an extern function. All other functions that app.o calls
-// come from the runtime and the C library. If signatures is not empty, it must match the signatures in app.o.
-std::shared_ptr<const ObjectCode> load(const std::filesystem::path& folder, void* (*externs)(const std::string&),
-                                       std::string_view signatures = {});
+class ObjectCode {
+  std::unique_ptr<Library> library;
 
-// A program with its global data. code must outlive frames, because error messages use source locations stored in it.
+public:
+  const Descriptor& image;
+  std::vector<void*> imports;
+
+  explicit ObjectCode(const std::filesystem::path& folder, std::string_view signatures = {},
+                      size_t exports = 0, std::vector<void*> bindings = {});
+  ~ObjectCode();
+};
+
 class Program {
   const ObjectCode& code;
   std::shared_ptr<State> state;
-  size_t kept = 0;
-
-  void* find(const char* name) const;
+  std::vector<uint64_t> globals;
+  struct Context {
+    State* state;
+    void* globals;
+    void* const* runtime;
+    void* const* imports;
+  } ctx;
+  size_t kept;
 
 public:
-  // Prepares the global data, and runs main if there is one.
   Program(const ObjectCode& code, Frames& frames, vg_context& context);
-  template <class R> R call(const char* name, auto... args) {
-    return reinterpret_cast<R (*)(State*, decltype(args)...)>(find(name))(state.get(), args...);
+  Program(const Program&) = delete;
+  template <class R> R call(size_t slot, auto... args) {
+    return reinterpret_cast<R (*)(void*, decltype(args)...)>(code.image.exports[slot])(&ctx, args...);
   }
-  // Discards the temporary objects and pending faults of a failed call. The global data stays for the next call.
+  // Discard pending faults and temporaries, keeping the initialized objects, globals and bindings.
   void recover();
 };
 }  // namespace vg

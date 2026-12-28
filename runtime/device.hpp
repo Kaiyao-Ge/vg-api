@@ -43,14 +43,9 @@ struct Device {
   explicit Device(const vg::Options& options)
       : live(options.mode == vg::Mode::Window), computeOnly(options.mode == vg::Mode::Compute) {
     loadVulkan();
-    vk::ApplicationInfo app{.pApplicationName = "VG", .apiVersion = VK_API_VERSION_1_3};
-    const char* surfaceExtensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, AppWindow::extension};
     std::vector<vk::PhysicalDevice> gpus;
     try {
-      instance = vk::createInstanceUnique({.pApplicationInfo = &app,
-                                           .enabledExtensionCount = live ? 2u : 0u,
-                                           .ppEnabledExtensionNames = surfaceExtensions});
-      VULKAN_HPP_DEFAULT_DISPATCHER.init(*instance);
+      instance = vulkanInstance(live ? AppWindow::extension : nullptr);
       gpus = instance->enumeratePhysicalDevices();
     } catch (const vk::SystemError& e) {
       if (e.code() != vk::Result::eErrorIncompatibleDriver && e.code() != vk::Result::eErrorInitializationFailed) throw;
@@ -95,10 +90,15 @@ struct Device {
     vk::DeviceQueueCreateInfo qi{
         .queueFamilyIndex = family, .queueCount = 1, .pQueuePriorities = &priority};
     vk::PhysicalDeviceTimelineSemaphoreFeatures timeline{};
-    vk::PhysicalDeviceFeatures2 available{.pNext = &timeline};
+    vk::PhysicalDeviceVulkan13Features supported{.pNext = &timeline};
+    vk::PhysicalDeviceFeatures2 available{.pNext = &supported};
     gpu.getFeatures2(&available);
     if (!timeline.timelineSemaphore)
       throw std::runtime_error("VG requires timeline semaphores");
+    if (!supported.maintenance4)
+      throw std::runtime_error("VG requires Vulkan maintenance4");
+    if (!computeOnly && !supported.dynamicRendering)
+      throw std::runtime_error("Drawing requires dynamic rendering");
     vk::PhysicalDeviceVulkan13Features features{
         .pNext = &timeline, .dynamicRendering = !computeOnly, .maintenance4 = true};
     core = vk::PhysicalDeviceFeatures{
@@ -107,12 +107,19 @@ struct Device {
         .fragmentStoresAndAtomics = available.features.fragmentStoresAndAtomics,
         .shaderStorageImageReadWithoutFormat = available.features.shaderStorageImageReadWithoutFormat,
         .shaderStorageImageWriteWithoutFormat = available.features.shaderStorageImageWriteWithoutFormat};
-    const char* swapExtension = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    const char* extensions[2] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    uint32_t count = live ? 1 : 0;
+#ifdef __APPLE__
+    // MoltenVK 1.4.2 still advertises this extension. Newer SDK headers omit its name.
+    for (const auto& ext : gpu.enumerateDeviceExtensionProperties())
+      if (std::string_view(ext.extensionName.data()) == "VK_KHR_portability_subset")
+        extensions[count++] = "VK_KHR_portability_subset";
+#endif
     device = gpu.createDeviceUnique({.pNext = &features,
                                      .queueCreateInfoCount = 1,
                                      .pQueueCreateInfos = &qi,
-                                     .enabledExtensionCount = live ? 1u : 0u,
-                                     .ppEnabledExtensionNames = &swapExtension,
+                                     .enabledExtensionCount = count,
+                                     .ppEnabledExtensionNames = extensions,
                                      .pEnabledFeatures = &core});
     dev = *device;
     if (live)
@@ -136,7 +143,8 @@ struct Device {
   }
 
   vk::UniqueDeviceMemory allocate(vk::MemoryRequirements req, vk::MemoryPropertyFlags flags, bool local = false) {
-    if (local) req.memoryTypeBits &= deviceOnlyTypes;
+    // Explicit device storage still uses staging on unified memory. Auto maps these buffers directly.
+    if (local && deviceOnlyTypes) req.memoryTypeBits &= deviceOnlyTypes;
     if (auto type = memoryType(req.memoryTypeBits, flags)) {
       allocated += req.size;
       return dev.allocateMemoryUnique({.allocationSize = req.size, .memoryTypeIndex = *type});

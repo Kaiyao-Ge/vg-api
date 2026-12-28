@@ -3,11 +3,12 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#else
-#include <dlfcn.h>
+#include "../runtime/platform.hpp"
+
+// tests/llvm.cpp also builds this file directly with g++ on Linux x86-64.
+#ifndef VG_HOST_TRIPLE
+#define VG_HOST_TRIPLE "x86_64-unknown-linux-gnu"
+#define VG_LLVM_BACKEND "X86"
 #endif
 
 namespace vg {
@@ -15,29 +16,21 @@ namespace {
 using Object = std::unique_ptr<void, void (*)(void*)>;
 using Message = std::unique_ptr<char, void (*)(char*)>;
 
-struct Library {
 #ifdef _WIN32
-  HMODULE handle;
-  explicit Library(const std::filesystem::path& folder)
-      : handle(LoadLibraryExW((absolute(folder) / "LLVM-C.dll").c_str(), nullptr,
-                              LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS)) {
-    if (!handle) throw std::runtime_error("Cannot load LLVM from " + folder.string());
-  }
-  void* find(const char* name) const { return reinterpret_cast<void*>(GetProcAddress(handle, name)); }
+constexpr auto llvmName = "LLVM-C.dll";
+#elif defined(__APPLE__)
+constexpr auto llvmName = "libLLVM.dylib";
 #else
-  void* handle;
-  explicit Library(const std::filesystem::path& folder)
-      : handle(dlopen((folder / "libLLVM.so").c_str(), RTLD_NOW | RTLD_LOCAL)) {
-    if (!handle) throw std::runtime_error(std::string("Cannot load LLVM: ") + dlerror());
-  }
-  void* find(const char* name) const { return dlsym(handle, name); }
+constexpr auto llvmName = "libLLVM.so";
 #endif
 
-  template<class F> F lookup(const char* name) const {
-    auto function = reinterpret_cast<F>(find(name));
-    if (!function) throw std::runtime_error(std::string("LLVM has no ") + name);
-    return function;
+struct LLVM : Library {
+  explicit LLVM(const std::filesystem::path& folder) : Library(folder / llvmName) {
+    for (auto part : {"TargetInfo", "Target", "TargetMC", "AsmPrinter"})
+      call<void>((std::string("LLVMInitialize" VG_LLVM_BACKEND) + part).c_str());
   }
+
+  template<class F> F lookup(const char* name) const { return reinterpret_cast<F>(require(name)); }
 
   // Every object of LLVM is a pointer here.
   template<class R = void*> R call(const char* name, auto... args) const {
@@ -48,18 +41,44 @@ struct Library {
     auto release = lookup<void (*)(void*)>(dispose);
     return {call(name, args...), release};
   }
+
+  Object machine(const char* triple) const {
+    void* target = nullptr;
+    char* message = nullptr;
+    if (call<int>("LLVMGetTargetFromTriple", triple, &target, &message)) {
+      Message diagnostic(message, lookup<void (*)(char*)>("LLVMDisposeMessage"));
+      throw std::runtime_error(std::string("LLVM: ") + diagnostic.get());
+    }
+    constexpr int defaultLevel = 2, pic = 2, smallModel = 3;
+    auto machine = create("LLVMCreateTargetMachine", "LLVMDisposeTargetMachine",
+                          target, triple, "", "", defaultLevel, pic, smallModel);
+    if (!machine) throw std::runtime_error("LLVM: no such machine");
+    return machine;
+  }
 };
+
+const LLVM& backend(const std::filesystem::path& folder) {
+  static const LLVM llvm(folder);
+  return llvm;
+}
+}
+
+std::string hostTriple() { return VG_HOST_TRIPLE; }
+
+std::string hostLayout() {
+  static const auto layout = [] {
+    const auto& llvm = backend(executable().parent_path() / "llvm");
+    auto machine = llvm.machine(VG_HOST_TRIPLE);
+    auto data = llvm.create("LLVMCreateTargetDataLayout", "LLVMDisposeTargetData", machine.get());
+    Message text(llvm.call<char*>("LLVMCopyStringRepOfTargetData", data.get()),
+                 llvm.lookup<void (*)(char*)>("LLVMDisposeMessage"));
+    return std::string(text.get());
+  }();
+  return layout;
 }
 
 std::string objectFile(const std::string& text, const std::filesystem::path& folder) {
-  static const Library llvm = [&] {
-    Library library(folder);
-    library.call<void>("LLVMInitializeX86TargetInfo");
-    library.call<void>("LLVMInitializeX86Target");
-    library.call<void>("LLVMInitializeX86TargetMC");
-    library.call<void>("LLVMInitializeX86AsmPrinter");
-    return library;
-  }();
+  const auto& llvm = backend(folder);
   auto dispose = llvm.lookup<void (*)(char*)>("LLVMDisposeMessage");
   char* message = nullptr;
   auto check = [&](int failed) {
@@ -78,13 +97,7 @@ std::string objectFile(const std::string& text, const std::filesystem::path& fol
   constexpr int returnStatus = 2;
   check(llvm.call<int>("LLVMVerifyModule", module.get(), returnStatus, &message));
 
-  auto triple = llvm.call<const char*>("LLVMGetTarget", module.get());
-  void* target = nullptr;
-  check(llvm.call<int>("LLVMGetTargetFromTriple", triple, &target, &message));
-  constexpr int defaultLevel = 2, pic = 2, smallModel = 3;
-  auto machine = llvm.create("LLVMCreateTargetMachine", "LLVMDisposeTargetMachine",
-                             target, triple, "", "", defaultLevel, pic, smallModel);
-  if (!machine) throw std::runtime_error("LLVM: no such machine");
+  auto machine = llvm.machine(llvm.call<const char*>("LLVMGetTarget", module.get()));
 
   // LLVMRunPasses owns the pass builder and its instrumentation callbacks for this run.
   auto options = llvm.create("LLVMCreatePassBuilderOptions", "LLVMDisposePassBuilderOptions");

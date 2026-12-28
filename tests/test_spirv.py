@@ -706,7 +706,7 @@ class SpirvTest(unittest.TestCase):
         self.assertNotIn("vgReport", names(module))
         self.assertEqual(operand(module, "Load", 2).count("vgIntact"), 1)
         if name != "vertex to fragment":
-            self.assertEqual(made.host.count('call i32 @"vg_ticket"'), 1)
+            self.assertEqual(made.host.count('call i32 %"vg_ticket"'), 1)
 
     def test_loops_test_for_a_failure(self):
         """A counting loop between values from the CPU has no test, any other counting loop one test before it. All

@@ -97,7 +97,7 @@ protected:
       return pass<T>(a, host);
     }
 
-    template <class R> R run(const char* name, auto... args) { return session.program.call<R>(name, args...); }
+    template <class R> R run(size_t slot, auto... args) { return session.program.call<R>(slot, args...); }
 
     // Writes to the memory of the caller only after the checks of all outputs have passed.
     void finish() {

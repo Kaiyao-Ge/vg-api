@@ -24,16 +24,24 @@ python -m tests test_shapes.ShapesTest -j 4
 
 | 环境变量 | 作用 |
 |---|---|
-| `VG_TEST_VULKAN` | 运行 GPU 测试的设备，写名称的一部分，例如 `RTX`、`llvmpipe`。Windows 上默认是 `RTX`；Linux 上不设置时，许多测试不测 Vulkan |
+| `VG_TEST_VULKAN` | 运行 GPU 测试的设备，写名称的一部分，例如 `RTX`、`llvmpipe`。Windows 上默认是 `RTX`；Linux 和 macOS 上不设置时，许多测试会跳过 Vulkan |
 | `VG_TEST_TARGETS` | 只测试列出的目标，例如 `native` |
-| `VG_TEST_STORAGE` | 数组的存储位置。llvmpipe 没有独立的显存，使用 `mapped` |
+| `VG_TEST_STORAGE` | 用 `mapped` 测 CPU 直接访问，用 `device` 测通过中转缓冲区传输 |
 | `VG_TEST_ALL_FRAMES` | 设为 `1` 时检查长动画的每一帧 |
 
 在 Windows 上，GPU 测试默认打开 Vulkan 验证层和同步检查，任何报告都算失败。
 
+在 [Mac 开发环境](install.zh-CN.md#macos)中先测 CPU 会话。装好 MoltenVK 后，选定 Apple GPU，测试两个目标。使用 SDK 验证层时，通过 Vulkan 加载库运行，并设置 `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` 和 `VK_LAYER_VALIDATE_SYNC=1`。
+
+```sh
+VG_TEST_TARGETS=native python3 -m tests test_modules.SessionTest
+VG_TEST_VULKAN=Apple VG_TEST_STORAGE=device VG_TEST_ALL_FRAMES=1 \
+  python3 -m tests test_modules.SessionTest test_targets.ThermalComputeTest
+```
+
 打开 GPU 的时间比大多数测试程序的运行时间还长。所以每个测试进程启动一个编译器和一个启动器，它们保持运行，依次处理这个进程的程序（`tests/serve/`），调用的函数与 `vg` 和 `launchers/vulkan` 相同。其中一个崩溃时，当前测试失败，下一个测试会重新启动它。验证层在关闭 GPU 时才报告没有销毁的对象，所以这种消息出现在全部测试的最后，不指明是哪个测试。
 
-检查命令行、成品程序和 C++ 工程的测试仍然启动真正的程序。带有原生库的程序也各自使用独立的启动器进程，因为启动器直到退出时才卸载原生库。
+检查命令行、成品程序和 C++ 工程的测试仍然启动真正的程序。常驻 Vulkan 启动器在每次运行结束后释放程序库和 `--native` 用户库。下一条命令可以在同一目录装载新构建。
 
 测试中调用 VG 的 C++ 程序放在 `tests/hosts/`。它们和 VG 一起编译，连接启动器使用的同一份运行时，所以运行时只编译一次。有三个测试会在用 `add_subdirectory` 加入 VG 的工程里重新编译运行时：编译 [thermal](../examples/simulation/thermal/main.cpp) 例子的 `test_targets.ThermalComputeTest`、使用 Visual C++ 的测试，以及修改导入文件的测试。
 
@@ -80,7 +88,7 @@ GitHub Actions 对 `main` 的推送和合并请求构建并测试 VG。它使用
 
 ## 发布
 
-在 `CMakeLists.txt` 的 `project` 一行填写未用过的版本号，并更新 `.github/release.md` 中的发布说明。两者提交到 `main` 之后，在 GitHub Actions 中手动运行 **Release** 工作流。它会在没有构建工具的 Windows Server 2022、2025 和 Ubuntu 18.04 到 26.04 上试运行编译器。手动运行只在 **Artifacts** 中保留两个编译器压缩包和一个跨平台的 `vg-language.vsix` 供检查，不创建 Release。
+在 `CMakeLists.txt` 的 `project` 一行填写未用过的版本号，并更新 `.github/release.md` 中的发布说明。两者提交到 `main` 之后，在 GitHub Actions 中手动运行 **Release** 工作流。它会在没有构建工具的 Windows Server 2022、2025 和 Ubuntu 18.04 到 26.04 上试运行编译器。`macos-preview` 在 Apple 芯片 Mac 上构建并运行 `native` 示例和 C++ 模块，不上传 Mac 压缩包。手动运行只在 **Artifacts** 中保留两个编译器压缩包和一个跨平台的 `vg-language.vsix` 供检查，不创建 Release。
 
 检查通过后，给测试过的提交打标签。把 `X.Y.Z` 换成 `CMakeLists.txt` 中的版本号。
 

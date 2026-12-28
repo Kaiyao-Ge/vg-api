@@ -238,7 +238,7 @@ cpu void main() {
             exe = build(root, path, "vulkan")
             storage = "device"
             result = run(exe, "vulkan", "--storage", storage)
-            if result.returncode and "No compatible non-host-visible device memory for VG arrays" in result.stderr:
+            if result.returncode and "No compatible device memory for VG arrays" in result.stderr:
                 self.assertNotRegex(result.stdout + result.stderr, "VUID-|SYNC-HAZARD|Validation Error")
                 storage = "mapped"
                 result = run(exe, "vulkan", "--storage", storage)

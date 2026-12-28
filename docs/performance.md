@@ -100,6 +100,8 @@ A program does not say where its arrays are stored. By default, the runtime choo
 | `device` | All arrays are in GPU memory |
 | `mixed`, `mixed-reverse` | New arrays alternate between `mapped` and `device`. This is meant for tests. `mixed-reverse` starts with `device` |
 
+`auto` uses mapped buffers when Vulkan reports no device-only memory. A unified-memory GPU can still offer both host-visible and device-only memory types. Explicit `device` uses staging buffers for transfers. The CPU still waits for GPU writes before it reads the result. Check `device_only_memory` and `mapped_arrays` in the statistics.
+
 When the CPU reads the elements of an array in GPU memory one by one, the first read transfers only the bytes that it needs. A later read of a part that has not been read back yet transfers up to 64 KiB at once. For arrays of at most 64 MiB, once there have been so many of these transfers that reading back the whole array would have cost less, the runtime reads back the whole array at once. Consecutive writes by the CPU are combined into uploads of at most 64 KiB each.
 
 With the `vulkan` target, an array gets its storage when a dispatch uses it for the first time, or when the CPU first writes one of its elements. A length above the limit of the device is still reported when the array is created.

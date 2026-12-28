@@ -4,6 +4,7 @@
 #include <iostream>
 #include <random>
 #include <set>
+#include <sstream>
 
 #include "check.hpp"
 #include "files.hpp"
@@ -13,10 +14,7 @@
 #include "streams.hpp"
 #include "text.hpp"
 #include "vg.hpp"
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#endif
+#include "../runtime/platform.hpp"
 
 namespace fs = std::filesystem;
 using namespace vg;
@@ -39,9 +37,9 @@ static void say(std::ostream& stream, const std::string& text) {
 }
 
 #ifdef _WIN32
-constexpr string_view EXE = ".exe", LIBRARY = "native.dll";
+constexpr string_view EXE = ".exe";
 #else
-constexpr string_view EXE = "", LIBRARY = "native.so";
+constexpr string_view EXE = "";
 #endif
 constexpr string_view USAGE = R"(Build and run VG programs.
 
@@ -210,18 +208,20 @@ static fs::path compiler(const char* variable, std::initializer_list<const char*
   throw Error(join("extern cpu functions need a compiler. Set ", variable, " to one that takes GCC options"));
 }
 
+struct Folder : fs::path {
+  Folder() : path(fs::temp_directory_path() / join("vg-", std::random_device()())) {
+    if (!fs::create_directory(*this)) throw Error("Cannot create temporary folder " + utf8(*this));
+  }
+  ~Folder() {
+    std::error_code ignored;
+    fs::remove_all(*this, ignored);
+  }
+};
+
 // Force the same prototypes in every translation unit, even if the source forgets the include.
 // Only a build needs the support code, objects, C++ linker and reachable definitions.
 static std::string compileNative(string_view declarations, const std::vector<fs::path>& sources, const Program* program) {
-  struct Folder : fs::path {
-    Folder() : path(fs::temp_directory_path() / join("vg-", std::random_device()())) {
-      if (!fs::create_directory(*this)) throw Error("Cannot create temporary folder " + utf8(*this));
-    }
-    ~Folder() {
-      std::error_code ignored;
-      fs::remove_all(*this, ignored);
-    }
-  } folder;
+  Folder folder;
   auto check = [](const std::vector<fs::path>& command) {
     if (start(command)) throw Error(utf8(command[0].filename()) + " failed");
   };
@@ -233,10 +233,18 @@ static std::string compileNative(string_view declarations, const std::vector<fs:
   if (program) {
     link = {cxx(), "-shared"};
 #ifdef _WIN32
-    link.insert(link.end(), {"-static", "-Wl,--export-all-symbols"});
+    link.insert(link.end(), {"-static", "-Wl,--export-all-symbols,--no-insert-timestamp"});
+#elif defined(__APPLE__)
+    link.insert(link.end(), {"-mmacosx-version-min=" VG_MACOS_MIN, "-Wl,-install_name,@rpath/native.dylib"});
 #endif
     for (auto& [name, f] : program->functions)
-      if (f.external && f.provided.empty()) link.push_back(join("-Wl,--require-defined=", symbol(name, f)));
+      if (f.external && f.provided.empty()) {
+#ifdef __APPLE__
+        link.push_back(join("-Wl,-u,_", symbol(name, f)));
+#else
+        link.push_back(join("-Wl,--require-defined=", symbol(name, f)));
+#endif
+      }
     all.insert(all.begin(), home() / "runtime/extern.c");
   }
   for (auto& source : all) try {
@@ -244,6 +252,9 @@ static std::string compileNative(string_view declarations, const std::vector<fs:
     std::vector<fs::path> command{c ? compiler("CC", {"gcc", "cc", "clang"}) : cxx(),
                                   "-x", c ? "c" : "c++", c ? "-std=c11" : "-std=c++20", "-O3", "-fPIC",
                                   "-I", folder, "-I", home() / "runtime", "-include", include};
+#ifdef __APPLE__
+    command.push_back("-mmacosx-version-min=" VG_MACOS_MIN);
+#endif
     if (program) {
       link.push_back(folder / join(link.size(), ".o"));
       command.insert(command.end(), {"-c", source, "-o", link.back()});
@@ -256,9 +267,9 @@ static std::string compileNative(string_view declarations, const std::vector<fs:
     throw;
   }
   if (!program) return {};
-  link.insert(link.end(), {"-o", folder / LIBRARY});
+  link.insert(link.end(), {"-o", folder / nativeName});
   check(link);
-  return contents(folder / LIBRARY);
+  return contents(folder / nativeName);
 }
 
 static void dumpPlan(const Program& program) {
@@ -287,7 +298,27 @@ static void dumpPlan(const Program& program) {
 // The compiled program and its other files.
 static std::map<std::string, std::string> compiled(Program& program, const Options& options) {
   auto files = products(program, options);
-  files["app.o"] = objectFile(files.at("app.ll"), beside("llvm"));
+  Folder folder;
+  const auto tools = beside("llvm"), object = folder / "app.o", library = folder / programName;
+  auto& ir = files.at("app.ll");
+#ifdef _WIN32
+  // COFF expects this marker when a function uses floating point. There is no CRT startup object in our DLL.
+  ir += "\n@_fltused = constant i32 0\n";
+#endif
+  save(object, objectFile(ir, tools));
+#ifdef _WIN32
+  std::vector<fs::path> command{tools / "lld-link.exe", "/dll", "/noentry", "/noimplib", "/timestamp:0",
+      "/nodefaultlib", "/export:vg_program,data", fs::path(L"/out:" + library.native()), object,
+      tools / "ucrtbase.lib", tools / "kernel32.lib"};
+#elif defined(__APPLE__)
+  std::vector<fs::path> command{"/usr/bin/clang", "-dynamiclib", "-mmacosx-version-min=" VG_MACOS_MIN,
+      "-Wl,-exported_symbol,_vg_program,-install_name,@rpath/app.dylib", object, "-o", library};
+#else
+  std::vector<fs::path> command{tools / "mold", "-shared", "--eh-frame-hdr", "-z", "defs", object,
+      "-L/lib/x86_64-linux-gnu", "-L/lib64", "-L/usr/lib64", "-l:libm.so.6", "-l:libc.so.6", "-o", library};
+#endif
+  if (start(command)) throw Error(utf8(command.front()) + " failed to link " + programName);
+  files[programName] = contents(library);
   return files;
 }
 
@@ -306,9 +337,11 @@ static fs::path build(const Arguments& arguments) {
   if (!fs::exists(launcher)) throw Error(utf8(launcher) + " is missing. docs/install.md says how to build it");
   Files files{{exe, contents(launcher)}};
   for (auto& entry : fs::directory_iterator(launcher.parent_path()))
-    if (entry.path().extension() == ".dll") files.emplace_back(utf8(entry.path().filename()), contents(entry.path()));
+    if (entry.path().extension() == ".dll" ||
+        (program.target == "vulkan" && entry.path().filename() == "libMoltenVK.dylib"))
+      files.emplace_back(utf8(entry.path().filename()), contents(entry.path()));
   auto resources = compiled(program, arguments.options);
-  if (options.nativeHeader) resources[std::string(LIBRARY)] = compileNative(declarations, arguments.native, &program);
+  if (options.nativeHeader) resources[nativeName] = compileNative(declarations, arguments.native, &program);
   resources.erase("app.ll");
   for (auto& [name, data] : resources) files.emplace_back("resources/" + name, std::move(data));
   auto out = arguments.out;
@@ -344,8 +377,8 @@ static void emit(const Arguments& arguments) {
     }
   }
   if (arguments.command == "module") {
-    Files all{{"app.o", std::move(files.at("app.o"))}};
-    files.erase("app.o"), files.erase("app.ll");
+    Files all{{programName, std::move(files.at(programName))}};
+    files.erase(programName), files.erase("app.ll");
     std::ranges::move(files, std::back_inserter(all));
     return publish(all, arguments.out, "vg module");  // The same owner for all, so one module can replace another.
   }

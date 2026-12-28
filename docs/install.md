@@ -2,7 +2,7 @@
 
 [中文](install.zh-CN.md)
 
-VG supports Windows and Linux (including WSL) on x86-64 processors. You can download a compiled version or compile VG from source. A C++ project that [uses VG modules](interop.md) needs VG compiled from source. After the installation, writing and running VG programs requires only the `vg` command. Using the GPU also requires a driver that supports Vulkan 1.3.
+The downloads are for Windows and Linux (including WSL) on x86-64 processors. On Apple silicon, follow the [macOS developer preview instructions](#macos). You can download a compiled version or compile VG from source. A C++ project that [uses VG modules](interop.md) needs VG compiled from source. The Windows and Linux tools include a linker for pure VG programs. Using the GPU also requires a driver that supports Vulkan 1.3.
 
 ## Download
 
@@ -51,11 +51,11 @@ Run `.\vg` without arguments and look for [`check`](cli.md#check), [`--plan`](cl
 
 The VS Code extension is optional. If **Assets** lists `vg-language.vsix`, download it separately. Windows and Linux use the same file. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
 
-Open a project folder you trust and set `vg.executable` to the absolute path of the compiler (`vg.exe` on Windows or `vg` on Linux). Open a `.vg` file. The extension starts `vg lsp` automatically for diagnostics, completion and navigation. With the setting empty or the workspace untrusted, only syntax highlighting is available.
+Open a project folder you trust and set `vg.executable` to the absolute path of the compiler (`vg.exe` on Windows or `vg` on Linux or macOS). Open a `.vg` file. The extension starts `vg lsp` automatically for diagnostics, completion and navigation. With the setting empty or the workspace untrusted, only syntax highlighting is available.
 
 ## Compiling from source
 
-You need these tools:
+On Windows and Linux, use the following tools.
 
 | Tool | Version | Purpose |
 |---|---|---|
@@ -63,6 +63,7 @@ You need these tools:
 | GCC | 13 or later. On Windows, use MinGW-w64 | Compile VG |
 | libpng, zlib | libpng 1.6 | Read and write pictures |
 | LLVM | 22.1.8, downloaded by CMake | Generate CPU code |
+| Linker | LLD 24.0.0 on Windows, mold 3.1.0 on Linux, downloaded by CMake | Build the program library |
 | Vulkan SDK, GLM | Vulkan 1.3 | Only for the `vulkan` target |
 | X11 headers | | Only for the `vulkan` target on Linux |
 
@@ -85,9 +86,51 @@ cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-The first command downloads LLVM to `build/llvm/22.1.8/`. On Windows, VG uses `LLVM-C.dll` from the NuGet package `libLLVM.runtime.win-x64`. On Linux, the build links `libLLVM.so` from the static libraries in the `xtc-llvm-dev` 22.1.8.2 wheel. Neither build requires Python.
+The first command downloads LLVM and the linker to `build/llvm/22.1.8/`. On Windows, VG uses `LLVM-C.dll` from the NuGet package `libLLVM.runtime.win-x64`. On Linux, the build links `libLLVM.so` from the static libraries in the `xtc-llvm-dev` 22.1.8.2 wheel. Neither build requires Python.
 
 The result of the build is in `build/vg/`. `vg.cmd` and `vg` in the root of the repository start it. Run the commands of [Checking the installation](#checking-the-installation) in the root as well. If you compiled only the `native` target, run only the first of them. The other two need `vulkan`.
+
+<a id="macos"></a>
+### macOS arm64 developer preview
+
+Build locally on an Apple silicon Mac running macOS 26 or later, with Apple's Command Line Tools and Homebrew. The deployment target defaults to the build Mac's major release. CMake accepts `CMAKE_OSX_DEPLOYMENT_TARGET` values from `26.0` up. CMake downloads LLVM 22.1.8. VG calls Apple's linker through `/usr/bin/clang` when you build a program or module. Keep the developer tools installed. The following commands start in the repository root.
+
+```sh
+export PATH="/opt/homebrew/bin:$PATH"
+brew install libpng cmake ninja
+cmake -P cmake/llvm.cmake
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cmake --target install
+./vg run examples/compute/arrays.vg --target native
+./vg run examples/compute/chain.vg --target native
+```
+
+Expect `84`, then `129` and `66`. On an M5 these examples also ran through Vulkan with MoltenVK.
+
+For GPU development, set up the Vulkan loader and MoltenVK in the same shell. With Homebrew, use the commands below. With the [macOS Vulkan SDK](https://vulkan.lunarg.com/), source its `setup-env.sh` and use `$VULKAN_SDK/include` for `Vulkan_INCLUDE_DIR` instead.
+
+```sh
+brew install glm vulkan-headers vulkan-loader molten-vk vulkan-validationlayers spirv-tools
+export VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
+export VK_LAYER_PATH="$(brew --prefix vulkan-validationlayers)/share/vulkan/explicit_layer.d"
+export DYLD_LIBRARY_PATH="$(brew --prefix)/lib"
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DVulkan_INCLUDE_DIR="$(brew --prefix vulkan-headers)/include" \
+  -DGLM_INCLUDE_DIR="$(brew --prefix glm)/include"
+cmake --build build/cmake --target install
+./vg run examples/compute/arrays.vg -- --device Apple
+./vg run examples/graphics/live.vg -- --device Apple --headless --frames 2
+```
+
+For local testing without the loader, put the driver next to the Vulkan launcher. The next `vg build` or `vg run` copies it next to the generated Vulkan executable. For a C++ host, place it next to the host executable.
+
+```sh
+cp "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" build/vg/launchers/
+```
+
+When this file is present, it takes precedence over the Vulkan loader. To use validation layers again, move this copy out of the launcher folder and rebuild the program.
+
+**Distribution limit.** In the M5 tests, macOS library validation rejected the locally generated, ad hoc signed program library in both a launcher and a C++ host signed with Hardened Runtime. The same examples ran in ordinary development builds. Developer ID signing, notarization and distribution to a clean Mac remain unverified. The packaging instructions below cover Windows and Linux.
 
 ### Packaging
 
@@ -102,7 +145,7 @@ cmake --install build/cmake --prefix dist --component package
 
 | Symptom | Solution |
 |---|---|
-| CMake reports `LLVM is missing` | Run `cmake -P cmake/llvm.cmake` before configuring the build |
+| CMake reports `LLVM or the linker is missing` | Run `cmake -P cmake/llvm.cmake` before configuring the build |
 | When you run a program, an error says that `launchers/vulkan` does not exist | Vulkan was not found during the build. Install the Vulkan SDK, then run the last two `cmake` commands again |
 | A program reports `Vulkan is missing` or `No Vulkan driver was found` | Install the GPU driver, and on Linux also the Vulkan loader |
 | A program reports that the GPU has Vulkan 1.2 or older | Install a newer driver. If the computer has another GPU, select it with `--device` |

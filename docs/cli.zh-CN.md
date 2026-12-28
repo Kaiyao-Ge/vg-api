@@ -2,7 +2,7 @@
 
 [English](cli.md)
 
-`vg` 编译并运行 `.vg` 文件。Windows 的 PowerShell 中写 `.\vg`，Linux 和 WSL 中写 `./vg`。不带参数运行会显示帮助。
+`vg` 编译并运行 `.vg` 文件。Windows 的 PowerShell 中写 `.\vg`，Linux、WSL 和 macOS 中写 `./vg`。不带参数运行会显示帮助。
 
 | 命令 | 作用 |
 |---|---|
@@ -118,12 +118,16 @@ p     vgNext_p overwrite
 <a id="output"></a>
 ## 输出文件夹
 
+`build` 把程序库放在可执行文件旁边的 `resources/` 中。Windows 上是 `app.dll`，Linux 上是 `app.so`，macOS 上是 `app.dylib`。`module` 把它放在 `vg_module.hpp` 旁边。完整的 `emit` 还会写出 `app.ll`。`emit --abi` 和 `emit --after` 都无需 LLVM 和链接器。
+
 每个输出文件夹只属于一个程序或模块。其中的 `vg-files.txt` 列出构建写入的文件。再次构建时只替换这些文件，其他文件保持不变。
 
 - 程序用源文件主名区分。两个都叫 `main.vg` 的程序会互相替换，请用 `--out` 分开。
 - 文件夹属于另一个名称的程序，或者有内容却没有清单时，构建报错并且不改动任何文件。用 `--out` 另选文件夹，或者清空它。
 - 构建失败时恢复原来的文件。构建被强行终止时，再构建一次即可。
-- 分发程序时复制整个文件夹。可执行文件从旁边的 `resources/` 读取代码。目标机器不用安装 VG，操作系统须相同，使用显卡的程序还需要显卡驱动，Linux 上还需要 Vulkan 加载库。Windows 所需的 PNG 和 zlib 动态库已经收集在文件夹中。Linux 上，下载的 VG 已经把 libpng 装进程序，从源码编译的 VG 使用系统的 libpng。
+- 分发程序时复制整个文件夹。可执行文件从旁边的 `resources/` 读取代码。目标机器不用安装 VG，操作系统和处理器架构须与构建环境一致，使用显卡的程序还需要显卡驱动，Linux 上还需要 Vulkan 加载库。Windows 所需的 PNG 和 zlib 动态库已经收集在文件夹中。Linux 上，下载的 VG 已经把 libpng 装进程序，从源码编译的 VG 使用系统的 libpng。
+
+macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 
 ## 环境变量
 

@@ -33,7 +33,7 @@ code --install-extension ./build/vg-language.vsix --force
 
 ### 启用语言服务器
 
-打开你信任的项目文件夹。在设置中搜索 `vg.executable`，在 **VG › Executable** 中填写编译器的绝对路径。从源码编译时，Windows 下用 `build/vg/vg.exe`，Linux 下用 `build/vg/vg`。请勿填写仓库根目录的 `vg.cmd` 或 `vg` 启动脚本。保留配套的标准库目录 `lib/`。如果 VS Code 可以从 PATH 找到编译器，直接填 `vg` 即可。扩展会自动添加 `lsp` 参数。
+打开你信任的项目文件夹。在设置中搜索 `vg.executable`，在 **VG › Executable** 中填写编译器的绝对路径。从源码编译时，Windows 下用 `build/vg/vg.exe`，Linux 和 macOS 下用 `build/vg/vg`。请勿填写仓库根目录的 `vg.cmd` 或 `vg` 启动脚本。保留配套的标准库目录 `lib/`。如果 VS Code 可以从 PATH 找到编译器，直接填 `vg` 即可。扩展会自动添加 `lsp` 参数。
 
 路径默认留空。路径为空或工作区未受信任时，只提供语法高亮。修改 VG 设置后，扩展会自动重启语言客户端。
 
@@ -106,7 +106,7 @@ code --install-extension ./build/vg-language.vsix --force
 
 VG 会合并连续的修改，用索引回答查询。打开的文件以编辑器内的内容为准，关闭后恢复读取磁盘。源码不完整时，部分定义或补全项可能暂时不可用。保存或暂停输入约一秒后，后台开始完整静态检查。每个入口的首条错误会替换该入口的即时诊断。服务器丢弃过期结果，不构建或运行程序。
 
-要和 [vg check](cli.zh-CN.md#check) 的结果对照，请先保存所有文件，使用相同的入口、目标和导出函数。以上面的 `viewer.vg` 为例，在 VG 仓库根目录或解压后的 `vg` 文件夹中用 PowerShell 执行下面的命令（Linux 下用 `./vg`）。第二条命令会在 JSON 报告中列出[派发计划](cli.zh-CN.md#explain)。
+要和 [vg check](cli.zh-CN.md#check) 的结果对照，请先保存所有文件，使用相同的入口、目标和导出函数。以上面的 `viewer.vg` 为例，在 VG 仓库根目录或解压后的 `vg` 文件夹中用 PowerShell 执行下面的命令（Linux 和 macOS 下用 `./vg`）。第二条命令会在 JSON 报告中列出[派发计划](cli.zh-CN.md#explain)。
 
 ```powershell
 .\vg check examples/simulation/thermal/viewer.vg

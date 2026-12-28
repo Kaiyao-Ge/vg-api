@@ -12,7 +12,8 @@ static void report(const vg::Options& options, const Device& device, const Plan&
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-began).count();
     std::cout << "program_us=" << us << " queue_submits=" << jobs.submits << " barriers=" << jobs.barriers
               << " image_allocations=" << images.allocations << " image_bytes=" << images.imageBytes
-              << " readback_bytes=" << readback.bytes;
+              << " readback_bytes=" << readback.bytes
+              << " max_groups_y=" << device.limits.maxComputeWorkGroupCount[1];
     if (const auto [work, whole] = jobs.frameTicks(); !work.empty()) {
       auto time = [&](const std::vector<uint64_t>& ticks, size_t percent) {
         return std::llround(double(ticks[(ticks.size() - 1) * percent / 100]) * device.limits.timestampPeriod / 1000);
@@ -83,17 +84,17 @@ void execute(Device& device, const std::filesystem::path& module, const vg::Opti
   };
   std::ifstream blob(module / "meshes.bin", std::ios::binary);
   std::map<std::string, ArrayView> models;
-  for (const auto& [name, count, bytes] : plan.meshes) {
-    std::vector<std::byte> vertices(bytes);
-    if (!blob.read(reinterpret_cast<char*>(vertices.data()), bytes))
-      throw std::runtime_error("Missing data in meshes.bin for " + name);
-    models[name] = frames.allocate(count, bytes / count, ArrayRole::Data, ArrayUse::Host);
-    frames.writeBytes(models[name], 0, vertices);
-  }
-  frames.lookup = [&](const std::string& name) { return models.at(name); };
-
-  auto began = Clock::now();
+  Clock::time_point began;
   try {
+    for (const auto& [name, count, bytes] : plan.meshes) {
+      std::vector<std::byte> vertices(bytes);
+      if (!blob.read(reinterpret_cast<char*>(vertices.data()), bytes))
+        throw std::runtime_error("Missing data in meshes.bin for " + name);
+      models[name] = frames.allocate(count, bytes / count, ArrayRole::Data, ArrayUse::Host);
+      frames.writeBytes(models[name], 0, vertices);
+    }
+    frames.lookup = [&](const std::string& name) { return models.at(name); };
+    began = Clock::now();
     program(frames);
     presenter.finishFrame();
     if (!device.live && !device.computeOnly) {
@@ -104,8 +105,14 @@ void execute(Device& device, const std::filesystem::path& module, const vg::Opti
     }
     jobs.wait(jobs.issued);
     frames.check();
+#ifdef __APPLE__
+    // MoltenVK can signal a timeline before Metal's completion handlers return temporary buffers
+    // to the command pool. Drain the queue once, before releasing any session resources.
+    if (jobs.submits) device.queue.waitIdle();
+#endif
   } catch (...) {
-    device.queue.waitIdle();
+    // Preserve the original exception even when the device was lost.
+    (void)VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueWaitIdle(device.queue);
     throw;
   }
   arrays.trim(nullptr, {});

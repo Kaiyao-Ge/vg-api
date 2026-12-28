@@ -54,4 +54,4 @@ cpu void main() {
 
 ## Current status
 
-VG is an experimental language. The syntax and the rules may change. It supports Windows and Linux on x86-64. Using the GPU requires a driver that supports Vulkan 1.3. The `native` target runs on a single CPU thread and supports compute only. There is no package manager or debugger yet.
+VG is an experimental language. The syntax and the rules may change. It supports Windows and Linux on x86-64. You can build the [macOS arm64 developer preview](install.md#macos) from source. Using the GPU requires a driver that supports Vulkan 1.3. The `native` target runs on a single CPU thread and supports compute only. There is no package manager or debugger yet.

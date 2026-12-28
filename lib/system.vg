@@ -9,7 +9,7 @@ extern cpu int parseInt(string text);
 extern cpu string intString(int value);
 extern cpu int startsWith(string text, string prefix);
 extern cpu void fail(string message);
-// Returns "windows" or "linux".
+// Returns "windows", "macos" or "linux".
 extern cpu string platform();
 extern cpu int hasWindow();
 

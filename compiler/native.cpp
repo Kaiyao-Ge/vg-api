@@ -99,11 +99,19 @@ std::string signatures(const Program& program) {
   return listed(all, "; ");
 }
 
+Interface::Interface(const Program& program) : exports(program.exports.begin(), program.exports.end()) {
+  for (auto& [name, fn] : program.functions)
+    if (fn.external) imports.push_back(symbol(name, fn));
+  std::ranges::sort(exports);
+  std::ranges::sort(imports);
+}
+
 std::string moduleHeader(const Program& program) {
+  const Interface api(program);
   std::string macros, methods, externs;
-  for (auto name : program.exports) {
+  for (size_t slot = 0; auto name : api.exports) {
     auto& fn = program.functions.at(name);
-    std::vector<std::string> params, args{ascii(join("fn.", name))}, outputs, inputs;
+    std::vector<std::string> params, args{show(slot++)}, outputs, inputs;
     for (size_t i = 0; i < fn.params.size(); ++i) {
       Node p = fn.params[i];
       auto arg = join("v_", p->name);
@@ -126,10 +134,8 @@ std::string moduleHeader(const Program& program) {
                     ascii(name), ", [&](Call& call) {\n      ", listed(outputs, " "),
                     "\n      return call.run<", result, ">(", listed(args, ", "), ");\n    });\n  }");
   }
-  for (auto& [name, fn] : program.functions)
-    if (fn.external)
-      externs += join("\n    if (name == \"", symbol(name, fn), "\") return reinterpret_cast<void*>(&",
-                      symbol(name, fn), ");");
+  for (auto& name : api.imports)
+    externs += join("\n    reinterpret_cast<void*>(&", name, "),");
   const auto code = join(R"(class Module : public Session {
 public:
   using Session::Session;
@@ -137,12 +143,11 @@ public:
 };
 inline void run(const Options& options, auto body) {
   const auto folder = std::filesystem::path(VG_FILE).parent_path();
-  const auto code = load(folder, []([[maybe_unused]] const std::string& name) -> void* {)", externs, R"(
-    return nullptr;
-  }, )", ascii(signatures(program)), R"();
+  const ObjectCode code(folder, )", ascii(signatures(program)), ", ", api.exports.size(), ", {", externs, R"(
+  });
   vg_context context;
   execute(folder, context.connect(options), [&](Frames& f) {
-    Module module(f, *code, context);
+    Module module(f, code, context);
     body(module);
   });
 }

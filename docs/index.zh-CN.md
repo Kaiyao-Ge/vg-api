@@ -54,4 +54,4 @@ cpu void main() {
 
 ## 当前状态
 
-VG 是实验性语言，语法和规则可能改变。支持 Windows 和 Linux，x86-64。使用显卡时需要支持 Vulkan 1.3 的驱动。`native` 目标在单个 CPU 线程上运行，只支持计算。包管理器和调试器尚未提供。
+VG 是实验性语言，语法和规则可能改变。支持 x86-64 的 Windows 和 Linux。[macOS arm64 开发预览版](install.zh-CN.md#macos)需从源码编译。使用显卡时需要支持 Vulkan 1.3 的驱动。`native` 目标在单个 CPU 线程上运行，只支持计算。包管理器和调试器尚未提供。

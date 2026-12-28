@@ -33,7 +33,7 @@ code --install-extension ./build/vg-language.vsix --force
 
 ### Enable the language server
 
-Open a project folder you trust. In Settings, search for `vg.executable` and enter the absolute path of the compiler under **VG › Executable**. For a source build, use `build/vg/vg.exe` on Windows or `build/vg/vg` on Linux. Avoid the repository's top-level `vg.cmd` and `vg` scripts. Keep the standard library (`lib/`) in place. If VS Code can find the compiler on PATH, enter just `vg`. The extension adds the `lsp` argument.
+Open a project folder you trust. In Settings, search for `vg.executable` and enter the absolute path of the compiler under **VG › Executable**. For a source build, use `build/vg/vg.exe` on Windows or `build/vg/vg` on Linux or macOS. Avoid the repository's top-level `vg.cmd` and `vg` scripts. Keep the standard library (`lib/`) in place. If VS Code can find the compiler on PATH, enter just `vg`. The extension adds the `lsp` argument.
 
 The default is an empty path. With this default or in an untrusted workspace, only syntax highlighting is available. Changing VG settings restarts the language client automatically.
 
@@ -106,7 +106,7 @@ The server recognizes direct C definitions and calls on known module receivers s
 
 VG groups rapid edits and answers queries from the index. Open buffers take precedence over disk contents until you close them. While code is incomplete, some definitions or suggestions can be unavailable. Saving or pausing for about a second starts a full static check in the background. Its first error per entry replaces provisional diagnostics for that entry. The server discards superseded results. It never builds or runs a program.
 
-To compare with [vg check](cli.md#check), save all files and use the same entry, target and exports. For the viewer example, run the following in PowerShell from the VG repository root or the unpacked `vg` folder (use `./vg` on Linux). The second command includes the [dispatch plan](cli.md#explain) in JSON.
+To compare with [vg check](cli.md#check), save all files and use the same entry, target and exports. For the viewer example, run the following in PowerShell from the VG repository root or the unpacked `vg` folder (use `./vg` on Linux and macOS). The second command includes the [dispatch plan](cli.md#explain) in JSON.
 
 ```powershell
 .\vg check examples/simulation/thermal/viewer.vg

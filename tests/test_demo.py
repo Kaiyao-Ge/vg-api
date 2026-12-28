@@ -133,7 +133,7 @@ cpu void main() { paint(); }
         batch, = program.plan
         self.assertEqual(program.effects(batch.loops[0]), {"data": "read", "colors": "write"})
         made = products(code)
-        self.assertEqual(made.host.count('call i8* @"vg_alloc"'), 2)
+        self.assertEqual(made.host.count('call i8* %"vg_alloc"'), 2)
         self.assertEqual(steps(made.shaders["0.comp"]), ["ConvertSToF", "FMul", "CompositeConstruct"])
         for change, error in [("Array<vec3> colors(7)", "length"), ("Array<float> colors(8)", "vec3")]:
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):

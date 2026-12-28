@@ -1,6 +1,8 @@
 #pragma once
-// The window on Windows and X11, its input, and the swapchain. Presenter decides when to show an image.
-#ifndef _WIN32
+// The native window, its input, and the swapchain. Presenter decides when to show an image.
+#ifdef __APPLE__
+#include "window_mac.hpp"
+#elif !defined(_WIN32)
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <dlfcn.h>
@@ -89,6 +91,15 @@ struct AppWindow {
     if (handle)
       DestroyWindow(handle);
   }
+#elif defined(__APPLE__)
+  static constexpr const char* extension = VK_EXT_METAL_SURFACE_EXTENSION_NAME;
+  MacWindow window;
+
+  vk::UniqueSurfaceKHR open(vk::Instance instance, int width, int height) {
+    return instance.createMetalSurfaceEXTUnique({.pLayer = window.open(width, height)});
+  }
+  bool poll() { return window.poll(); }
+  void snapshot(vg::Input& input) const { window.snapshot(input); }
 #else
   static constexpr const char* extension = "VK_KHR_xlib_surface";
   // Loaded when a window opens, so that machines without a desktop can still render.

@@ -108,9 +108,25 @@ struct Pipelines {
     const auto everywhere = Shader::eCompute | Shader::eVertex | Shader::eFragment;
     std::vector<vk::DescriptorSetLayoutBinding> bindings{
         {0, Type::eStorageBuffer, 1, Shader::eCompute | Shader::eVertex}};
-    if (storageSlots + buffered >
-        std::min(limits.maxPerStageDescriptorStorageBuffers, limits.maxDescriptorSetStorageBuffers))
-      throw std::runtime_error("Too many Array arguments for one GPU function");
+    vk::DescriptorSetLayoutCreateFlags layoutFlags;
+    vk::DescriptorPoolCreateFlags poolFlags;
+    // The dynamic buffer in set 1 shares the per-stage limit, but has its own descriptor-set limit.
+    if (storageSlots + buffered > limits.maxPerStageDescriptorStorageBuffers ||
+        storageSlots > limits.maxDescriptorSetStorageBuffers) {
+      // Vulkan permits larger tables in update-after-bind pools, even when every write precedes the bind.
+      vk::PhysicalDeviceDescriptorIndexingProperties indexing{};
+      vk::PhysicalDeviceProperties2 properties{.pNext = &indexing};
+      device.gpu.getProperties2(&properties);
+      const auto perStage = std::max(limits.maxPerStageDescriptorStorageBuffers,
+                                     indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers);
+      const auto perSet = std::max(limits.maxDescriptorSetStorageBuffers, indexing.maxDescriptorSetUpdateAfterBindStorageBuffers);
+      if (storageSlots + buffered > perStage || storageSlots > perSet ||
+          uint64_t(setCount) * (storageSlots + maxReads + storageImages) + samplers.size() + buffered >
+              indexing.maxUpdateAfterBindDescriptorsInAllPools)
+        throw std::runtime_error("Too many Array arguments for one GPU function");
+      layoutFlags |= vk::DescriptorSetLayoutCreateFlagBits::eUpdateAfterBindPool;
+      poolFlags |= vk::DescriptorPoolCreateFlagBits::eUpdateAfterBind;
+    }
     for (uint32_t i = 1; i < storageSlots; ++i)
       bindings.push_back({i, Type::eStorageBuffer, 1, everywhere});
     for (uint32_t i = 0; i < maxReads; ++i)
@@ -118,7 +134,7 @@ struct Pipelines {
     for (uint32_t i = 0; i < storageImages; ++i)
       bindings.push_back({storageSlots + maxReads + i, Type::eStorageImage, 1, Shader::eCompute});
     descriptors = dev.createDescriptorSetLayoutUnique(
-        {.bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()});
+        {.flags = layoutFlags, .bindingCount = uint32_t(bindings.size()), .pBindings = bindings.data()});
     // Set 1 holds one fixed sampler for each of sample, tile and depth images, then a large block of globals.
     // See SAMPLERS in compiler/spirv.cpp.
     auto newSampler = [&](vk::Filter filter, vk::SamplerAddressMode edge) {
@@ -150,7 +166,7 @@ struct Pipelines {
     if (storageImages)
       sizes.push_back({Type::eStorageImage, setCount * storageImages});
     pool = dev.createDescriptorPoolUnique(
-        {.maxSets = setCount + 1, .poolSizeCount = uint32_t(sizes.size()), .pPoolSizes = sizes.data()});
+        {.flags = poolFlags, .maxSets = setCount + 1, .poolSizeCount = uint32_t(sizes.size()), .pPoolSizes = sizes.data()});
     samplerSet = newSet(*samplerLayout);
     range = vk::PushConstantRange{everywhere, 0, globalBytes};
     layout = dev.createPipelineLayoutUnique({.setLayoutCount = 2,

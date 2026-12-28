@@ -58,7 +58,13 @@ gpu float sign(float x) { return x > 0 ? 1 : x < 0 ? -1 : 0.0; }
 gpu float radians(float degrees) { return degrees*0.017453292519943295; }
 // asin and acos need x in -1..1.
 gpu float asin(float x) { return atan(x, sqrt(max((1 - x)*(1 + x), 0))); }
-gpu float acos(float x) { return atan(sqrt(max((1 - x)*(1 + x), 0)), x); }
+gpu float acos(float x) {
+    // A small absolute error in atan can dominate a small angle. For t = 1-x <= 1/32, the next
+    // term in acos(1-t)/sqrt(2*t) is 5*t^3/896, less than 1.8e-7.
+    return x >= 0.96875 && x <= 1
+        ? sqrt(2*(1-x))*(1 + (1-x)*(1.0/12 + (1-x)*(3.0/160)))
+        : atan(sqrt(max((1 - x)*(1 + x), 0)), x);
+}
 gpu float fwidth(float x) { return abs(dFdx(x)) + abs(dFdy(x)); }
 
 gpu vec3 cross(vec3 a, vec3 b) { return a.yzx*b.zxy - a.zxy*b.yzx; }

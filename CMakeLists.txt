@@ -1,6 +1,23 @@
 cmake_minimum_required(VERSION 3.25)
 project(vg VERSION 0.1.1 LANGUAGES CXX)
 set(VG_TARGET "vulkan" CACHE STRING "Where the gpu functions of a C++ project run (vulkan or native)")
+if(APPLE)
+  if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" OR (CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))
+    message(FATAL_ERROR "VG on macOS requires a native arm64 build")
+  endif()
+  if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    # Match local dependencies such as the Homebrew static libpng.
+    execute_process(COMMAND /usr/bin/sw_vers -productVersion OUTPUT_VARIABLE macos COMMAND_ERROR_IS_FATAL ANY)
+    string(REGEX MATCH "^[0-9]+" major "${macos}")
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "${major}.0")
+  endif()
+  # Floating-point std::from_chars in libc++ requires macOS 26.
+  if(CMAKE_OSX_DEPLOYMENT_TARGET VERSION_LESS 26.0)
+    message(FATAL_ERROR "VG requires macOS 26 or later")
+  endif()
+elseif(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+  message(FATAL_ERROR "VG on Windows and Linux requires an x86-64 build")
+endif()
 
 function(vg_options target)
   target_compile_features(${target} PRIVATE cxx_std_20)
@@ -23,14 +40,21 @@ set(runtimes native)
 find_path(Vulkan_INCLUDE_DIR vulkan/vulkan.hpp HINTS "$ENV{VULKAN_SDK}/Include")
 if(Vulkan_INCLUDE_DIR)
   add_library(vg_vulkan OBJECT EXCLUDE_FROM_ALL runtime/render.cpp)
+  if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(vg_vulkan PRIVATE runtime/window.mm)
+    set_source_files_properties(runtime/window.mm PROPERTIES COMPILE_OPTIONS -fobjc-arc)
+    set_property(TARGET vg_vulkan PROPERTY OBJCXX_STANDARD 20)
+    target_link_libraries(vg_vulkan PUBLIC "-framework AppKit" "-framework QuartzCore")
+  endif()
   target_include_directories(vg_vulkan SYSTEM PUBLIC "${Vulkan_INCLUDE_DIR}")
-  target_link_libraries(vg_vulkan PUBLIC ${CMAKE_DL_LIBS})
   list(APPEND runtimes vulkan)
 endif()
 foreach(target ${runtimes})
   target_sources(vg_${target} PRIVATE runtime/aot.cpp runtime/native.cpp)
   target_include_directories(vg_${target} PUBLIC runtime)
   target_compile_features(vg_${target} PUBLIC cxx_std_20)
+  target_link_libraries(vg_${target} PUBLIC ${CMAKE_DL_LIBS})
   vg_options(vg_${target})
 endforeach()
 
@@ -43,7 +67,7 @@ function(vg_add_module target source)
   endif()
   set(out "${CMAKE_CURRENT_BINARY_DIR}/${target}.vg")
   get_filename_component(source "${source}" ABSOLUTE)
-  set(outputs "${out}/vg_module.hpp" "${out}/vg_native.h" "${out}/app.o")
+  set(outputs "${out}/vg_module.hpp" "${out}/vg_native.h" "${out}/app${CMAKE_SHARED_LIBRARY_SUFFIX}")
   if(VG_TARGET STREQUAL "vulkan")
     list(APPEND outputs "${out}/plan.txt" "${out}/globals.bin" "${out}/meshes.bin")
   endif()
@@ -82,34 +106,78 @@ endif()
 install(TARGETS vg DESTINATION vg)
 
 include(cmake/llvm.cmake)
+set(backend X86)
+set(llvm_input "${llvm_dir}/llvm/lib/libLLVMPasses.a")
 if(WIN32)
+  set(triple x86_64-pc-windows-msvc)
+  set(linker_dir "${llvm_dir}")
+  set(linker lld-link.exe)
   set(llvm_input "${llvm_dir}/runtimes/win-x64/native/LLVM-C.dll")
+elseif(APPLE)
+  set(backend AArch64)
+  set(triple "arm64-apple-macosx${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  target_compile_definitions(compiler PRIVATE VG_MACOS_MIN="${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  find_file(PNG_LIBRARY_RELEASE libpng.a HINTS /opt/homebrew/opt/libpng/lib)
 else()
-  set(llvm_input "${llvm_dir}/llvm/lib/libLLVMPasses.a")
+  set(triple x86_64-unknown-linux-gnu)
+  set(linker_dir "${llvm_dir}/${mold}")
+  install(FILES "${linker_dir}/share/doc/mold/LICENSE" DESTINATION vg/llvm/licenses/mold COMPONENT package EXCLUDE_FROM_ALL)
+  set(linker mold)
 endif()
-if(NOT EXISTS "${llvm_input}" OR NOT EXISTS "${llvm_dir}/LICENSE.TXT")
-  message(FATAL_ERROR "LLVM is missing: cmake -P cmake/llvm.cmake")
+target_compile_definitions(compiler PRIVATE VG_HOST_TRIPLE="${triple}" VG_LLVM_BACKEND="${backend}")
+if(NOT EXISTS "${llvm_input}" OR NOT EXISTS "${llvm_dir}/LICENSE.TXT" OR
+    (NOT APPLE AND NOT EXISTS "${linker_dir}/bin/${linker}"))
+  message(FATAL_ERROR "LLVM or the linker is missing: cmake -P cmake/llvm.cmake")
 endif()
+set(tools "${CMAKE_CURRENT_BINARY_DIR}/llvm")
+file(MAKE_DIRECTORY "${tools}")
+if(NOT APPLE)
+  configure_file("${linker_dir}/bin/${linker}" "${tools}/${linker}" COPYONLY)
+  install(PROGRAMS "${tools}/${linker}" DESTINATION vg/llvm)
+endif()
+install(FILES "${llvm_dir}/LICENSE.TXT" DESTINATION vg/llvm/licenses COMPONENT package EXCLUDE_FROM_ALL)
 if(WIN32)
-  set(llvm "${CMAKE_CURRENT_BINARY_DIR}/llvm/LLVM-C.dll")
+  set(llvm "${tools}/LLVM-C.dll")
   add_custom_command(OUTPUT "${llvm}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/llvm"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${llvm_input}" "${llvm}"
     DEPENDS "${llvm_input}" VERBATIM)
 else()
-  # Pull in the C API and the x86 backend without linking the compiler itself to LLVM.
+  # Pull in the C API and the host backend without linking the compiler itself to LLVM.
   file(GLOB archives "${llvm_dir}/llvm/lib/libLLVM*.a")
-  set(llvm "${CMAKE_CURRENT_BINARY_DIR}/llvm/libLLVM.so")
+  set(llvm "${tools}/libLLVM${CMAKE_SHARED_LIBRARY_SUFFIX}")
+  if(APPLE)
+    set(prefix _)
+    set(flags -dynamiclib "-mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET}"
+      -Wl,-install_name,@rpath/libLLVM.dylib,-dead_strip,-x "-Wl,-exported_symbol,_LLVM*")
+    set(libs ${archives})
+  else()
+    set(flags -shared -s -static-libstdc++ -static-libgcc -Wl,--no-undefined)
+    set(libs -Wl,--start-group ${archives} -Wl,--end-group -ldl -lpthread -lm -lrt)
+  endif()
+  foreach(symbol Initialize${backend}TargetInfo Initialize${backend}Target Initialize${backend}TargetMC
+      Initialize${backend}AsmPrinter ContextCreate GetErrorMessage VerifyModule ParseIRInContext2
+      RunPasses CreateTargetMachine CreateTargetDataLayout CopyStringRepOfTargetData)
+    list(APPEND flags "-Wl,-u,${prefix}LLVM${symbol}")
+  endforeach()
   add_custom_command(OUTPUT "${llvm}"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/llvm"
-    COMMAND "${CMAKE_CXX_COMPILER}" -shared -s -static-libstdc++ -static-libgcc -Wl,--no-undefined
-      -Wl,-u,LLVMInitializeX86TargetInfo,-u,LLVMInitializeX86Target,-u,LLVMInitializeX86TargetMC,-u,LLVMInitializeX86AsmPrinter
-      -Wl,-u,LLVMContextCreate,-u,LLVMGetErrorMessage,-u,LLVMVerifyModule,-u,LLVMParseIRInContext2
-      -Wl,-u,LLVMRunPasses,-u,LLVMCreateTargetMachine
-      -Wl,--start-group ${archives} -Wl,--end-group -ldl -lpthread -lm -lrt -o "${llvm}"
+    COMMAND "${CMAKE_CXX_COMPILER}" ${flags} ${libs} -o "${llvm}"
     DEPENDS ${archives} VERBATIM)
 endif()
-add_custom_target(llvm_library DEPENDS "${llvm}")
+if(WIN32)
+  # Build tiny import libraries for the system functions used by the generated code.
+  # The user's machine needs neither the Windows SDK nor a C++ compiler.
+  foreach(name ucrtbase kernel32)
+    set(input "${PROJECT_SOURCE_DIR}/cmake/${name}.def")
+    set(output "${tools}/${name}.lib")
+    add_custom_command(OUTPUT "${output}"
+      COMMAND "${tools}/${linker}" /lib /machine:x64 "/def:${input}" "/out:${output}"
+      DEPENDS "${tools}/${linker}" "${input}" VERBATIM)
+    list(APPEND imports "${output}")
+  endforeach()
+  install(FILES ${imports} DESTINATION vg/llvm)
+endif()
+add_custom_target(llvm_library DEPENDS "${llvm}" ${imports})
 add_dependencies(compiler llvm_library)
 install(FILES "${llvm}" DESTINATION vg/llvm)
 
@@ -133,7 +201,7 @@ function(add_launcher target runtime)
   target_link_libraries(${target} PRIVATE vg_${runtime} PNG::PNG ${CMAKE_DL_LIBS})
   vg_options(${target})
 endfunction()
-# One launcher for each target runs every program that the compiler writes as an object file.
+# One launcher for each target runs every compiled program for that target.
 foreach(target ${runtimes})
   add_launcher(${target} ${target} runtime/app/main.cpp)
   if(MINGW)
@@ -187,7 +255,6 @@ install(DIRECTORY examples docs assets DESTINATION vg COMPONENT package EXCLUDE_
   PATTERN "*.cpp" EXCLUDE PATTERN CMakeLists.txt EXCLUDE PATTERN site EXCLUDE)
 install(FILES README.md README.zh-CN.md LICENSE DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL)
 install(FILES runtime/extern.c DESTINATION vg/runtime COMPONENT package EXCLUDE_FROM_ALL)
-install(FILES "${llvm_dir}/LICENSE.TXT" DESTINATION vg/llvm/licenses COMPONENT package EXCLUDE_FROM_ALL)
 
 # The documentation as pages with a search field, in build/docs.
 find_program(DOXYGEN doxygen)

@@ -106,14 +106,14 @@ cmake --build build
 .\build\app.exe
 ```
 
-结果为 `12`。`VG_ROOT` 是已经[编译好](install.zh-CN.md#从源码编译)的 VG 仓库。下载的版本不能代替它，因为其中没有 CMake 文件和运行时的 C++ 源码。加 `-DVG_TARGET=native` 在 CPU 上运行同一个模块。宿主程序可以用 GCC 或 MSVC 编译。
+结果为 `12`。`VG_ROOT` 是已经[编译好](install.zh-CN.md#从源码编译)的 VG 仓库。下载的版本不能代替它，因为其中没有 CMake 文件和运行时的 C++ 源码。加 `-DVG_TARGET=native` 在 CPU 上运行同一个模块。宿主程序可以用 GCC、MSVC 或 Apple Clang 编译。在 [Mac 开发环境](install.zh-CN.md#macos)中把 `VG_ROOT` 改为本地仓库路径，执行 `./build/app`。使用窗口时请在主线程调用 `vg::run`。
 
 ### 参数和返回值
 
 - 导出函数可以是 `cpu` 函数，也可以是 `gpu void` 入口。形参为 `int`、`float` 和它们的一维数组，返回值为标量或 `void`。
 - 数组传 `std::vector` 或 `std::span`。只读形参接受常量，可写形参在函数返回前写回。
 - 数组不能为空。同一个数组可以同时作只读实参和一个可写实参，只读的一方保持调用前的内容。部分重叠的范围会报错。
-- VG 报告错误时抛出 `std::runtime_error`。捕获之后可以继续使用同一个模块。
+- VG 报告错误时抛出 `std::runtime_error`。捕获之后可以继续使用同一个模块。失败调用不会回写宿主传入的可写区间。已经完成的 VG 全局修改和外部副作用可能保留。
 
 ### 跨调用保留数组
 
@@ -125,7 +125,7 @@ for (int i = 0; i < 100; ++i) sim.warm(field, 1);
 std::vector<float> result = sim.values(field);  // 取回
 ```
 
-`sim.array<float>(n)` 建立 `n` 个零。
+`sim.array<float>(n)` 建立 `n` 个零。每次 `vg::run` 都独立初始化全局变量。两个同时存在的会话可以交替调用同一模块，但常驻数组只属于创建它的会话。
 
 ### 选项
 
@@ -145,6 +145,6 @@ std::vector<float> result = sim.values(field);  // 取回
 ### 注意
 
 - `vg_add_module` 使用 `build/vg/` 中的编译器，因此要先编译 VG。
-- 程序运行时读取构建文件夹中的 `<目标名>.vg/`，不要删除它。
+- 程序运行时读取构建文件夹中的 `<目标名>.vg/`，请将程序库和数据一起保留在这里。重新启动宿主前，可以替换为目标相同、导出函数和可达外部函数签名相同的新模块。接口变化时须重新编译宿主。
 - `extern cpu` 函数由 C++ 工程直接定义，签名见生成的 `vg_native.h`。
 - 一个 CMake 目标使用一个模块。模块可以导入多个 `.vg` 文件。

@@ -100,6 +100,32 @@ jobs:
           if ("$(.\vg run examples/compute/arrays.vg 2>&1)" -cnotmatch 'Vulkan') { throw 'The launcher failed' }
           .\vg build examples/graphics/lanterns.vg
 
+  # Development preview only. Linking a VG program still needs Apple Command Line Tools.
+  macos-preview:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the native compiler and test hosts on Apple Silicon
+        run: |
+          test "$(uname -m)" = arm64
+          brew install ninja libpng
+          cmake -P cmake/llvm.cmake
+          cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DVulkan_INCLUDE_DIR=OFF -DPNG_LIBRARY_RELEASE="$(brew --prefix libpng)/lib/libpng.a"
+          cmake --build build/cmake --target install bridge_native calls_native --parallel 3
+
+      - name: Run native programs and C++ modules
+        run: |
+          build/vg/vg run examples/compute/arrays.vg --target native | grep -x 84
+          build/vg/vg run examples/compute/chain.vg --target native > build/chain.txt
+          grep -x 129 build/chain.txt
+          grep -x 66 build/chain.txt
+          cd build/cmake/tests/hosts
+          ./bridge_native bridge_native.vg cpu | grep -x 'retained=7'
+          ./calls_native cpu | grep -x 'A B A 107 107 208'
+
   vscode:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

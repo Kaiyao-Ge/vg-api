@@ -14,6 +14,8 @@ import zlib
 HERE = Path(__file__).resolve().parents[1]
 TOOLS, EXAMPLES, LIB = HERE / "build/vg", HERE / "examples", HERE / "lib"
 EXE = ".exe" if os.name == "nt" else ""
+LIBRARY = ".dll" if os.name == "nt" else ".dylib" if sys.platform == "darwin" else ".so"
+PROGRAM = "app" + LIBRARY
 VG = TOOLS / f"vg{EXE}"
 
 
@@ -55,18 +57,17 @@ servers = {}  # By program and environment.
 valid = set()  # The hashes of the shaders that spirv-val accepts.
 
 
+def server_key(service):
+    return service, *sorted(os.environ.items())
+
+
 def start(command, folder=None, text=b""):
     """Run a command in this folder with this input. Returns the process with all its output."""
     options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
-    # The launcher loads a program's native library once, for the lifetime of the process.
     service = SERVERS.get(command[0])
-    if command[0] == launcher("vulkan") and len(command) >= 3 and command[1] == "--raw":
-        resources = Path(folder or ".") / command[2]
-        if (resources / "native.dll").exists() or (resources / "native.so").exists():
-            service = None
     if not service:
         return subprocess.run(command, cwd=folder, input=text, **options)
-    key = service, *sorted(os.environ.items())
+    key = server_key(service)
     if key not in servers:
         # Otherwise the validation layer reports an error at most ten times per process.
         env = {**os.environ, "VK_LAYER_ENABLE_MESSAGE_LIMIT": "0"}

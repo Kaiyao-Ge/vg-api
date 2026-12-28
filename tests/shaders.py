@@ -31,7 +31,7 @@ def steps(module):
 
 def labels(module):
     """Returns the names of functions and variables by their ids."""
-    return {args[0]: struct.pack(f"<{len(args)-1}I", *args[1:]).rstrip(b"\0").decode()
+    return {args[0]: struct.pack(f"<{len(args)-1}I", *args[1:]).rstrip(b"\0").decode().removeprefix("vg_fn_")
             for op, args in instructions(module) if op == "Name"}
 
 
@@ -65,10 +65,10 @@ def host_body(host, function):
 
 def host_calls(host, function):
     """Returns the functions that this CPU function calls, without the prefix vg_ of runtime functions."""
-    return re.findall(r'call [^@\n]*@"(?:vg_)?([\w.]+)"', host_body(host, function))
+    return re.findall(r'call [^@%\n]*[@%]"(?:vg_)?([\w.]+)"', host_body(host, function))
 
 
 def indirect(host, function):
     """Returns the number of launches whose size comes from the GPU."""
-    launches = re.findall(r'call void @"vg_launch".*', host_body(host, function))
+    launches = re.findall(r'call void %"vg_launch".*', host_body(host, function))
     return sum("i8* null, i8* null" not in line for line in launches)

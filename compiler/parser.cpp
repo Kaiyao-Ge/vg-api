@@ -271,7 +271,7 @@ void Parser::record() {
 // The path with the separators of the system, without empty and "." components.
 static string_view plain(const std::filesystem::path& path) {
   std::filesystem::path result;
-  for (auto& part : path)
+  for (const auto& part : path)
     if (!part.empty() && part != ".") result /= part;
   auto name = (result.empty() ? "." : result.make_preferred()).u8string();
   return keep({reinterpret_cast<const char*>(name.data()), name.size()});

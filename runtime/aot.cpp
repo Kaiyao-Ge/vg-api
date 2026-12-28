@@ -4,9 +4,7 @@
 #include "compute.hpp"
 #endif
 #include "aot.hpp"
-#include "loader.hpp"
-#include <cmath>
-#include <fstream>
+#include "platform.hpp"
 #include <iostream>
 #include <optional>
 
@@ -310,65 +308,65 @@ const char* vg_end(State* s, int status, const char* text, int stringResult) {
 }
 }
 
-#ifdef _MSC_VER
-static void sincosf(float x, float* sine, float* cosine) {
-  *sine = sinf(x);
-  *cosine = cosf(x);
-}
-// LLVM calls this function by its MinGW name. Both versions only touch the next rax bytes of the stack and preserve
-// all registers.
-extern "C" void __chkstk();
-#define ___chkstk_ms __chkstk
-#elif defined _WIN32
-extern "C" void ___chkstk_ms();
-#endif
-
-std::shared_ptr<const vg::ObjectCode> vg::load(const std::filesystem::path& folder,
-                                               void* (*externs)(const std::string&), std::string_view signatures) {
-#define VG(name) {#name, reinterpret_cast<void*>(&name)},
-#define LIBC(name) VG(name)
-  static const std::map<std::string, void*> known{
-#include "symbols.def"
-      {"ldexp", reinterpret_cast<void*>(static_cast<double (*)(double, int)>(ldexp))},  // C++ overloads it.
-  };
-  std::ifstream in(folder / "app.o", std::ios::binary);
-  std::vector<char> file{std::istreambuf_iterator<char>(in), {}};
-  if (file.empty())
-    throw std::runtime_error("Cannot read the application code in " + folder.filename().string() + "/app.o");
+namespace vg {
+static void* const services[]{
+#define VG(name) reinterpret_cast<void*>(&name),
 #ifdef VG_COMPUTE
-  std::string target = "native: ";
+#define VG_NATIVE_ONLY(name) VG(name)
 #else
-  std::string target = "vulkan: ";
+#define VG_NATIVE_ONLY(name) nullptr,
 #endif
-  auto check = [&](const ObjectCode& code) {
-    if (*code.get<const int*>("vg_abi") != VG_ABI)
-      throw std::runtime_error("This program and its launcher come from different VG versions. Build it again.");
-    if (!signatures.empty() && code.get<const char*>("vg_signatures") != target.append(signatures))
+#include "symbols.def"
+};
+
+ObjectCode::ObjectCode(const std::filesystem::path& folder, std::string_view signatures,
+                       size_t exports, std::vector<void*> bindings)
+    : library(std::make_unique<Library>(folder / programName)),
+      image(*static_cast<const Descriptor*>(library->require("vg_program"))), imports(std::move(bindings)) {
+  if (image.version != VG_ABI || image.bytes != sizeof(Descriptor))
+    throw std::runtime_error("This program and its launcher come from different VG versions. Build it again.");
+#ifdef VG_COMPUTE
+  constexpr unsigned target = 0;
+#else
+  constexpr unsigned target = 1;
+#endif
+  if (exports) {
+    if (image.module != 1 || image.target != target || !image.signatures || signatures != image.signatures ||
+        exports != image.exportCount || imports.size() != image.importCount)
       throw std::runtime_error("The module in " + folder.filename().string() + " has other functions than this program "
                                "was compiled for. Compile the program again.");
-  };
-  return std::make_shared<const ObjectCode>(file, check, [&](const std::string& name) {
-    const auto it = known.find(name);
-    return it == known.end() ? externs(name) : it->second;
-  });
+  } else if (image.module || image.exportCount || image.target != target) {
+    throw std::runtime_error("Wrong VG application target. Build it again.");
+  }
+  auto invalid = [] { throw std::runtime_error("Invalid VG program descriptor. Build it again."); };
+  if (!image.entry || image.runtimeCount != std::size(services) || image.alignment != alignof(uint64_t) ||
+      image.globalBytes > SIZE_MAX - 7 || image.defaultMode > unsigned(Mode::Offscreen) || image.usesArguments > 1 ||
+      (image.importCount && !image.imports) || (image.exportCount && !image.exports))
+    invalid();
+  for (size_t i = 0; i < image.exportCount; ++i)
+    if (!image.exports[i]) invalid();
+  for (size_t i = 0; i < image.importCount; ++i)
+    if (!image.imports[i] || !*image.imports[i] || (exports && !imports[i])) invalid();
 }
+ObjectCode::~ObjectCode() = default;
 
-vg::Program::Program(const ObjectCode& object, Frames& frames, vg_context& context)
-    : code(object), state(new State{frames, context}) {
-  call<void>("vg_entry");
+Program::Program(const ObjectCode& object, Frames& frames, vg_context& context)
+    : code(object), state(new State{frames, context}), globals((object.image.globalBytes + 7) / 8),
+      ctx{state.get(), globals.data(), services, object.imports.data()} {
+  code.image.entry(&ctx);
   frames.check();
   kept = state->objects.size();
 }
 
-void* vg::Program::find(const char* name) const { return code.get<void*>(name); }
-
-void vg::Program::recover() {
+void Program::recover() {
   auto& f = state->f;
   state->objects.resize(kept);
   state.reset(new State{f, state->ctx, std::move(state->objects)});
+  ctx.state = state.get();
   f.diag.current.callers = {};
   f.diag.current.depth = 0;
   if (f.diag.pending.empty()) return;
   f.diag.pending.clear();
   f.write(f.fault, 0, 0);  // A shader writes a fault only if the record is empty.
 }
+}  // namespace vg

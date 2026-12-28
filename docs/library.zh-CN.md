@@ -331,7 +331,7 @@ cpu void main() {
 
 ### platform, hasWindow
 
-`string platform()` 返回 `"windows"` 或 `"linux"`。`int hasWindow()` 在有窗口时返回 1。
+`string platform()` 返回 `"windows"`、`"linux"` 或 `"macos"`。`int hasWindow()` 在有窗口时返回 1。
 
 ### fileStem, joinPath, makeDirectory
 
@@ -377,7 +377,7 @@ cpu void main() {
 
 ### keyDown
 
-`int keyDown(int code)`。按键按下时返回 1。两次采集之间按下又松开的键也算按下一次。`code` 是 Windows 虚拟键码，在 Linux 上相同：方向键左、上、右、下为 37 至 40，空格为 32，字母为大写字母的 ASCII 码。
+`int keyDown(int code)`。按键按下时返回 1。两次采集之间按下又松开的键也算按下一次。`code` 是 Windows 虚拟键码，Linux 和 macOS 沿用相同的编号。方向键左、上、右、下为 37 至 40，空格为 32，字母为大写字母的 ASCII 码。
 
 ### mouseDown
 

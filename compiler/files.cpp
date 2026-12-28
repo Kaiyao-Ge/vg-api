@@ -6,6 +6,7 @@
 #include <functional>
 #include <ranges>
 #include <set>
+#include <sstream>
 #include <thread>
 
 #include "ir.hpp"
@@ -18,6 +19,10 @@
 #include <sys/file.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <crt_externs.h>
+#define environ (*_NSGetEnviron())
+#endif
 #endif
 
 namespace vg {
@@ -258,11 +263,6 @@ int64_t start(const std::vector<fs::path>& command) {
   return code;
 }
 
-fs::path executable() {
-  std::wstring path(32768, L'\0');
-  return path.substr(0, GetModuleFileNameW(nullptr, path.data(), DWORD(path.size())));
-}
-
 fs::path which(const std::string& name) {
   std::wstring path(32768, L'\0');
   path.resize(SearchPathW(nullptr, fs::path(name).c_str(), L".exe", DWORD(path.size()), path.data(), nullptr));
@@ -280,8 +280,6 @@ int64_t start(const std::vector<fs::path>& command) {
   waitpid(process, &status, 0);
   return WIFSIGNALED(status) ? -WTERMSIG(status) : WEXITSTATUS(status);
 }
-
-fs::path executable() { return fs::read_symlink("/proc/self/exe"); }
 
 fs::path which(const std::string& name) {
   auto path = std::getenv("PATH");

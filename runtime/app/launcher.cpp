@@ -1,46 +1,38 @@
 #include "launcher.hpp"
 #include "aot.hpp"
-#include "loader.hpp"
+#include "platform.hpp"
 #include "vg_native.h"
 #include <charconv>
 #include <cstdio>
 #include <fstream>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <dlfcn.h>
-#endif
+#include <map>
+#include <optional>
 
 namespace fs = std::filesystem;
 
 void savePreview(const fs::path&, uint32_t, uint32_t, std::span<const unsigned char>);
 
-static fs::path resources;
-
-// The user's functions come from the library beside the program, those of lib/ from the launcher.
-static void* find(const std::string& name) {
+// Bind once per launch so a resident process can release both libraries between runs.
+static void bindImports(vg::ObjectCode& code, std::optional<vg::Library>& native, const fs::path& resources) {
   static const std::map<std::string, void*> known{
 #define VG_NATIVE(name) {#name, reinterpret_cast<void*>(&name)},
 #include "vg_native.def"
 #undef VG_NATIVE
   };
-  if (!name.starts_with("vg_ext_")) {
-    auto it = known.find(name);
-    return it == known.end() ? nullptr : it->second;
+  for (size_t i = 0; i < code.image.importCount; ++i) {
+    const char* name = code.image.imports[i];
+    if (std::string_view(name).starts_with("vg_ext_")) {
+      if (!native) {
+        native.emplace(resources / vg::nativeName);
+        *static_cast<decltype(&vg_error)*>(native->require("vg_report")) = vg_error;
+      }
+      code.imports.push_back(native->require(name));
+    } else {
+      auto it = known.find(name);
+      if (it == known.end()) throw std::runtime_error(std::string("Unknown VG service ") + name);
+      code.imports.push_back(it->second);
+    }
   }
-#ifdef _WIN32
-  static const auto library = LoadLibraryW((resources / "native.dll").c_str());
-  auto symbol = [](const char* s) { return library ? reinterpret_cast<void*>(GetProcAddress(library, s)) : nullptr; };
-#else
-  static const auto library = dlopen((resources / "native.so").c_str(), RTLD_NOW);
-  auto symbol = [](const char* s) { return library ? dlsym(library, s) : nullptr; };
-#endif
-  if (auto report = static_cast<decltype(&vg_error)*>(symbol("vg_report"))) *report = vg_error;
-  return symbol(name.c_str());
 }
 
 // For the tests, which compare pixels.
@@ -53,26 +45,16 @@ static void saveRaw(uint32_t width, uint32_t height, std::span<const unsigned ch
   if (!out) throw std::runtime_error("Cannot write frame.rgba");
 }
 
-// Locate the compiled resources beside the executable, independent of the caller's cwd.
-static fs::path executable() {
-#ifdef _WIN32
-  std::wstring path(32768, L'\0');
-  auto n = GetModuleFileNameW(nullptr, path.data(), DWORD(path.size()));
-  if (!n || n == path.size()) throw std::runtime_error("Cannot locate application");
-  return path.substr(0, n);
-#else
-  return fs::read_symlink("/proc/self/exe");
-#endif
-}
-
 void launch(const std::vector<std::string>& arguments, const Execute& execute) {
   // The tests run the launcher itself on the files in one folder. A finished program has its own.
-  const auto beside = executable().parent_path() / "resources";
+  const auto beside = vg::executable().parent_path() / "resources";
   const bool raw = arguments.size() > 1 && arguments[0] == "--raw" && !fs::exists(beside);
-  resources = raw ? vg::fromUtf8(arguments[1]) : beside;
-  const auto code = vg::load(resources, find);
-  const bool usesArguments = *code->get<const int*>("usesArguments");
-  const auto defaultMode = vg::Mode(*code->get<const int*>("defaultMode"));
+  const auto resources = raw ? vg::fromUtf8(arguments[1]) : beside;
+  std::optional<vg::Library> native;
+  vg::ObjectCode code(resources);
+  bindImports(code, native, resources);
+  const bool usesArguments = code.image.usesArguments;
+  const auto defaultMode = vg::Mode(code.image.defaultMode);
   vg_context context;
   vg::Options options{.device="", .storage="auto", .mode=defaultMode, .report=true};
   for (size_t i = raw ? 2 : 0; i < arguments.size(); ++i) {
@@ -107,5 +89,5 @@ void launch(const std::vector<std::string>& arguments, const Execute& execute) {
     savePreview(vg::fromUtf8(context.preview.empty() ? "preview.png" : context.preview), w, h, pixels);
   };
   if (raw) options.onImage = saveRaw;
-  execute(resources, context.connect(options), [&](Frames& frames) { vg::Program(*code, frames, context); });
+  execute(resources, context.connect(options), [&](Frames& frames) { vg::Program(code, frames, context); });
 }

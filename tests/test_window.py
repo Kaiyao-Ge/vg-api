@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -80,6 +81,30 @@ class SizeTest(unittest.TestCase):
             work, late, whole, last = (int(re.search(rf"\b{name}=(\d+)", text)[1])
                                        for name in ("gpu_us", "gpu_p95_us", "frame_us", "frame_p95_us"))
             self.assertTrue(0 < work <= late <= last and work <= whole <= last, text)
+
+    @unittest.skipUnless(sys.platform == "darwin" and DEVICE and "VG_TEST_WINDOW" in os.environ, "opens a window")
+    def test_appkit_window(self):
+        source = WINDOW.replace("cpu void main() {", "extern cpu void events(int i); cpu void main() { int i=0;")
+        source = source.replace("present(color);", """present(color);
+            if (i>0) print(keyDown(16));
+            if (i==2) print(mouseX());
+            events(i); ++i;""")
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            tools.emit(source, out)
+            tools.emit(source, out, "--abi")
+            subprocess.run(["clang++", "-fobjc-arc", "-dynamiclib", "-I", out, "-framework", "AppKit",
+                            tools.HERE / "tests/hosts/instances/events.mm", "-x", "c", tools.HERE / "runtime/extern.c",
+                            "-o", out / "native.dylib"], check=True)
+            result = subprocess.run([tools.launcher("vulkan"), "--raw", out, "--device", DEVICE,
+                                     "--size", "500x400", "--frames", "6"], cwd=out, text=True, timeout=20,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertNotRegex(result.stdout, "VUID-|SYNC-HAZARD|Validation Error")
+            # AppKit can keep a background process (e.g. an SSH session) from claiming keyboard focus.
+            focused = int(re.search(r"focused=([01])", result.stdout)[1])
+            self.assertEqual(numbers(result.stdout), [500, 400, 600, 300, focused, 300, 600, 0, -1, 0])
+            self.assertIn("frames=4, presented=4", result.stdout)
 
     @unittest.skipUnless(os.name == "nt" and DEVICE and "VG_TEST_WINDOW" in os.environ, "opens a window")
     def test_visible_window(self):

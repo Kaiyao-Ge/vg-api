@@ -13,7 +13,7 @@ std::filesystem::path resolved(const std::filesystem::path& path);
 std::string contents(const std::filesystem::path& path);
 void save(const std::filesystem::path& path, std::string_view data);
 
-// Names with their data. The main file comes first: the program, or the object file of a module.
+// Names with their data. The main file comes first: the program or the module library.
 using Files = std::vector<std::pair<std::string, std::string>>;
 // Write all files into a folder. If this fails, restore the old files. Replaces only files that an earlier build of the
 // same owner listed. Throws Error without a change if another file is in the way, or if the folder has files but no
@@ -25,6 +25,4 @@ void publish(const Files& files, const std::filesystem::path& out, const std::st
 int64_t start(const std::vector<std::filesystem::path>& command);
 // The path at which the system finds a program, or an empty path if there is none.
 std::filesystem::path which(const std::string& name);
-// The path of the program that is running.
-std::filesystem::path executable();
 }

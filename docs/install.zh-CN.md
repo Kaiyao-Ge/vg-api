@@ -2,7 +2,7 @@
 
 [English](install.md)
 
-VG 支持 Windows 和 Linux（包括 WSL），处理器须为 x86-64。可以下载编译好的版本，也可以从源码编译。C++ 工程要[使用 VG 模块](interop.zh-CN.md)时，须从源码编译。安装之后，编写和运行 VG 程序只需要 `vg` 命令，使用显卡时还需要支持 Vulkan 1.3 的驱动。
+下载版支持 x86-64 的 Windows 和 Linux（包括 WSL）。使用 Apple 芯片的 Mac 请看 [macOS 开发预览版](#macos)。可以下载编译好的版本，也可以从源码编译。C++ 工程要[使用 VG 模块](interop.zh-CN.md)时，须从源码编译。Windows 和 Linux 版自带编译纯 VG 所需的链接器，使用显卡时还需要支持 Vulkan 1.3 的驱动。
 
 ## 下载
 
@@ -51,11 +51,11 @@ Linux 上把 `.\vg` 写成 `./vg`：
 
 VS Code 扩展可选装。如果 **Assets** 中有 `vg-language.vsix`，可单独下载。Windows 和 Linux 使用同一个文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
 
-打开你信任的项目文件夹，把 `vg.executable` 设为编译器的绝对路径（Windows 上是 `vg.exe`，Linux 上是 `vg`）。打开 `.vg` 文件后，扩展会自动启动 `vg lsp`，提供诊断、补全和跳转。设置留空或工作区不受信任时，只有语法高亮。
+打开你信任的项目文件夹，把 `vg.executable` 设为编译器的绝对路径（Windows 上是 `vg.exe`，Linux 和 macOS 上是 `vg`）。打开 `.vg` 文件后，扩展会自动启动 `vg lsp`，提供诊断、补全和跳转。设置留空或工作区不受信任时，只有语法高亮。
 
 ## 从源码编译
 
-需要下列工具：
+Windows 和 Linux 使用以下工具。
 
 | 工具 | 版本 | 用途 |
 |---|---|---|
@@ -63,6 +63,7 @@ VS Code 扩展可选装。如果 **Assets** 中有 `vg-language.vsix`，可单�
 | GCC | 13 或更新。Windows 上使用 MinGW-w64 | 编译 VG |
 | libpng、zlib | libpng 1.6 | 读写图片 |
 | LLVM | 22.1.8，由 CMake 下载 | 生成 CPU 代码 |
+| 链接器 | Windows 用 LLD 24.0.0，Linux 用 mold 3.1.0，由 CMake 下载 | 链接程序库 |
 | Vulkan SDK、GLM | Vulkan 1.3 | 只有 `vulkan` 目标需要 |
 | X11 头文件 | | 只有 Linux 上的 `vulkan` 目标需要 |
 
@@ -85,9 +86,51 @@ cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-第一条命令把 LLVM 下载到 `build/llvm/22.1.8/`。Windows 使用 NuGet 包 `libLLVM.runtime.win-x64` 中的 `LLVM-C.dll`。Linux 使用 `xtc-llvm-dev` 22.1.8.2 的 wheel 包中的静态库链接生成 `libLLVM.so`。两个平台都无需安装 Python。
+第一条命令把 LLVM 和链接器下载到 `build/llvm/22.1.8/`。Windows 使用 NuGet 包 `libLLVM.runtime.win-x64` 中的 `LLVM-C.dll`。Linux 使用 `xtc-llvm-dev` 22.1.8.2 的 wheel 包中的静态库链接生成 `libLLVM.so`。两个平台都无需安装 Python。
 
 编译结果在 `build/vg/`，由根目录的 `vg.cmd` 和 `vg` 启动。[检查安装](#检查安装)中的命令也在根目录执行。只编译了 `native` 目标时，执行其中第一条即可，后两条需要 `vulkan`。
+
+<a id="macos"></a>
+### macOS arm64 开发预览版
+
+使用运行 macOS 26 或更新版本的 Apple 芯片 Mac，安装 Apple Command Line Tools 和 Homebrew 后在本机编译。默认部署目标取编译机器的系统主版本，`CMAKE_OSX_DEPLOYMENT_TARGET` 最低为 `26.0`。CMake 下载 LLVM 22.1.8。VG 构建程序和模块时通过 `/usr/bin/clang` 调用 Apple 链接器。请保留开发工具。在仓库根目录运行以下命令。
+
+```sh
+export PATH="/opt/homebrew/bin:$PATH"
+brew install libpng cmake ninja
+cmake -P cmake/llvm.cmake
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/cmake --target install
+./vg run examples/compute/arrays.vg --target native
+./vg run examples/compute/chain.vg --target native
+```
+
+第一例应输出 `84`，第二例应输出 `129` 和 `66`。在 M5 上，两例也通过 MoltenVK 在 Vulkan 目标上运行过。
+
+开发 GPU 程序时，请在同一个终端配置 Vulkan 加载库和 MoltenVK。以下命令使用 Homebrew。如果已安装 [macOS Vulkan SDK](https://vulkan.lunarg.com/)，也可以用 `source` 加载 SDK 的 `setup-env.sh`，将 `Vulkan_INCLUDE_DIR` 改为 `$VULKAN_SDK/include`。
+
+```sh
+brew install glm vulkan-headers vulkan-loader molten-vk vulkan-validationlayers spirv-tools
+export VK_DRIVER_FILES="$(brew --prefix molten-vk)/etc/vulkan/icd.d/MoltenVK_icd.json"
+export VK_LAYER_PATH="$(brew --prefix vulkan-validationlayers)/share/vulkan/explicit_layer.d"
+export DYLD_LIBRARY_PATH="$(brew --prefix)/lib"
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DVulkan_INCLUDE_DIR="$(brew --prefix vulkan-headers)/include" \
+  -DGLM_INCLUDE_DIR="$(brew --prefix glm)/include"
+cmake --build build/cmake --target install
+./vg run examples/compute/arrays.vg -- --device Apple
+./vg run examples/graphics/live.vg -- --device Apple --headless --frames 2
+```
+
+在本机直接测试 MoltenVK 时，将驱动放在 Vulkan 启动器旁边。下次 `vg build` 或 `vg run` 时，VG 会将它复制到生成的 Vulkan 可执行文件旁边。使用 C++ 宿主时，请将它放在宿主可执行文件旁边。
+
+```sh
+cp "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" build/vg/launchers/
+```
+
+此文件存在时，运行时优先打开它。要恢复使用验证层，请将该副本移出启动器目录，重新构建程序。
+
+**分发限制。** M5 实测中，使用 Hardened Runtime 签名的启动器和 C++ 宿主均受到 macOS 库验证限制，无法加载本机临时签名的程序库。普通开发构建可以运行相同的示例。尚未验证 Developer ID 签名、公证和无开发环境的 Mac。以下打包说明适用于 Windows 和 Linux。
 
 ### 打包
 
@@ -102,7 +145,7 @@ cmake --install build/cmake --prefix dist --component package
 
 | 现象 | 处理 |
 |---|---|
-| CMake 提示 `LLVM is missing` | 配置构建前先执行 `cmake -P cmake/llvm.cmake` |
+| CMake 提示 `LLVM or the linker is missing` | 配置构建前先执行 `cmake -P cmake/llvm.cmake` |
 | 运行时提示 `launchers/vulkan` 不存在 | 编译时没有找到 Vulkan。安装 Vulkan SDK 后重新执行最后两条 `cmake` 命令 |
 | 程序提示 `Vulkan is missing` 或 `No Vulkan driver was found` | 安装显卡驱动，Linux 上还要安装 Vulkan 加载库 |
 | 程序提示显卡只有 Vulkan 1.2 或更旧的版本 | 安装更新的驱动。电脑上有另一块显卡时，用 `--device` 选择它 |

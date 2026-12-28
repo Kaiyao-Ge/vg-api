@@ -24,16 +24,24 @@ The first command runs all tests. The other two run only the given modules or cl
 
 | Environment variable | Effect |
 |---|---|
-| `VG_TEST_VULKAN` | The device for the GPU tests, given as a part of its name, for example `RTX` or `llvmpipe`. The default is `RTX` on Windows. On Linux, many tests leave out Vulkan if it is not set |
+| `VG_TEST_VULKAN` | The device for the GPU tests, given as a part of its name, for example `RTX` or `llvmpipe`. The default is `RTX` on Windows. On Linux and macOS, many tests skip Vulkan if it is unset |
 | `VG_TEST_TARGETS` | Test only the listed targets, for example `native` |
-| `VG_TEST_STORAGE` | Where arrays are stored. llvmpipe has no separate GPU memory, so use `mapped` for it |
+| `VG_TEST_STORAGE` | Use `mapped` for direct CPU access or `device` to test transfers through staging buffers |
 | `VG_TEST_ALL_FRAMES` | Set to `1` to check every frame of long animations |
 
 On Windows, the GPU tests turn on the Vulkan validation layers and synchronization validation by default. Any message counts as a failure.
 
+On a [development Mac](install.md#macos), run the CPU session test first. With MoltenVK available, select the Apple GPU and check both targets. For SDK validation, use the Vulkan loader and set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_LAYER_VALIDATE_SYNC=1`.
+
+```sh
+VG_TEST_TARGETS=native python3 -m tests test_modules.SessionTest
+VG_TEST_VULKAN=Apple VG_TEST_STORAGE=device VG_TEST_ALL_FRAMES=1 \
+  python3 -m tests test_modules.SessionTest test_targets.ThermalComputeTest
+```
+
 Opening a GPU takes longer than most test programs run. So each test process starts one compiler and one launcher that stay open and handle its programs one after the other (`tests/serve/`). They call the same functions as `vg` and `launchers/vulkan`. If one of them crashes, the current test fails and the next test starts a new one. The validation layer reports objects that were never destroyed only when the GPU is closed, so such a message appears at the end of the run and does not name the test.
 
-Tests of the command line, of finished programs and of C++ projects start the real programs. Each program with a native library also gets its own launcher process, because the library stays loaded until the process exits.
+Tests of the command line, of finished programs and of C++ projects start the real programs. The resident Vulkan launcher releases each program library and its `--native` library after the run. The next command can load a new build from the same folder.
 
 The C++ programs that call VG in the tests are in `tests/hosts/`. They are compiled together with VG and link the same runtime as the launchers, so the runtime is compiled only once. Three tests compile the runtime again in a project that adds VG with `add_subdirectory`: `test_targets.ThermalComputeTest`, which builds the [thermal](../examples/simulation/thermal/main.cpp) example, the test with Visual C++, and the test that changes an imported file.
 
@@ -80,7 +88,7 @@ GitHub Actions builds and tests VG for pushes to `main` and for pull requests. I
 
 ## Releases
 
-Set an unused version in the `project` line of `CMakeLists.txt` and update `.github/release.md`. After committing both to `main`, run **Release** manually in GitHub Actions. It tests the compiler archives without build tools on Windows Server 2022 and 2025 and on Ubuntu 18.04 through 26.04. A manual run leaves the two archives and one cross-platform `vg-language.vsix` in **Artifacts** for inspection. It creates no release.
+Set an unused version in the `project` line of `CMakeLists.txt` and update `.github/release.md`. After committing both to `main`, run **Release** manually in GitHub Actions. It tests the compiler archives without build tools on Windows Server 2022 and 2025 and on Ubuntu 18.04 through 26.04. The `macos-preview` job builds and runs `native` examples and C++ modules on Apple Silicon without uploading an archive. A manual run leaves the two archives and one cross-platform `vg-language.vsix` in **Artifacts** for inspection. It creates no release.
 
 After checking the artifacts, tag the tested commit. Replace `X.Y.Z` with the version from `CMakeLists.txt`.
 

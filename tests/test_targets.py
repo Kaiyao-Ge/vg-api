@@ -35,7 +35,7 @@ class TargetTest(unittest.TestCase):
 
     def test_count_only_has_no_element_storage(self):
         host = products(LENGTH_ONLY, target="native").host
-        self.assertRegex(host, r'(%\S+) = call i8\* @"vg_prefix".*\n *store i8\* \1, i8\*\* @"g\.selected"')
+        self.assertRegex(host, r'(%\S+) = call i8\* %"vg_prefix".*\n *store i8\* \1, i8\*\* %"g\.selected"')
 
     def test_logical_program_is_independent_of_the_target(self):
         cases = [(PLATE, ("measure", "advance"))]

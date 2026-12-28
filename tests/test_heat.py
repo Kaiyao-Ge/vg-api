@@ -52,7 +52,7 @@ class HeatTest(GpuTest):
         automatic, _, stats = self.execute(source, "auto", **options)
         self.assertTrue(image and image == automatic)
         self.assertEqual((stats["host_reads"], stats["download_bytes"]), (points, 0))
-        self.assertEqual(stats["device_arrays"], 2)
+        self.assertEqual(stats["device_arrays"], 2 * stats["device_only_memory"])
         probe = source.replace("present(picture);", "print(mean); print(power); present(picture);")
         probe = probe.rsplit("}", 1)[0] + "for (int i=0; i<a.length(); ++i) print(a[i/161,i-i/161*161]); }"
         observed, values, _ = self.execute(probe, "mapped", **options)

@@ -2,7 +2,7 @@
 
 [中文](cli.zh-CN.md)
 
-`vg` compiles and runs `.vg` files. Write `.\vg` in PowerShell on Windows, and `./vg` on Linux and in WSL. Without arguments, it shows help.
+`vg` compiles and runs `.vg` files. Write `.\vg` in PowerShell on Windows, and `./vg` on Linux, in WSL and on macOS. Without arguments, it shows help.
 
 | Command | Effect |
 |---|---|
@@ -118,12 +118,16 @@ If the program calls `argumentCount()` or `argument()`, it handles `--frames`, `
 <a id="output"></a>
 ## Output folder
 
+`build` puts the program library in `resources/` next to the executable. Its name is `app.dll` on Windows, `app.so` on Linux and `app.dylib` on macOS. `module` puts it next to `vg_module.hpp`. A full `emit` also writes `app.ll`. `emit --abi` and `emit --after` need neither LLVM nor a linker.
+
 Each output folder belongs to only one program or module. The file `vg-files.txt` in it lists the files that the build wrote. A new build replaces only these files. Other files do not change.
 
 - Programs are distinguished by the source file name without its extension. Two programs that are both called `main.vg` replace each other. Use `--out` to separate them.
 - If the folder belongs to a program with another name, or has contents but no list, the build reports an error and does not change any file. Choose another folder with `--out`, or empty this one.
 - If a build fails, the original files are restored. If a build was forcibly terminated, build once more.
-- To distribute a program, copy the whole folder. The executable file reads its code from `resources/` next to it. VG does not have to be installed on the target machine. The operating system must be the same, and a program that uses the GPU also needs a GPU driver and, on Linux, the Vulkan loader. The PNG and zlib dynamic libraries that Windows needs are already in the folder. On Linux, the downloaded version of VG has libpng inside its programs, and a version compiled from source uses the libpng of the system.
+- To distribute a program, copy the whole folder. The executable file reads its code from `resources/` next to it. VG does not have to be installed on the target machine. The operating system and CPU architecture must match the build, and a program that uses the GPU also needs a GPU driver and, on Linux, the Vulkan loader. The PNG and zlib dynamic libraries that Windows needs are already in the folder. On Linux, the downloaded version of VG has libpng inside its programs, and a version compiled from source uses the libpng of the system.
+
+For the macOS developer preview, see the [signing and distribution limits](install.md#macos).
 
 ## Environment variables
 

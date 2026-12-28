@@ -180,7 +180,7 @@ class ScatterAddTest(unittest.TestCase):
                     self.assertRegex(result.stderr, "iteration [14]")
 
     def test_merged_bins_stay_on_the_device(self):
-        uses = re.findall(r'call i8\* @"vg_alloc".*i32 (\d)\)', products(SCATTERS["count"][0]).host)
+        uses = re.findall(r'call i8\* %"vg_alloc".*i32 (\d)\)', products(SCATTERS["count"][0]).host)
         self.assertEqual(uses[:3], ["2", "0", "1"])  # Keys: both. Values: CPU. Bins: GPU.
 
     def test_invalid(self):

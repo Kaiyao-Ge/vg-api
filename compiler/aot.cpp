@@ -3,7 +3,8 @@
 #include <array>
 #include <functional>
 
-#include "../runtime/symbols.def"
+#include "../runtime/program.hpp"
+#include "llvm.hpp"
 #include "access.hpp"
 #include "collectives.hpp"
 #include "host.hpp"
@@ -15,12 +16,11 @@
 namespace vg {
 using namespace llvm;
 namespace {
-#ifdef _WIN32
-constexpr string_view TRIPLE = "x86_64-w64-windows-gnu", MANGLING = "w";
-#else
-constexpr string_view TRIPLE = "x86_64-unknown-linux-gnu", MANGLING = "e";
-#endif
-constexpr string_view DATA = "-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128";
+constexpr string_view services[]{
+#define VG(name) #name,
+#define VG_NATIVE_ONLY(name) VG(name)
+#include "../runtime/symbols.def"
+};
 const Val zero = {WHOLE, "0"}, one = {WHOLE, "1"}, nothing = {POINTER, "null"};
 using Vals = std::vector<Val>;
 
@@ -28,8 +28,10 @@ using Vals = std::vector<Val>;
 constexpr string_view SURFACE[]{"Color", "Depth", "Half", "Float", "Unorm8", "Srgb8", "Depth32"},
     ACCESS[]{"size", "read", "write", "read_write"}, ROLE[]{"Data", "Control", "Diagnostic"},
     USE[]{"Host", "Gpu", "Shared", "Overwrite"};
-Val code(std::span<const string_view> names, string_view name) {
-  return whole(std::ranges::find(names, name) - names.begin());
+Val code(const auto& names, string_view name) {
+  auto it = std::ranges::find(names, name);
+  if (it == std::ranges::end(names)) throw std::logic_error(join("Unknown ABI name ", name));
+  return whole(it - std::ranges::begin(names));
 }
 
 bool reads(string_view mode) { return among(mode, "read", "read_write"); }
@@ -75,14 +77,16 @@ struct Generator {
   const Launches& launches;
   llvm::Module& module;
   std::map<std::pair<bool, std::string>, Val>& strings;
-  Table<Val> globals = {};
+  const Interface& api;
+  Table<Kind> fields = {};
   Table<Kind, Type> types = {};
 
   // The current function.
   bool kernel = false, stable = false;  // Stable: no array length can change while the kernel runs.
   Table<Val> slots = {}, lengths = {};
   Table<std::array<Val, 3>> slices = {};  // The elements, live length and capacity of each array of a kernel.
-  Val ctx = {}, mark = {}, lane = {};
+  Val ctx = {}, state = {}, data = {}, runtime = {}, imports = {}, mark = {}, lane = {};
+  Table<Val> globals = {}, bound = {};
   Builder entry = {}, b = {};
   const Region *breaks = nullptr, *continues = nullptr;
   Vals marks = {};
@@ -139,8 +143,14 @@ struct Generator {
   Val origin(Node node) { return node->site ? string(node->site->show()) : nothing; }
 
   void start(Symbol& fn, bool inKernel = false) {
-    kernel = inKernel, slots = globals, slices = {}, ctx = fn.args[0];
+    kernel = inKernel, slots = {}, slices = {}, globals = {}, bound = {}, ctx = fn.args[0];
     entry = {&fn, &fn.block("entry")}, b = {&fn, &fn.block("body")};
+    // Matches Program::Context. Load once per function, never per element.
+    const Val context = entry.cast("bitcast", ctx, "i8**");
+    state = entry.load(context);
+    data = entry.load(entry.step(context, {one}));
+    runtime = entry.cast("bitcast", entry.load(entry.step(context, {whole(2)})), "i8**");
+    imports = entry.cast("bitcast", entry.load(entry.step(context, {whole(3)})), "i8**");
   }
   void finish() {
     if (!b.block->done) b.last("ret void");
@@ -148,13 +158,24 @@ struct Generator {
   }
 
   Val call(string_view name, Kind kind, const Vals& args) {
+    if (name.starts_with("vg_")) {
+      if (auto callee = bound.find(name)) return b.call(*callee, args);
+      const bool external = name.starts_with("vg_ext_") || name.starts_with("vg_lib_");
+      const Val table = external ? imports : runtime;
+      const Val index = external ? code(api.imports, name) : code(services, name);
+      const Val slot = entry.step(table, {index});
+      const Val callee{kind, text("%\"", name, "\"")};
+      entry.block->text += join("  ", callee.ref, " = load i8*, ", show(slot), "\n");
+      bound[keep(name)] = callee;
+      return b.call(callee, args);
+    }
     auto known = module.known.find(name);
     if (known != module.known.end()) return b.call(*known->second, args);
     std::vector<Kind> kinds;
     for (auto& a : args) kinds.push_back(a.kind);
     return b.call(module.function(name, kind, kinds), args);
   }
-  Val rt(string_view name, Kind kind, const Vals& args = {}) { return call(join("vg_", name), kind, Vals{ctx} + args); }
+  Val rt(string_view name, Kind kind, const Vals& args = {}) { return call(join("vg_", name), kind, Vals{state} + args); }
 
   Val local(string_view name, Val value, Type kind = nullptr) {
     if (kind == STRING) value = rt("text", POINTER, {value});
@@ -162,10 +183,21 @@ struct Generator {
     b.store(value, to);
     return to;
   }
-  Val get(string_view name) { return b.load(slots.at(name)); }
+  Val global(string_view name) {
+    if (auto ptr = globals.find(name)) return *ptr;
+    const auto field = fields.index(name);
+    const Val ptr{pointer(fields.rows[field].second), text("%\"g.", name, "\"")};
+    entry.block->text += join("  ", ptr.ref, " = getelementptr %Globals, ", show(data), ", i32 0, i32 ", field, "\n");
+    return globals[name] = ptr;
+  }
+  Val slot(string_view name) {
+    if (auto ptr = slots.find(name)) return *ptr;
+    return global(name);
+  }
+  Val get(string_view name) { return b.load(slot(name)); }
 
   Val address(Node node) {
-    if (node->op != Member) return slots.at(slotName(node));
+    if (node->op != Member) return slot(slotName(node));
     Node object = node->args[0];
     return b.step(address(object), {zero, whole(field(object->type, node->name))});
   }
@@ -779,7 +811,7 @@ struct Generator {
   }
 
   void globalVariable(string_view name, Type kind) {
-    globals[name] = module.variable(join("g.", name), "internal global", null(type(kind)));
+    fields[name] = type(kind);
   }
   Val capacity(string_view name) { return call("vg_capacity", WHOLE, {get(name)}); }
 
@@ -793,6 +825,9 @@ struct Generator {
     for (auto& [name, value] : p.values) globalVariable(name, value->type);
     const auto meshes = usedMeshes(p);
     for (auto name : meshes) globalVariable(name, vg::type("Mesh"));
+    std::string members;
+    for (auto& [_, kind] : fields) members += join(members.empty() ? "" : ", ", kind);
+    module.add({.name = "%Globals", .kind = {}, .text = join("%Globals = type {", members, "}")});
     std::vector<string_view> functions;
     for (auto& [name, fn] : p.functions) {
       if ((!fn.entry() && fn.stage != "cpu") || fn.external) continue;
@@ -800,18 +835,18 @@ struct Generator {
       std::vector<Kind> params{POINTER};
       for (Node q : fn.params)
         params.push_back(fn.writable.has(q->name) && !q->type->resource() ? pointer(type(q->type)) : type(q->type));
-      module.function(text("fn.", name), type(fn.result), params, p.exports.has(name) ? "external" : "internal");
+      module.function(text("fn.", name), type(fn.result), params, "internal");
     }
     for (auto name : functions) define(name, p.functions.at(name), use);
 
-    start(module.function("vg_entry", NONE, {POINTER}));
+    start(module.function("vg_entry", NONE, {POINTER}, "internal"));
     if (vulkan) {
       rt("check_size", NONE, {whole(launches.size)});
       for (auto& [name, place] : launches.globals)
-        rt("load", NONE, {whole(place.at), whole(place.size), b.cast("bitcast", globals.at(name), POINTER)});
-      for (auto name : meshes) b.store(rt("lookup", POINTER, {string(name)}), globals.at(name));
+        rt("load", NONE, {whole(place.at), whole(place.size), b.cast("bitcast", global(name), POINTER)});
+      for (auto name : meshes) b.store(rt("lookup", POINTER, {string(name)}), global(name));
     } else {
-      for (auto& [name, value] : p.values) b.store(expr(value), globals.at(name));
+      for (auto& [name, value] : p.values) b.store(expr(value), global(name));
     }
     const auto controls = controlArrays(p);
     for (auto& [name, array] : shared) {
@@ -830,7 +865,7 @@ struct Generator {
         auto role = p.fault && name == p.fault->name ? "Diagnostic" : controls.has(name) ? "Control" : "Data";
         handle = allocate(kind, shape, nothing, role, use({}, name));
       }
-      b.store(handle, globals.at(name));
+      b.store(handle, global(name));
     }
     if (!p.sites.empty()) {
       std::string rows;
@@ -1036,7 +1071,7 @@ struct Generator {
       // Bind only the active prefix of the shared scratch array.
       if (loop->op == Reduce && loop->body.back()->args[0]->op == Partials) {
         Node scratch = loop->body.back()->args[0];
-        const Val all = b.load(globals.at(scratch->name));  // The local name still holds the prefix of the last launch.
+        const Val all = b.load(global(scratch->name));  // The local name still holds the prefix of the last launch.
         local(scratch->name, rt("partials", POINTER, {expr(scratch->args[0]), all, n, whole(GROUP_SIZE)}));
       }
       for (auto& [key, _, mode] : batch.arrays) {
@@ -1162,16 +1197,29 @@ struct Generator {
 std::string listing(const Program& program, const Launches& layout) {
   llvm::Module module;
   std::map<std::pair<bool, std::string>, Val> strings;
-  Generator code{program, layout, module, strings};
+  const Interface api(program);
+  Generator code{program, layout, module, strings, api};
   code.prepareTypes();
   code.host();
   const bool arguments = std::ranges::any_of(program.functions, [](auto& fn) {
     return among(fn.second.provided, "argumentCount", "argument");
   });
-  module.variable("vg_abi", "constant", whole(VG_ABI));
-  module.variable("usesArguments", "constant", whole(arguments));
-  module.variable("defaultMode", "constant", whole(!graphics(program) ? 0 : interactive(program) ? 1 : 2));
-  module.variable("vg_signatures", "constant", bytes(join(program.target, ": ", signatures(program))));
-  return join("; opt=2 reloc=pic codemodel=small\n", module.show(TRIPLE, join("e-m:", MANGLING, DATA)));
+  auto table = [&](string_view name, const auto& names, auto address) {
+    if (names.empty()) return string_view("null");
+    std::string list;
+    for (auto& key : names) list += join(list.empty() ? "" : ", ", "ptr ", address(key));
+    return module.variable(name, "internal constant", {array("ptr", names.size()), text("[", list, "]")}).ref;
+  };
+  const auto imports = table("imports", api.imports, [&](auto& key) { return code.string(key).ref; });
+  const auto exports = table("exports", api.exports, [&](auto key) { return code.function(key).address().ref; });
+  // Descriptor in runtime/program.hpp. LLVM computes the global area size for the chosen target.
+  const Val descriptor{"{i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i64, ptr, ptr, ptr, ptr}",
+    text("{i32 ", VG_ABI, ", i32 ", sizeof(Descriptor), ", i32 ", int(program.target == "vulkan"),
+         ", i32 ", int(arguments), ", i32 ", !graphics(program) ? 0 : interactive(program) ? 1 : 2,
+         ", i32 8, i32 ", std::size(services), ", i32 ", api.imports.size(), ", i32 ", api.exports.size(),
+         ", i32 ", int(!api.exports.empty()), ", i64 ptrtoint (ptr getelementptr (%Globals, ptr null, i32 1) to i64)",
+         ", ptr ", code.string(signatures(program)).ref, ", ptr ", imports, ", ptr ", exports, ", ptr @vg_entry}")};
+  module.variable("vg_program", "constant", descriptor);
+  return join("; opt=2 reloc=pic codemodel=small\n", module.show(hostTriple(), hostLayout()));
 }
 }

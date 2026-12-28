@@ -331,7 +331,7 @@ Only for CPU code. If reading or writing fails, the program ends with `E0301`.
 
 ### platform, hasWindow
 
-`string platform()` returns `"windows"` or `"linux"`. `int hasWindow()` returns 1 if there is a window.
+`string platform()` returns `"windows"`, `"linux"` or `"macos"`. `int hasWindow()` returns 1 if there is a window.
 
 ### fileStem, joinPath, makeDirectory
 
@@ -377,7 +377,7 @@ The input is read once in `nextFrame()` and does not change during a frame. With
 
 ### keyDown
 
-`int keyDown(int code)`. Returns 1 if the key is down. A key that was pressed and released between two readings also counts as pressed once. `code` is a Windows virtual key code, and is the same on Linux: the arrow keys left, up, right and down are 37 to 40, the space bar is 32, and a letter key has the ASCII code of its uppercase letter.
+`int keyDown(int code)`. Returns 1 if the key is down. A key that was pressed and released between two readings also counts as pressed once. `code` is a Windows virtual key code, and is the same on Linux and macOS. For example, the arrow keys left, up, right and down are 37 to 40, the space bar is 32, and a letter key has the ASCII code of its uppercase letter.
 
 ### mouseDown
 
