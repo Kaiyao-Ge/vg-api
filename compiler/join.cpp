@@ -76,10 +76,14 @@ struct Joiner {
       if (!fixed.has(array)) return {};
       return n->op == Axis && sides ? sides->at(n->name[0] - '0') : fixed.at(array).second.number;
     }
-    if (!is(n, Add, Mul)) return {};
+    if (!is(n, Add, Sub, Mul)) return {};
     auto a = known(n->args[0]), b = known(n->args[1]);
     if (!a || !b) return {};
-    return n->op == Add ? *a + *b : *a * *b;
+    int64_t value;
+    if (n->op == Add && !__builtin_add_overflow(*a, *b, &value)) return value;
+    if (n->op == Sub && !__builtin_sub_overflow(*a, *b, &value)) return value;
+    if (n->op == Mul && !__builtin_mul_overflow(*a, *b, &value)) return value;
+    return {};
   }
 
   // Returns true if no axis of this range is negative and an int holds the number of elements. A launch then accepts it,
@@ -156,9 +160,10 @@ struct Joiner {
     Node count = loop->args[1], range = substitute(count, outer);
     group.ranges = axes(range), group.natural = natural(range);
     auto holds = [&](Node test) { return require(group.tests, substitute(test, outer)); };
-    if (group.natural && group.ranges.size() == 1)
-      for (Node n : directAccesses(loop))
-        if (!holds(make(LessEqual, BOOL, {count, make(Length, I32, n->args.first(1))}))) return {};
+    // A joined launch has only the first loop's site. Cover every original dispatch check before changing it, even
+    // when the range itself might fail. A per-element check would report a different error, and too late.
+    for (Node a : directArrays(loop, loop->body))
+      if (!holds(make(LessEqual, BOOL, {count, make(Length, I32, {a})}))) return {};
     for (Node length : loop->args.skip(2)) {
       // A map requires equal shapes.
       auto sides = [](Node n) { return axes(n->op == Length ? shape(n->args[0]) : n); };

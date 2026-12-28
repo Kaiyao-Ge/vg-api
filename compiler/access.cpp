@@ -30,7 +30,7 @@ Arms arms(Node node) {
 }
 
 // Subscripts with the branch conditions under which a lane evaluates them.
-static std::vector<std::pair<Node, Path>> accesses(Node loop) {
+static std::vector<std::pair<Node, Path>> accesses(Nodes statements) {
   std::vector<std::pair<Node, Path>> result;
   auto visit = [&](auto& visit, Node node, const Path& path) -> void {
     if (is(node, For, While)) return;  // The nested loop may run zero times. Check inside it.
@@ -50,7 +50,7 @@ static std::vector<std::pair<Node, Path>> accesses(Node loop) {
     for (Nodes list : {node->args, node->body})
       for (Node child : list) visit(visit, child, path);
   };
-  for (Node s : loop->body) visit(visit, s, {});
+  for (Node s : statements) visit(visit, s, {});
   return result;
 }
 
@@ -60,10 +60,11 @@ static bool inLoop(Node node, Node loop) {
   return !node->site || !loop->site || node->site->function == loop->site->function;
 }
 
-std::vector<Node> directAccesses(Node loop) {
-  std::vector<Node> result;
-  for (auto& [node, path] : accesses(loop))
-    if (path.empty() && same(node->args[1], loop->args[0]) && inLoop(node, loop)) result.push_back(node);
+Set<Node> directArrays(Node loop, Nodes statements) {
+  Set<Node> result;
+  if (is(loop->args[1], Range, Indirect)) return result;  // These launches check subscripts one by one.
+  for (auto& [node, path] : accesses(statements))
+    if (path.empty() && same(node->args[1], loop->args[0]) && inLoop(node, loop)) result.add(node->args[0]);
   return result;
 }
 
@@ -78,12 +79,11 @@ bool mayFail(const Program& program, Nodes nodes) {
 
 std::vector<string_view> dispatchArrays(const Program& program, const Batch& batch, Node loop) {
   Node count = loop->args[1];
-  if (is(count, Range, Indirect) || (count->op == Length && program.live(batch.function).has(count->args[0]->name)))
-    return {};  // Each access has its own check, or needs none.
+  if (count->op == Length && program.live(batch.function).has(count->args[0]->name)) return {};
   auto live = program.changing(batch.function);
   Set<> names;
-  for (Node n : directAccesses(loop))
-    if (auto name = n->args[0]->name; !live.has(batch.origin(name))) names.add(name);
+  for (Node a : directArrays(loop, loop->body))
+    if (!live.has(batch.origin(a->name))) names.add(a->name);
   std::vector<string_view> result(names.begin(), names.end());
   std::ranges::sort(result);
   return result;
@@ -193,7 +193,7 @@ void checkParallel(const Program& program, Node loop, Access& access, string_vie
   const auto size = fixed(count);
   if (size.value_or(0) && loop->name.empty() && loop->args.size() == 2) {
     std::set<string_view> names;
-    for (Node n : directAccesses(loop)) names.insert(n->args[0]->name);
+    for (Node a : directArrays(loop, loop->body)) names.insert(a->name);
     for (auto a : names)
       if (auto array = arrays.find(a); array && *size > array->second.number.value())
         fail("E0202", join("range(", *size, ") exceeds ", called(a), " length ", *array->second.number), loop->site);
@@ -215,7 +215,7 @@ void checkParallel(const Program& program, Node loop, Access& access, string_vie
   access.writesEach = {};
   for (Node a : stored)
     if (overwrites(loop, a)) access.writesEach.add(a->name);
-  for (auto& [node, path] : accesses(loop)) {
+  for (auto& [node, path] : accesses(loop->body)) {
     if (node->op != Store) continue;
     auto a = node->args[0]->name;
     auto expr = affine(node->args[1], index);
@@ -389,7 +389,6 @@ std::optional<Form> Linear::split(Node x) const {
 
 namespace {
 using Maybe = std::optional<Form>;
-using Facts = std::vector<Form>;
 
 const Form ONE{{Node{}, 1}};
 
@@ -397,13 +396,37 @@ bool constant(const Form& form) {
   return std::ranges::all_of(form, [](auto& x) { return !x.first; });
 }
 
-bool equalTerms(const Form& a, const Form& b, bool constants) {
+bool sameVariableTerms(const Form& a, const Form& b) {
   auto inside = [&](const Form& a, const Form& b) {
-    return std::ranges::all_of(a, [&](auto& x) {
-      return (!x.first && !constants) || coefficient(b, x.first) == x.second;
-    });
+    return std::ranges::all_of(a, [&](auto& x) { return !x.first || coefficient(b, x.first) == x.second; });
   };
   return inside(a, b) && inside(b, a);
+}
+
+// For each sum of nonconstant terms x, keep the strongest x + c >= 0 and the constants d for which x + d != 0.
+// A smaller c gives a stronger bound. An exclusion can arrive before or after the bound it tightens.
+struct Limit {
+  Form form;
+  bool bounded = false;
+  std::set<int64_t> excluded = {};
+};
+using Facts = std::vector<Limit>;
+
+void learn(Facts& facts, const Maybe& form, bool exclude = false) {
+  if (!form || constant(*form)) return;
+  auto found = std::ranges::find_if(facts, [&](auto& f) { return sameVariableTerms(f.form, *form); });
+  if (found == facts.end()) {
+    if (facts.size() >= 64) return;  // residuals tries pairs of bounds. A missed proof keeps the check.
+    found = facts.insert(found, Limit{*form});
+  }
+  auto c = coefficient(*form, Node{});
+  if (exclude) found->excluded.insert(c);
+  else if (!found->bounded || c < coefficient(found->form, Node{})) found->form = *form, found->bounded = true;
+  while (found->bounded && found->excluded.contains(coefficient(found->form, Node{}))) {
+    auto stricter = combine<Node>(found->form, ONE, -1);
+    if (!stricter) break;
+    found->form = std::move(*stricter);
+  }
 }
 
 // Collects the goal and what remains of it after subtracting multiples of at most two facts, each known to be >= 0.
@@ -488,14 +511,13 @@ struct AccessCheck {
 
   Facts assume(Facts facts, Node i, Node n, int64_t start = 0) const {
     auto [low, high] = inside(i, n);
-    for (auto& f : {combine<Node>(low, Form{{Node{}, start}}, -1), high})
-      if (f && !f->empty()) facts.push_back(*f);
+    learn(facts, combine<Node>(low, Form{{Node{}, start}}, -1));
+    learn(facts, high);
     return facts;
   }
 
   Facts implied(Facts facts, Node test, bool holds) const {
     std::set<std::pair<const Op*, bool>> known;  // Later conditions can use one many times.
-    std::vector<std::pair<Node, bool>> unequal;  // Each can make a limit from any other condition stricter.
     auto add = [&](auto& add, Node test, bool holds) -> void {
       test = linear.resolve(test);
       if (!known.insert({test.at, holds}).second) return;
@@ -503,34 +525,18 @@ struct AccessCheck {
       // Both sides of a true && hold. Neither side of a false || does.
       if (test->op == Select && same(test->args[holds ? 2 : 1], boolean(!holds)))
         return add(add, test->args[0], holds), add(add, test->args[holds ? 1 : 2], holds);
-      if (test->op == (holds ? NotEqual : Equal)) unequal.push_back({test, holds});
-      else facts = learned(facts, test, holds);
+      auto other = negated(test->op);
+      if (!other) return;
+      Code op = holds ? test->op : *other;
+      auto a = linear(test->args[0]), b = linear(test->args[1]);
+      if (among(op, Greater, GreaterEqual)) std::swap(a, b);
+      auto gap = combine(b, a, -1);
+      if (among(op, Less, Greater)) gap = combine<Node>(gap, ONE, -1);
+      learn(facts, gap, op == NotEqual);
+      if (among(op, Equal, NotEqual)) learn(facts, combine<Node>(Form{}, gap, -1), op == NotEqual);
     };
     add(add, test, holds);
-    for (auto& [test, holds] : unequal) facts = learned(facts, test, holds);
     return facts;
-  }
-
-  // The facts that follow from one comparison.
-  Facts learned(const Facts& facts, Node test, bool holds) const {
-    auto other = negated(test->op);
-    if (!other) return facts;
-    Code op = holds ? test->op : *other;
-    auto a = linear(test->args[0]), b = linear(test->args[1]);
-    if (among(op, Greater, GreaterEqual)) std::swap(a, b), op = op == Greater ? Less : LessEqual;
-    auto gap = combine(b, a, -1), back = combine<Node>(Form{}, gap, -1);
-    if (!gap || !back) return facts;
-    Facts result = facts;
-    auto strict = [&](const Form& f) {
-      if (auto less = combine<Node>(f, ONE, -1)) result.push_back(*less);
-    };
-    if (op == Less) strict(*gap);
-    if (op == NotEqual)
-      for (auto& f : facts)
-        if (equalTerms(f, *gap, true) || equalTerms(f, *back, true)) strict(f);
-    if (among(op, Equal, LessEqual)) result.push_back(*gap);
-    if (op == Equal) result.push_back(*back);
-    return result;
   }
 
   static bool limit(Node x) { return x->op == Builtin && among(x->name, "min", "max"); }
@@ -576,8 +582,9 @@ struct AccessCheck {
     auto prove = [&](const Maybe& goal, const Facts& known) {
       if (!goal) return false;
       std::vector<const Form*> all;
-      for (auto& f : known) all.push_back(&f);
-      Facts sizes;  // An image is never empty.
+      for (auto& f : known)
+        if (f.bounded) all.push_back(&f.form);
+      std::vector<Form> sizes;  // An image is never empty.
       for (auto& [t, _] : *goal)
         if (t && t->op == Axis && t->args[0]->type->image()) sizes.push_back({{t, 1}, {Node{}, -1}});
       for (auto& f : sizes) all.push_back(&f);
@@ -591,7 +598,7 @@ struct AccessCheck {
       if (left.empty()) return false;
       const Form* best = &left[0];
       for (auto& f : left)
-        if (equalTerms(f, left[0], false) && coefficient(f, Node{}) > coefficient(*best, Node{})) best = &f;
+        if (sameVariableTerms(f, left[0]) && coefficient(f, Node{}) > coefficient(*best, Node{})) best = &f;
       needed.add(comparison(*best));
       return true;
     };

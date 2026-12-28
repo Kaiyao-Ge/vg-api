@@ -125,6 +125,15 @@ cpu void main() {
     g();
     print(b[0]); print(c[0]);
 }"""
+DIRECT = """Array<int> a(4); Array<int> src(5); Array<int> c(4);
+gpu void f() { parallel for (int i : range(4)) a[i] = i+20; }
+gpu void g(int n, int k, Array<int>& b) { parallel for (int i : range(n)) { BODY } }
+cpu void run(Array<int> x, Array<int>& b, int k) {
+    f();
+    g(COUNT,k,&b);
+    print(a[2]); print(b[1]);
+}
+cpu void main() { Array<int> x(3); Array<int> b(SIZE); print(41); run(x,&b,OFFSET); }"""
 # Both calls contain the same variables of the helper.
 HELPER = """Array<int> a(65); Array<int> b(65); Array<int> c(65); Array<int> d(65); Array<int> e(65);
 gpu int mix(Array<int> x, Array<int> y, int i) { int v = y[i]; return (v*2 + x[i]*v) % 1009; }
@@ -275,6 +284,24 @@ gpu void f() {{ parallel for (int i : range({count})) b[i] = i; }}
 gpu void g() {{ parallel for (int i : range({count})) c[i] = i; }}
 cpu void main() {{ f(); g(); print(b[1]); print(c[2]); print(a[0]); print(m[0,0]); }}""")
         self.assertRegex(error, r"E0202  GPU range exceeds array length \(count 8, length 5\)[^$]* in g\(\)")
+
+    @each({"output": ("src.length()-1", "b[i] = src[i+k];", 0),
+           "before a bad subscript": ("src.length()-1", "b[i] = src[i+k];", 5),
+           "runtime length": ("x.length()+1", "b[i] = src[i+k];", 5),
+           "unused result": ("x.length()+1", "c[i] = b[i]; a[i] = src[i+k];", 0)})
+    def test_dispatch_before_subscripts(self, _, count, body, offset):
+        """The second launch checks the direct access first, even if the body has checks of its own."""
+        source = DIRECT.replace("COUNT", count).replace("BODY", body).replace("SIZE", "2").replace("OFFSET", str(offset))
+        values, error = self.report(source)
+        self.assertEqual(values, (41,))
+        self.assertIn("E0202  GPU range exceeds array length (count 4, length 2)", error)
+        self.assertIn(":6:5 in run()", error)
+
+    @each({"full": ("b[i] = src[i+k];", 4), "conditional": ("if (i < 2) b[i] = src[i+k];", 2)})
+    def test_direct_access(self, _, body, size):
+        """A host length guard can allow fusion. A conditional access needs no such guard."""
+        source = DIRECT.replace("COUNT", "x.length()+1").replace("BODY", body).replace("SIZE", str(size))
+        self.compare(source.replace("OFFSET", "0"), 1)
 
     @each({"negative": ("n,2,2", "Negative range length (shape [-1, 2, 2])"),
            "too large": ("a.length(),a.length(),a.length()", "Element count exceeds")})

@@ -155,12 +155,28 @@ cpu void main() {{ update(); }}
 
     @each({"after the limit": ("if (j <= 2 && j >= 0 && j != 2) b[i] = a[j];",),
            "before the limit": ("if (j != 2 && j <= 2 && j >= 0) b[i] = a[j];",),
+           "nested": ("if (j != 2) { if (j >= 0 && j <= 3 && j != 3) b[i] = a[j]; }",),
            "twice": ("bool open = j != 2; bool inside = open && j >= 0 && j <= 2; if (inside && open) b[i] = a[j];",)})
     def test_unequal_makes_a_limit_stricter(self, _, body):
         shaders = products(f"""Array<int> a(2); Array<int> b(2);
 gpu void go() {{ parallel for (int i : range(2)) {{ int j = b[i]; {body} }} }}
 cpu void main() {{ go(); }}""").shaders
         self.assertEqual(calls(shaders["0.comp"]), [])
+
+    def test_excluded_endpoints(self):
+        def checks(values):
+            tests = " && ".join(f"j != {k} && {k} != j" for k in values)
+            shaders = products(f"""Array<int> a(2); Array<int> b(2);
+gpu void go() {{ parallel for (int i : range(2)) {{
+    int j = b[i];
+    if ({tests} && j >= 0 && j <= 9) b[i] = a[j-8];
+}} }}
+cpu void main() {{ go(); }}""").shaders
+            return calls(shaders["0.comp"])
+
+        self.assertEqual(checks(range(8)), [])
+        self.assertEqual(checks(reversed(range(8))), [])
+        self.assertEqual(checks([0, 1, 2, 4, 5, 6, 7]), ["vgReport"])
 
     def test_single_active_lane(self):
         code = """

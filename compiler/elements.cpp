@@ -265,10 +265,9 @@ struct Readers {
         unread = !own && !other;
       }
       // The launch still reports a range that exceeds an array.
-      auto safe = [&](Node access) { return joined.has(name) || whole(name, loop, access->args[0]); };
-      if (!unread || !safe(s)) result.push_back(s);
-      else if (mayFail(program, s->args.skip(2)) ||
-               !std::ranges::all_of(directAccesses(replace(loop, {.body = Nodes{s}})), safe))
+      auto safe = [&](Node array) { return joined.has(name) || whole(name, loop, array); };
+      if (!unread || !safe(a)) result.push_back(s);
+      else if (mayFail(program, s->args.skip(2)) || !std::ranges::all_of(directArrays(loop, s->args.skip(2)), safe))
         result.push_back(make(Let, {program.temporary(a->name, {}, a->type->element), s->args[2]}, {}, {}, s->site));
     }
     Node changed = replace(loop, {.body = result});
