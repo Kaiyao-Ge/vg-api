@@ -118,7 +118,7 @@ These are comparisons with hand-written programs on an RTX 5070. The ratio is th
 
 ## Getting started
 
-Download the archive for Windows or Linux from the [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) page, unpack it, open a terminal in the folder `vg` and run the examples. On Linux, replace `.\vg` with `./vg`:
+On [Releases](https://github.com/Kaiyao-Ge/vg-api/releases), open **Assets** and download `vg-windows-x64.zip` for Windows or `vg-linux-x64.tar.gz` for Linux. Unpack the archive and run the examples from the `vg` folder. On Linux, replace `.\vg` with `./vg`.
 
 ```powershell
 .\vg run examples/compute/arrays.vg
@@ -148,7 +148,7 @@ Run `.\vg` without arguments to see whether your compiler supports `check`, `--p
 
 The first command [checks both programs](docs/cli.md#check) in the folder without building or running them. It reports `OK` for `main.vg` and `viewer.vg` separately. The second prints the [dispatch plan](docs/cli.md#explain) as JSON. Look for `relax` to see how each iteration reads the old pressure from `p` and writes the new pressure to `vgNext_p`.
 
-You can also [install the VS Code extension](docs/editor.md) from a VSIX file. In a trusted workspace, set `vg.executable` to the absolute path of the compiler. The extension starts `vg lsp` for diagnostics, completion and navigation across files.
+For [VS Code](docs/editor.md), download `vg-language.vsix` separately if listed under **Assets**. Select it in **Extensions → … → Install from VSIX…** without unpacking it. In a trusted workspace, set `vg.executable` to the compiler's absolute path. The extension starts the built-in `vg lsp` server for diagnostics, completion and navigation across files.
 
 ## Documentation
 
@@ -183,5 +183,5 @@ VG is released under the [MIT License](LICENSE). The following parts come from o
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) is adapted from micrograd by Andrej Karpathy.
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) is ported from WebGL Fluid Simulation by Pavel Dobryakov.
 - VG uses LLVM 22.1.8 to generate CPU code. The package includes its license.
-- The downloads from Releases also contain libpng, zlib and Vulkan-Hpp, and the Windows download also contains the MinGW-w64 runtime. Their licenses are in the folder `licenses/` of the package.
+- The compiler archives also contain libpng, zlib and Vulkan-Hpp, and the Windows archive also contains the MinGW-w64 runtime. Their licenses are in the folder `licenses/` of the package.
 - `assets/coffee.png` is a photograph by Rachel Michetti, taken from [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html) and released under CC0.

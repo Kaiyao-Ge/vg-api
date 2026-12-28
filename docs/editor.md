@@ -8,7 +8,13 @@ The [VG compiler](install.md) includes a language server (LSP). Run the compiler
 
 ### Install the extension
 
-**If you have a VSIX**, open Extensions in VS Code, select **… → Install from VSIX…** and choose `vg-language.vsix`. The package includes the language client. You do not need Node.js or npm to use it.
+**Download from [Releases](https://github.com/Kaiyao-Ge/vg-api/releases).** Choose a release that lists `vg-language.vsix` under **Assets**. Download it and the compiler for your system (`vg-windows-x64.zip` or `vg-linux-x64.tar.gz`). Unpack only the compiler archive. The same VSIX includes the language client for Windows and Linux. You do not need Node.js or npm to use it.
+
+Select `vg-language.vsix` in **Extensions → … → Install from VSIX…** or run this command in the download folder.
+
+```sh
+code --install-extension ./vg-language.vsix --force
+```
 
 **To build the VSIX from source**, use a recent Node.js with npm (tested with Node.js 24 and npm 11). Start in the repository root. If there is no `build` directory yet, run `mkdir build` first. npm downloads the client and packaging tools.
 

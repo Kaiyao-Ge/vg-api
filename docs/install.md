@@ -6,7 +6,7 @@ VG supports Windows and Linux (including WSL) on x86-64 processors. You can down
 
 ## Download
 
-Download the file for your system from the [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) page, unpack it and open a terminal in the folder `vg`.
+On [Releases](https://github.com/Kaiyao-Ge/vg-api/releases), open **Assets** and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
 
 | File | System | Also required |
 |---|---|---|
@@ -49,7 +49,7 @@ Run `.\vg` without arguments and look for [`check`](cli.md#check), [`--plan`](cl
 
 ## VS Code
 
-If you have the VG extension package, choose **Extensions → Install from VSIX** and select the `.vsix` file. To build the package yourself, follow the [editor setup guide](editor.md) in a copy of the VG source tree.
+The VS Code extension is optional. If **Assets** lists `vg-language.vsix`, download it separately. Windows and Linux use the same file. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
 
 Open a project folder you trust and set `vg.executable` to the absolute path of the compiler (`vg.exe` on Windows or `vg` on Linux). Open a `.vg` file. The extension starts `vg lsp` automatically for diagnostics, completion and navigation. With the setting empty or the workspace untrusted, only syntax highlighting is available.
 

@@ -118,7 +118,7 @@ cpu void main() {
 
 ## 开始使用
 
-在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面下载 Windows 或 Linux 的压缩包，解压后在 `vg` 文件夹中打开终端，运行示例。Linux 上把 `.\vg` 换成 `./vg`：
+在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面展开 **Assets**，Windows 用户下载 `vg-windows-x64.zip`，Linux 用户下载 `vg-linux-x64.tar.gz`。解压后在 `vg` 文件夹中打开终端，运行示例。Linux 上把 `.\vg` 换成 `./vg`。
 
 ```powershell
 .\vg run examples/compute/arrays.vg
@@ -148,7 +148,7 @@ cpu void main() {
 
 第一条命令[检查目录里的两个程序](docs/cli.zh-CN.md#check)，分别为 `main.vg` 和 `viewer.vg` 输出 `OK`，无需构建或运行。第二条以 JSON 格式输出[派发计划](docs/cli.zh-CN.md#explain)。在 `relax` 的计划里可以看到，每次迭代都从 `p` 读取上一轮的压力值，把新值写入 `vgNext_p`。
 
-也可以用 VSIX 文件[安装 VS Code 扩展](docs/editor.zh-CN.md)。在受信任的工作区中把 `vg.executable` 设为编译器的绝对路径，扩展就会启动 `vg lsp`，提供诊断、补全和跨文件跳转。
+使用 [VS Code](docs/editor.zh-CN.md) 时，如果 **Assets** 中有 `vg-language.vsix`，可单独下载，在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。在受信任的工作区中把 `vg.executable` 设为编译器的绝对路径，扩展就会启动编译器内置的 `vg lsp`，提供诊断、补全和跨文件跳转。
 
 ## 文档
 
@@ -183,5 +183,5 @@ VG 按 [MIT 许可证](LICENSE)发布。下列内容来自他人，保留各自�
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) 改写自 Andrej Karpathy 的 micrograd。
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) 移植自 Pavel Dobryakov 的 WebGL Fluid Simulation。
 - VG 使用 LLVM 22.1.8 生成 CPU 代码，发布包中附有 LLVM 的许可。
-- 从 Releases 下载的版本还包含 libpng、zlib 和 Vulkan-Hpp，Windows 版另外包含 MinGW-w64 运行库。它们的许可在包内的 `licenses/` 中。
+- 编译器压缩包还包含 libpng、zlib 和 Vulkan-Hpp，Windows 版另外包含 MinGW-w64 运行库。它们的许可在包内的 `licenses/` 中。
 - `assets/coffee.png` 是 Rachel Michetti 拍摄的照片，取自 [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html)，以 CC0 发布。

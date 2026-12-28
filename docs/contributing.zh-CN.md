@@ -80,11 +80,13 @@ GitHub Actions 对 `main` 的推送和合并请求构建并测试 VG。它使用
 
 ## 发布
 
-版本号写在 `CMakeLists.txt` 的 `project` 一行，发布说明写在 `.github/release.md`。两者提交到 `main` 之后，先在 GitHub 的 Actions 页面手动运行 Release。它生成 Windows 和 Linux 的压缩包，并在没有构建工具的 Windows Server 2022、2025 和 Ubuntu 18.04 到 26.04 上试运行。成功后推送名称为 `v` 加版本号的标签：
+在 `CMakeLists.txt` 的 `project` 一行填写未用过的版本号，并更新 `.github/release.md` 中的发布说明。两者提交到 `main` 之后，在 GitHub Actions 中手动运行 **Release** 工作流。它会在没有构建工具的 Windows Server 2022、2025 和 Ubuntu 18.04 到 26.04 上试运行编译器。手动运行只在 **Artifacts** 中保留两个编译器压缩包和一个跨平台的 `vg-language.vsix` 供检查，不创建 Release。
+
+检查通过后，给测试过的提交打标签。把 `X.Y.Z` 换成 `CMakeLists.txt` 中的版本号。
 
 ```powershell
-git tag v0.1.1
-git push origin v0.1.1
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
-GitHub Actions 重新生成压缩包，并创建 Release 草稿。GitHub 的 Windows 机器没有显卡，所以发布之前要在有显卡的 Windows 电脑上解压草稿中的压缩包，执行[检查安装](install.zh-CN.md#检查安装)中的三条命令。然后在 Releases 页面发布。
+推送标签后，工作流会重新生成这三个文件，附在预发布版本的草稿中。GitHub 的 Windows 机器没有显卡。请在有显卡的 Windows 电脑上解压草稿中的 Windows 压缩包，执行[检查安装](install.zh-CN.md#检查安装)中的三条命令，再[安装草稿中的 VSIX](editor.zh-CN.md)，用该编译器检查跳转功能。最后在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面发布草稿。

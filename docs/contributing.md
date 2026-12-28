@@ -80,11 +80,13 @@ GitHub Actions builds and tests VG for pushes to `main` and for pull requests. I
 
 ## Releases
 
-The version is in the `project` line of `CMakeLists.txt`, and the release notes are in `.github/release.md`. After both are committed to `main`, first run Release by hand on the Actions page of GitHub. It makes the archives for Windows and Linux and tries them without build tools on Windows Server 2022 and 2025 and on the Ubuntu versions from 18.04 to 26.04. If it succeeds, push a tag whose name is `v` followed by the version:
+Set an unused version in the `project` line of `CMakeLists.txt` and update `.github/release.md`. After committing both to `main`, run **Release** manually in GitHub Actions. It tests the compiler archives without build tools on Windows Server 2022 and 2025 and on Ubuntu 18.04 through 26.04. A manual run leaves the two archives and one cross-platform `vg-language.vsix` in **Artifacts** for inspection. It creates no release.
+
+After checking the artifacts, tag the tested commit. Replace `X.Y.Z` with the version from `CMakeLists.txt`.
 
 ```powershell
-git tag v0.1.1
-git push origin v0.1.1
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
 
-GitHub Actions makes the archives again and creates a draft of the release. The Windows machines of GitHub have no GPU. Before publishing, therefore unpack the archive of the draft on a Windows computer with a GPU and run the three commands of [Checking the installation](install.md#checking-the-installation). Then publish the draft on the Releases page.
+Pushing the tag rebuilds all three files and attaches them to a draft prerelease. GitHub's Windows runners have no GPU. On a Windows computer with a GPU, unpack the draft's Windows archive and run the three commands in [Checking the installation](install.md#checking-the-installation). [Install the VSIX](editor.md) from the draft and check navigation with that compiler. Then publish the draft on [Releases](https://github.com/Kaiyao-Ge/vg-api/releases).

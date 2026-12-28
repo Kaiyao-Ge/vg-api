@@ -1,6 +1,6 @@
 name: Release
 
-# A tag such as v0.1.0 makes a draft of a release with both packages. A manual run only makes and tries the packages.
+# A tag such as v0.1.0 makes a draft release. A manual run only builds and checks the packages.
 on:
   workflow_dispatch:
   push:
@@ -100,9 +100,39 @@ jobs:
           if ("$(.\vg run examples/compute/arrays.vg 2>&1)" -cnotmatch 'Vulkan') { throw 'The launcher failed' }
           .\vg build examples/graphics/lanterns.vg
 
+  vscode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Package the VS Code extension
+        working-directory: editors/vscode
+        run: |
+          mkdir -p ../../build
+          npm ci
+          npm run package
+
+      - name: Check the VSIX
+        run: |
+          unzip -t build/vg-language.vsix extension.vsixmanifest extension/package.json extension/extension.js \
+            extension/language-configuration.json extension/vg.tmLanguage.json \
+            extension/node_modules/vscode-languageclient/node.js
+          unzip -p build/vg-language.vsix extension/extension.js | node --check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vscode
+          path: build/vg-language.vsix
+          if-no-files-found: error
+
   draft:
     if: github.event_name == 'push'
-    needs: [try-linux, try-windows]
+    needs: [try-linux, try-windows, vscode]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -120,4 +150,4 @@ jobs:
           grep -F "project(vg VERSION ${GITHUB_REF_NAME#v} " CMakeLists.txt
           gh release create "$GITHUB_REF_NAME" --draft --prerelease --verify-tag \
             --title "VG ${GITHUB_REF_NAME#v}" --notes-file .github/release.md \
-            vg-windows-x64.zip vg-linux-x64.tar.gz
+            vg-windows-x64.zip vg-linux-x64.tar.gz vg-language.vsix

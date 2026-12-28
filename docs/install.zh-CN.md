@@ -6,7 +6,7 @@ VG 支持 Windows 和 Linux（包括 WSL），处理器须为 x86-64。可以下
 
 ## 下载
 
-在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面下载对应系统的文件，解压后在 `vg` 文件夹中打开终端。
+在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
 
 | 文件 | 系统 | 还需要 |
 |---|---|---|
@@ -49,7 +49,7 @@ Linux 上把 `.\vg` 写成 `./vg`：
 
 ## VS Code
 
-已有 VG 扩展包时，在“扩展”菜单中选择“从 VSIX 安装”，选中 `.vsix` 文件。要自己打包，请下载 VG 源码，按[编辑器支持](editor.zh-CN.md)中的步骤操作。
+VS Code 扩展可选装。如果 **Assets** 中有 `vg-language.vsix`，可单独下载。Windows 和 Linux 使用同一个文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
 
 打开你信任的项目文件夹，把 `vg.executable` 设为编译器的绝对路径（Windows 上是 `vg.exe`，Linux 上是 `vg`）。打开 `.vg` 文件后，扩展会自动启动 `vg lsp`，提供诊断、补全和跳转。设置留空或工作区不受信任时，只有语法高亮。
 

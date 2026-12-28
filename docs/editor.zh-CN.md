@@ -8,7 +8,13 @@
 
 ### 安装扩展
 
-**已有 VSIX 文件时**，在 VS Code 扩展面板中选择 **… → 从 VSIX 安装…**，打开 `vg-language.vsix`。安装包已包含语言客户端，使用时无需另装 Node.js 或 npm。
+**从 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 下载。** 选择 **Assets** 中列有 `vg-language.vsix` 的版本，下载该文件和对应系统的编译器（`vg-windows-x64.zip` 或 `vg-linux-x64.tar.gz`）。只解压编译器压缩包。Windows 和 Linux 共用一个 VSIX，已包含语言客户端，使用时无需另装 Node.js 或 npm。
+
+在 **扩展 → … → 从 VSIX 安装…** 中选中 `vg-language.vsix`，或在下载目录中运行以下命令。
+
+```sh
+code --install-extension ./vg-language.vsix --force
+```
 
 **从源码打包 VSIX 时**，请准备较新版本的 Node.js 和 npm（已用 Node.js 24 和 npm 11 验证）。从仓库根目录执行以下命令。如果还没有 `build` 目录，先运行 `mkdir build`。npm 会下载客户端和打包工具。
 
