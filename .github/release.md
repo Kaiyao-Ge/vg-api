@@ -2,9 +2,23 @@
 
 VG is an experimental programming language in which compute and graphics are written in the same program. Its syntax and rules may change in later versions.
 
-## Changes
+## What's new in 0.2.0
 
-Use `vg check` to check multiple entry points without building the programs and add `--plan` to see the dispatch plan. The VS Code extension lets you jump between VG and C++.
+- **Compiler optimizations.** VG can fuse adjacent parallel loops across
+  function boundaries and eliminate intermediate arrays that are no longer
+  needed. Storage reuse has also improved for long-running simulations.
+- **Developer tools.** Check multiple entry points with `vg check`, inspect
+  execution plans with `--plan`, and use the VS Code extension for diagnostics,
+  completion and navigation between VG and C++.
+- **Native program loading.** VG now generates standard shared libraries
+  and delegates loading and relocation to the operating system.
+- **macOS developer preview.** Apple Silicon support includes native
+  computation, Vulkan through MoltenVK, and AppKit windows. Build from
+  source with Apple Command Line Tools.
+- **Reliability.** Improved compiler memory management, diagnostics,
+  numerical accuracy and GPU resource lifetime handling.
+
+Programs and C++ modules built with earlier versions must be rebuilt.
 
 ## Download
 
@@ -50,9 +64,18 @@ In a trusted workspace, set `vg.executable` to the absolute path of the extracte
 
 VG 是一门实验性编程语言，计算和图形写在同一个程序里。语言尚未冻结，后续版本可能改变语法和规则。
 
-### 改动
+### 0.2.0 更新内容
 
-`vg check` 可以一次检查多个入口，无需构建程序，加上 `--plan` 还可以查看派发计划。VS Code 扩展支持在 VG 和 C++ 之间双向跳转。
+- **编译优化**　支持跨函数合并相邻并行循环，消除不再使用的中间数组，
+  改善长时间运行的模拟程序中的存储复用。
+- **开发工具**　使用 `vg check` 检查多个入口，通过 `--plan` 查看执行计划。
+  VS Code 扩展支持诊断、自动补全以及 VG 与 C++ 之间的双向跳转。
+- **原生程序装载**　VG 生成标准动态库，由操作系统负责装载和重定位。
+- **macOS 开发预览**　支持 Apple 芯片上的原生计算、MoltenVK 图形与计算、
+  AppKit 窗口。目前需要使用 Apple Command Line Tools 从源码构建。
+- **可靠性**　改善编译器内存管理、错误诊断、数值精度和 GPU 资源生命周期管理。
+
+使用旧版本构建的程序和 C++ 模块需要重新构建。
 
 ### 下载
 
