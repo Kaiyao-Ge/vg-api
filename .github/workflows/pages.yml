@@ -28,7 +28,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             cmake ninja-build libpng-dev libglm-dev libvulkan-dev libx11-dev
-          python3 -m pip install --target build/llvm llvmlite==0.48.0
+          cmake -P cmake/llvm.cmake
           cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/cmake --target install
 

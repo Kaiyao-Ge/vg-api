@@ -10,10 +10,8 @@ import unittest
 from . import tools
 from .cases import each
 from .differential import launched
+from .gpu import APPLICATIONS, DEVICE
 from .test_domains import BASE, FILL
-
-DEVICE = os.environ.get("VG_TEST_VULKAN")
-APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or ("native", *["vulkan"]*bool(DEVICE))
 
 
 def build(root, source, target, *flags):
@@ -77,6 +75,26 @@ cpu void main() {
 
 
 class ApplicationTest(unittest.TestCase):
+    @unittest.skipUnless("vulkan" in APPLICATIONS, "requires Vulkan")
+    def test_raw_programs_load_their_own_native_functions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            src, hook = root/"app.vg", root/"hook.c"
+            src.write_text(launched("extern cpu int answer(); cpu void main() { print(answer()); }"))
+            for value in (11, 22):
+                hook.write_text(f'''#include "vg_native.h"
+int32_t vg_ext_answer(vg_context* ctx, int32_t* result) {{ *result = {value}; return 0; }}
+''')
+                out = root / str(value)
+                subprocess.run([tools.VG, "build", src, "--target", "vulkan", "--native", hook, "--out", out],
+                               check=True)
+                path = out / "resources" if value == 11 else "resources"
+                cmd = [tools.launcher("vulkan"), "--raw", path, "--device", DEVICE or "RTX", "--headless"]
+                p = tools.start(cmd, out)
+                self.assertEqual(p.returncode, 0, p.stdout)
+                self.assertNotRegex(p.stdout, b"VUID-|SYNC-HAZARD|Validation Error")
+                self.assertIn(str(value).encode(), p.stdout.splitlines())
+
     def test_binary_float_files(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -173,7 +191,7 @@ cpu void main() {
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             module = Path(shutil.copytree(tools.host("bridge", target).with_suffix(".vg"), root/"bridge.vg"))
-            log = subprocess.check_output([tools.host("bridge", target), module], text=True)
+            log = subprocess.check_output([tools.host("bridge", target), module, DEVICE or "RTX"], text=True)
             self.assertIn("10\n", log)
             self.assertIn("VG E0301  extern scale: bad scale", log)
             self.assertIn("app.vg:2:", log)
@@ -187,7 +205,7 @@ cpu void main() {
             (root/"newer.vg").write_text(code)
             subprocess.run([tools.VG, "module", root/"newer.vg", "--target", target, "--export", "change",
                             "--out", module], check=True)
-            return subprocess.run([program, module], capture_output=True, text=True)
+            return subprocess.run([program, module, DEVICE or "RTX"], capture_output=True, text=True)
 
         extern = "extern cpu float scale(inout Array<int> x, float k);"
         change = "cpu float change(Array<int>& data, float k) { return scale(data,k); }"

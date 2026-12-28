@@ -45,7 +45,7 @@ function(vg_add_module target source)
   get_filename_component(source "${source}" ABSOLUTE)
   set(outputs "${out}/vg_module.hpp" "${out}/vg_native.h" "${out}/app.o")
   if(VG_TARGET STREQUAL "vulkan")
-    list(APPEND outputs "${out}/plan.txt")
+    list(APPEND outputs "${out}/plan.txt" "${out}/globals.bin" "${out}/meshes.bin")
   endif()
   add_custom_command(OUTPUT ${outputs}
     COMMAND "${VG_COMPILER}" module "${source}" --target "${VG_TARGET}" --export ${ARGN} --out "${out}"
@@ -81,12 +81,37 @@ if(MINGW)
 endif()
 install(TARGETS vg DESTINATION vg)
 
-file(GLOB llvm "${PROJECT_SOURCE_DIR}/build/llvm/llvmlite/binding/*llvmlite.*" "${PROJECT_SOURCE_DIR}/build/llvm/llvmlite.libs/*")
-if(NOT llvm)
-  message(FATAL_ERROR "LLVM is missing: python -m pip install --target build/llvm llvmlite==0.48.0")
+include(cmake/llvm.cmake)
+if(WIN32)
+  set(llvm_input "${llvm_dir}/runtimes/win-x64/native/LLVM-C.dll")
+else()
+  set(llvm_input "${llvm_dir}/llvm/lib/libLLVMPasses.a")
 endif()
-file(COPY ${llvm} DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/llvm")
-install(FILES ${llvm} DESTINATION vg/llvm)
+if(NOT EXISTS "${llvm_input}" OR NOT EXISTS "${llvm_dir}/LICENSE.TXT")
+  message(FATAL_ERROR "LLVM is missing: cmake -P cmake/llvm.cmake")
+endif()
+if(WIN32)
+  set(llvm "${CMAKE_CURRENT_BINARY_DIR}/llvm/LLVM-C.dll")
+  add_custom_command(OUTPUT "${llvm}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/llvm"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${llvm_input}" "${llvm}"
+    DEPENDS "${llvm_input}" VERBATIM)
+else()
+  # Pull in the C API and the x86 backend without linking the compiler itself to LLVM.
+  file(GLOB archives "${llvm_dir}/llvm/lib/libLLVM*.a")
+  set(llvm "${CMAKE_CURRENT_BINARY_DIR}/llvm/libLLVM.so")
+  add_custom_command(OUTPUT "${llvm}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/llvm"
+    COMMAND "${CMAKE_CXX_COMPILER}" -shared -s -static-libstdc++ -static-libgcc -Wl,--no-undefined
+      -Wl,-u,LLVMInitializeX86TargetInfo,-u,LLVMInitializeX86Target,-u,LLVMInitializeX86TargetMC,-u,LLVMInitializeX86AsmPrinter
+      -Wl,-u,LLVMContextCreate,-u,LLVMGetErrorMessage,-u,LLVMVerifyModule,-u,LLVMParseIRInContext2
+      -Wl,-u,LLVMRunPasses,-u,LLVMCreateTargetMachine
+      -Wl,--start-group ${archives} -Wl,--end-group -ldl -lpthread -lm -lrt -o "${llvm}"
+    DEPENDS ${archives} VERBATIM)
+endif()
+add_custom_target(llvm_library DEPENDS "${llvm}")
+add_dependencies(compiler llvm_library)
+install(FILES "${llvm}" DESTINATION vg/llvm)
 
 if(MINGW)
   get_filename_component(bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
@@ -159,7 +184,7 @@ install(DIRECTORY lib examples docs assets DESTINATION vg COMPONENT package EXCL
   PATTERN "*.cpp" EXCLUDE PATTERN CMakeLists.txt EXCLUDE PATTERN site EXCLUDE)
 install(FILES README.md README.zh-CN.md LICENSE DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL)
 install(FILES runtime/extern.c DESTINATION vg/runtime COMPONENT package EXCLUDE_FROM_ALL)
-install(DIRECTORY build/llvm/llvmlite-0.48.0.dist-info/licenses DESTINATION vg/llvm COMPONENT package EXCLUDE_FROM_ALL)
+install(FILES "${llvm_dir}/LICENSE.TXT" DESTINATION vg/llvm/licenses COMPONENT package EXCLUDE_FROM_ALL)
 
 # The documentation as pages with a search field, in build/docs.
 find_program(DOXYGEN doxygen)

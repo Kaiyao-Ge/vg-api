@@ -21,9 +21,14 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev spirv-tools
-          python3 -m pip install --target build/llvm llvmlite==0.48.0
+          cmake -P cmake/llvm.cmake
           cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/cmake --target install
+
+      - name: Check for leaks in the LLVM backend
+        run: |
+          g++ -std=c++20 -O1 -g -fsanitize=address -fno-omit-frame-pointer compiler/llvm.cpp tests/llvm.cpp -ldl -o build/llvm-test
+          ASAN_OPTIONS=detect_leaks=1 build/llvm-test build/cmake/llvm
 
       - name: Test the compiler and CPU execution
         run: |
@@ -86,7 +91,10 @@ jobs:
           cmp build/result/heat.pgm build/viewer/heat.pgm
           cmp build/result/preview.png build/viewer/preview.png
           VG_TEST_VULKAN=llvmpipe python3 -m tests test_targets.ThermalComputeTest test_fluid test_differential
-          VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m tests test_shapes
+          VG_TEST_VULKAN=llvmpipe VG_TEST_TARGETS=vulkan python3 -m tests test_shapes test_lengths \
+            test_modules.ModuleTest.test_a_changed_import_compiles_the_module_again \
+            test_app.ApplicationTest.test_raw_programs_load_their_own_native_functions \
+            test_app.ApplicationTest.test_cpp_calls_vg_calls_native_and_failure_does_not_publish_vulkan
           VG_TEST_VULKAN=llvmpipe python3 -m tests \
             test_composition test_indexed_updates test_ports test_record_returns \
             test_storage.StorageTest test_storage.BindingGpuTest test_values test_versions \

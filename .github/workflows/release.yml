@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Get LLVM
-        run: python3 -m pip install --target build/llvm llvmlite==0.48.0
+        run: cmake -P cmake/llvm.cmake
 
       - name: Make the package on the oldest system
         run: docker run --rm -v "$PWD:/vg" -w /vg ubuntu:18.04 sh .github/linux-package.sh
@@ -56,13 +56,10 @@ jobs:
           msystem: UCRT64
           pacboy: gcc:p cmake:p ninja:p libpng:p glm:p vulkan-headers:p
 
-      # The Python of MSYS2 does not accept the packages for Windows.
-      - name: Get LLVM
-        run: python -m pip install --target build/llvm llvmlite==0.48.0
-
       - name: Build VG
         shell: msys2 {0}
         run: |
+          cmake -P cmake/llvm.cmake
           cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build/cmake --target install
 

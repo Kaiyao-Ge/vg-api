@@ -31,7 +31,9 @@ The first command runs all tests. The other two run only the given modules or cl
 
 On Windows, the GPU tests turn on the Vulkan validation layers and synchronization validation by default. Any message counts as a failure.
 
-Opening a GPU takes longer than most test programs run. So each test process starts one compiler and one launcher that stay open and handle its programs one after the other (`tests/serve/`). They call the same functions as `vg` and `launchers/vulkan`. If one of them crashes, the current test fails and the next test starts a new one. The validation layer reports objects that were never destroyed only when the GPU is closed, so such a message appears at the end of the run and does not name the test. Tests of the command line, of finished programs and of C++ projects start the real programs.
+Opening a GPU takes longer than most test programs run. So each test process starts one compiler and one launcher that stay open and handle its programs one after the other (`tests/serve/`). They call the same functions as `vg` and `launchers/vulkan`. If one of them crashes, the current test fails and the next test starts a new one. The validation layer reports objects that were never destroyed only when the GPU is closed, so such a message appears at the end of the run and does not name the test.
+
+Tests of the command line, of finished programs and of C++ projects start the real programs. Each program with a native library also gets its own launcher process, because the library stays loaded until the process exits.
 
 The C++ programs that call VG in the tests are in `tests/hosts/`. They are compiled together with VG and link the same runtime as the launchers, so the runtime is compiled only once. Three tests compile the runtime again in a project that adds VG with `add_subdirectory`: `test_targets.ThermalComputeTest`, which builds the [thermal](../examples/simulation/thermal/main.cpp) example, the test with Visual C++, and the test that changes an imported file.
 

@@ -169,6 +169,6 @@ VG is released under the [MIT License](LICENSE). The following parts come from o
 - [examples/compute/cuda-samples](examples/compute/cuda-samples/LICENSE) is adapted from the NVIDIA CUDA Samples.
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) is adapted from micrograd by Andrej Karpathy.
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) is ported from WebGL Fluid Simulation by Pavel Dobryakov.
-- The build uses the LLVM that comes with llvmlite. Its license is installed with the package.
+- VG uses LLVM 22.1.8 to generate CPU code. The package includes its license.
 - The downloads from Releases also contain libpng, zlib and Vulkan-Hpp, and the Windows download also contains the MinGW-w64 runtime. Their licenses are in the folder `licenses/` of the package.
 - `assets/coffee.png` is a photograph by Rachel Michetti, taken from [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html) and released under CC0.

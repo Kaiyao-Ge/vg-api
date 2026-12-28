@@ -1,13 +1,25 @@
 """Compare generated programs with the independent interpreter."""
+import subprocess
 import unittest
+from unittest.mock import patch
 
+from . import tools
 from .cases import each
-from .differential import check, generate, generate_values, mismatch, shrink, variants
+from .differential import check, generate, generate_values, mismatch, observe, shrink, variants
+from .gpu import APPLICATIONS, GpuTest
 from .reference import evaluate
-from .test_app import APPLICATIONS
 
 
 class DifferentialTest(unittest.TestCase):
+    def test_validation_errors_survive_an_expected_failure(self):
+        def fail(*args):
+            return subprocess.CompletedProcess([], 1, b"VUID-simulated\nVG E0201  Array index out of bounds\n")
+        with patch.object(tools, "emit"), patch.object(tools, "start", fail):
+            with self.assertRaisesRegex(RuntimeError, "VUID-simulated"):
+                GpuTest().report("", ["vulkan"])
+            with self.assertRaisesRegex(RuntimeError, "VUID-simulated"):
+                observe("", "vulkan", {})
+
     def test_seed_replay(self):
         for seed in range(12):
             source = generate(seed)

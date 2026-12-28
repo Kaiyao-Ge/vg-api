@@ -252,6 +252,9 @@ static void emit(const Arguments& arguments) {
       auto& list = files["module.d"] = escaped(arguments.out / "vg_module.hpp") + ":";
       for (auto file : std::set<string_view>(program.files.begin(), program.files.end()))
         list += " " + escaped(fromUtf8(file));
+      // Only compilation tells us which shaders the module needs. Rebuild if any of them disappears.
+      for (auto& [name, data] : files)
+        if (name.ends_with(".spv")) list += " " + escaped(arguments.out / name);
       list += "\n";
     }
   }

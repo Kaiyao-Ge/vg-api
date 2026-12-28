@@ -10,8 +10,10 @@ Download the file for your system from the [Releases](https://github.com/Kaiyao-
 
 | File | System | Also required |
 |---|---|---|
-| `vg-windows-x64.zip` | Windows 10 or later | The [Microsoft Visual C++ runtime](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist), because LLVM depends on it. Most Windows installations already have it |
-| `vg-linux-x64.tar.gz` | Ubuntu 18.04 or later, or another system with glibc 2.27 or later | libstdc++ and zlib, because LLVM depends on them. Most installations already have them. Using the GPU also requires the Vulkan loader, and opening a window also requires libX11 |
+| `vg-windows-x64.zip` | Windows 10 or later | No additional libraries |
+| `vg-linux-x64.tar.gz` | Ubuntu 18.04 or later, or another system with glibc 2.27 or later | The Vulkan loader to use the GPU and libX11 to open windows |
+
+Older packages that contain llvmlite also need the [Microsoft Visual C++ runtime](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) on Windows or libstdc++ and zlib on Linux.
 
 To use the GPU and open windows on Ubuntu, install these libraries:
 
@@ -52,8 +54,7 @@ You need these tools:
 | CMake, Ninja | CMake 3.25 or later | Build |
 | GCC | 13 or later. On Windows, use MinGW-w64 | Compile VG |
 | libpng, zlib | libpng 1.6 | Read and write pictures |
-| LLVM | 22.1, taken from llvmlite 0.48.0 | Generate CPU code |
-| Python and pip | 3.10 or later | Only to obtain LLVM |
+| LLVM | 22.1.8, downloaded by CMake | Generate CPU code |
 | Vulkan SDK, GLM | Vulkan 1.3 | Only for the `vulkan` target |
 | X11 headers | | Only for the `vulkan` target on Linux |
 
@@ -62,21 +63,23 @@ Without the Vulkan SDK, only the `native` target is compiled.
 Install the dependencies on Ubuntu 24.04:
 
 ```sh
-sudo apt-get install cmake ninja-build g++ libpng-dev python3-pip \
+sudo apt-get install cmake ninja-build g++ libpng-dev \
   libvulkan-dev libglm-dev libx11-dev
 ```
 
 On Windows, install the [Vulkan SDK](https://vulkan.lunarg.com/), then a MinGW-w64 that includes libpng, for example the UCRT64 environment of MSYS2.
 
-Run these commands in the root of the repository. On Linux, write `python3` instead of `python`:
+Run these commands in the root of the repository. To update an existing build, run all three again. You can keep your `build/` directory.
 
 ```powershell
-python -m pip install --target build/llvm llvmlite==0.48.0
+cmake -P cmake/llvm.cmake
 cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cmake --target install
 ```
 
-The first command downloads llvmlite to `build/llvm/`. VG uses only the LLVM dynamic library in it, not its Python code. The result of the build is in `build/vg/`. `vg.cmd` and `vg` in the root of the repository start it. Run the commands of [Checking the installation](#checking-the-installation) in the root as well. If you compiled only the `native` target, run only the first of them. The other two need `vulkan`.
+The first command downloads LLVM to `build/llvm/22.1.8/`. On Windows, VG uses `LLVM-C.dll` from the NuGet package `libLLVM.runtime.win-x64`. On Linux, the build links `libLLVM.so` from the static libraries in the `xtc-llvm-dev` 22.1.8.2 wheel. Neither build requires Python.
+
+The result of the build is in `build/vg/`. `vg.cmd` and `vg` in the root of the repository start it. Run the commands of [Checking the installation](#checking-the-installation) in the root as well. If you compiled only the `native` target, run only the first of them. The other two need `vulkan`.
 
 ### Packaging
 
@@ -91,8 +94,8 @@ cmake --install build/cmake --prefix dist --component package
 
 | Symptom | Solution |
 |---|---|
-| CMake reports `LLVM is missing` | Run the first command (`pip`) before CMake |
-| When you run a program, an error says that `launchers/vulkan` does not exist | Vulkan was not found during the build. Install the Vulkan SDK, then run the two `cmake` commands again |
+| CMake reports `LLVM is missing` | Run `cmake -P cmake/llvm.cmake` before configuring the build |
+| When you run a program, an error says that `launchers/vulkan` does not exist | Vulkan was not found during the build. Install the Vulkan SDK, then run the last two `cmake` commands again |
 | A program reports `Vulkan is missing` or `No Vulkan driver was found` | Install the GPU driver, and on Linux also the Vulkan loader |
 | A program reports that the GPU has Vulkan 1.2 or older | Install a newer driver. If the computer has another GPU, select it with `--device` |
 | The computer has no GPU that supports Vulkan 1.3 | Run compute programs with `--target native`. On Ubuntu 22.04 or later you can install llvmpipe (package `mesa-vulkan-drivers`) and add `--device llvmpipe` to draw on the CPU |

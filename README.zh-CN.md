@@ -169,6 +169,6 @@ VG 按 [MIT 许可证](LICENSE)发布。下列内容来自他人，保留各自�
 - [examples/compute/cuda-samples](examples/compute/cuda-samples/LICENSE) 改写自 NVIDIA CUDA Samples。
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) 改写自 Andrej Karpathy 的 micrograd。
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) 移植自 Pavel Dobryakov 的 WebGL Fluid Simulation。
-- 构建时使用 llvmlite 附带的 LLVM，它的许可随发布包一起安装。
+- VG 使用 LLVM 22.1.8 生成 CPU 代码，发布包中附有 LLVM 的许可。
 - 从 Releases 下载的版本还包含 libpng、zlib 和 Vulkan-Hpp，Windows 版另外包含 MinGW-w64 运行库。它们的许可在包内的 `licenses/` 中。
 - `assets/coffee.png` 是 Rachel Michetti 拍摄的照片，取自 [scikit-image](https://scikit-image.org/docs/stable/api/skimage.data.html)，以 CC0 发布。

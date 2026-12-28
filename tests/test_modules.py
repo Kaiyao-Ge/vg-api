@@ -12,9 +12,8 @@ import unittest
 
 from . import tools
 from .cases import each
-from .gpu import GpuTest
+from .gpu import APPLICATIONS, DEVICE, GpuTest
 from .programs import parse, products, text
-from .test_app import APPLICATIONS, DEVICE
 
 
 class ModuleTest(unittest.TestCase):
@@ -143,7 +142,7 @@ int main() {{
             f'"vg: {name} is a macro in this program, give the export another name"' for name in ("EOF", "stdin")])
 
     def test_a_changed_import_compiles_the_module_again(self):
-        """The rule of vg_add_module in a project that adds VG. This builds the runtime and the module, not the program."""
+        """Rebuild the client after changing only the imported GPU function or removing a shader."""
         self.put("CMakeLists.txt", f"""
 cmake_minimum_required(VERSION 3.25)
 project(client LANGUAGES CXX)
@@ -151,14 +150,30 @@ add_subdirectory("{tools.HERE.as_posix()}" vg EXCLUDE_FROM_ALL)
 add_executable(app main.cpp)
 vg_add_module(app app.vg scale)
 """)
-        self.put("main.cpp", "")
-        self.put("app.vg", 'import "ops.vg";')
-        code = self.root / "build/app.vg/app.o"
-        def build(factor):
-            self.put("ops.vg", f"cpu int scale(int x) {{ return {factor}*x; }}")
-            tools.cmake(self.root, self.root / "build", "app.vg/app.o", "-DVG_TARGET=native")
-            return code.read_bytes()
-        self.assertNotEqual(build(5), build(7))
+        self.put("main.cpp", """
+#include "vg_module.hpp"
+int main(int, char** argv) {
+    vg::run({.device=argv[1]}, [](vg::Module& m) { std::cout << m.scale(3) << '\\n'; });
+}
+""")
+        self.put("app.vg", """import "ops.vg";
+cpu int scale(int x) { Array<int> a(1); a[0] = x; apply(&a); return a[0]; }
+""")
+        for target in APPLICATIONS:
+            folder = self.root / target
+            def check(value):
+                tools.cmake(self.root, folder, "app", f"-DVG_TARGET={target}")
+                p = subprocess.run([folder / ("app" + tools.EXE), DEVICE or ""], text=True, capture_output=True)
+                self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+                self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
+                self.assertIn(str(value), p.stdout.splitlines())
+            for factor in (5, 7):
+                self.put("ops.vg", "gpu void apply(Array<int>& a) { parallel for (int i : range(1)) "
+                         f"a[i] *= {factor}; }}")
+                check(3 * factor)
+            if target == "vulkan":
+                (folder / "app.vg/0.comp.spv").unlink()
+                check(21)
 
     def test_module_diagnostics_preserve_import_location(self):
         self.put("sub.vg", "\ncpu void api(Array<vec3> a){}")

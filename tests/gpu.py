@@ -10,6 +10,8 @@ import unittest
 
 from . import tools
 
+DEVICE = os.environ.get("VG_TEST_VULKAN")
+APPLICATIONS = tuple(os.environ.get("VG_TEST_TARGETS", "").split()) or ("native", *["vulkan"]*bool(DEVICE))
 STORAGE = os.environ.get("VG_TEST_STORAGE", "device")  # llvmpipe has no separate device memory and needs "mapped".
 # The layer of Ubuntu 24.04 reports a read after write in the depth resolve that ends a pass. Newer ones do not.
 RESOLVES = {"VK_LAYER_MESSAGE_ID_FILTER": "0xe4d96472"} if "VG_OLD_LAYER" in os.environ else {}
@@ -44,7 +46,7 @@ class GpuTest(unittest.TestCase):
         _, values, stats = self.execute(source, storage, **options)
         return values, stats
 
-    def report(self, source, targets=("vulkan", "native")):
+    def report(self, source, targets=APPLICATIONS):
         """Run a program that fails. Returns what it prints and the error, which depend on neither target nor fusion."""
         found = set()
         for target in targets:

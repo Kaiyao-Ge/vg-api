@@ -58,9 +58,15 @@ valid = set()  # The hashes of the shaders that spirv-val accepts.
 def start(command, folder=None, text=b""):
     """Run a command in this folder with this input. Returns the process with all its output."""
     options = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
-    if command[0] not in SERVERS:
+    # The launcher loads a program's native library once, for the lifetime of the process.
+    service = SERVERS.get(command[0])
+    if command[0] == launcher("vulkan") and len(command) >= 3 and command[1] == "--raw":
+        resources = Path(folder or ".") / command[2]
+        if (resources / "native.dll").exists() or (resources / "native.so").exists():
+            service = None
+    if not service:
         return subprocess.run(command, cwd=folder, input=text, **options)
-    key = SERVERS[command[0]], *sorted(os.environ.items())
+    key = service, *sorted(os.environ.items())
     if key not in servers:
         # Otherwise the validation layer reports an error at most ten times per process.
         env = {**os.environ, "VK_LAYER_ENABLE_MESSAGE_LIMIT": "0"}
@@ -143,9 +149,9 @@ def render(source, out, device="", *, storage="mapped", frames=None, target="vul
     run = start(command, out)
     run.stdout = run.stdout.decode("utf8", "surrogateescape").replace("\r\n", "\n")
     print(run.stdout, end="")
-    run.check_returncode()
     if re.search("VUID-|SYNC-HAZARD|Validation Error", run.stdout):
-        raise ValueError("Vulkan validation failed")
+        raise RuntimeError(run.stdout)
+    run.check_returncode()
     raw = out / "frame.rgba"
     if not raw.exists():
         return None

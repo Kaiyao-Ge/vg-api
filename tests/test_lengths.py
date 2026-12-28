@@ -3,10 +3,9 @@ import unittest
 
 from .cases import each
 from .differential import launched, mismatch, observe
-from .gpu import GpuTest
+from .gpu import APPLICATIONS, GpuTest
 from .programs import parse
 from .reference import evaluate
-from .test_app import APPLICATIONS
 from .test_domains import SPLIT, ZIP
 from .test_filter import SOURCE as OBJECTS
 

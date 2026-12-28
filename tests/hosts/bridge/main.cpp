@@ -13,7 +13,7 @@ extern "C" int32_t vg_ext_scale(vg_context* ctx, int32_t* x, int32_t n, float k,
 }
 int main(int, char** argv) try {
     place = std::filesystem::path(argv[1]) / "vg_module.hpp";
-    vg::run({}, [](auto& m) {
+    vg::run({.device=argv[2]}, [](auto& m) {
         auto a = m.array(std::vector<int>{3,4});
         std::cout << m.change(a, 2.5f) << '\n';
         try { m.change(a, -1); }
