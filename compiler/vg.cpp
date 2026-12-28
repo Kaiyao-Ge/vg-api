@@ -5,9 +5,10 @@
 #include <random>
 #include <set>
 
-#include "compile.hpp"
+#include "check.hpp"
 #include "files.hpp"
 #include "llvm.hpp"
+#include "lsp.hpp"
 #include "native.hpp"
 #include "streams.hpp"
 #include "text.hpp"
@@ -46,6 +47,8 @@ constexpr string_view USAGE = R"(Build and run VG programs.
 
   vg run SOURCE [OPTION]... [-- ARGUMENT...]   Build a program and start it
   vg build SOURCE [OPTION]...                  Build a program
+  vg check FILE...|DIR [OPTION]...             Check programs through dispatch planning without building them
+  vg lsp                                       Start the language server on standard input and output
   vg module SOURCE --export FUNCTION... --out FOLDER
                                                Make functions that a C++ program can call
   vg emit SOURCE --out FOLDER [OPTION]...      Write what the compiler makes, for VG developers.
@@ -55,7 +58,11 @@ constexpr string_view USAGE = R"(Build and run VG programs.
 
   --target vulkan|native   Where gpu functions run. A program without any runs on the CPU
   --out FOLDER             Folder that this application or module owns
-  --native FILE            Add a C or C++ source file (run, build)
+  --native FILE            Add C or C++ source (run, build) or check it without linking (check)
+  --abi                    Write C declarations and names for all extern cpu functions (emit)
+  --export FUNCTION...     Select the functions called from C++ (module, emit, check)
+  --json                   Print one JSON report (check)
+  --plan                   Include dispatch and storage decisions in the JSON report (check)
   --dump-plan              Show dispatches, origins and array access (run, build)
   --after PLACE            Stop there and write the program as text (emit)
   --no-fuse                Disable loop inference, fusion and draw grouping (emit)
@@ -66,15 +73,15 @@ struct Arguments {
   fs::path source, out;
   Options options;
   std::string after;
-  std::vector<fs::path> native, program;
-  bool dumpPlan = false;
+  std::vector<fs::path> native, program, inputs;
+  bool dumpPlan = false, json = false, plan = false, abi = false;
 };
 
 static Arguments parse(const std::vector<std::string>& words) {
   Arguments result;
   auto wrong = [](const std::string& message) { throw Error(message + ". Run vg alone for help"); };
   auto& command = result.command = words[0];
-  if (!std::set<string_view>{"run", "build", "module", "emit"}.contains(command)) wrong("Unknown command " + command);
+  if (!among(command, "run", "build", "module", "emit", "check", "lsp")) wrong("Unknown command " + command);
   for (size_t i = 1; i < words.size(); ++i) {
     const auto& word = words[i];
     auto option = [&](string_view name, string_view commands) {
@@ -86,16 +93,22 @@ static Arguments parse(const std::vector<std::string>& words) {
     };
     if (option("--", "run")) {
       while (++i < words.size()) result.program.push_back(fromUtf8(words[i]));
-    } else if (option("--target", "run build module emit")) {
+    } else if (option("--target", "run build module emit check lsp")) {
       result.options.target = value();
       if (!among(result.options.target, "vulkan", "native")) wrong("The target is vulkan or native");
     } else if (option("--out", "run build module emit")) {
       result.out = fs::absolute(fromUtf8(value())).lexically_normal();
-    } else if (option("--native", "run build")) {
-      result.native.push_back(fromUtf8(value()));
+    } else if (option("--native", "run build check")) {
+      result.native.push_back(fs::absolute(fromUtf8(value())));
+    } else if (option("--abi", "emit")) {
+      result.abi = true;
     } else if (option("--dump-plan", "run build")) {
       result.dumpPlan = true;
-    } else if (option("--export", "module emit")) {
+    } else if (option("--json", "check")) {
+      result.json = true;
+    } else if (option("--plan", "check")) {
+      result.plan = result.json = true;
+    } else if (option("--export", "module emit check")) {
       result.options.exports.push_back(value());
       while (i + 1 < words.size() && !words[i + 1].starts_with("--")) result.options.exports.push_back(words[++i]);
     } else if (option("--after", "emit")) {
@@ -105,16 +118,68 @@ static Arguments parse(const std::vector<std::string>& words) {
       result.options.fuse = false;
     } else if (option("--reference", "emit")) {
       result.options.reference = true;
-    } else if (result.source.empty() && !word.starts_with("--")) {
+    } else if (command == "check" && !word.starts_with("--")) {
+      result.inputs.push_back(fromUtf8(word));
+    } else if (command != "lsp" && result.source.empty() && !word.starts_with("--")) {
       result.source = word == "-" ? fs::path(word) : resolved(fromUtf8(word));
     } else {
       wrong("Unexpected " + word);
     }
   }
-  if (result.source.empty()) wrong("vg " + command + " needs a source file");
+  if (command != "lsp" && result.source.empty() && result.inputs.empty()) wrong("vg " + command + " needs a source file");
   if ((command == "module" || command == "emit") && result.out.empty()) wrong("vg " + command + " needs --out");
   if (command == "module" && result.options.exports.empty()) wrong("vg module needs --export");
+  if (result.abi && (!result.options.exports.empty() || !result.after.empty() || !result.options.fuse ||
+                     result.options.reference))
+    wrong("--abi cannot be combined with --export, --after, --no-fuse or --reference");
   return result;
+}
+
+static std::string compileNative(string_view declarations, const std::vector<fs::path>& sources,
+                                 const Program* program = nullptr);
+
+static int checkFiles(const Arguments& arguments) {
+  std::vector<Check> results;
+  std::set<fs::path> seen;
+  auto options = arguments.options;
+  std::function<void(string_view)> checkNative;
+  if (!arguments.native.empty()) checkNative = [&](string_view header) { compileNative(header, arguments.native); };
+  for (auto& path : arguments.inputs) {
+    auto invalid = [&](const std::string& message) {
+      auto& result = results.emplace_back();
+      result.source = fs::absolute(path);
+      result.error.emplace("E0101", message, nullptr);
+      result.error->path = utf8(result.source);
+    };
+    try {
+      auto source = resolved(path);
+      std::vector<fs::path> entries{source};
+      if (fs::is_directory(source)) {
+        if (!options.exports.empty()) {
+          invalid("Give the source file of the module with --export");
+          continue;
+        }
+        entries = discover(source);
+        if (entries.empty()) invalid("No VG entry in " + utf8(source));
+      }
+      for (auto& entry : entries)
+        if (seen.insert(entry).second) {
+          options.source = entry;
+          results.push_back(check(options, arguments.plan, checkNative));
+        }
+    } catch (const fs::filesystem_error& error) {
+      invalid("Cannot access " + utf8(error.path1()));
+    }
+  }
+  if (arguments.json) say(std::cout, report(results, options).dump());
+  bool failed = false;
+  for (auto& result : results) {
+    if (result.error) failed = true;
+    if (arguments.json) continue;
+    if (result.error) say(std::cerr, join(utf8(result.source), "\n", result.error->what()));
+    else say(std::cout, join(utf8(result.source), " (", result.target, ") OK"));
+  }
+  return failed;
 }
 
 // The folder with lib/. The launchers, the samples and LLVM lie beside this program.
@@ -145,37 +210,52 @@ static fs::path compiler(const char* variable, std::initializer_list<const char*
   throw Error(join("extern cpu functions need a compiler. Set ", variable, " to one that takes GCC options"));
 }
 
-// Compile the user's extern cpu functions into one library that the launcher loads.
-static std::string linkLibrary(const Program& program, const std::vector<fs::path>& sources) {
+// Force the same prototypes in every translation unit, even if the source forgets the include.
+// Only a build needs the support code, objects, C++ linker and reachable definitions.
+static std::string compileNative(string_view declarations, const std::vector<fs::path>& sources, const Program* program) {
   struct Folder : fs::path {
-    using path::path;
+    Folder() : path(fs::temp_directory_path() / join("vg-", std::random_device()())) {
+      if (!fs::create_directory(*this)) throw Error("Cannot create temporary folder " + utf8(*this));
+    }
     ~Folder() {
       std::error_code ignored;
       fs::remove_all(*this, ignored);
     }
-  } folder(fs::temp_directory_path() / join("vg-", std::random_device()()));
+  } folder;
   auto check = [](const std::vector<fs::path>& command) {
     if (start(command)) throw Error(utf8(command[0].filename()) + " failed");
   };
-  fs::create_directories(folder);
-  save(folder / "vg_native.h", header(program));
+  const auto include = folder / "vg_native.h";
+  save(include, declarations);
   const auto cxx = [] { return compiler("CXX", {"g++", "c++", "clang++"}); };
-  std::vector<fs::path> link{cxx(), "-shared"};
-#ifdef _WIN32
-  link.insert(link.end(), {"-static", "-Wl,--export-all-symbols"});
-#endif
-  // A missing definition should stop the build, not the finished program.
-  for (auto& [name, f] : program.functions)
-    if (f.external && f.provided.empty()) link.push_back(join("-Wl,--require-defined=vg_ext_", name));
+  std::vector<fs::path> link;
   auto all = sources;
-  all.insert(all.begin(), home() / "runtime/extern.c");
-  for (auto& source : all) {
-    const bool c = source.extension() == ".c";
-    const auto object = folder / join(link.size(), ".o");
-    check({c ? compiler("CC", {"gcc", "cc", "clang"}) : cxx(), c ? "-std=c11" : "-std=c++20", "-O3", "-fPIC",
-           "-I", folder, "-I", home() / "runtime", "-c", source, "-o", object});
-    link.push_back(object);
+  if (program) {
+    link = {cxx(), "-shared"};
+#ifdef _WIN32
+    link.insert(link.end(), {"-static", "-Wl,--export-all-symbols"});
+#endif
+    for (auto& [name, f] : program->functions)
+      if (f.external && f.provided.empty()) link.push_back(join("-Wl,--require-defined=", symbol(name, f)));
+    all.insert(all.begin(), home() / "runtime/extern.c");
   }
+  for (auto& source : all) try {
+    const bool c = source.extension() == ".c";
+    std::vector<fs::path> command{c ? compiler("CC", {"gcc", "cc", "clang"}) : cxx(),
+                                  "-x", c ? "c" : "c++", c ? "-std=c11" : "-std=c++20", "-O3", "-fPIC",
+                                  "-I", folder, "-I", home() / "runtime", "-include", include};
+    if (program) {
+      link.push_back(folder / join(link.size(), ".o"));
+      command.insert(command.end(), {"-c", source, "-o", link.back()});
+    } else {
+      command.insert(command.end(), {"-fsyntax-only", source});
+    }
+    check(command);
+  } catch (Error& error) {
+    error.path = utf8(source);
+    throw;
+  }
+  if (!program) return {};
   link.insert(link.end(), {"-o", folder / LIBRARY});
   check(link);
   return contents(folder / LIBRARY);
@@ -212,7 +292,10 @@ static std::map<std::string, std::string> compiled(Program& program, const Optio
 }
 
 static fs::path build(const Arguments& arguments) {
-  auto program = compile(contents(arguments.source), Place::Plan, arguments.options);
+  auto options = arguments.options;
+  std::string declarations;
+  if (!arguments.native.empty()) options.nativeHeader = &declarations;
+  auto program = compile(contents(arguments.source), Place::Plan, options);
   if (arguments.dumpPlan) dumpPlan(program);
   for (auto& [name, f] : program.functions)
     if (f.external && f.provided.empty() && arguments.native.empty())
@@ -225,7 +308,7 @@ static fs::path build(const Arguments& arguments) {
   for (auto& entry : fs::directory_iterator(launcher.parent_path()))
     if (entry.path().extension() == ".dll") files.emplace_back(utf8(entry.path().filename()), contents(entry.path()));
   auto resources = compiled(program, arguments.options);
-  if (!arguments.native.empty()) resources[std::string(LIBRARY)] = linkLibrary(program, arguments.native);
+  if (options.nativeHeader) resources[std::string(LIBRARY)] = compileNative(declarations, arguments.native, &program);
   resources.erase("app.ll");
   for (auto& [name, data] : resources) files.emplace_back("resources/" + name, std::move(data));
   auto out = arguments.out;
@@ -238,7 +321,9 @@ static void emit(const Arguments& arguments) {
   const auto input = arguments.source == "-" ? std::string{std::istreambuf_iterator<char>(std::cin), {}}
                                              : contents(arguments.source);
   std::map<std::string, std::string> files;
-  if (const auto& after = arguments.after; !after.empty()) {
+  if (arguments.abi) {
+    files = nativeFiles(input, arguments.options);
+  } else if (const auto& after = arguments.after; !after.empty()) {
     files[after + ".ir"] = write(compile(input, *placeNamed(after), arguments.options));
   } else {
     auto program = compile(input, Place::Plan, arguments.options);
@@ -282,13 +367,15 @@ static int64_t play(const std::vector<fs::path>& command) {
 }
 
 static int run(const std::vector<std::string>& words) try {
-  Compilation compilation;
   if (words.empty()) return say(std::cout, std::string(USAGE)), 0;
   if (words == std::vector<std::string>{"--version"}) return say(std::cout, "VG " VG_VERSION), 0;
   auto arguments = parse(words);
   if (arguments.source != "-") arguments.options.source = arguments.source;
   arguments.options.library = home() / "lib";
   arguments.options.samples = beside("samples");
+  if (arguments.command == "lsp") return lsp(arguments.options);
+  if (arguments.command == "check") return checkFiles(arguments);
+  Compilation compilation;
   if (arguments.command == "module" || arguments.command == "emit") return emit(arguments), 0;
   const auto exe = build(arguments);
   if (arguments.command == "build") return say(std::cout, utf8(exe)), 0;

@@ -28,7 +28,7 @@ class RunnerTest(unittest.TestCase):
             source.write_text("extern cpu void die(); cpu void main() { die(); }")
             for code, text in (0, None), (1, None), (77, "77"), *[(0xC0000005, "0xC0000005")] * (os.name == "nt"):
                 with self.subTest(code):
-                    hooks.write_text(f"#include <stdlib.h>\nint vg_ext_die(void* c) {{ _Exit({code}); }}")
+                    hooks.write_text(f'#include <stdlib.h>\n#include "vg_native.h"\nint vg_ext_die(vg_context* c) {{ _Exit({code}); }}')
                     result = vg("run", source, "native", Path(folder) / "out", "--native", hooks)
                     self.assertEqual((result.returncode, result.stderr),
                                      (code, f"The program ended abnormally with code {text}\n" if text else ""))
@@ -129,7 +129,8 @@ code = subprocess.run(sys.argv[1:]).returncode
 print(hex(code & 0xFFFFFFFF), "then", kernel.GetConsoleOutputCP())"""
 PAGE_C = r"""#include <stdio.h>
 #include <windows.h>
-int vg_ext_page(void* c) {
+struct vg_context;
+int vg_ext_page(struct vg_context* c) {
     printf("program %u\n", GetConsoleOutputCP()), fflush(stdout);
     GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
     Sleep(20000);
@@ -405,6 +406,10 @@ class OutputTest(unittest.TestCase):
                 execute(["cmake", "--install", tools.HERE / "build/cmake", "--prefix", folder, *part],
                         stdout=subprocess.DEVNULL, check=True)
             root = Path(folder) / "vg"
+            for implementation in tools.LIB.glob("*.cpp"):
+                self.assertEqual((root / "lib" / implementation.name).read_bytes(), implementation.read_bytes())
+            self.assertFalse(list((root / "examples").rglob("*.cpp")))
+            self.assertFalse(list((root / "examples").rglob("CMakeLists.txt")))
             packaged = partial(execute, cwd=root, env=os.environ | {"PATH": ""}, capture_output=True, text=True)
             program = root / ("vg" + tools.EXE)
             result = packaged([program, "run", root / "examples/compute/chain.vg", "--target", "native"])

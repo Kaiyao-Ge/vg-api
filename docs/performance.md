@@ -10,13 +10,15 @@
 - It uses indirect dispatches and indirect draws. Later GPU work can then directly use the lengths and scalars that the GPU has computed, and the CPU usually does not have to wait. For the exceptions, see [Which operations wait for the GPU](compute.md#which-operations-wait-for-the-gpu).
 - It merges adjacent draws that have the same target, and arranges synchronization according to the actual reads and writes.
 
-Use `--dump-plan` to see the result:
+To inspect the compiler's decisions without building, use [`vg check FILE --plan`](cli.md#explain). The JSON plan can include alternatives for the same loop. To find out how many dispatches actually ran, read `dispatches` in the [program statistics](#measuring).
+
+For a text summary when building or running, add `--dump-plan`.
 
 ```powershell
 .\vg build examples/simulation/heat.vg --dump-plan
 ```
 
-There is one line for each dispatch, with its source location and the arrays that it reads and writes. `overwrite` means that the new version is filled directly, `preserve by copy` means that the old contents are copied first, and `dynamic overwrite` means that the choice is made at run time by comparing the lengths. `check writers` means that write conflicts are checked at run time. `no bounds checks if …` lists the conditions that are tested before the dispatch.
+Each `kernel=` line gives the source location and the arrays read and written. `overwrite` means that the new version is filled directly, `preserve by copy` means that the old contents are copied first, and `dynamic overwrite` means that the choice is made at run time by comparing the lengths. `check writers` means that write conflicts are checked at run time. `no bounds checks if …` lists the conditions that are tested before the dispatch.
 
 ## Which steps are fused
 

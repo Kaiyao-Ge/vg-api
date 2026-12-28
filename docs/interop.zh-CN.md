@@ -50,6 +50,20 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 
 完整规则见[规范第 9 节](spec.zh-CN.md#s9)。
 
+<a id="abi"></a>
+### 检查原生实现
+
+```powershell
+.\vg emit scale.vg --abi --out build/headers
+.\vg check scale.vg --native scale.c
+```
+
+`emit --abi` 只收集声明，可以使用没有 `main` 的接口文件。它在 `--out` 目录中覆盖两个同名文件。头文件 `vg_native.h` 列出源文件及其导入中的全部 `extern cpu` 原型。`vg_native.def` 为每个声明写一行 `VG_NATIVE(符号名)`。标准库符号以 `vg_lib_` 开头，用户符号以 `vg_ext_` 开头。启动器按这份列表注册服务。普通模块仍按选定的导出及其依赖生成自己的头文件。
+
+`check` 需要程序入口或 `--export`。指定 `--native` 后，它还会调用 C 编译器检查 `.c` 文件，调用 C++ 编译器检查其他源文件，均使用 `-fsyntax-only`。三个接受 `--native` 的命令都会强制每个源文件包含生成的头。过去漏含头的实现现在可能报错，例如把首个参数 `vg_context*` 写成了 `void*`。
+
+这一步能发现互相冲突的声明。C++ 实现漏写 `extern "C"` 时，形参类型不同的函数可能成为另一个重载。缺少定义或多个文件重复定义同一函数也可能通过语法检查。请用 `build` 验证链接。
+
 ## 从 C++ 调用 VG
 
 以下例子用 VG 更新一个数组，用 C++ 准备输入和读取结果。`field.vg`：

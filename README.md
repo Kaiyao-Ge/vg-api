@@ -6,7 +6,7 @@ VG is an experimental programming language in which compute and graphics are wri
 
 The default target is `vulkan`: VG compiles the compute and drawing code for the GPU to SPIR-V and runs it on the GPU through Vulkan. CPU code can also call a `gpu` function directly if the function contains no parallel loop and no whole-array operation. It then runs on the CPU. VG supports Windows and Linux.
 
-[Installation](docs/install.md) · [Tutorial](docs/tutorial.md) · [How programs are compiled](docs/process.md) · [Documentation](docs/index.md) ([web version](https://kaiyao-ge.github.io/vg-api/)) · [Examples](examples/README.md) · [Language specification](docs/spec.zh-CN.md) (in Chinese)
+[Installation](docs/install.md) · [VS Code](docs/editor.md) · [Tutorial](docs/tutorial.md) · [How programs are compiled](docs/process.md) · [Documentation](docs/index.md) ([web version](https://kaiyao-ge.github.io/vg-api/)) · [Examples](examples/README.md) · [Language specification](docs/spec.zh-CN.md) (in Chinese)
 
 | | | |
 |:---:|:---:|:---:|
@@ -137,6 +137,19 @@ You need only the `vg` command to write and run VG programs. Programs that call 
 
 A program that contains only CPU functions is built for `native` and does not use the GPU.
 
+### Checking programs and reading the plan
+
+Run `.\vg` without arguments to see whether your compiler supports `check`, `--plan` and `lsp`. If any are missing, [build VG from source](docs/install.md#compiling-from-source).
+
+```powershell
+.\vg check examples/simulation/thermal
+.\vg check examples/compute/pressure.vg --plan
+```
+
+The first command [checks both programs](docs/cli.md#check) in the folder without building or running them. It reports `OK` for `main.vg` and `viewer.vg` separately. The second prints the [dispatch plan](docs/cli.md#explain) as JSON. Look for `relax` to see how each iteration reads the old pressure from `p` and writes the new pressure to `vgNext_p`.
+
+You can also [install the VS Code extension](docs/editor.md) from a VSIX file. In a trusted workspace, set `vg.executable` to the absolute path of the compiler. The extension starts `vg lsp` for diagnostics, completion and navigation across files.
+
 ## Documentation
 
 | | |
@@ -160,7 +173,7 @@ VG is an experimental project. The syntax and the rules may change before the fi
 - The only numeric types are 32-bit `int` and `float`, and vectors and 4×4 matrices of `float`.
 - The `native` target runs on a single thread and supports compute only. Its `gpu` functions cannot use vectors or matrices.
 - Ray tracing, geometry shaders, tessellation and mesh shaders are not supported yet.
-- There is no editor plugin, debugger or package manager yet.
+- There is no debugger or package manager yet.
 
 ## License
 

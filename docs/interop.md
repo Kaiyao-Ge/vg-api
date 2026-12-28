@@ -50,6 +50,20 @@ The result is `42`. This needs a C and C++ compiler on your machine. You can sel
 
 For the complete rules, see [section 9 of the specification](spec.zh-CN.md#s9) (in Chinese).
 
+<a id="abi"></a>
+### Checking a native implementation
+
+```powershell
+.\vg emit scale.vg --abi --out build/headers
+.\vg check scale.vg --native scale.c
+```
+
+`emit --abi` only collects declarations. It works on an interface file with no `main`. It replaces two files under `--out`. The header `vg_native.h` declares every `extern cpu` in the file and its imports. The list `vg_native.def` has one `VG_NATIVE(symbol)` per declaration. Standard library names start with `vg_lib_`, user names with `vg_ext_`. The launchers use this list to register their services. An ordinary module still generates its own header for the selected exports and their dependencies.
+
+`check` requires a program entry or `--export`. With `--native`, it also runs the C compiler for `.c` files or the C++ compiler for other source files with `-fsyntax-only`. All three commands accepting `--native` force the generated header into each source file. Older implementations that omitted the header may now report errors, for example when the first parameter is `void*` instead of `vg_context*`.
+
+This check catches conflicting declarations. A C++ function with different parameter types can be a separate overload if you omit `extern "C"`. Missing definitions and duplicates across files can pass a syntax check. Use `build` to verify the link.
+
 ## Calling VG from C++
 
 The following example updates an array with VG, and prepares the input and reads the result with C++. `field.vg`:

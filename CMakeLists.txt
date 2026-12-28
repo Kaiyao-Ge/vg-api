@@ -120,10 +120,12 @@ endif()
 find_package(PNG REQUIRED)
 # The launchers check their C++ functions against the declarations in lib/.
 set(services "${CMAKE_CURRENT_BINARY_DIR}/services.vg")
-add_custom_command(OUTPUT "${services}/vg_native.h"
-  COMMAND vg module "${PROJECT_SOURCE_DIR}/runtime/app/services.vg" --target native --export services --out "${services}"
-  DEPENDS vg runtime/app/services.vg lib/system.vg lib/input.vg lib/image.vg VERBATIM)
-add_custom_target(vg_services DEPENDS "${services}/vg_native.h")
+file(GLOB service_inputs CONFIGURE_DEPENDS lib/*.vg)
+set(service_files "${services}/vg_native.h" "${services}/vg_native.def")
+add_custom_command(OUTPUT ${service_files}
+  COMMAND vg emit "${PROJECT_SOURCE_DIR}/runtime/app/services.vg" --abi --out "${services}"
+  DEPENDS vg runtime/app/services.vg ${service_inputs} VERBATIM)
+add_custom_target(vg_services DEPENDS ${service_files})
 function(add_launcher target runtime)
   add_executable(${target} ${ARGN} runtime/app/launcher.cpp lib/system.cpp lib/input.cpp lib/image.cpp)
   add_dependencies(${target} vg_services)
@@ -180,7 +182,8 @@ set(VG_COMPILER "$<TARGET_FILE:vg>")
 add_subdirectory(tests/hosts EXCLUDE_FROM_ALL)
 
 # Everything that a user needs: cmake --install FOLDER --prefix dist --component package, after the same without it.
-install(DIRECTORY lib examples docs assets DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL
+install(DIRECTORY lib DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL)
+install(DIRECTORY examples docs assets DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL
   PATTERN "*.cpp" EXCLUDE PATTERN CMakeLists.txt EXCLUDE PATTERN site EXCLUDE)
 install(FILES README.md README.zh-CN.md LICENSE DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL)
 install(FILES runtime/extern.c DESTINATION vg/runtime COMPONENT package EXCLUDE_FROM_ALL)

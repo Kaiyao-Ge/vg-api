@@ -5,7 +5,7 @@
 
 namespace vg {
 // Library functions that a program cannot call. Only the compiler and the library use them.
-static bool isPrivate(string_view name) {
+bool privateFunction(string_view name) {
   return among(name, "vgCompact", "vgCount", "vgEmpty", "vgSum", "vgScan", "vgScatterOne");
 }
 
@@ -113,6 +113,7 @@ Node Parser::argument(const std::vector<Type>& kinds) {
 }
 
 Called Parser::callBody(string_view name, Node output, Type kind, const Site* site) {
+  const int at = pos - 1;
   const bool region = regionCall == pos - 1;
   take("(");
   if (among(name, "depthOnly", "target")) {
@@ -158,6 +159,7 @@ Called Parser::callBody(string_view name, Node output, Type kind, const Site* si
     known = functions[0];  // The checks of this call report why the arguments do not match.
   }
   auto& params = signatures.at(known).params;
+  if (recording()) refer(at, {}, signatures.at(known).start);
   for (size_t i = 0; i < std::min(marks.size(), params.size()); ++i) {
     auto param = params[i]->name;
     const bool required = writable.at(known).has(param);
@@ -297,7 +299,7 @@ void Parser::unfit(const std::vector<string_view>& functions, Nodes args, string
 
 Called Parser::knownCall(string_view function, Nodes args, Node output, Type kind, const Site* site, bool region) {
   const bool shipped = library(signatures.at(function).start);
-  if (!library() && shipped && isPrivate(title(function)))
+  if (!library() && shipped && privateFunction(title(function)))
     fail(join(title(function), " is private to the stream library"), site);
   if (shipped && title(function) == "scatterAdd") return {{}, scatter(args, site)};
   const Type result = signatures.at(function).result;
@@ -324,6 +326,9 @@ Node Parser::applied(Node function, Nodes args, const Site* site) {
   auto functions = split(function->name, ' ');
   auto known = functions.size() == 1 ? functions[0] : resolve(functions, args);
   if (known.empty()) unfit(functions, args);
+  if (recording() && functions.size() > 1)
+    for (auto& [arg, at] : bindings->arguments)
+      if (arg.at == function.at) refer(at, {}, signatures.at(known).start);
   Node value = invoke(known, args, {}, site).value;
   if (!value) fail(join(title(known), " has no return value"), site);
   return value;
@@ -376,6 +381,7 @@ Called Parser::invoke(string_view name, Nodes args, Node output, const Site* sit
   }
   // A constant expression is evaluated before the functions exist, so it needs the formula.
   const bool formula = constant && gpu && tokens[its.start].text == "return";
+  if (bindings && formula) bindings->formulas = true;
   const bool onCpu = stage == "cpu" && gpu && result != VOID && !formula && !launched(name);
   const Type vector = this->vector(name, args);
   std::vector<Node> actual;

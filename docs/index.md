@@ -26,12 +26,15 @@ cpu void main() {
 ## Getting started
 
 - [Installation](install.md): download or compile VG, check the installation.
+- [Install the VS Code extension](editor.md) and connect it to the built-in language server, `vg lsp`.
 - [Tutorial](tutorial.md): from the first array to particles that the GPU updates and draws, in nine sections with eight complete programs.
 - [How programs are compiled](process.md): four programs that show how the compiler arranges storage, dispatches, draws and waits.
 - [Examples](../examples/README.md): grouped into compute, graphics and simulation.
 
 ## Using VG
 
+- [Check programs](cli.md#check) with `vg check`. Give it several entry files or a folder to check each program without building it.
+- [Read the dispatch plan](cli.md#explain) with `vg check FILE --plan`. The JSON report shows source locations, array reads and writes, and storage decisions for each planned dispatch.
 - [Compute](compute.md): arrays, parallel loops, whole-array operations, live length.
 - [Graphics](graphics.md): images, meshes, drawing, depth, blending, instances.
 - [Performance and storage](performance.md): what the compiler optimizes, how to measure, comparison with hand-written programs.
@@ -51,4 +54,4 @@ cpu void main() {
 
 ## Current status
 
-VG is an experimental language. The syntax and the rules may change. It supports Windows and Linux on x86-64. Using the GPU requires a driver that supports Vulkan 1.3. The `native` target runs on a single CPU thread and supports compute only. There is no package manager, debugger or editor plugin yet.
+VG is an experimental language. The syntax and the rules may change. It supports Windows and Linux on x86-64. Using the GPU requires a driver that supports Vulkan 1.3. The `native` target runs on a single CPU thread and supports compute only. There is no package manager or debugger yet.

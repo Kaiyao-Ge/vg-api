@@ -8,6 +8,8 @@
 |---|---|
 | `vg run SOURCE [OPTION]... [-- ARGUMENT...]` | Compiles and runs. The arguments after `--` are passed to the program |
 | `vg build SOURCE [OPTION]...` | Compiles to a standalone program and prints the path of the executable file |
+| `vg check FILE...\|DIR [OPTION]...` | [Checks each entry and its imports](#check). By default it writes no files |
+| `vg lsp` | Starts the [language server](editor.md) on standard input and output |
 | `vg module SOURCE --export FUNCTION... --out FOLDER` | Generates a module that a C++ program can call, see [Calling C and C++, and being called](interop.md) |
 | `vg emit SOURCE --out FOLDER [OPTION]...` | Writes everything that the compiler produces, for inspection and testing |
 | `vg --version` | Prints the version |
@@ -16,14 +18,72 @@
 
 | Option | Applies to | Effect |
 |---|---|---|
-| `--target vulkan\|native` | All | Where `gpu` functions run. The default is `vulkan` |
-| `--out FOLDER` | All | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the VG directory |
-| `--native FILE` | `run`, `build` | Adds a C or C++ source file that implements `extern cpu` functions. Can be repeated |
+| `--target vulkan\|native` | All commands | Where `gpu` functions run. The default is `vulkan` |
+| `--out FOLDER` | `run`, `build`, `module`, `emit` | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the VG directory |
+| `--native FILE` | `run`, `build`, `check` | Adds C or C++ source implementing `extern cpu` functions. Repeat for multiple files. With `check`, checks each file without linking |
+| `--abi` | `emit` | Writes the [C prototypes and symbol list](interop.md#abi) for all `extern cpu` declarations in the source and its imports |
 | `--dump-plan` | `run`, `build` | Lists the source location, the reads and writes, and the storage decisions of each dispatch |
-| `--export FUNCTION...` | `module`, `emit` | Functions that can be called from C++ |
+| `--export FUNCTION...` | `module`, `emit`, `check` | Functions that can be called from C++ |
+| `--json` | `check` | Writes a single JSON report to standard output |
+| `--plan` | `check` | Adds the [static dispatch plan](#explain) to the report. Implies `--json` |
 | `--after PLACE` | `emit` | Stops at `typed`, `access`, `streams`, `logical`, `target` or `plan` and writes the text |
 | `--no-fuse` | `emit` | Does not fuse loops or merge draws |
 | `--reference` | `emit` | Computes integer sums and scans with the sequential definitions in the library, and also keeps the bounds checks of accesses that can be proved safe |
+
+<a id="check"></a>
+## Checking programs
+
+Pass the entry file to `vg check`. VG follows its imports. If you edit a shared file, check all the programs that import it by naming the entries or their directory.
+
+```powershell
+.\vg check examples/simulation/thermal/main.vg
+.\vg check examples/simulation/thermal/main.vg examples/simulation/thermal/viewer.vg --json
+.\vg check examples/simulation/thermal
+```
+
+Both `main.vg` and `viewer.vg` import `simulation.vg`, but each defines its own `afterFrame`. VG checks them separately. Try adding `--target native` to the last command. `main.vg` passes. For `viewer.vg`, VG reports [E0102](errors.md#e0102-the-target-does-not-support-a-feature-that-is-used) in `plate.vg`, where `display` uses graphics.
+
+VG searches directories recursively for `.vg` files with a `cpu` main function or top-level parallel loops, including untracked files. It skips `.git`, `build`, `dist`, `node_modules` and `archive` subdirectories, checks each resolved path once and reports lexical errors that prevent classification.
+
+For a module called from C++, name the source file before `--export` and list the functions to check.
+
+```powershell
+.\vg check examples/simulation/thermal/plate.vg --target native --export measure advance
+```
+
+`check` runs the same passes as `build` through dispatch planning, including type, access and target checks. It does not load LLVM, link external definitions, check packaged assets or run the program. It reports the first error per entry and continues with the others. A failed check returns 1, including a directory with no entries.
+
+Only `check --native FILE` invokes an external compiler. For each entry that passes the VG checks, VG generates a temporary header, checks the supplied C or C++ files against it, then removes the header. The compiler writes its diagnostics to standard error. With `--json`, VG reports the failing file and compiler error without interpreting the compiler's output. The `files` list tracks VG sources.
+
+In JSON reports (`version` 1), `ok` covers all `entries` for the `requestedTarget` and `exports`. Each entry lists its `source`, the `files` read or requested, the selected `target` (null on failure) and `diagnostics`. A diagnostic gives a `code`, `message`, absolute `path`, `line`, `column` and exclusive `endColumn`. Lines and Unicode code points count from 1. With no source token, the range is empty. Command usage errors still go to standard error.
+
+<a id="explain"></a>
+## Explain a dispatch plan
+
+Use `vg check FILE --plan` to inspect dispatches without building the program. There is no separate `vg explain` command. The JSON report includes a `plan` for each entry that passes. In PowerShell, inspect the array versions in the first batch of the [pressure example](../examples/compute/pressure.vg).
+
+```powershell
+$report = .\vg check examples/compute/pressure.vg --plan | ConvertFrom-Json
+$report.entries[0].plan[0].versions
+```
+
+```text
+input output   policy
+----- ------   ------
+p     vgNext_p overwrite
+```
+
+Follow `loops[0].site` in this batch back to the loop in `relax`. Each cell reads its neighbors' old pressures. The `arrays` list shows reads from `p` and writes to `vgNext_p`. The loop fills the new array, so VG can skip copying the old contents first.
+
+| `policy` | Decision |
+|---|---|
+| `overwrite` | Full coverage, so no whole-array copy is needed. Individual lanes may still copy old elements |
+| `preserve` | Copy the old contents before the dispatch |
+| `conditional` | Compare extents at run time and copy unless the dispatch covers the array |
+
+Why does `relax` appear twice? In `plan[0]`, `checks` includes a bounds check on `source[y,x]` and `fast` is `1`. This points to `plan[1]`, an alternative that skips the check if both of its `tests` pass. Each dimension of `source` must be at least as large as the corresponding dimension of `p`. Only one of these two batches runs per call.
+
+For a text summary during `build` or `run`, use `--dump-plan`. For actual dispatch counts, transfers and timings, see [Measuring](performance.md#measuring).
 
 ## Targets
 
@@ -74,4 +134,4 @@ Each output folder belongs to only one program or module. The file `vg-files.txt
 
 ## Exit codes
 
-The exit code is 0 if the program ends normally. It is 1 for a VG error, and the reason is written to standard error. It is 3 for an error in the compiler itself. Please report it with the source file.
+The exit code is 0 on success and 1 for a VG error. Diagnostics go to standard error unless requested in a JSON report. An error in the compiler itself returns 3. Please report it with the source file.

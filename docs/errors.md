@@ -27,7 +27,7 @@ If several iterations fail at the same time, only one of the errors is reported.
 
 ### E0101 Incorrect syntax, name or type
 
-Look at the position that the caret points to.
+Look at the position that the caret points to. If an imported file gives `Expected cpu void main()` when checked on its own, [check the program that imports it](cli.md#check).
 
 ### E0102 The target does not support a feature that is used
 

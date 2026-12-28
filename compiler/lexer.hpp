@@ -15,7 +15,20 @@ struct Token {
   const SourceFile* file;
   int line, column;
   string_view code;  // The whole line.
+
+  int width() const { return int(std::ranges::count_if(text, [](char c) { return (c & 0xC0) != 0x80; })); }
 };
+
+std::vector<Token> tokenize(string_view source, const SourceFile* file);
+struct TokenCache {
+  virtual std::vector<Token> lex(string_view source, const SourceFile* file) = 0;
+  virtual ~TokenCache() = default;
+};
+// source and path are resolved file names. name is the import without quotes.
+std::filesystem::path importPath(const std::filesystem::path& source, string_view name);
+std::string sourceText(const std::filesystem::path& path, const Options& options);
+// Record the explicit imports of a resolved file. All entries share the implicit prelude.
+void traceImports(const std::filesystem::path& root, const Options& options);
 
 struct Source {
   string_view root;

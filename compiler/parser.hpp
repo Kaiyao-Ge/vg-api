@@ -32,6 +32,29 @@ bool isSampling(string_view name);
 Node scalarStep(Node to, Node value);
 
 std::string typesOf(Nodes nodes);
+bool privateFunction(string_view name);
+
+// Optional source annotations for the editor. Positions are token numbers. A function
+// reference identifies the selected overload by its body start, before specialization.
+struct Bindings {
+  struct Declaration {
+    int at;
+    string_view kind;
+    Type type;
+    string_view record = {};
+    int start = 0, end = 0;
+  };
+  struct Reference {
+    int at;
+    string_view record;
+    int target;
+  };
+  std::vector<Declaration> declarations;
+  std::vector<Reference> references;
+  std::vector<std::pair<Node, int>> arguments;
+  std::vector<std::string> operators;
+  bool formulas = false;
+};
 
 struct Parser {
   std::span<const Token> tokens;
@@ -80,6 +103,12 @@ struct Parser {
   Table<bool> launches;           // The known results of launched().
   Set<> exports;
   std::vector<Node> startup;
+  Bindings* bindings = nullptr;
+
+  bool recording() const { return bindings && !trial && expanding.empty() && callers.empty() && !entry; }
+  void declare(int at, string_view kind, Type type, string_view record = {});
+  void refer(int at, string_view record = {}, int target = 0) const;
+  void closeScope(int start);
 
   explicit Parser(Source& source);
 
@@ -103,7 +132,7 @@ struct Parser {
   // Declarations.
   Type kind(string_view stage = "", bool formats = false);
   string_view declaration(bool function = false);
-  void fresh(string_view name);
+  void fresh(string_view name, Type kind);
   Table<Node>& scope() { return library() ? shared : globals; }
   string_view separate(string_view name);
   string_view overload(string_view name, string_view stage, Nodes params, bool single);
@@ -114,7 +143,12 @@ struct Parser {
   Node allocation(Type kind, string_view name);
   void signature();
   void checkExports(const std::vector<std::string>& exports);
+  // No entry point required. Return the clears and initial values for a full compilation.
+  struct Initializers { std::vector<Node> clears, setup; };
+  Initializers parseDeclarations(const std::vector<std::string>& exports = {});
   void parse(const std::vector<std::string>& exports);
+  Function externalFunction(string_view name) const;
+  void parseBody(string_view name);
   Program bind(bool fuse);
   Program program(bool fuse, const Table<Function>& library) const;
   Table<Function> expansions() const;
@@ -142,8 +176,8 @@ struct Parser {
   // Expressions.
   Node convert(Node value, Type target, const Site* site = nullptr) const;
   bool composite(Type kind) const { return records.has(kind->name) || kind == MAT4; }
-  Node operatorCall(string_view name, Nodes args);
-  Node binary(string_view op, Node left, Node right);
+  Node operatorCall(string_view name, Nodes args, int at);
+  Node binary(string_view op, Node left, Node right, int at);
   Node variable(string_view name);
   void renamed(string_view name, int at) const;
   Node arraySuffix(Node value, int start);

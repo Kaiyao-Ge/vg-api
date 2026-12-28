@@ -94,7 +94,8 @@ Parser::Parser(Source& source) : tokens(source.tokens), root(source.root), files
 
 const Site* Parser::site(int at) const {
   auto& token = tokens[at];
-  Site site{token.file->name, token.line, token.column, token.code, title(function), context, {}};
+  Site site{token.file->name, token.line, token.column, token.code, title(function), context, {},
+            token.file->path, token.width()};
   if (!entry) return place(site);
   // Report an error in the library at the call in the program that led there.
   Site reached = *entry;
@@ -136,6 +137,22 @@ string_view Parser::identifier() {
 
 string_view Parser::line(int at) const { return text(tokens[at].file->name, ":", tokens[at].line); }
 
+void Parser::declare(int at, string_view kind, Type type, string_view record) {
+  if (recording()) bindings->declarations.push_back({at, kind, type, record});
+}
+
+void Parser::refer(int at, string_view record, int target) const {
+  if (recording()) bindings->references.push_back({at, record, target});
+}
+
+void Parser::closeScope(int start) {
+  if (!recording()) return;
+  for (auto& d : bindings->declarations | std::views::reverse) {
+    if (d.at < start) break;
+    if (!d.end) d.end = pos;
+  }
+}
+
 Type Parser::kind(string_view stage, bool formats) {
   format = {};
   if (stage == "cpu" && accept("string")) return STRING;
@@ -143,6 +160,7 @@ Type Parser::kind(string_view stage, bool formats) {
   auto container = among(token(), "Array", "Mesh", "Image", "Images") ? take() : "";
   if (!container.empty()) take("<");
   auto name = identifier();
+  if (records.has(name)) refer(pos - 1);
   if (state.has(name) && (!container.empty() || stage != "cpu")) fail("Records containing arrays require CPU scope");
   if (container == "Images" && name == "Depth") fail("There are no lists of depth images, use Images<float>");
   if (!numeric(name) && !records.has(name) && name != "mat4") fail(join("Unknown type ", name));
@@ -186,7 +204,8 @@ string_view Parser::declaration(bool function) {
 }
 
 // Reports an error if a variable with this name is already visible.
-void Parser::fresh(string_view name) {
+void Parser::fresh(string_view name, Type kind) {
+  declare(pos - 1, "variable", kind);
   auto known = vars.find(name);
   if (!known) return;
   auto global = scope().find(name);
@@ -228,6 +247,7 @@ std::string Parser::described(const std::vector<string_view>& functions, string_
 
 void Parser::record() {
   auto name = declaration();
+  declare(pos - 1, "struct", nullptr);
   if (numeric(name) || among(name, "Array", "Mesh", "Image", "Images", "Depth", "auto", "mat4", "i32", "f32", "void",
                              "bool", "ivec2", "string"))
     fail(join("Duplicate type ", name));
@@ -237,6 +257,7 @@ void Parser::record() {
     if (!numeric(token()) && !among(token(), "Array", "mat4")) fail(join("Unsupported field type ", token()));
     auto kind = this->kind();
     auto field = identifier();
+    declare(pos - 1, "field", kind, name);
     if (fields.has(field)) fail(join("Duplicate field ", field));
     fields[field] = kind;
     take(";");
@@ -262,6 +283,7 @@ void Parser::mesh() {
   if (!records.has(mesh.vertex->name)) fail(join("Expected a vertex struct, got ", mesh.vertex));
   take(">");
   auto name = declaration();
+  if (recording()) declare(pos - 1, "variable", type("Mesh", mesh.vertex));
   take("=");
   if (accept("load")) {
     take("(");
@@ -330,7 +352,10 @@ void Parser::signature() {
   std::vector<string_view> modes;
   const Type result = stage == "gpu" && accept("auto") ? automatic : !external && accept("bool") ? BOOL
                       : accept("void") ? VOID : kind(stage);
+  const int at = pos;
   auto name = declaration(true);
+  const auto index = bindings ? bindings->declarations.size() : 0;
+  declare(at, "function", result);
   take("(");
   std::vector<Node> params;
   Set<> writable;
@@ -352,6 +377,7 @@ void Parser::signature() {
       fail("Storage arguments require a GPU entry function");
     const bool borrow = accept("&");
     auto param = identifier();
+    declare(pos - 1, "parameter", kind);
     if (borrow) {
       if (external || !(kind->resource() || state.has(kind->name) || kind == automatic))
         borrowError("Expected an array, mesh or CPU state parameter", site(pos - 1));
@@ -375,6 +401,7 @@ void Parser::signature() {
     if (stage == "cpu" && !among(result, VOID, I32, F32, STRING)) fail(join("Unsupported extern result ", result));
     externals[name] = modes;
     signatures[name] = {stage, params, result, pos};
+    if (recording()) bindings->declarations[index].start = pos;
     return void(take(";"));
   }
   if (stage == "gpu" && result->resource() && result->name != "Array")
@@ -384,6 +411,10 @@ void Parser::signature() {
   for (int level = 1; level;) {
     auto token = take();
     level += (token == "{") - (token == "}");
+  }
+  if (recording()) {
+    auto& d = bindings->declarations[index];
+    d.start = signatures.at(name).start, d.end = pos;
   }
 }
 
@@ -405,9 +436,9 @@ void Parser::checkExports(const std::vector<std::string>& wanted) {
   if (!token().empty()) fail("A module cannot contain top-level loops");
 }
 
-void Parser::parse(const std::vector<std::string>& wanted) {
+Parser::Initializers Parser::parseDeclarations(const std::vector<std::string>& wanted) {
   // Collect signatures before checking bodies so CPU code can call later definitions.
-  std::vector<Node> clears, setup;
+  Initializers init;
   while (!token().empty() && token() != "parallel") {
     vars = scope();
     if (accept("struct")) {
@@ -417,6 +448,7 @@ void Parser::parse(const std::vector<std::string>& wanted) {
     } else if (among(token(), "Array", "Image", "Images", "Depth")) {
       auto kind = this->kind("", true);
       auto name = declaration();
+      declare(pos - 1, "variable", kind);
       declarations[name] = site(pos - 1);
       if (accept("=")) {
         auto values = elements(kind);
@@ -424,7 +456,7 @@ void Parser::parse(const std::vector<std::string>& wanted) {
           fail(join("The elements of ", name, " can only call GPU functions that consist of one return"));
         take(";");
         arrays[name] = {kind, {int64_t(values.size())}};
-        setup += fill(var(kind, name), values);
+        init.setup += fill(var(kind, name), values);
         continue;
       }
       if (kind->rank == 1 && accept(";")) {
@@ -441,16 +473,18 @@ void Parser::parse(const std::vector<std::string>& wanted) {
       if (kind->rank > 1) shapes[name] = sizes;
       if (!kind->image()) continue;
       formats[name] = rest[0]->name;
-      for (Node color : rest.skip(1)) clears.push_back(make(Clear, {var(kind, name), color}));
+      for (Node color : rest.skip(1)) init.clears.push_back(make(Clear, {var(kind, name), color}));
     } else if (accept("const")) {  // Has no storage. Every use is replaced by the value.
       auto kind = this->kind();
       auto name = declaration();
+      declare(pos - 1, "constant", kind);
       take("=");
       scope()[name] = vars[name] = staticValue(kind, name);
       take(";");
     } else if (!among(token(), "cpu", "gpu", "extern")) {
       auto kind = this->kind();
       auto name = declaration();
+      declare(pos - 1, "variable", kind);
       values[name] = accept("=") ? staticValue(kind, name) : filled(kind, records);
       take(";");
     } else {
@@ -468,37 +502,49 @@ void Parser::parse(const std::vector<std::string>& wanted) {
         fail("Cannot mix top-level loops with function entries");
     signatures[""] = {"gpu", {}, VOID, pos};
     declarations[""] = site(int(tokens.size()) - 1);
-  } else if (auto main = signatures.find("main"); !main || main->stage != "cpu" ||
-             !main->params.empty() || main->result != VOID) {
-    fail("Expected cpu void main()");
   }
 
   for (auto& [name, array] : arrays) globals[name] = var(array.first, name);
   for (auto& [name, value] : values) globals[name] = make(Global, value->type, {}, name);
   constant = false;
+  return init;
+}
+
+void Parser::parse(const std::vector<std::string>& wanted) {
+  auto [clears, setup] = parseDeclarations(wanted);
+  if (wanted.empty() && !signatures.has("")) {
+    auto main = signatures.find("main");
+    if (!main || main->stage != "cpu" || !main->params.empty() || main->result != VOID)
+      fail("Expected cpu void main()");
+  }
   for (auto& [name, its] : signatures)
     if (!library(its.start)) work.push_back(name);
-  for (size_t i = 0; i < work.size(); ++i) {
-    const auto name = work[i];
-    const auto [stage, params, result, start] = signatures.at(name);
-    if (auto modes = externals.find(name)) {
-      if (stage == "cpu")
-        functions[name] = {stage, params, {}, result, *modes, {}, library(start) ? title(name) : "", {}};
-      continue;
-    }
-    if (result == automatic || std::ranges::any_of(params, [&](Node p) { return p->type == automatic; }))
-      continue;  // Specialize generic helpers at the call site.
-    const bool launch = launched(name);
-    auto [own, writable] = enter(name);
-    if (launch) resultEntry(name, own, result, writable);
-    else functions[name] = definition(name, own, writable);
-  }
+  for (size_t i = 0; i < work.size(); ++i) parseBody(work[i]);
   function = "", entry = nullptr, pos = int(tokens.size()) - 1;  // Later errors refer to the end of the source.
   if (auto main = functions.find("main"); main && !setup.empty() && exports.empty()) {
     main->body = setup + main->body;
     setup.clear();
   }
   startup = clears + setup;
+}
+
+Function Parser::externalFunction(string_view name) const {
+  auto& [stage, params, result, start] = signatures.at(name);
+  return {stage, params, {}, result, externals.at(name), {}, library(start) ? title(name) : "", {}};
+}
+
+void Parser::parseBody(string_view name) {
+  const auto [stage, params, result, start] = signatures.at(name);
+  if (externals.has(name)) {
+    if (stage == "cpu") functions[name] = externalFunction(name);
+    return;
+  }
+  if (result == automatic || std::ranges::any_of(params, [&](Node p) { return p->type == automatic; }))
+    return;  // Specialize generic helpers at the call site.
+  const bool launch = launched(name);
+  auto [own, writable] = enter(name);
+  if (launch) resultEntry(name, own, result, writable);
+  else functions[name] = definition(name, own, writable);
 }
 
 Program Parser::bind(bool fuse) {
@@ -724,7 +770,7 @@ std::vector<Node> Parser::gpuBody(string_view name, Node output, bool scalar) {
     } else if (among(token(), "int", "float")) {
       auto kind = this->kind();
       auto name = identifier();
-      fresh(name);
+      fresh(name, kind);
       take("=");
       Node slot = local(join("vg_", name), Size{1}, arrayOf(kind));
       body += steps(streamAssignment(slot, true));
@@ -733,7 +779,7 @@ std::vector<Node> Parser::gpuBody(string_view name, Node output, bool scalar) {
       auto kind = this->kind();
       auto name = identifier();
       auto place = site(pos - 1);
-      fresh(name);
+      fresh(name, kind);
       if (kind->rank > 1) fail("A temporary with several dimensions requires CPU scope");
       if (accept("=")) {
         Node var = local(join("vg_", name), {}, kind);
@@ -850,6 +896,7 @@ Node Parser::parallel(std::vector<Node>& before) {
   take("parallel"), take("for"), take("(");
   const bool automatic = accept("auto");
   if (!automatic) take("int");
+  const int first = pos;
   std::vector names{identifier()};
   while (!automatic && accept(",")) {
     take("int");
@@ -911,10 +958,12 @@ Node Parser::parallel(std::vector<Node>& before) {
   auto parts = axes(index);
   for (size_t i = 0; i < names.size(); ++i) {
     bindings[names[i]] = parts[i];
+    declare(first + 3 * int(i), "variable", parts[i]->type);
     if (op != Vertices) readonly.add(names[i]);
   }
   auto outer = std::exchange(looping, "parallel");
   auto body = skip(region(bindings));
+  closeScope(first);
   looping = outer;
   if (op == Vertices && updates(make(op, {index}, {}, body))) checkWritable(mesh);
   if (!targets.empty()) {
@@ -976,6 +1025,7 @@ std::vector<Node> Parser::other(Nodes body, Node done) {
 }
 
 std::vector<Node> Parser::region(const Table<Node>& bindings) {
+  const int start = pos;
   auto outer = vars;
   for (auto& [name, value] : bindings) {
     if (outer.has(name)) fail(join("Index ", name, " hides another variable"));
@@ -986,6 +1036,7 @@ std::vector<Node> Parser::region(const Table<Node>& bindings) {
     while (!accept("}")) body.push_back(statement());
   else
     body.push_back(statement());
+  closeScope(start);
   vars = std::move(outer);
   return body;
 }
@@ -1005,17 +1056,20 @@ Node Parser::convert(Node value, Type target, const Site* site) const {
 
 // Calls the operator function for a struct or matrix operand. Returns an empty node if there is no such operand or no
 // such function. The caller then uses the operator of the language.
-Node Parser::operatorCall(string_view name, Nodes args) {
+Node Parser::operatorCall(string_view name, Nodes args, int at) {
   if (std::ranges::none_of(args, [&](Node a) { return composite(a->type); })) return {};
-  auto functions = visible(join("operator", name));
+  auto family = join("operator", name);
+  if (bindings) bindings->operators.push_back(family);
+  auto functions = visible(family);
   if (functions.empty()) return {};
   auto known = resolve(functions, args);
   if (known.empty()) unfit(functions, args);
+  if (recording()) refer(at, {}, signatures.at(known).start);
   return invoke(known, args, {}, site(pos - 1)).value;
 }
 
-Node Parser::binary(string_view op, Node left, Node right) {
-  if (Node value = operatorCall(op, {left, right})) return value;
+Node Parser::binary(string_view op, Node left, Node right, int at) {
+  if (Node value = operatorCall(op, {left, right}, at)) return value;
   if (left->op == Aggregate || right->op == Aggregate) fail("Save the result over the whole array in a variable first");
   if (left->type == BOOL && right->type == BOOL && among(op, "==", "!="))
     left = make(Cast, I32, {left}), right = make(Cast, I32, {right});
@@ -1048,6 +1102,7 @@ Node Parser::binary(string_view op, Node left, Node right) {
 Node Parser::variable(string_view name) {
   const int start = pos - 1;
   if (fragment && name == fragment->name && ahead() == "pixel") {
+    refer(start);
     auto record = records.find(fragment->type->name);
     if (!record || !record->has("pixel")) {
       pos += 2;
@@ -1057,22 +1112,32 @@ Node Parser::variable(string_view name) {
   auto found = vars.find(name);
   if (!found) {
     if (auto mesh = library() ? nullptr : meshes.find(name)) {
+      refer(start);
       uses->push_back({name});
       return make(MeshRef, type("Mesh", mesh->vertex), {}, name);
     }
     if (auto functions = visible(name); !functions.empty()) {
-      return make(FunctionRef, type("Function"), {}, listed(functions, " "));
+      Node value = make(FunctionRef, type("Function"), {}, listed(functions, " "));
+      if (recording()) {
+        if (functions.size() == 1) refer(start, {}, signatures.at(functions[0]).start);
+        else bindings->arguments.emplace_back(value, start);
+      }
+      return value;
     }
     renamed(name, start);
     if (constant && isName(name)) fail(join("A constant expression cannot read ", name), start);
     fail(join(isName(name) ? "Unknown variable " : "Expected an expression, got ", name), start);
   }
+  refer(start);
   Node value = *found;
   auto global = globals.find(name);
   if (global && global->at == value.at && value->type->resource() &&
       std::ranges::none_of(signatures.at(function).params, [&](Node p) { return p->name == name; }))
     uses->push_back({name});
-  if (state.has(value->type->name) && accept(".")) value = member(value, identifier(), records, failing());
+  if (state.has(value->type->name) && accept(".")) {
+    refer(pos, value->type->name);
+    value = member(value, identifier(), records, failing());
+  }
   if (value->op == Stream && value->args.size() == 2 && value->args[0]->type->array()) {
     Node source = value->args[0], item = arraySuffix(source, start);
     if (item->op != Load) return same(item, source) ? value : item;
@@ -1150,6 +1215,7 @@ Node Parser::fields(Node base) {
     } else if (base->type->name == "Mesh" && accept("vertices")) {
       base = stream(base);
     } else {
+      refer(pos, base->type->name);
       base = member(base, identifier(), records, failing());
       if (base->type->array()) base = arraySuffix(base, pos - 1);
     }
@@ -1272,8 +1338,9 @@ Node Parser::primary(bool layers) {
       value = expr();
       take(")");
     } else if (token == "-") {
+      const int at = pos - 1;
       value = expr(UNARY);
-      Node own = operatorCall("-", {value});
+      Node own = operatorCall("-", {value}, at);
       if (!own && !among(value->type, I32, F32) && !width(value->type)) fail("Expected number");
       value = own ? own : make(Neg, value->type, {value});
     } else if (among(token, "!", "~")) {
@@ -1295,6 +1362,7 @@ Node Parser::primary(bool layers) {
     } else if (among(token, "true", "false")) {
       value = literal(BOOL, token);
     } else if (records.has(token) && this->token() == "{") {
+      refer(pos - 1);
       if (state.has(token) && stage != "cpu") fail("Records containing arrays require CPU scope");
       value = initializer(type(token));
     } else if (this->token() == "(") {
@@ -1311,8 +1379,9 @@ Node Parser::primary(bool layers) {
 
 Node Parser::operators(Node value, int minimum) {
   while (precedence(token()) >= minimum) {
+    const int at = pos;
     auto op = take();
-    value = binary(op, value, expr(precedence(op) + 1));
+    value = binary(op, value, expr(precedence(op) + 1), at);
     if (value->depth > LONGEST) fail("This expression is too long, save a part of it in a variable");
   }
   return minimum == 1 && accept("?") ? choice(value) : value;
@@ -1389,10 +1458,14 @@ Node Parser::emission() {
 }
 
 Called Parser::assignment() {
+  const int start = pos;
   auto prefix = among(token(), "++", "--") ? take() : "";
   auto name = identifier();
   if (token() == "(") return call(name);
-  if (fragment && name == fragment->name && among(ahead(), "emit", "over", "add")) return {emission()};
+  if (fragment && name == fragment->name && among(ahead(), "emit", "over", "add")) {
+    refer(pos - 1);
+    return {emission()};
+  }
   checkWritable(name);
   Node base = variable(name), target = fields(base);
   if (stage == "cpu" && target->type->resource() && accept("="))
@@ -1406,6 +1479,7 @@ Called Parser::assignment() {
   if (stage == "gpu" && (readonly.has(name) || (base->op == Load && (fragment || result != VOID))))
     fail(join("Cannot assign to ", name));
   if (base->op == Load && base->args[0]->type == DEPTH) fail(join("Only a draw writes ", name));
+  const int at = !prefix.empty() ? start : pos;
   auto op = !prefix.empty() ? prefix : take();
   const bool wide = stage == "cpu" && swizzle.size() > 1;
   // Evaluate the subscript only once. The store still checks it against the length at that time.
@@ -1421,9 +1495,9 @@ Called Parser::assignment() {
   if (base->op == Load && base->args[0]->type->image() && base->args[0]->type->rank != 2)
     fail(join("A loop writes images created with two lengths, not ", base->args[0]->name));
   Node value;
-  if (among(op, "++", "--")) value = binary(op.substr(0, 1), target, number(1));
+  if (among(op, "++", "--")) value = binary(op.substr(0, 1), target, number(1), at);
   else if (op == "=") value = initializer(target->type);
-  else if (among(op, "+=", "-=", "*=", "/=", "%=")) value = binary(op.substr(0, 1), target, expr());
+  else if (among(op, "+=", "-=", "*=", "/=", "%=")) value = binary(op.substr(0, 1), target, expr(), at);
   else fail("Expected assignment");
   value = convert(value, target->type);
   if (wide) {
@@ -1481,6 +1555,7 @@ Node Parser::statementBody() {
   }
   if (accept("for")) {
     take("(");
+    const int start = pos;
     auto outer = vars;
     Node init = statement(), condition = expr();
     if (init->op != Let || condition->type != BOOL) fail("Expected a loop variable and condition");
@@ -1489,6 +1564,7 @@ Node Parser::statementBody() {
     if (!step) fail("GPU regions must be called directly from a GPU entry");
     take(")");
     auto body = loopBody();
+    closeScope(start);
     vars = std::move(outer);
     return make(For, {init, condition, step}, {}, body);
   }
@@ -1509,7 +1585,7 @@ Node Parser::statementBody() {
     if (stage != "cpu") fail("Local storage requires CPU scope");
     auto kind = this->kind("", true);
     auto name = identifier();
-    fresh(name);
+    fresh(name, kind);
     if (meshes.has(name)) fail(join("Duplicate variable ", name, ", see ", places.at(name)));
     Node value;
     if (format.empty() && accept("=")) value = initializer(kind);
@@ -1521,7 +1597,7 @@ Node Parser::statementBody() {
              (records.has(token()) && isName(ahead()))) {
     auto kind = accept("bool") ? BOOL : this->kind(stage);
     auto name = identifier();
-    fresh(name);
+    fresh(name, kind);
     take("=");
     Node value = initializer(kind);
     vars[name] = expanding.empty() ? var(kind, name) : temporary(join("vg_", name), {}, kind);

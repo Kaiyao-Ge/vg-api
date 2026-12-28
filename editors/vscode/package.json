@@ -1,0 +1,100 @@
+{
+  "name": "vg-language",
+  "displayName": "VG",
+  "description": "VG syntax highlighting and language support through vg lsp.",
+  "version": "0.2.0",
+  "publisher": "vg-api",
+  "license": "MIT",
+  "repository": "https://github.com/kaiyao-ge/vg-api",
+  "engines": { "vscode": "^1.82.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:c", "onLanguage:cpp"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Syntax highlighting is available. Trust the workspace to run the VG compiler.",
+      "restrictedConfigurations": ["vg.executable"]
+    }
+  },
+  "contributes": {
+    "languages": [
+      { "id": "vg", "aliases": ["VG", "vg"], "extensions": [".vg"], "configuration": "./language-configuration.json" }
+    ],
+    "grammars": [
+      { "language": "vg", "scopeName": "source.vg", "path": "./vg.tmLanguage.json" }
+    ],
+    "configuration": {
+      "title": "VG",
+      "properties": {
+        "vg.executable": {
+          "type": "string",
+          "default": "",
+          "scope": "machine-overridable",
+          "description": "Absolute path to the vg executable, or vg on PATH. Leave empty for syntax highlighting only."
+        },
+        "vg.entry": {
+          "type": "string",
+          "default": "",
+          "description": "Program or module file relative to the first workspace folder. Leave empty to discover programs."
+        },
+        "vg.target": {
+          "type": "string",
+          "enum": ["vulkan", "native"],
+          "default": "vulkan",
+          "description": "Target used to check GPU functions."
+        },
+        "vg.exports": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Functions exported by a VG module for C++."
+        },
+        "vg.native": {
+          "type": "array", "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "C or C++ files implementing extern cpu functions. Requires an explicit VG entry. Set native per entry to override."
+        },
+        "vg.hosts": {
+          "type": "array", "items": { "type": "string", "minLength": 1 },
+          "default": [],
+          "description": "C++ files calling VG module exports. Requires an explicit VG entry. Set hosts per entry to override."
+        },
+        "vg.entries": {
+          "type": "array",
+          "default": [],
+          "description": "Programs or modules checked independently. Overrides vg.entry.",
+          "items": {
+            "oneOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "required": ["entry"],
+                "additionalProperties": false,
+                "properties": {
+                  "entry": { "type": "string", "minLength": 1 },
+                  "target": { "type": "string", "enum": ["native", "vulkan"] },
+                  "exports": { "type": "array", "items": { "type": "string" } },
+                  "native": {
+                    "type": "array", "items": { "type": "string", "minLength": 1 },
+                    "description": "C or C++ files implementing this entry's extern cpu functions."
+                  },
+                  "hosts": {
+                    "type": "array", "items": { "type": "string", "minLength": 1 },
+                    "description": "C++ files calling this module's exported methods."
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "scripts": {
+    "package": "npx --yes --package=@vscode/vsce@3.6.2 vsce package --out ../../build/vg-language.vsix"
+  }
+}

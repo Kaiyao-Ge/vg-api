@@ -51,6 +51,8 @@ struct Site {
   string_view text, function;
   std::vector<string_view> expanded;
   string_view inside;  // Set in the library: the location there. The other fields name the call in the program.
+  string_view path = {};  // Absolute file name for tools. Keep machine paths out of the IR text and the executable.
+  int width = 1;          // Length of the source token in Unicode code points.
 
   std::string label() const;
   std::string show(string_view reason = "") const;
@@ -69,6 +71,7 @@ struct Compilation {
   Compilation* outer;
 
   Compilation();
+  void detach();  // A cache can retain its own memory without keeping it current.
   ~Compilation();
   Compilation(const Compilation&) = delete;
 };
@@ -78,10 +81,19 @@ Type type(string_view name, Type element = nullptr, int rank = 1);
 Type arrayOf(Type element, int rank = 1);
 const Site* place(Site site);
 
+// A single token. Positions count Unicode code points from 1, excluding endColumn.
+struct Location {
+  std::string path;
+  int line = 1, column = 1, endColumn = 1;
+};
+
 // An error in the user's program or files. The command line reports every other exception as a compiler error, except
 // std::filesystem::filesystem_error.
-struct Error : std::runtime_error {
+struct Error : std::runtime_error, Location {
   using runtime_error::runtime_error;
+  Error(string_view code, string_view message, const Site* site);
+  std::string code, message, function, lineText, inside;
+  std::vector<std::string> expanded;
 };
 std::string diagnostic(string_view code, string_view message, const Site* site);
 [[noreturn]] void fail(string_view code, string_view message, const Site* site);

@@ -38,6 +38,8 @@ main.vg ──► 编译器 build/vg/vg ──┬─► app.o        CPU 代码�
 
 最后 `aot` 写出 CPU 代码，`spirv` 写出着色器。
 
+[`vg check`](cli.zh-CN.md#check) 复用 `vg build` 的编译流程，完成 `plan` 后就停下。`compiler/check.cpp` 中的 `check()` 以 `Place::Plan` 为终点调用 `compile()`，指定 [`--plan`](cli.zh-CN.md#explain) 时把计划写入 JSON 报告。[语言服务器](editor.zh-CN.md)（`compiler/lsp.cpp`）用 `compiler/index.cpp` 中的增量索引响应跳转和补全请求，在后台运行 `check()`，丢弃已经过时的检查结果。
+
 中间表示（`ir.hpp`）只描述带类型的计算，与目标语言、资源槽位和设备无关。计算和图形使用同一种循环表示，区别在于执行域。
 
 ## 设计原则
@@ -70,6 +72,7 @@ main.vg ──► 编译器 build/vg/vg ──┬─► app.o        CPU 代码�
 | `compiler/`、`runtime/`、`lib/` | 编译器、运行时、标准库 |
 | `CMakeLists.txt` | 构建 VG，并为 C++ 工程提供 `vg_add_module` |
 | `docs/` | 本文档 |
+| `editors/vscode/` | 启动 `vg lsp` 的 VS Code 扩展 |
 | `examples/` | [示例](../examples/README.zh-CN.md)，分为计算、图形和模拟三组 |
 | `tests/` | 测试、参考实现，以及 `bench/` 和 `ports/` 中的对照程序 |
 | `assets/` | 示例用的图片和文档的截图 |

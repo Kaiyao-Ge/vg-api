@@ -2,4 +2,3 @@
 import "../../lib/system.vg";
 import "../../lib/input.vg";
 import "../../lib/image.vg";
-cpu void services() {}

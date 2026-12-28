@@ -1,0 +1,6 @@
+**/*.map
+**/*.ts
+**/test/**
+**/.github/**
+.gitignore
+.vscodeignore

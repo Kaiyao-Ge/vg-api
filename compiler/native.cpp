@@ -2,6 +2,7 @@
 
 #include <cstdio>
 
+#include "parser.hpp"
 #include "utf8.hpp"
 
 namespace vg {
@@ -25,25 +26,30 @@ std::string symbol(string_view name, const Function& fn) {
   return fn.provided.empty() ? join("vg_ext_", name) : join("vg_lib_", fn.provided);
 }
 
-std::string header(const Program& program) {
-  std::vector<std::string> declarations;
-  for (auto& [name, fn] : program.functions) {
-    if (!fn.external) continue;
-    std::vector<std::string> args{"vg_context* ctx"};
-    for (size_t i = 0; i < fn.params.size(); ++i) {
-      Node p = fn.params[i];
-      auto mode = (*fn.external)[i];
-      if (mode.empty()) {
-        args.push_back(join(cType(p->type), " v_", p->name));
-        continue;
-      }
-      args.push_back(join(mode == "read" ? "const " : "", cType(p->type->element), "* v_", p->name));
-      for (int k = 0; k < p->type->rank; ++k)
-        args.push_back(join("int32_t n", p->type->rank > 1 ? show(k) : "", "_", p->name));
+static NativeDeclaration declaration(string_view name, const Function& fn) {
+  std::vector<std::string> args{"vg_context* ctx"};
+  for (size_t i = 0; i < fn.params.size(); ++i) {
+    Node p = fn.params[i];
+    auto mode = (*fn.external)[i];
+    if (mode.empty()) {
+      args.push_back(join(cType(p->type), " v_", p->name));
+      continue;
     }
-    if (fn.result != VOID) args.push_back(join(cType(fn.result), "* result"));
-    declarations.push_back(join("int32_t ", symbol(name, fn), "(", listed(args, ", "), ");"));
+    args.push_back(join(mode == "read" ? "const " : "", cType(p->type->element), "* v_", p->name));
+    for (int k = 0; k < p->type->rank; ++k)
+      args.push_back(join("int32_t n", p->type->rank > 1 ? show(k) : "", "_", p->name));
   }
+  if (fn.result != VOID) args.push_back(join(cType(fn.result), "* result"));
+  auto id = symbol(name, fn);
+  return {id, join("int32_t ", id, "(", listed(args, ", "), ");")};
+}
+
+std::optional<NativeDeclaration> nativeDeclaration(const Parser& parser, string_view name) {
+  if (!parser.externals.has(name) || parser.signatures.at(name).stage != "cpu") return {};
+  return declaration(name, parser.externalFunction(name));
+}
+
+static std::string cHeader(const std::vector<std::string>& declarations) {
   return join(R"(#pragma once
 #include <stdint.h>
 #ifdef __cplusplus
@@ -56,6 +62,23 @@ int32_t vg_error(vg_context*, const char*);
 }
 #endif
 )");
+}
+
+std::string header(const Parser& parser, std::string* registration) {
+  std::vector<std::string> declarations;
+  for (auto& [name, _] : parser.externals)
+    if (auto d = nativeDeclaration(parser, name)) {
+      declarations.push_back(std::move(d->prototype));
+      if (registration) *registration += join("VG_NATIVE(", d->symbol, ")\n");
+    }
+  return cHeader(declarations);
+}
+
+std::string header(const Program& program) {
+  std::vector<std::string> declarations;
+  for (auto& [name, fn] : program.functions)
+    if (fn.external) declarations.push_back(declaration(name, fn).prototype);
+  return cHeader(declarations);
 }
 
 std::string signatures(const Program& program) {

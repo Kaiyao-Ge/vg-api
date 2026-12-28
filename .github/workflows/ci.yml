@@ -33,6 +33,7 @@ jobs:
       - name: Test the compiler and CPU execution
         run: |
           python3 -m tests \
+            test_check test_index test_lsp test_abi test_implementation test_host_navigation \
             test_core.CoreTest test_lifetime.FlowTest test_access.AccessTest \
             test_movement.HostLoopTest test_modules.ModuleTest test_native \
             test_instances.InstanceTest test_reductions.ReductionTest \

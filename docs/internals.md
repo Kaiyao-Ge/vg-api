@@ -38,6 +38,8 @@ The text first lists the types, the source locations and the nodes, then the par
 
 Finally, `aot` writes the CPU code and `spirv` writes the shaders.
 
+[`vg check`](cli.md#check) follows the `vg build` compilation steps and stops after `plan`. In `compiler/check.cpp`, `check()` calls `compile()` with `Place::Plan` and includes the plan in the JSON report when [`--plan`](cli.md#explain) is set. The [language server](editor.md) (`compiler/lsp.cpp`) answers navigation and completion requests from the incremental index in `compiler/index.cpp`. It runs `check()` in the background and discards results from obsolete revisions.
+
 The intermediate representation (`ir.hpp`) describes only typed computation. It is independent of the target language, resource slots and devices. Compute and graphics use the same representation of loops. They differ in the execution domain.
 
 ## Design principles
@@ -70,6 +72,7 @@ The launcher of the `native` target does not use Vulkan. The launcher of `vulkan
 | `compiler/`, `runtime/`, `lib/` | Compiler, runtime, standard library |
 | `CMakeLists.txt` | Builds VG and provides `vg_add_module` for C++ projects |
 | `docs/` | This documentation |
+| `editors/vscode/` | VS Code extension that starts `vg lsp` |
 | `examples/` | [Examples](../examples/README.md) in three groups: compute, graphics and simulation |
 | `tests/` | Tests, reference implementations, and the programs for comparison in `bench/` and `ports/` |
 | `assets/` | Pictures for the examples and screenshots for the documentation |

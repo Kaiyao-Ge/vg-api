@@ -10,13 +10,15 @@
 - 用间接派发和间接绘制，让后续的 GPU 工作直接使用 GPU 算出的长度和标量，CPU 通常不必等待。例外见[哪些操作会等待 GPU](compute.zh-CN.md#哪些操作会等待-gpu)。
 - 合并目标相同的相邻绘制，按实际的读写关系安排同步。
 
-用 `--dump-plan` 查看结果：
+构建前可以用 [`vg check 文件 --plan`](cli.zh-CN.md#explain) 查看编译器的决定。JSON 计划里同一个循环可能有多个备选方案。实际派发了多少次，见[运行统计](#测量)中的 `dispatches`。
+
+构建或运行时，加上 `--dump-plan` 可以查看文本摘要。
 
 ```powershell
 .\vg build examples/simulation/heat.vg --dump-plan
 ```
 
-每次派发一行，列出源码位置和读写的数组。`overwrite` 表示直接写满新的版本，`preserve by copy` 表示先复制旧内容，`dynamic overwrite` 表示运行时比较长度后决定。`check writers` 表示运行时检查写冲突。`no bounds checks if …` 列出派发前比较的条件。
+以 `kernel=` 开头的行列出源码位置和读写的数组。`overwrite` 表示直接写满新的版本，`preserve by copy` 表示先复制旧内容，`dynamic overwrite` 表示运行时比较长度后决定。`check writers` 表示运行时检查写冲突。`no bounds checks if …` 列出派发前比较的条件。
 
 ## 哪些步骤会合并
 

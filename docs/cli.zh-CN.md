@@ -8,6 +8,8 @@
 |---|---|
 | `vg run 源文件 [选项] [-- 参数]` | 编译并运行。`--` 之后的参数交给程序 |
 | `vg build 源文件 [选项]` | 编译成独立程序，打印可执行文件的路径 |
+| `vg check 文件...\|目录 [选项]` | [分别检查各入口及其导入](#check)，默认不写文件 |
+| `vg lsp` | 启动[语言服务器](editor.zh-CN.md)，通过标准输入输出通信 |
 | `vg module 源文件 --export 函数... --out 文件夹` | 生成 C++ 程序可以调用的模块，见[与 C 和 C++ 互相调用](interop.zh-CN.md) |
 | `vg emit 源文件 --out 文件夹 [选项]` | 写出编译器的全部产物，供查看和测试 |
 | `vg --version` | 打印版本号 |
@@ -17,13 +19,71 @@
 | 选项 | 适用于 | 作用 |
 |---|---|---|
 | `--target vulkan\|native` | 全部 | `gpu` 函数在哪里运行。默认 `vulkan` |
-| `--out 文件夹` | 全部 | 输出位置。`run` 和 `build` 默认使用 VG 目录下的 `dist/<目标>/<源文件主名>/` |
-| `--native 文件` | `run`、`build` | 加入实现 `extern cpu` 函数的 C 或 C++ 源文件，可以重复 |
+| `--out 文件夹` | `run`、`build`、`module`、`emit` | 输出位置。`run` 和 `build` 默认使用 VG 目录下的 `dist/<目标>/<源文件主名>/` |
+| `--native 文件` | `run`、`build`、`check` | 加入实现 `extern cpu` 函数的 C 或 C++ 源文件，可以重复。`check` 逐个检查这些文件，不链接 |
+| `--abi` | `emit` | 为源文件及其导入中的每个 `extern cpu` 声明写出 [C 原型和符号列表](interop.zh-CN.md#abi) |
 | `--dump-plan` | `run`、`build` | 列出每次派发的位置、读写和存储决定 |
-| `--export 函数...` | `module`、`emit` | 可从 C++ 调用的函数 |
+| `--export 函数...` | `module`、`emit`、`check` | 可从 C++ 调用的函数 |
+| `--json` | `check` | 向标准输出写一份 JSON 报告 |
+| `--plan` | `check` | 报告中加入[静态派发计划](#explain)。自动启用 `--json` |
 | `--after 位置` | `emit` | 在 `typed`、`access`、`streams`、`logical`、`target` 或 `plan` 处停下，写出文本 |
 | `--no-fuse` | `emit` | 不合并循环和绘制 |
 | `--reference` | `emit` | 用库中的顺序定义计算整数求和与扫描，也保留能够证明安全的下标检查 |
+
+<a id="check"></a>
+## 检查程序
+
+把入口文件交给 `vg check`，VG 会沿着导入关系检查整个程序。改了共用文件时，可以列出导入它的各个入口，或直接指定所在目录。
+
+```powershell
+.\vg check examples/simulation/thermal/main.vg
+.\vg check examples/simulation/thermal/main.vg examples/simulation/thermal/viewer.vg --json
+.\vg check examples/simulation/thermal
+```
+
+`main.vg` 和 `viewer.vg` 都导入 `simulation.vg`，各自定义了不同的 `afterFrame`。VG 分别检查这两个入口。试着在最后一条命令后加上 `--target native`。`main.vg` 能通过，`viewer.vg` 会报 [E0102](errors.zh-CN.md#e0102-目标不支持用到的能力)，指向 `plate.vg` 中用到图形的 `display` 函数。
+
+VG 递归查找目录中含 `cpu` 主函数或顶层并行循环的 `.vg` 文件，也包括未纳入版本控制的文件。跳过 `.git`、`build`、`dist`、`node_modules` 和 `archive` 子目录，按解析后的路径去重。遇到无法判定是否为入口的词法错误也会报告。
+
+检查供 C++ 调用的模块时，在 `--export` 前写源文件，后面列出要检查的导出函数。
+
+```powershell
+.\vg check examples/simulation/thermal/plate.vg --target native --export measure advance
+```
+
+`check` 与 `build` 共用从源码到派发计划的各步，包括类型、访问和目标检查。它不加载 LLVM，不链接外部定义，不验证打包资源，也不运行程序。每个入口只报首个错误，然后继续检查其他入口。检查失败返回 1，目录里没有入口也算失败。
+
+只有显式指定 `check --native 文件` 才会调用外部编译器。每个入口通过 VG 检查后，VG 生成临时头文件，供编译器检查指定的 C 或 C++ 源文件，随后删除临时头。原生编译器的诊断写到标准错误。`--json` 报告出错的文件和编译器失败信息，不解析编译器输出。`files` 只记录 VG 源文件。
+
+JSON 报告的 `version` 为 1。`ok` 表示在指定的 `requestedTarget` 和 `exports` 下，所有 `entries` 是否通过。每个入口列出 `source`、尝试读取的 `files`、选定的 `target`（失败时为 null）和 `diagnostics`。诊断包含 `code`、`message`、绝对路径 `path`、行号 `line`、起始列 `column` 和不含在范围内的结束列 `endColumn`。行列从 1 开始，列按 Unicode 码点计数。没有对应的源码记号时，范围为空。命令用法错误仍写到标准错误。
+
+<a id="explain"></a>
+## 解读派发计划（explain）
+
+用 `vg check 文件 --plan` 可以在构建前查看编译器怎样安排派发。VG 没有单独的 `vg explain` 命令。JSON 报告中，每个通过检查的入口都有一份派发计划 `plan`。下面用 PowerShell 查看[压力迭代示例](../examples/compute/pressure.vg)中第一项的数组版本。
+
+```powershell
+$report = .\vg check examples/compute/pressure.vg --plan | ConvertFrom-Json
+$report.entries[0].plan[0].versions
+```
+
+```text
+input output   policy
+----- ------   ------
+p     vgNext_p overwrite
+```
+
+按这一项的 `loops[0].site` 可以找到 `relax` 中的循环。每个格子都要读取相邻格子原来的压力。从 `arrays` 可以看到，循环读取 `p`，把新值写入 `vgNext_p`。循环会写满新数组，所以省去了事先复制旧内容的步骤。
+
+| `policy` | 决定 |
+|---|---|
+| `overwrite` | 覆盖全部元素，省去整份复制。循环内部仍可能逐项补写旧元素 |
+| `preserve` | 派发前复制旧内容 |
+| `conditional` | 运行时比较范围，没有覆盖整个数组时才复制 |
+
+为什么 `relax` 出现了两次？`plan[0]` 的 `checks` 包含对 `source[y,x]` 的下标检查，`fast` 的值为 `1`，指向备选的 `plan[1]`。当 `source` 的行数和列数都不小于 `p` 的对应值时，`plan[1]` 的两项 `tests` 都成立，可以省去这次下标检查。每次调用只执行两个方案中的一个。
+
+在 `build` 或 `run` 时加上 `--dump-plan` 可以查看文本摘要。要看实际派发次数、传输量和耗时，见[测量](performance.zh-CN.md#测量)。
 
 ## 目标
 
@@ -74,4 +134,4 @@
 
 ## 退出码
 
-程序正常结束时为 0。VG 错误为 1，原因写到标准错误。编译器自身的错误为 3，请附上源文件报告。
+成功时为 0。VG 错误为 1。除请求 JSON 报告外，诊断写到标准错误。编译器自身的错误为 3，请附上源文件报告。

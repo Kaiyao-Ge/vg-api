@@ -1,0 +1,19 @@
+{
+  "scopeName": "source.vg",
+  "patterns": [
+    { "name": "comment.line.double-slash.vg", "match": "//.*$" },
+    { "name": "comment.block.vg", "begin": "/\\*", "end": "\\*/" },
+    {
+      "name": "string.quoted.double.vg",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [{ "name": "constant.character.escape.vg", "match": "\\\\." }]
+    },
+    { "name": "keyword.control.vg", "match": "\\b(import|if|else|for|while|return|break|continue|parallel)\\b" },
+    { "name": "storage.modifier.vg", "match": "\\b(cpu|gpu|extern|const|struct|operator)\\b" },
+    { "name": "storage.type.vg", "match": "\\b(void|auto|bool|int|float|string|vec[234]|ivec2|mat4|Array|Image|Images|Mesh|Depth)\\b" },
+    { "name": "constant.language.vg", "match": "\\b(true|false)\\b" },
+    { "name": "constant.numeric.vg", "match": "(?<!\\w)(?:\\d+\\.?\\d*|\\.\\d+)(?:[Ee][-+]?\\d+)?[fF]?\\b" },
+    { "name": "entity.name.function.vg", "match": "\\b[A-Za-z_]\\w*(?=\\s*\\()" }
+  ]
+}

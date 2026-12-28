@@ -1,6 +1,7 @@
 #include "launcher.hpp"
 #include "aot.hpp"
 #include "loader.hpp"
+#include "vg_native.h"
 #include <charconv>
 #include <cstdio>
 #include <fstream>
@@ -16,18 +17,16 @@
 
 namespace fs = std::filesystem;
 
-extern "C" int32_t vg_error(vg_context*, const char*);
 void savePreview(const fs::path&, uint32_t, uint32_t, std::span<const unsigned char>);
 
-#define LIB(name) extern "C" void name();
-#include "symbols.def"
 static fs::path resources;
 
 // The user's functions come from the library beside the program, those of lib/ from the launcher.
 static void* find(const std::string& name) {
-#define LIB(name) {#name, reinterpret_cast<void*>(&name)},
   static const std::map<std::string, void*> known{
-#include "symbols.def"
+#define VG_NATIVE(name) {#name, reinterpret_cast<void*>(&name)},
+#include "vg_native.def"
+#undef VG_NATIVE
   };
   if (!name.starts_with("vg_ext_")) {
     auto it = known.find(name);

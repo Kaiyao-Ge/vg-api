@@ -45,6 +45,14 @@ On Linux, write `./vg` instead of `.\vg`:
 
 The first two commands print `84`. The first uses the CPU and the second uses the GPU. The third opens a window and shows a courtyard with changing light and shadow. Press Esc to exit.
 
+Run `.\vg` without arguments and look for [`check`](cli.md#check), [`--plan`](cli.md#explain) and [`lsp`](editor.md) in the help. If any are missing, [compile VG from the current source](#compiling-from-source).
+
+## VS Code
+
+If you have the VG extension package, choose **Extensions → Install from VSIX** and select the `.vsix` file. To build the package yourself, follow the [editor setup guide](editor.md) in a copy of the VG source tree.
+
+Open a project folder you trust and set `vg.executable` to the absolute path of the compiler (`vg.exe` on Windows or `vg` on Linux). Open a `.vg` file. The extension starts `vg lsp` automatically for diagnostics, completion and navigation. With the setting empty or the workspace untrusted, only syntax highlighting is available.
+
 ## Compiling from source
 
 You need these tools:

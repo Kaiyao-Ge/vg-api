@@ -65,10 +65,18 @@ Piece next(string_view text) {
   return {pair ? 2u : 1u};
 }
 
+struct InvalidEncoding : Error {
+  using Error::Error;
+};
+
 bool valid(string_view text) {
   for (size_t i = 0; i < text.size();) {
     const auto c = static_cast<unsigned char>(text[i]);
-    const size_t size = c < 0x80 ? 1 : c < 0xC2 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF5 ? 4 : 0;
+    if (c < 0x80) {
+      ++i;
+      continue;
+    }
+    const size_t size = c < 0xC2 ? 0 : c < 0xE0 ? 2 : c < 0xF0 ? 3 : c < 0xF5 ? 4 : 0;
     if (!size || i + size > text.size()) return false;
     for (size_t k = 1; k < size; ++k)
       if ((text[i + k] & 0xC0) != 0x80) return false;
@@ -80,8 +88,10 @@ bool valid(string_view text) {
   }
   return true;
 }
+}
 
-static std::vector<Token> tokenize(string_view source, const SourceFile* file) {
+std::vector<Token> tokenize(string_view source, const SourceFile* file) {
+  if (!valid(source)) throw InvalidEncoding("E0101", join(file->name, " is not UTF-8"), nullptr);
   // Some editors start a UTF-8 file with a byte order mark.
   if (source.starts_with("\uFEFF")) source.remove_prefix(3);
   std::string plain;
@@ -94,7 +104,7 @@ static std::vector<Token> tokenize(string_view source, const SourceFile* file) {
   while (!source.empty()) {
     auto piece = next(source);
     if (!piece.problem.empty()) {
-      Site site{file->name, place.line, place.column, place.code, {}, {}, {}};
+      Site site{file->name, place.line, place.column, place.code, {}, {}, {}, file->path};
       fail("E0101", piece.problem, &site);
     }
     place.text = source.substr(0, piece.size);
@@ -112,11 +122,26 @@ static std::vector<Token> tokenize(string_view source, const SourceFile* file) {
   return result;
 }
 
+fs::path importPath(const fs::path& source, string_view name) { return resolved(source.parent_path() / fromUtf8(name)); }
+
+std::string sourceText(const fs::path& path, const Options& options) {
+  // Also remember missing imports: a later edit may provide that file.
+  if (options.dependencies) options.dependencies->push_back(path);
+  if (options.overlay)
+    if (auto it = options.overlay->find(path); it != options.overlay->end()) return it->second;
+  return contents(path);
+}
+
+namespace {
 struct Modules {
   fs::path folder, library;
+  const Options& options;
   Set<> files = {};
   Token end = {};
   std::vector<Token> tokens[2] = {};  // Of the program, then of the library.
+  // When editing a prelude dependency, the implicit import may reach the root first.
+  fs::path root = {};
+  string_view program = {};
 
   // The name of a file in messages.
   const SourceFile* file(const fs::path& path) {
@@ -131,12 +156,12 @@ struct Modules {
   void add(const fs::path& path, string_view source, std::vector<string_view> active = {}) {
     auto own = file(path);
     files.add(own->path);
-    auto words = tokenize(source, own);
+    auto words = options.cache ? options.cache->lex(source, own) : tokenize(source, own);
     size_t i = 0;
     for (; words[i].text == "import"; ++i) {
       auto& start = words[i];
       auto fail = [&](string_view message) {
-        Site site{own->name, start.line, start.column, start.code, {}, {}, {}};
+        Site site{own->name, start.line, start.column, start.code, {}, {}, {}, own->path, start.width()};
         vg::fail("E0101", message, &site);
       };
       auto name = words[++i].text;
@@ -145,17 +170,20 @@ struct Modules {
       fs::path child;
       std::string code;
       try {
-        child = resolved(path.parent_path() / fromUtf8(name));
-        if (!files.has(utf8(child))) code = contents(child);
+        child = importPath(path, name);
+        if (!files.has(utf8(child))) code = child == root ? std::string(program) : sourceText(child, options);
       } catch (const std::runtime_error&) {  // Also thrown for cyclic links and invalid paths.
         fail(join("Cannot read ", name));
       }
-      if (!valid(code)) fail(join(name, " is not UTF-8"));
       auto known = keep(utf8(child));
       if (known == own->path || std::ranges::count(active, known)) fail(join("Cyclic import of ", file(child)->name));
       if (files.has(known)) continue;
       active.push_back(own->path);
-      add(child, code, active);
+      try {
+        add(child, code, active);
+      } catch (const InvalidEncoding&) {
+        fail(join(name, " is not UTF-8"));
+      }
       active.pop_back();
     }
     auto& to = tokens[own->library];
@@ -165,13 +193,20 @@ struct Modules {
 };
 }
 
+void traceImports(const fs::path& root, const Options& options) {
+  Compilation compilation;
+  Modules modules{root.parent_path(), resolved(options.library), options};
+  modules.add(root, sourceText(root, options));
+}
+
 Source sourceTokens(string_view program, const Options& options) {
   auto root = resolved(options.source.empty() ? "<source>" : options.source);
-  Modules modules{root.parent_path(), resolved(options.library)};
+  Modules modules{root.parent_path(), resolved(options.library), options};
   auto prelude = modules.library / "prelude.vg";
-  modules.add(prelude, contents(prelude));
-  if (!valid(program)) fail("E0101", join(utf8(root.filename()), " is not UTF-8"), nullptr);
-  modules.add(root, program);
+  modules.root = root;
+  modules.program = program;
+  if (root != prelude) modules.add(prelude, sourceText(prelude, options));
+  if (!modules.files.has(utf8(root))) modules.add(root, program);
   auto& [own, tokens] = modules.tokens;
   const auto library = tokens.size();
   tokens.insert(tokens.end(), own.begin(), own.end());

@@ -6,7 +6,7 @@ VG 是一门实验性编程语言，计算和图形写在同一个程序里。�
 
 默认的目标是 `vulkan`：GPU 上的计算和绘制编译成 SPIR-V，通过 Vulkan 在显卡上运行。不含并行循环和整组运算的 `gpu` 函数也可以由 CPU 代码直接调用，这时在 CPU 上执行。支持 Windows 和 Linux。
 
-[安装](docs/install.zh-CN.md) · [教程](docs/tutorial.zh-CN.md) · [编译过程](docs/process.zh-CN.md) · [文档](docs/index.zh-CN.md)（[网页版](https://kaiyao-ge.github.io/vg-api/zh-CN/)） · [示例](examples/README.zh-CN.md) · [语言规范](docs/spec.zh-CN.md)
+[安装](docs/install.zh-CN.md) · [VS Code](docs/editor.zh-CN.md) · [教程](docs/tutorial.zh-CN.md) · [编译过程](docs/process.zh-CN.md) · [文档](docs/index.zh-CN.md)（[网页版](https://kaiyao-ge.github.io/vg-api/zh-CN/)） · [示例](examples/README.zh-CN.md) · [语言规范](docs/spec.zh-CN.md)
 
 | | | |
 |:---:|:---:|:---:|
@@ -137,6 +137,19 @@ cpu void main() {
 
 只含 CPU 函数的程序按 `native` 构建，不启动显卡。
 
+### 检查程序和查看派发计划
+
+不带参数运行 `.\vg`，查看编译器是否支持 `check`、`--plan` 和 `lsp`。如果缺少其中任何一项，可以[从源码编译 VG](docs/install.zh-CN.md#从源码编译)。
+
+```powershell
+.\vg check examples/simulation/thermal
+.\vg check examples/compute/pressure.vg --plan
+```
+
+第一条命令[检查目录里的两个程序](docs/cli.zh-CN.md#check)，分别为 `main.vg` 和 `viewer.vg` 输出 `OK`，无需构建或运行。第二条以 JSON 格式输出[派发计划](docs/cli.zh-CN.md#explain)。在 `relax` 的计划里可以看到，每次迭代都从 `p` 读取上一轮的压力值，把新值写入 `vgNext_p`。
+
+也可以用 VSIX 文件[安装 VS Code 扩展](docs/editor.zh-CN.md)。在受信任的工作区中把 `vg.executable` 设为编译器的绝对路径，扩展就会启动 `vg lsp`，提供诊断、补全和跨文件跳转。
+
 ## 文档
 
 | | |
@@ -160,7 +173,7 @@ VG 是实验性项目，语法和规则在正式版之前可能改变。目前�
 - 数值类型只有 32 位的 `int` 和 `float`，以及 `float` 的向量和 4×4 矩阵。
 - `native` 目标在单个线程上运行，只支持计算，`gpu` 函数中不能使用向量和矩阵。
 - 光线追踪、几何着色器、曲面细分和网格着色器尚未支持。
-- 编辑器插件、调试器和包管理器尚未提供。
+- 调试器和包管理器尚未提供。
 
 ## 许可证
 

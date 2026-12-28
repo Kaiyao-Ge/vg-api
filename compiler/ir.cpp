@@ -42,7 +42,11 @@ Node node(Op op) {
 }
 
 Compilation::Compilation() : outer(std::exchange(now, this)) {}
-Compilation::~Compilation() { now = outer; }
+void Compilation::detach() {
+  if (now == this) now = outer;
+  outer = nullptr;
+}
+Compilation::~Compilation() { detach(); }
 
 string_view keep(string_view text) {
   auto kept = stored(std::span<const char>(text));
@@ -82,7 +86,18 @@ std::string diagnostic(string_view code, string_view message, const Site* site) 
   std::ranges::replace(result, '\0', ' ');  // A NUL would end the message early.
   return result;
 }
-void fail(string_view code, string_view message, const Site* site) { throw Error(diagnostic(code, message, site)); }
+Error::Error(string_view id, string_view reason, const Site* site)
+    : std::runtime_error(diagnostic(id, reason, site)), code(id), message(reason) {
+  if (!site) return;
+  path = site->path;
+  function = site->function;
+  lineText = site->text;
+  inside = site->inside;
+  for (auto label : site->expanded) expanded.emplace_back(label);
+  line = site->line, column = site->column, endColumn = column + site->width;
+}
+
+void fail(string_view code, string_view message, const Site* site) { throw Error(code, message, site); }
 
 string_view name(Code op) { return NAMES[size_t(op)]; }
 std::optional<Code> code(string_view name) {
