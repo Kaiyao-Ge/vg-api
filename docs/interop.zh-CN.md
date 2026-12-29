@@ -6,7 +6,7 @@ VG 程序可以调用 C 和 C++ 函数，C++ 工程也可以调用 VG 函数。�
 
 ## 从 VG 调用 C 或 C++
 
-在 `.vg` 文件中声明外部函数：
+把下面的程序保存为 `scale.vg`。`extern cpu` 声明告诉 VG 用 C 实现的函数有哪些形参和返回值。
 
 ```cpp
 extern cpu void twice(inout Array<int> a);
@@ -33,7 +33,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 .\vg run scale.vg --native scale.c --target native
 ```
 
-结果为 `42`。这里需要本机的 C 和 C++ 编译器，可以用环境变量 `CC` 和 `CXX` 指定。使用 C++ 文件时，C++ 编译器须支持 C++20，GCC 从版本 10 开始支持。在 Ubuntu 20.04 上安装 `g++-10` 并设置 `CXX=g++-10`。Ubuntu 18.04 的软件包中没有这样的编译器，但可以使用 C 文件。
+结果为 `42`。`--native scale.c` 指定要加入的 C 源文件，`--target native` 则让 VG 循环在 CPU 上执行。`run` 和 `build` 用 C 编译器编译 C 源文件和 VG 的支持代码，再用 C++ 编译器链接动态库。可通过 `CC` 和 `CXX` 指定接受 GCC 选项的编译器。编译 C++ 源文件需要 C++20。
 
 | VG 形参 | C 函数得到 |
 |---|---|
@@ -106,7 +106,7 @@ cmake --build build
 .\build\app.exe
 ```
 
-结果为 `12`。`VG_ROOT` 是已经[编译好](install.zh-CN.md#从源码编译)的 VG 仓库。下载的版本不能代替它，因为其中没有 CMake 文件和运行时的 C++ 源码。加 `-DVG_TARGET=native` 在 CPU 上运行同一个模块。宿主程序可以用 GCC、MSVC 或 Apple Clang 编译。在 [Mac 开发环境](install.zh-CN.md#macos)中把 `VG_ROOT` 改为本地仓库路径，执行 `./build/app`。使用窗口时请在主线程调用 `vg::run`。
+结果为 `12`。`VG_ROOT` 是已经[编译好](install.zh-CN.md#从源码编译)的 VG 仓库。下载的版本不能代替它，因为其中没有 CMake 文件和运行时的 C++ 源码。加 `-DVG_TARGET=native` 在 CPU 上运行同一个模块。宿主程序可以用 GCC、MSVC 或 Apple Clang 编译。在 Linux 或 [Mac 开发环境](install.zh-CN.md#macos)中把 `VG_ROOT` 改为本地仓库路径，执行 `./build/app`。使用窗口时请在主线程调用 `vg::run`。
 
 ### 参数和返回值
 
@@ -140,7 +140,7 @@ std::vector<float> result = sim.values(field);  // 取回
 | `report` | 为真时在结束时打印统计 |
 | `onImage` | 离屏绘制结束时收到最后一帧的宽、高和像素 |
 
-模块需要绘制时，在 `while (sim.nextFrame())` 中调用导出的绘制函数。[thermal](../examples/simulation/thermal/main.cpp) 是带有绘制、命令行和文件输出的完整工程。
+模块需要绘制时，在 `while (sim.nextFrame())` 中调用导出的绘制函数。[thermal](https://github.com/Kaiyao-Ge/vg-api/blob/main/examples/simulation/thermal/main.cpp) 是带有绘制、命令行和文件输出的完整工程。
 
 ### 注意
 

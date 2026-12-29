@@ -2,16 +2,21 @@
 
 [中文](tutorial.zh-CN.md)
 
-This tutorial starts with one array. At the end, a single program moves 20,000 points and draws them. You can save each program as a `.vg` file and run it. The programs of the first six sections also run on the CPU with `--target native`, without a GPU.
+Start with one array and end with a program that moves and draws 20,000 points. [Install VG](install.md), then save each complete example in turn as `demo.vg` in the unpacked `vg` folder or the repository root. Run the commands there. On Linux and macOS, use `./vg`.
 
-First install `vg` as described in [Installation](install.md). The text below assumes that the program is saved as `demo.vg` and that you run these commands in the downloaded folder `vg`, or in the root of the repository if you compiled VG from source:
+For sections 1 through 6, you can run on the CPU alone.
 
 ```powershell
-.\vg run demo.vg
 .\vg run demo.vg --target native
 ```
 
-When a program ends, it also prints a few lines with the device name and statistics. The outputs below show only what `print` writes.
+With Vulkan 1.3, you can run every example with the default target. The graphics examples starting in section 7 require it.
+
+```powershell
+.\vg run demo.vg
+```
+
+The output blocks show only what `print` writes. VG also prints a summary that depends on the target.
 
 ## 1. The first program
 
@@ -32,12 +37,12 @@ cpu void main() {
 84
 ```
 
-- `cpu` and `gpu` say where a function runs. The program starts at `cpu void main()`.
+- The program starts at `cpu void main()`. It calls `gpu void twice` to run a parallel loop on the selected target.
 - `Array<float> a(1024);` creates 1024 zeros. The CPU and the GPU use the same `a`. VG arranges uploads, downloads and waits.
 - `parallel for` runs the loop body once for each `i`. The iterations run in no particular order.
 - `Array<float>& a` means that the function modifies `a`. The call must say `&a` as well, so the call shows what is going to be modified.
 
-`twice(&a)` may return before the GPU has finished. `print(a[0])` needs the value, so the runtime waits there.
+On Vulkan, `twice(&a)` may return before the GPU has finished. `print(a[0])` needs the value, so the runtime waits there.
 
 ## 2. Arrays are values
 
@@ -287,13 +292,17 @@ cpu void main() {
 }
 ```
 
-`move` writes `dots` and `draw` reads it. The runtime derives the order from what the functions read and write, and the data stays in GPU memory the whole time. `instances` draws `square` once for each `Dot`. `f.add` adds the color to the existing color of the pixel.
+`move` writes `dots` and `draw` reads it. VG orders the draw after the update. The CPU never needs to read the particles back. [Storage policy](performance.md#where-arrays-are-stored) determines where the array lives. `instances` draws `square` once for each `Dot`. `f.add` adds the color to the existing color of the pixel.
 
-`seconds()` and `deltaTime()` give the time. Without a window, each frame advances by exactly 1/60 of a second, so repeated runs produce the same pictures.
+`seconds()` and `deltaTime()` give the time. With `--headless`, time advances by 1/60 of a second per frame. Try saving the 60th frame to `preview.png`.
+
+```powershell
+.\vg run demo.vg -- --headless --frames 60
+```
 
 ## Next steps
 
 - [Compute](compute.md) and [Graphics](graphics.md) describe all capabilities by topic.
-- The [examples](../examples/README.md) contain complete programs for deferred rendering, fluids, soft shadows, screen-space reflections and more.
+- Explore the [examples](../examples/README.md). [Tidal Ruins](../examples/graphics/tide/README.md) uses one instance per exposed face of a block.
 - [Calling C and C++, and being called](interop.md) explains how to use VG in an existing project.
 - [Performance and storage](performance.md) explains how to measure and what the compiler optimizes.

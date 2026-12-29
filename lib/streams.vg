@@ -55,8 +55,8 @@ gpu void vgScatterOne(auto keys, int value, auto& bins) {
 }
 
 // Implements filter. flags and values are maps of the same input that are evaluated on access.
-// The inclusive prefix sum of the flags increases by one at each kept element and gives its position in output.
-// The last invocation publishes the length of the result, which can be zero.
+// The inclusive rank counts kept elements through i. Subtracting one gives a unique slot in input order.
+// The lane with the largest input index publishes the final rank, even when that element was rejected.
 gpu void vgCompact(auto flags, auto values, auto output) {
     Array<int> ranks = scan(map(flags, vgFlag));
     parallel for (int i : range(values.length())) {
@@ -74,7 +74,7 @@ gpu void vgEmpty(auto src, auto output) {
     }
 }
 
-// Replaces vgCompact when only the length of the result is used.
+// A length-only filter needs the ranks but can omit the scatter. One lane publishes zero even for an empty input.
 gpu void vgCount(auto flags, auto output) {
     Array<int> ranks = scan(map(flags, vgFlag));
     parallel for (int lane : range(1)) {

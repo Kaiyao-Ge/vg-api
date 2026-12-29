@@ -6,7 +6,7 @@ A VG program can call C and C++ functions, and a C++ project can call VG functio
 
 ## Calling C or C++ from VG
 
-Declare the external function in the `.vg` file:
+Save the following program as `scale.vg`. The `extern cpu` declaration gives VG the signature of the function implemented in C.
 
 ```cpp
 extern cpu void twice(inout Array<int> a);
@@ -33,7 +33,7 @@ int32_t vg_ext_twice(vg_context* ctx, int32_t* a, int32_t n) {
 .\vg run scale.vg --native scale.c --target native
 ```
 
-The result is `42`. This needs a C and C++ compiler on your machine. You can select them with the environment variables `CC` and `CXX`. For C++ files, the C++ compiler must support C++20, which GCC does from version 10 on. On Ubuntu 20.04, install `g++-10` and set `CXX=g++-10`. The packages of Ubuntu 18.04 do not include such a compiler, but C files work there.
+The result is `42`. The `--native scale.c` option adds the C source file. The independent `--target native` option selects CPU execution for VG loops. `run` and `build` use a C compiler for C sources and VG’s support code, and a C++ compiler to link the shared library. Set `CC` and `CXX` to select compilers that accept GCC options. C++ sources require C++20.
 
 | VG parameter | What the C function receives |
 |---|---|
@@ -106,7 +106,7 @@ cmake --build build
 .\build\app.exe
 ```
 
-The result is `12`. `VG_ROOT` is a VG repository that is already [built](install.md#compiling-from-source). The downloaded version cannot replace it, because it does not contain the CMake files and the C++ sources of the runtime. Add `-DVG_TARGET=native` to run the same module on the CPU. You can compile the host program with GCC, MSVC or Apple Clang. On a [development Mac](install.md#macos), set `VG_ROOT` to your local repository path and run `./build/app`. For a window, call `vg::run` on the main thread.
+The result is `12`. `VG_ROOT` is a VG repository that is already [built](install.md#compiling-from-source). The downloaded version cannot replace it, because it does not contain the CMake files and the C++ sources of the runtime. Add `-DVG_TARGET=native` to run the same module on the CPU. You can compile the host program with GCC, MSVC or Apple Clang. On Linux or a [development Mac](install.md#macos), set `VG_ROOT` to your local repository path and run `./build/app`. For a window, call `vg::run` on the main thread.
 
 ### Parameters and return values
 
@@ -140,7 +140,7 @@ The first parameter of `vg::run` is `vg::Options`:
 | `report` | If true, prints statistics at the end |
 | `onImage` | Receives the width, height and pixels of the last frame when headless drawing ends |
 
-If the module needs to draw, call the exported drawing function in `while (sim.nextFrame())`. [thermal](../examples/simulation/thermal/main.cpp) is a complete project with drawing, a command line and file output.
+If the module needs to draw, call the exported drawing function in `while (sim.nextFrame())`. [thermal](https://github.com/Kaiyao-Ge/vg-api/blob/main/examples/simulation/thermal/main.cpp) is a complete project with drawing, a command line and file output.
 
 ### Notes
 

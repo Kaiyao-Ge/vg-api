@@ -32,8 +32,8 @@ gpu void vgPack(Image<vec4> img, Array<int>& rgba) {
     }
 }
 
-// PNG files store sRGB colors, and images store linear colors. readImage and writePng convert between them.
-// Alpha is not converted.
+// readImage interprets PNG RGB as sRGB and decodes it to linear light. writePng clamps and encodes RGB as sRGB.
+// Alpha is scaled between 0..255 and 0..1 without a transfer function.
 cpu Image<vec4> readImage(string path) {
     Array<int> shape(2);
     pngSize(path, shape);

@@ -43,6 +43,8 @@ using Window = std::vector<AxisWindow>;
 
 Window neighborhood(const Program&, Node, Node, int64_t);
 
+// The first three words drive Vulkan dispatch. Word 3 is the exact lane count, followed by (start, width)
+// for each axis. Restore the original lane for both array indexing and diagnostics, keeping lanes per cell together.
 void remap(Node& loop, Node state, Node packet, const Window& box, int64_t lanes) {
   Node i = loop->args[0];
   auto read = [&](int k) { return make(Load, I32, {packet, number(k)}); };
@@ -116,6 +118,8 @@ void instrument(Program& p, Node& loop, Node input, const Window& box, int64_t l
     body.push_back(make(Store, {packet, number(5 + 2*k), width}));
     partial = op(Mul, partial, width);
   }
+  // No store means no work at any stage. After a store only the first launch can use the box.
+  // A later scan or compaction can change the entire suffix, even for a single edited cell.
   for (auto& [to, count] : packets) {
     Node n = local(), work = same(to, packet) && !box.empty() ? partial : number(count);
     body.push_back(make(Let, {n, choose(op(Equal, touched, number(1)), work, number(0))}));

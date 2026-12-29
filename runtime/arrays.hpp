@@ -398,6 +398,8 @@ class ArrayStore {
       *cold = {part};
     } else if (at == copies.size()) copies.push_back({part});
     auto& known = copies[at];
+    // Reads count toward the cost of transposing this version only. The buffer can survive a write,
+    // but its contents and the read count belong to the previous version.
     if (const auto writer = v.storage->access.writer; known.writer != writer)
       known.writer = writer, known.valid = false, known.reads = 0;
     known.reads += size_t(lanes) * part.columns;

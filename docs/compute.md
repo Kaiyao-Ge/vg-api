@@ -2,16 +2,18 @@
 
 [中文](compute.zh-CN.md)
 
-This page describes the compute capabilities of VG by topic. The [language specification](spec.zh-CN.md) (in Chinese) defines each rule exactly.
+Use `--target native` for scalar and array computations on the CPU. Both targets support vectors and matrices in `cpu` functions. Using these types in `gpu` functions requires `vulkan`. See the [target comparison](cli.md#targets) and the [language specification](spec.zh-CN.md) (in Chinese).
 
 ## Functions and where they run
 
 | Code | Meaning |
 |---|---|
 | `cpu` function | Runs on the CPU. It can call other `cpu` functions, GPU entry points, and `gpu` functions that only compute values |
-| `gpu` function with a `parallel for` or a whole-array operation | A GPU entry point. Each call starts one computation. It is usually declared `gpu void`, and can also return an array or the result of a reduction |
+| `gpu` function with a `parallel for` or a whole-array operation | A GPU entry point. It is usually declared `gpu void`, and can also return an array or the result of a reduction |
 | `gpu` function that returns a value and contains no `parallel for` and no whole-array operation | An element function. A GPU loop calls it for each element, and the CPU can also call it directly |
 | `extern cpu` function | Implemented in C or C++. See [Calling C and C++, and being called](interop.md) |
+
+A call can require several dispatches. VG can also [fuse work across calls](performance.md#which-steps-are-fused) or [reuse a previous result](performance.md#reusing-a-result-across-calls) when the inputs are unchanged.
 
 Functions with the same name can have different parameter types. A `gpu` function that involves only `float` also accepts vectors and is then applied to each component. A return type or parameter type written as `auto` is determined by the argument types of each call. `operator+`, `operator-`, `operator*` and `operator/` define operations for your own structs:
 
@@ -75,7 +77,7 @@ cpu void main() {
 - Arrays, images and meshes are assigned, passed and returned by value. The actual copy is postponed until one of them is modified, and is made only if it is needed.
 - Array parameters are read-only by default. To modify an array, write the parameter as `Array<int>& a` and the argument as `&a`. One call can use the same array for both, as in `step(a, &a)`. The read-only parameter then keeps the contents from the time of the call.
 - Write `a[y,x]` for two dimensions and `a[z,y,x]` for three. The last dimension is contiguous in memory. `reshape(a,h,w)` and `flatten(p)` convert the shape on the CPU.
-- Indices that the compiler can prove safe need no check. The others are checked at run time, each time they are used.
+- Indices that the compiler can prove safe need no check. A [run-time test](cli.md#explain) can establish safety for an entire loop. Remaining accesses are checked individually.
 
 ## Parallel loops
 
@@ -116,6 +118,8 @@ cpu void main() {
 0.75
 1
 ```
+
+For a larger example, open [layers.vg](../examples/compute/gpt/layers.vg) in [GPT-2](../examples/compute/gpt/README.md). In `linear` each iteration computes one output channel at one position. The inner loop walks a row of weights. See how VG can [change the matrix layout](performance.md#matrices-that-are-read-across-their-rows) for that access pattern.
 
 ## Whole-array operations
 
@@ -163,7 +167,7 @@ cpu void main() {
 90000
 ```
 
-`square` uses the length of `chosen` directly on the GPU to decide how much work there is. The CPU waits for the GPU only at `print`, where it needs this length.
+On Vulkan, `square` uses the length of `chosen` directly on the GPU to decide how much work there is. The CPU waits for the GPU only at `print`, where it needs this length.
 
 The number of elements that an array can hold is its capacity. If the declaration gives a length, the capacity is this length. For a global array without a length, the capacity is the largest capacity among the inputs of all operations that are assigned to it, which is 1000 here. If the capacity is smaller than the input, `E0202` is reported before any element is written.
 

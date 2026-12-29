@@ -13,7 +13,7 @@ while (nextFrame()) {
 }
 ```
 
-`nextFrame()` ends the previous frame and starts a new one. It returns false after the window is closed or after the number of frames given with `--frames`. `seconds()` is the time since the first frame, and `deltaTime()` is the time since the previous frame, both in seconds. Without a window, each frame advances by exactly 1/60 of a second. `present(image)` can be called at most once per frame. The image can have any size. It is scaled to the window and keeps its aspect ratio.
+`nextFrame()` ends the previous frame and starts a new one. It returns false when the window closes or the launcher's frame limit is reached. Programs that [parse their own arguments](cli.md#program-options) set their own stopping conditions. `seconds()` is the time since the first frame, and `deltaTime()` is the time since the previous frame, both in seconds. Without a window, each frame advances by exactly 1/60 of a second. `present(image)` can be called at most once per frame. The image can have any size. It is scaled to the window and keeps its aspect ratio.
 
 [input.vg](../lib/input.vg) provides the keyboard, the mouse and the window size. See the [library reference](library.md#input).
 
@@ -154,6 +154,10 @@ cpu void main() {
 
 To pass a camera matrix or other values to `project`, write `instances(mesh, items, project, payload, view, destination)`.
 
+In [Tidal Ruins](../examples/graphics/tide/README.md), [faces.vg](../examples/graphics/tide/faces.vg) filters six candidates per cell into `surfaceIds`. In [view.vg](../examples/graphics/tide/view.vg), `mainFaces` draws one quad per ID. Moving the camera alone lets VG [reuse the list and its length](process.md#reusing-the-face-list-in-tidal-ruins) while drawing a new view.
+
+In `surfaces`, no one reads the extra face ID image `tag`. VG can [omit that attachment](performance.md#arrays-that-are-not-read-afterwards) in both the main and reflected views. The fragment expression still runs its checks. The image pool separately recycles storage when images go out of use.
+
 ## Cameras and shadows
 
 - `perspective(eye, target, fovY, aspect, near, far)` and `ortho(eye, target, halfSize, near, far)` return a matrix that combines view and projection.
@@ -171,7 +175,8 @@ To pass a camera matrix or other values to `project`, write `instances(mesh, ite
 | Volumetric fog | [gbuffer.vg](../examples/graphics/gbuffer.vg) |
 | Sorted blending of transparent surfaces, additive blending, text | [sparks](../examples/graphics/sparks/main.vg) |
 | Accumulation over frames | [flow](../examples/simulation/flow/main.vg), [views.vg](../examples/graphics/views.vg) |
+| Exposed voxel faces, planar water reflections | [Tidal Ruins](../examples/graphics/tide/README.md) |
 
 ## Using a GPU debugger
 
-The generated SPIR-V contains the VG file names and line numbers, which tools such as RenderDoc can show. `.\vg build` with `--dump-plan` lists the source location of each dispatch and draw, and the resources that it reads and writes.
+The generated SPIR-V contains VG file names and line numbers that tools such as RenderDoc can show. `vg build` with `--dump-plan` summarizes each batch using its first loop’s source location. A render pass can combine several draws. Use [`vg check FILE --plan`](cli.md#explain) to see the source location of each draw in `loops[].site`.

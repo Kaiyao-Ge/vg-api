@@ -9,6 +9,6 @@ extern cpu int keyDown(int code);
 extern cpu int mouseDown(int button);
 extern cpu int mouseX();
 extern cpu int mouseY();
-// The size of the window in pixels during this frame. Without a window, it is 1440 x 1080 or the size from --size WxH.
+// Window size in pixels. Headless defaults to 1440 x 1080. Only a launcher-handled --size overrides that default.
 extern cpu int windowWidth();
 extern cpu int windowHeight();

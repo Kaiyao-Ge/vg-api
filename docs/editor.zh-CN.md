@@ -8,7 +8,7 @@
 
 ### 安装扩展
 
-**从 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 下载。** 选择 **Assets** 中列有 `vg-language.vsix` 的版本，下载该文件和对应系统的编译器（`vg-windows-x64.zip` 或 `vg-linux-x64.tar.gz`）。只解压编译器压缩包。Windows 和 Linux 共用一个 VSIX，已包含语言客户端，使用时无需另装 Node.js 或 npm。
+从 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 的 **Assets** 下载 `vg-language.vsix`。Windows 和 Linux 用户还需下载并解压对应的编译器压缩包 `vg-windows-x64.zip` 或 `vg-linux-x64.tar.gz`。在 Apple 芯片 Mac 上，[从源码编译 macOS arm64 开发预览版](install.zh-CN.md#macos)后可以使用同一个 VSIX。扩展已包含语言客户端，无需另装 Node.js 或 npm。
 
 在 **扩展 → … → 从 VSIX 安装…** 中选中 `vg-language.vsix`，或在下载目录中运行以下命令。
 
@@ -65,7 +65,7 @@ code --install-extension ./build/vg-language.vsix --force
 
 两项都留空时，VG 按照 [vg check](cli.zh-CN.md#check) 的规则寻找程序，包括未纳入版本控制的源码，再为用到已打开文件的程序建立索引。找不到所属程序或只打开标准库文件时，只提供局部查询。要查调用方，请打开程序或指定入口。
 
-非空的 `vg.entries` 优先于 `vg.entry`。试用下面的配置时，请保留原来的 `vg.executable`。每个入口都可以覆盖 `vg.target`（默认 `vulkan`）和 `vg.exports`（默认为空）。
+非空的 `vg.entries` 优先于 `vg.entry`。试用下面的配置时，请保留原来的 `vg.executable`。每个入口都可以覆盖 `vg.target`（默认 `vulkan`）和 `vg.exports`（默认为空）。 目标用于静态检查，没有显卡也能检查 Vulkan 程序。只打算用 CPU 运行时，把 `vg.target` 设为 `native`，就能提前发现不支持的图形操作和 `gpu` 函数中的向量运算。
 
 ```json
 {

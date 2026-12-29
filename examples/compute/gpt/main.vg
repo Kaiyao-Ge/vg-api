@@ -1,5 +1,5 @@
 // Trains a small GPT-2 on the bytes of a text file and continues a text with it.
-//   train CONFIG STEPS TEXT STATE [WEIGHTS]  starts from random weights, or from the weights in a file
+//   train CONFIG STEPS TEXT STATE [WEIGHTS]  starts at step zero with random weights or a raw array of weights
 //   resume CONFIG STEPS TEXT STATE OUT       continues from a saved state until STEPS updates are done
 //   validate CONFIG TEXT STATE               prints the validation loss
 //   generate CONFIG STATE PROMPT COUNT       prints the next bytes as numbers

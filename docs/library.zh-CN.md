@@ -2,13 +2,15 @@
 
 [English](library.md)
 
-本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对于写有 `import` 的文件：
+本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对于写有 `import` 的文件。例如，把 `demo.vg` 放在仓库根目录或解压得到的 `vg` 文件夹里，就可以在 `demo.vg` 中这样写。
 
 ```cpp
-import "../lib/image.vg";
+import "lib/image.vg";
 ```
 
-签名中 `F` 表示 `float` 或任意一种浮点向量，`V` 表示浮点向量，`T` 表示元素或像素类型。对向量，数值函数逐分量计算，可以混用一种向量和 `float`。需要 `float` 的位置可以写整数。除非另外说明，函数在 CPU 和 GPU 代码中都能使用。
+签名中 `F` 表示 `float` 或任意一种浮点向量，`V` 表示浮点向量，`T` 表示元素或像素类型。对向量，数值函数逐分量计算，可以混用一种向量和 `float`。需要 `float` 的位置可以写整数。
+
+除非另有说明，函数在 `cpu` 和 `gpu` 代码中都能使用，但仍受[运行目标](cli.zh-CN.md#目标)限制。两种目标的 `cpu` 函数都能使用向量和矩阵。在 `gpu` 函数中使用这些类型需要 `vulkan`。
 
 输入不满足“要求”时结果不确定，运行时不报错。下标越界和长度不符例外，总会报错。
 
@@ -315,7 +317,7 @@ cpu void main() {
 
 ### argumentCount, argument
 
-`int argumentCount()`、`string argument(int i)`。命令行参数，从 0 开始，不含程序名。使用它们的程序自己处理 `--frames` 和 `--size`。
+`int argumentCount()` 返回程序参数个数。`string argument(int i)` 读取第 `i` 个参数，索引从 0 开始，越界报 `E0301`。启动器会去掉可执行文件名、`--device` 和 `--storage` 及其参数值，还有 `--headless`。调用这两个函数中任意一个的程序会收到其余参数，包括 `--frames` 和 `--size`，由程序自行决定帧数上限和尺寸。
 
 ### parseInt, intString
 
@@ -362,7 +364,7 @@ cpu void main() {
 
 ### previewPath
 
-`void previewPath(string path)`。离屏运行时最后一帧的文件名，默认 `preview.png`。
+`void previewPath(string path)` 指定独立程序离屏运行时保存最后一张呈现图的 PNG 文件。启动器在程序成功结束时写出图像。传入空路径会恢复默认值，即工作目录中的 `preview.png`。纯计算程序不会自动生成预览图。[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)等程序通过调用此函数实现 `--preview` 选项。
 
 ### pngSize, readPng, storePng
 
@@ -391,4 +393,4 @@ cpu void main() {
 
 ### windowWidth, windowHeight
 
-`int windowWidth()`、`int windowHeight()`。窗口内容区的像素数。没有窗口时为 1440 和 1080，或 `--size` 指定的值。
+`int windowWidth()` 和 `int windowHeight()` 返回本帧开始时窗口内容区的宽高，单位为像素。没有窗口时默认返回 1440 和 1080。若由启动器处理 `--size WxH`，它会设置窗口初始大小或改写上述离屏默认值。程序自行读取参数时，`--size` 是普通输入，不会自动改变这两个函数的返回值。图像仍保留创建时指定的尺寸。

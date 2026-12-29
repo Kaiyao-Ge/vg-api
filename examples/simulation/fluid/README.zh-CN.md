@@ -8,14 +8,14 @@
 
 ## 运行与回放
 
-打开窗口，加载障碍图并录制笔触：
+打开窗口，加载障碍图并录制笔触。下列命令使用 PowerShell。省略 `--device RTX` 可使用默认 Vulkan 设备，也可以把 `RTX` 换成设备名称的一部分。
 
 ```powershell
 .\vg build examples/simulation/fluid/viewer.vg --out dist/vulkan/fluid-viewer
 .\dist\vulkan\fluid-viewer\viewer.exe --device RTX --mask assets/coffee.png --record brush.bin --save end.bin
 ```
 
-按住左键拖动注入染料与动量。按住 ↑ 或 ↓ 可改变黏性，按 Esc 结束并写出指定存档。默认每 54 步循环一组演示笔触，`--quiet` 只保留手动输入。屏幕与网格均为约 4∶3。网格行号从下向上，读图和读取鼠标时分别转换坐标。
+按住左键拖动注入染料与动量。按住 ↑ 或 ↓ 可改变黏性，按 Esc 结束并写出指定存档。默认每 54 步循环一组演示笔触。同一步里手动笔触优先，`--quiet` 可关闭演示。查看器始终以 1440×1080 渲染，模拟网格可使用不同分辨率。网格第 0 行在底部，所以读图和读取鼠标时都要翻转纵坐标。
 
 ```powershell
 # 以同一张障碍图从第 0 步开始离屏回放。
@@ -38,7 +38,9 @@
 | `--save path`、`--load path` | 退出时保存或启动时加载。加载时不能再指定尺寸、障碍图或黏性 |
 | `--preview path.png` | `viewer.vg` 离屏运行时最后一帧的文件名，默认 `fluid.png` |
 
-录制只保存事件，重放时须提供相同的初始条件。可先回放若干步并保存，再以 `--load` 和原 `--replay` 从对应步号继续。每次录制至多 100 万步，绝对步号上限 1000 万。已有文件会被覆盖，请为每次输出使用不同的路径。分发时保留可执行文件旁的资源、运行库和许可。
+录制只保存事件，回放时须提供相同的初始条件，包括障碍图。要继续一段中断的回放，请同时传入存档和原录制文件。存档中的下一步步号减去录制起始步号，就是下一条事件的行号。例如，录制从第 40 步开始，存档的下一步是第 60 步，就从录制文件的第 20 行继续，行号从零算起。
+
+每次录制至多 100 万步，绝对步号上限 1000 万。请为每个输出文件使用不同的路径。保存时先写文件头，再追加各个场，中途打断可能留下不完整的存档。分发时保留可执行文件旁的资源、运行库和许可。
 
 ## 算法及数据
 
@@ -54,7 +56,7 @@
 
 [求解器](solver.vg) 中速度、压力和染料各只有一份变量。每轮 Jacobi 用 `relax(grid,rhs,&p)` 更新压力，每格读取本轮开始时四个邻居的压力，下一轮读到新值。速度平流结束后，染料平流读到的就是新速度。障碍、黏性、显示和存档也使用这些变量。
 
-运行 `.\vg build examples/simulation/fluid/main.vg --target vulkan --dump-plan` 可查看每个内核的源码位置和存储决定。六处邻域更新都标为 `overwrite`，即直接写满下一版本，省去复制。各个标记的含义见[性能与存储](../../../docs/performance.zh-CN.md#编译器的优化)。
+运行 `.\vg build examples/simulation/fluid/main.vg --target vulkan --dump-plan` 可查看源码位置和存储决定。在 `relax`、`diffuse`、`advect` 的两个循环、`moveFlow`、`moveInk` 中查找 `overwrite` 标记。这六处更新都从旧版本读取邻格，直接写满另一份存储中的新版本，省去复制。实际运行时，没有障碍就调用 `advect`，有障碍就调用 `moveFlow` 和 `moveInk`。有障碍时，即使黏性为零，也要调用 `diffuse` 清除墙内速度。详见[性能与存储](../../../docs/performance.zh-CN.md#编译器的优化)。
 
 ## 复核
 
@@ -63,7 +65,7 @@ $env:VG_TEST_VULKAN = 'RTX'
 python -m tests test_fluid
 ```
 
-[测试](../../../tests/test_fluid.py) 用另外编写的 Python 双精度求解器核对 `native` 和指定的 Vulkan 设备。速度和压力网格为 32 × 24，染料为 64 × 48。逐步核对前四步的全部场值，最大绝对误差要求小于 0.001，相对 L2 误差小于 0.0001。还验证黏性、障碍、记录、中断恢复、损坏输入和尺寸预算。
+[测试](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/test_fluid.py) 用另外编写的 Python 双精度求解器核对 `native` 和指定的 Vulkan 设备。速度和压力网格为 32 × 24，染料为 64 × 48。逐步核对前四步的全部场值，最大绝对误差要求小于 0.001，相对 L2 误差小于 0.0001。还验证黏性、障碍、记录、中断恢复、损坏输入和尺寸预算。
 
 若要对照上游，准备指定版本的 `script.js` 和支持 WebGL 2 的 Chromium 浏览器。下面的可选测试在独立临时配置中加载本地页面，校验源码指纹，固定输入和步长，跳过随机初始化、GUI 和可选后处理。
 
@@ -74,4 +76,4 @@ git -C build/webgl-fluid checkout --detach a2d292931f19d9b3b9f564e23e6c32729d212
 python -B -m tests.compare_fluid build/webgl-fluid "C:\Program Files\Google\Chrome\Application\chrome.exe" dist/vulkan/fluid-main/main.exe
 ```
 
-[对照程序](../../../tests/compare_fluid.py) 每步报告最大绝对误差和相对 L2 误差。WebGL 使用半精度纹理和硬件过滤，VG 使用 32 位浮点数组和显式插值，两者的结果有微小差异。
+[对照程序](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/compare_fluid.py) 每步报告最大绝对误差和相对 L2 误差。WebGL 使用半精度纹理和硬件过滤，VG 使用 32 位浮点数组和显式插值，两者的结果有微小差异。

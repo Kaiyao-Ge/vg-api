@@ -1,7 +1,7 @@
 import "world.vg";
 
-// Stable z,y,x,side order. The host requests the list every frame without
-// reading back the hit or the face count.
+// Six slots per cell in z,y,x,side order. A face keeps its original slot number
+// even when an edit moves it to a different position in the filtered list.
 Array<int> candidates(6*128*64*128);
 Array<int> surfaceIds;
 
@@ -17,6 +17,9 @@ gpu bool exposed(int x, int y, int z, int side) {
     return world[z,y,x]!=0 && !stoneAt(nx,ny,nz);
 }
 gpu bool validFace(int id) { return id>=0; }
+// A cell edit affects only its own faces and those of its neighbors. Vulkan can
+// narrow the first loop to that box. A changed prefix can shift every later
+// face, so the stable filter still runs over all candidates after a write.
 gpu void extract() {
     parallel for (int i : range(candidates.length())) {
         int cell = i/6;

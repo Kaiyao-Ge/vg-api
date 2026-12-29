@@ -2,16 +2,18 @@
 
 [English](compute.md)
 
-本页按主题说明 VG 的计算能力。每条规则的精确定义见[语言规范](spec.zh-CN.md)。
+使用 `--target native` 可以在 CPU 上运行标量和数组计算。两种目标的 `cpu` 函数都能使用向量和矩阵。在 `gpu` 函数中使用这些类型需要 `vulkan`。详见[运行目标对照表](cli.zh-CN.md#目标)和[语言规范](spec.zh-CN.md)。
 
 ## 函数和执行位置
 
 | 写法 | 含义 |
 |---|---|
 | `cpu` 函数 | 在 CPU 上运行。可以调用其他 `cpu` 函数、GPU 入口和只计算数值的 `gpu` 函数 |
-| `gpu` 函数，含 `parallel for` 或整组运算 | GPU 入口。每次调用启动一次计算。通常写成 `gpu void`，也可以返回数组或归约的结果 |
+| `gpu` 函数，含 `parallel for` 或整组运算 | GPU 入口。通常写成 `gpu void`，也可以返回数组或归约的结果 |
 | `gpu` 函数，返回一个值，其中没有 `parallel for` 和整组运算 | 元素函数。GPU 循环对每个元素调用它，CPU 也可以直接调用 |
 | `extern cpu` 函数 | 用 C 或 C++ 实现，见[与 C 和 C++ 互相调用](interop.zh-CN.md) |
+
+一次调用可能需要多次派发。VG 也能[跨调用合并计算](performance.zh-CN.md#哪些步骤会合并)，或在输入没变时[复用上一次的结果](performance.zh-CN.md#再次调用时复用结果)。
 
 同名函数可以有不同的形参类型。只涉及 `float` 的 `gpu` 函数也接受向量，逐分量计算。返回类型或形参类型写 `auto` 时，按每次调用的实参类型确定。`operator+`、`operator-`、`operator*`、`operator/` 为自己的结构体定义运算：
 
@@ -75,7 +77,7 @@ cpu void main() {
 - 数组、图像和网格按值赋值、传参和返回。实际的复制推迟到修改时，需要时才进行。
 - 数组形参默认只读。要修改时，形参写 `Array<int>& a`，实参写 `&a`。同一次调用可以写 `step(a, &a)`，只读形参保持调用时的内容。
 - 二维写 `a[y,x]`，三维写 `a[z,y,x]`，最后一维在内存中连续。`reshape(a,h,w)` 和 `flatten(p)` 在 CPU 上转换形状。
-- 编译器能证明安全的下标省去检查，其余的在运行时逐次检查。
+- 编译器能证明安全的下标省去检查。[运行时判断](cli.zh-CN.md#explain)也可以一次确认整个循环的访问安全，其余访问逐次检查。
 
 ## 并行循环
 
@@ -116,6 +118,8 @@ cpu void main() {
 0.75
 1
 ```
+
+更大的例子可以看 [GPT-2](../examples/compute/gpt/README.zh-CN.md) 的 [layers.vg](../examples/compute/gpt/layers.vg)。`linear` 每次迭代计算一个位置的一个输出通道，内层循环读取一行权重。看看 VG 怎样根据这种读取方式[调整矩阵布局](performance.zh-CN.md#跨行读取的矩阵)。
 
 ## 整组运算
 
@@ -163,7 +167,7 @@ cpu void main() {
 90000
 ```
 
-`square` 在 GPU 上直接用 `chosen` 的长度决定工作量。CPU 执行到 `print`，需要这个长度时才等待 GPU。
+使用 Vulkan 时，`square` 在 GPU 上直接用 `chosen` 的长度决定工作量。CPU 执行到 `print`，需要这个长度时才等待 GPU。
 
 数组最多能存放的元素个数叫容量。声明时写了长度，容量就是这个长度。没有写长度的全局数组，容量取各次输入中最大的一个，这里是 1000。容量小于输入时，在写入任何元素之前报告 `E0202`。
 

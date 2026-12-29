@@ -31,7 +31,7 @@ GPU 上的错误不一定在出错的那次调用就报告，但一定在结果�
 
 ### E0102 目标不支持用到的能力
 
-图形和 GPU 函数中的向量需要 `--target vulkan`。
+绘制以及在 `gpu` 函数中使用向量或矩阵都需要 `--target vulkan`。两种目标的 `cpu` 函数都能使用这些类型。如果在 Vulkan 上仍报错，请检查具体操作。例如，[`srgb8` 图像](graphics.zh-CN.md#图像)可以作为绘制目标，但计算循环不能写入它的像素。
 
 ### E0103 修改了只读形参，或重复借出
 
@@ -65,7 +65,7 @@ gpu void count(Array<int> keys, Array<int>& bins) {
 }
 ```
 
-`+=` 是读取、相加、写入三步，两次迭代同时写一个桶时结果不确定，因此报错。改为：
+`+=` 分为读取、相加和写入三步。两次迭代写同一元素就会冲突，即使写入的值相同或写的是不同字段。要按桶累加，请用 `scatterAdd`。
 
 ```cpp
 gpu void count(Array<int> keys, Array<int>& bins) {

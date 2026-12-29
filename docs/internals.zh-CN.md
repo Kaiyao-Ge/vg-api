@@ -8,7 +8,7 @@
 
 ```text
 main.vg ──► 编译器 build/vg/vg ──┬─► app.*        LLVM 生成的 CPU 代码，链接为本机程序库
-  lib/*.vg                       ├─► *.spv        每个计算和绘制的 SPIR-V 模块
+  lib/*.vg                       ├─► *.spv        计算、顶点和片元着色器模块
                                  ├─► plan.txt     派发顺序、资源读写和版本
                                  └─► globals.bin、meshes.bin
                                           │
@@ -19,7 +19,7 @@ main.vg ──► 编译器 build/vg/vg ──┬─► app.*        LLVM 生成
 - **运行时**（`runtime/`）预先编译进启动器。它打开程序库，执行派发计划，管理显存、数据版本、同步、窗口和错误。
 - **标准库**（`lib/`）主要用 VG 编写，随用户程序一起编译。图像文件、窗口输入和文件读写由少量 C++ 实现。
 
-`vg build` 复制一份启动器，把产物放进旁边的 `resources/`。
+`vg build` 复制一份启动器，把产物放进旁边的 `resources/`。图中展示的是 Vulkan 程序。构建 `native` 程序时，并行循环与宿主代码一起编译进 `app.*`，无需生成着色器和 Vulkan 计划。
 
 ### 装载程序
 
@@ -31,28 +31,30 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 
 ## 编译的步骤
 
-`vg emit 源文件 --out 文件夹 --after 位置` 在每一步之后写出程序的文本：
+可以从 [compiler/compile.cpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/compile.cpp) 的 `compile()` 读起。`vg emit SOURCE --out FOLDER --after PLACE` 在指定步骤完成后停止，写出 `FOLDER/PLACE.ir`。
 
 | 位置 | 这一步完成后 | 主要文件 |
 |---|---|---|
-| `typed` | 名称、重载和类型已经确定，泛型函数已经展开 | `lexer`、`parser`、`calls`、`vgtypes` |
-| `access` | 数组形参的读写范围、长度、容量和下标检查已经确定 | `flow`、`borrows`、`access` |
-| `streams` | 能够合并的 `map`、`filter` 和循环已经合并 | `streams`、`collectives`、`elements` |
-| `logical` | 与目标无关的程序已经完成。所有目标从这里分开 | `domains`、`disjoint`、`versions`、`logical` |
-| `target` | 按目标决定存储和标量的传递方式 | `targets`、`reuse`、`regions`、`forward`、`host`、`shapes` |
-| `plan` | 派发和绘制的顺序、并行版本、写冲突检查、绑定的版本、循环调度和读取矩阵副本的备选方案已经确定 | `plan`、`schedule`、`turns`、`codegen` |
+| `typed` | 解析源码和导入，确定名称、重载和类型，展开泛型，绑定程序 | `lexer`、`parser`、`calls`、`vgtypes` |
+| `access` | `checkProgram` 查找可达代码，推断长度，内联标量表达式，在需要的地方插入 GPU 访问检查 | `logical`、`domains`、`access` |
+| `streams` | 展开流操作，合并相容的循环，在安全时去掉无人读取的数组写入和绘制附件 | `streams`、`join`、`elements` |
+| `logical` | `share` 准备整数求和与扫描的串行定义，保留共享的数组值，检查绘制和导数 | `logical`、`versions`、`access` |
+| `target` | `adapt` 选择目标，分析结果复用，按资源实参特化函数，绑定标量和长度。Vulkan 还会转发值、拆分集合操作并规划局部更新 | `targets`、`reuse`、`domains`、`forward`、`collectives`、`regions` |
+| `plan` | `finalize` 将绘制分组，检查并行写入，决定循环的读写版本，展平下标，记录绑定、调度和带条件的备选方案 | `plan`、`versions`、`shapes`、`schedule`、`turns` |
 
-`elements.cpp` 沿调用关系查找数组和绘制附件的读者。`reuse.cpp` 在拆分扫描之前确定可复用的计算、输入和输出，记录拒绝原因。拆分后，`regions.cpp` 为 Vulkan 生成条件派发和局部更新所需的间接命令。`aot.cpp` 为每份结果维护状态，处理实际执行的 CPU 写入和 GPU 调用。
+`shareValues` 和 `versionLoop` 处理两类问题。`logical` 阶段把数组赋给另一个变量后，两个句柄可以共享同一个值。后续写入时可能需要单独复制一份。到了 `plan` 阶段，`versionLoop` 才决定一次并行循环中的新旧值是否需要分开存放。例如[压力迭代](../examples/compute/pressure.vg)中，每格都要读取邻格在上一轮的压力。
 
-`compiler/schedule.cpp` 用展平前的坐标分析二维循环，选择遍历方向，为 native 按行执行的内核生成检查条件。在 Vulkan 上，它可以调整着色器从调用编号到坐标的映射。可在[派发计划](cli.zh-CN.md#explain)中查看这些决定。
+`reuse.cpp` 在 Vulkan 拆分扫描之前找出可复用的入口。拆分后，`regions.cpp` 可以为每次派发生成间接命令。`aot.cpp` 生成的宿主代码分别跟踪各入口的结果。若下次请求结果前连续调用两次写入函数，第二条命令会覆盖第一条，下次请求就要完整重算。
 
-文本先列出类型、源码位置和节点，然后是程序的各个部分。节点末尾的 `@` 编号指向源码位置。以 `plan` 开头的每一行是一个批次，即一起执行的若干个循环或绘制。
+`compiler/schedule.cpp` 用展平前保存的原始坐标分析二维循环，选择遍历方向，为 native 按行执行的内核生成检查条件。在 Vulkan 上，它可以调整着色器从调用编号到坐标的映射。可在[派发计划](cli.zh-CN.md#explain)中查看这些决定。
 
-最后 `aot` 写出 CPU 代码，`spirv` 写出着色器。
+文本先列出类型、源码位置和节点。节点末尾的 `@` 编号指向源码位置。每行以 `plan` 开头的记录描述一个批次。计划中也包含备选批次，因此无法仅凭这些行数推算运行时的派发次数。
+
+完成 `plan` 后，`products()` 安排派发布局。`aot.cpp` 为两个目标生成 `app.ll`。Vulkan 还需要 `spirv.cpp` 生成的着色器模块和上图列出的其他资源。
 
 [`vg check`](cli.zh-CN.md#check) 复用 `vg build` 的编译流程，完成 `plan` 后就停下。`compiler/check.cpp` 中的 `check()` 以 `Place::Plan` 为终点调用 `compile()`，指定 [`--plan`](cli.zh-CN.md#explain) 时把计划写入 JSON 报告。[语言服务器](editor.zh-CN.md)（`compiler/lsp.cpp`）用 `compiler/index.cpp` 中的增量索引响应跳转和补全请求，在后台运行 `check()`，丢弃已经过时的检查结果。
 
-中间表示（`ir.hpp`）只描述带类型的计算，与目标语言、资源槽位和设备无关。计算和图形使用同一种循环表示，区别在于执行域。
+[compiler/ir.hpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/ir.hpp) 定义六个阶段共用的中间表示。`Program` 最初保存带类型的函数、数组和源码位置。后续阶段逐步写入目标 `target`、复用决定 `reuse` 和 `reuseRejected`，以及 `plan` 中的批次。每个 `Batch` 还可以记录快速版本、循环调度或转置矩阵副本。
 
 ## 设计原则
 
@@ -68,8 +70,8 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 | `device`、`queue`、`frames` | Vulkan 设备、提交、时间线信号、每帧的资源 |
 | `arrays` | 数组的分配、复用、版本和 CPU 访问 |
 | `images`、`pipelines`、`launch`、`render` | 图像、管线、派发和绘制 |
-| `runtime/schedule.hpp`、`plan` | 读取 `plan.txt`，执行其中的步骤 |
-| `rows.hpp` | 给 native 线程分配连续的行，在相邻两步之间同步线程 |
+| `plan.hpp`、`schedule.hpp` | 读取 Vulkan 批次描述，按每次调用的实际资源推导提交之间的依赖 |
+| `compute.cpp`、`rows.hpp` | 管理 native 的宿主缓冲池，给工作线程分配连续的行，在相邻两步之间同步 |
 | `diagnostics` | 收集 GPU 上的错误并定位到源码 |
 | `vk` | 加载 Vulkan 库 |
 | `window`、`presenter` | Win32、X11 和 AppKit 窗口、显示、离屏输出 |

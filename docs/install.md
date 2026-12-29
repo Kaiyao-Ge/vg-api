@@ -8,6 +8,8 @@ The downloads are for Windows and Linux (including WSL) on x86-64 processors. On
 
 On [Releases](https://github.com/Kaiyao-Ge/vg-api/releases), open **Assets** and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
 
+**Choose the matching examples.** The [v0.2.0 archive](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) includes the courtyard and fluid simulation. [Build from `main`](#compiling-from-source) for [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md), automatic matrix layout selection, loop scheduling and result reuse. Both the tag and the current source report `VG 0.2.0` with `vg --version`. For a source build, record `git describe --tags --always` alongside the version.
+
 | File | System | Also required |
 |---|---|---|
 | `vg-windows-x64.zip` | Windows 10 or later | No additional libraries |
@@ -35,7 +37,7 @@ The programs are not signed, so Windows may show a security warning when you sta
 
 ## Checking the installation
 
-On Linux, write `./vg` instead of `.\vg`:
+On Linux and macOS, use `./vg`. Only the first command works without Vulkan.
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
@@ -49,7 +51,7 @@ Run `.\vg` without arguments and look for [`check`](cli.md#check), [`--plan`](cl
 
 ## VS Code
 
-The VS Code extension is optional. If **Assets** lists `vg-language.vsix`, download it separately. Windows and Linux use the same file. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
+The VS Code extension is optional. If **Assets** lists `vg-language.vsix`, download it separately. The same file works with the Windows and Linux downloads and the macOS source build. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
 
 Open a project folder you trust and set `vg.executable` to the absolute path of the compiler (`vg.exe` on Windows or `vg` on Linux or macOS). Open a `.vg` file. The extension starts `vg lsp` automatically for diagnostics, completion and navigation. With the setting empty or the workspace untrusted, only syntax highlighting is available.
 
@@ -63,11 +65,11 @@ On Windows and Linux, use the following tools.
 | GCC | 13 or later. On Windows, use MinGW-w64 | Compile VG |
 | libpng, zlib | libpng 1.6 | Read and write pictures |
 | LLVM | 22.1.8, downloaded by CMake | Generate CPU code |
-| Linker | LLD 24.0.0 on Windows, mold 3.1.0 on Linux, downloaded by CMake | Build the program library |
+| Linker | Chromium’s `lld-link` on Windows, mold 3.1.0 on Linux, downloaded by CMake | Build the program library |
 | Vulkan SDK, GLM | Vulkan 1.3 | Only for the `vulkan` target |
 | X11 headers | | Only for the `vulkan` target on Linux |
 
-Without the Vulkan SDK, only the `native` target is compiled.
+CMake looks for `vulkan/vulkan.hpp` to decide whether to build the Vulkan launcher. If it finds the header, it also needs GLM and, on Linux, X11 headers. For a CPU-only build, add `-DVulkan_INCLUDE_DIR=OFF` to the configuration command. The compiler can still inspect a Vulkan plan with `vg check FILE --target vulkan --plan`. To enable Vulkan again after setting the header path to `OFF`, configure with `-UVulkan_INCLUDE_DIR` to repeat the search.
 
 Install the dependencies on Ubuntu 24.04:
 
@@ -139,7 +141,7 @@ cmake --install build/cmake --prefix dist
 cmake --install build/cmake --prefix dist --component package
 ```
 
-`dist/vg/` contains the compiler, the runtime, the standard library, the examples and the documentation. You can copy it to other machines and use it there. Such a machine needs the same libraries as for the downloaded version. On Linux it also needs libpng, and its glibc and GCC libraries must be at least as new as those of the machine that compiled VG. The script `.github/linux-package.sh` makes the downloadable version in a container of Ubuntu 18.04 and puts libpng and the GCC libraries into the programs.
+`dist/vg/` contains the compiler, the runtime, the standard library, VG examples and Markdown documentation. The package excludes C++ examples, CMake project files and the site generator. You can copy it to other machines and use it there. Such a machine needs the same libraries as for the downloaded version. On Linux it also needs libpng, and its glibc and GCC libraries must be at least as new as those of the machine that compiled VG. The script `.github/linux-package.sh` makes the downloadable version in a container of Ubuntu 18.04 and puts libpng and the GCC libraries into the programs.
 
 ## Common problems
 

@@ -87,7 +87,7 @@ cpu Activations forward(Config c, Array<float> w, Array<int> tokens) {
 
 cpu float loss(Activations& a, Array<int> targets) { return crossEntropy(a.probs,targets,&a.losses); }
 
-// Replaces the gradient p.g. Returns the gradients of the activations.
+// Zero p.g once. headBack and embedBack both accumulate into the same byte embedding. Return activation gradients.
 cpu Activations backward(Config c, Weights& p, Activations a, Array<int> tokens, Array<int> targets) {
     Layout at = layout(c);
     Activations d = activations(c);
@@ -112,7 +112,7 @@ cpu Activations backward(Config c, Weights& p, Activations a, Array<int> tokens,
     return d;
 }
 
-// ---- Initial weights: random with the deviation 0.02, factors 1, offsets 0
+// Initial weights have standard deviation 0.02, reduced by sqrt(2L) for the two residual branches per layer.
 
 gpu float random(int i, int seed) {
     int x = (i*2+seed)*1664525+1013904223;

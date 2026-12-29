@@ -2,16 +2,21 @@
 
 [English](tutorial.md)
 
-本教程从一个数组开始，最后在同一个程序里移动两万个点并把它们画出来。每个程序都可以直接保存成 `.vg` 文件运行。前六节可以加 `--target native` 在 CPU 上运行，不需要显卡。
+本教程从一个数组开始，最后在同一个程序里移动两万个点并把它们画出来。[安装 VG](install.zh-CN.md) 后，把每个完整示例依次保存为 `demo.vg`，放在解压得到的 `vg` 文件夹或仓库根目录中，在同一目录执行命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
-先按[安装](install.zh-CN.md)准备好 `vg`。下文假设程序保存为 `demo.vg`，在下载的 `vg` 文件夹中执行。从源码编译时在仓库根目录执行：
+前六节只用 CPU 就能运行。
 
 ```powershell
-.\vg run demo.vg
 .\vg run demo.vg --target native
 ```
 
-程序结束时还会打印几行设备名称和运行统计，下文的输出只列出 `print` 的结果。
+有支持 Vulkan 1.3 的设备时，所有示例都可以用默认目标运行。第七节起的图形示例需要 Vulkan。
+
+```powershell
+.\vg run demo.vg
+```
+
+下文的输出只列出 `print` 的结果。VG 还会根据运行目标打印不同的统计摘要。
 
 ## 1　第一个程序
 
@@ -32,12 +37,12 @@ cpu void main() {
 84
 ```
 
-- `cpu` 和 `gpu` 说明函数在哪里运行。程序从 `cpu void main()` 开始。
+- 程序从 `cpu void main()` 开始。它调用 `gpu void twice`，在所选目标上执行并行循环。
 - `Array<float> a(1024);` 创建 1024 个零。CPU 和 GPU 使用同一个 `a`，上传、下载和等待由 VG 安排。
 - `parallel for` 对每个 `i` 执行一次循环体，各次之间没有先后顺序。
 - `Array<float>& a` 表示函数会修改 `a`。调用时也要写 `&a`，这样从调用处就能看出谁会被修改。
 
-`twice(&a)` 可能在 GPU 完成之前就返回。`print(a[0])` 需要这个值，运行时在这里等待。
+使用 Vulkan 时，`twice(&a)` 可能在 GPU 完成之前就返回。`print(a[0])` 需要这个值，运行时在这里等待。
 
 ## 2　数组是值
 
@@ -287,13 +292,17 @@ cpu void main() {
 }
 ```
 
-`move` 写入 `dots`，`draw` 读取它。运行时从函数的读写关系得出先后顺序，数据一直留在显存里。`instances` 为每个 `Dot` 画一次 `square`。`f.add` 把颜色加到已有的像素上。
+`move` 写入 `dots`，`draw` 读取它。VG 安排先更新再绘制，CPU 无需读回粒子数据。数组放在哪里由[存储策略](performance.zh-CN.md#数组的存储位置)决定。`instances` 为每个 `Dot` 画一次 `square`。`f.add` 把颜色加到已有的像素上。
 
-用 `seconds()` 和 `deltaTime()` 取时间。离屏运行时每帧固定为 1/60 秒，重复运行会得到相同的画面。
+用 `seconds()` 和 `deltaTime()` 取时间。用 `--headless` 离屏运行时，每帧固定前进 1/60 秒。试着把第 60 帧保存到 `preview.png`。
+
+```powershell
+.\vg run demo.vg -- --headless --frames 60
+```
 
 ## 接下来
 
 - [计算](compute.zh-CN.md)和[图形](graphics.zh-CN.md)按主题说明全部能力。
-- [示例](../examples/README.zh-CN.md)里有延迟渲染、流体、软阴影、屏幕空间反射等完整程序。
+- 在[示例](../examples/README.zh-CN.md)里看看实例绘制的其他用途。例如[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)用一个实例画一个方块的外露面。
 - [与 C 和 C++ 互相调用](interop.zh-CN.md)说明怎样把 VG 放进已有的工程。
 - [性能与存储](performance.zh-CN.md)说明怎样测量，以及编译器做了哪些优化。

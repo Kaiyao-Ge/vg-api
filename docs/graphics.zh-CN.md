@@ -13,7 +13,7 @@ while (nextFrame()) {
 }
 ```
 
-`nextFrame()` 结束上一帧并开始新的一帧，关闭窗口或达到 `--frames` 指定的帧数后返回假。`seconds()` 是从第一帧开始的时间，`deltaTime()` 是与上一帧的间隔，单位都是秒。离屏运行时每帧固定前进 1/60 秒。`present(image)` 每帧至多调用一次，图像可以是任意尺寸，显示时按比例缩放到窗口。
+`nextFrame()` 结束上一帧并开始新的一帧，窗口关闭或达到启动器指定的帧数上限时返回假。[自行解析参数](cli.zh-CN.md#程序的选项)的程序自己决定何时退出循环。`seconds()` 是从第一帧开始的时间，`deltaTime()` 是与上一帧的间隔，单位都是秒。离屏运行时每帧固定前进 1/60 秒。`present(image)` 每帧至多调用一次，图像可以是任意尺寸，显示时按比例缩放到窗口。
 
 [input.vg](../lib/input.vg) 提供键盘、鼠标和窗口尺寸，见[库参考](library.zh-CN.md#input)。
 
@@ -154,6 +154,10 @@ cpu void main() {
 
 需要把相机矩阵或其他数值传给 `project` 时，写成 `instances(mesh, items, project, payload, view, destination)`。
 
+在[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)中，[faces.vg](../examples/graphics/tide/faces.vg) 从每个格子的六个候选面中筛出外露面，把编号存入 `surfaceIds`。[view.vg](../examples/graphics/tide/view.vg) 中的 `mainFaces` 为每个编号画一个四边形。只移动相机时，VG 可以[复用这份列表和它的长度](process.zh-CN.md#复用潮汐遗迹的面表)，再绘制新的视图。
+
+`surfaces` 中另有一张存放面编号的图像 `tag`。因为后续没有读取，VG 可以在主视图和镜像视图中都[省去这个绘制附件](performance.zh-CN.md#之后不再读取的数组)，同时保留片元表达式中的检查。图像池另行管理存储，在图像用完后回收空间。
+
 ## 相机与阴影
 
 - `perspective(eye, target, fovY, aspect, near, far)` 和 `ortho(eye, target, halfSize, near, far)` 返回观察与投影合成的矩阵。
@@ -171,7 +175,8 @@ cpu void main() {
 | 体积雾 | [gbuffer.vg](../examples/graphics/gbuffer.vg) |
 | 半透明排序混合、叠加混合、文字 | [sparks](../examples/graphics/sparks/main.vg) |
 | 跨帧累积 | [flow](../examples/simulation/flow/main.vg)、[views.vg](../examples/graphics/views.vg) |
+| 体素外露面、水面镜像反射 | [潮汐遗迹](../examples/graphics/tide/README.zh-CN.md) |
 
 ## 与 GPU 调试器一起使用
 
-生成的 SPIR-V 带有 VG 的文件名和行号，可以在 RenderDoc 等工具中查看。`.\vg build` 加 `--dump-plan` 列出每次派发和绘制的源码位置与资源读写。
+生成的 SPIR-V 带有 VG 的文件名和行号，可以在 RenderDoc 等工具中查看。`vg build` 加 `--dump-plan` 会列出各批次的摘要，标出每个批次第一个循环的源码位置。一个渲染通道可以合并多次绘制。要定位每次绘制，请查看 [`vg check 文件 --plan`](cli.zh-CN.md#explain) 输出中的 `loops[].site`。

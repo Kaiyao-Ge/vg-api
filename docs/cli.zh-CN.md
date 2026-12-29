@@ -11,7 +11,7 @@
 | `vg check 文件...\|目录 [选项]` | [分别检查各入口及其导入](#check)，默认不写文件 |
 | `vg lsp` | 启动[语言服务器](editor.zh-CN.md)，通过标准输入输出通信 |
 | `vg module 源文件 --export 函数... --out 文件夹` | 生成 C++ 程序可以调用的模块，见[与 C 和 C++ 互相调用](interop.zh-CN.md) |
-| `vg emit 源文件 --out 文件夹 [选项]` | 写出编译器的全部产物，供查看和测试 |
+| `vg emit 源文件 --out 文件夹 [选项]` | 写出编译产物，供查看和测试。源文件写 `-` 时从标准输入读取。[会直接覆盖同名文件](#output) |
 | `vg --version` | 打印版本号 |
 
 ## 编译选项
@@ -21,12 +21,12 @@
 | `--target vulkan\|native` | 全部 | `gpu` 函数在哪里运行。默认 `vulkan` |
 | `--out 文件夹` | `run`、`build`、`module`、`emit` | 输出位置。`run` 和 `build` 默认使用 VG 目录下的 `dist/<目标>/<源文件主名>/` |
 | `--native 文件` | `run`、`build`、`check` | 加入实现 `extern cpu` 函数的 C 或 C++ 源文件，可以重复。`check` 逐个检查这些文件，不链接 |
-| `--abi` | `emit` | 为源文件及其导入中的每个 `extern cpu` 声明写出 [C 原型和符号列表](interop.zh-CN.md#abi) |
+| `--abi` | `emit` | 为源文件及其导入中的每个 `extern cpu` 声明写出 [C 原型和符号列表](interop.zh-CN.md#abi)。不能与 `--export`、`--after`、`--no-fuse` 或 `--reference` 同用 |
 | `--dump-plan` | `run`、`build` | 列出每次派发的位置、读写、调度和存储决定 |
 | `--export 函数...` | `module`、`emit`、`check` | 可从 C++ 调用的函数 |
 | `--json` | `check` | 向标准输出写一份 JSON 报告 |
 | `--plan` | `check` | 报告中加入[静态派发计划](#explain)。自动启用 `--json` |
-| `--after 位置` | `emit` | 在 `typed`、`access`、`streams`、`logical`、`target` 或 `plan` 处停下，写出文本 |
+| `--after 位置` | `emit` | 在 `typed`、`access`、`streams`、`logical`、`target` 或 `plan` 后停止，在输出文件夹写入 `位置.ir` |
 | `--no-fuse` | `emit` | 不合并循环和绘制 |
 | `--reference` | `emit` | 用库中的顺序定义计算整数求和与扫描，也保留能够证明安全的下标检查 |
 
@@ -107,7 +107,7 @@ $report.entries[0].plan[0].schedule
 | `vulkan` | 在显卡上计算和绘制 | 支持 Vulkan 1.3 的显卡驱动 |
 | `native` | 在 CPU 上执行，不支持图形。`gpu` 函数不能使用向量和矩阵 | 无 |
 
-不含派发、图像、网格和绘制的程序按 `native` 构建，运行时不启动显卡。
+独立程序的可达代码中没有派发、图像、网格和绘制时，按 `native` 构建。C++ 模块保留所选目标。两种目标的 `cpu` 函数都能使用向量和矩阵。
 
 ## 程序的选项
 
@@ -116,44 +116,56 @@ $report.entries[0].plan[0].schedule
 | 选项 | 作用 |
 |---|---|
 | `--device 名称` | 选择名称中含有这段文字的 Vulkan 设备，例如 `RTX`、`llvmpipe` |
-| `--headless` | 不打开窗口。最后一帧写入当前目录的 `preview.png` |
-| `--frames N` | 运行 `N` 帧后结束。离屏时默认 1 帧 |
-| `--size 宽x高` | 窗口的初始尺寸，默认 960×720 |
+| `--headless` | 让窗口程序离屏运行。最后一次 `present` 的图像默认写入当前目录的 `preview.png`，程序可用 `previewPath` 修改路径。纯计算程序不会自动生成预览图 |
+| `--frames N` | 把 `nextFrame()` 的帧数上限设为正整数 `N`。离屏运行时启动器默认限制为 1 帧 |
+| `--size 宽x高` | 设置窗口初始尺寸（默认 960×720）或离屏时程序查询到的尺寸（默认 1440×1080）。显式指定的图像尺寸保持不变 |
 | `--storage 策略` | 数组的存储位置，见[性能与存储](performance.zh-CN.md#数组的存储位置) |
 
-程序调用 `argumentCount()` 或 `argument()` 时，`--frames`、`--size` 和其余参数由它自己处理。
+`--device`、`--storage` 和 `--headless` 总由启动器处理。使用 `argumentCount()` 或 `argument()` 的程序会收到其他所有参数，包括 `--frames` 和 `--size`，并自行决定默认值。例如[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)用 `--size` 指定内部渲染分辨率，用 `--preview` 指定图片输出路径。
+
+前两条命令使用 Vulkan 绘制。后两条构建热扩散程序并在 CPU 上运行。Linux 和 macOS 上最后一条命令中的可执行文件写作 `./dist/thermal/main`。
 
 ```powershell
 .\vg run examples/graphics/room/main.vg
-.\vg run examples/graphics/room/main.vg -- --headless --frames 30 --device RTX
-.\vg build examples/simulation/thermal/main.vg --out dist/thermal
+.\vg run examples/graphics/room/main.vg -- --headless --frames 30
+.\vg build examples/simulation/thermal/main.vg --target native --out dist/thermal
 .\dist\thermal\main.exe assets/coffee.png --frames 42
 ```
 
 <a id="output"></a>
 ## 输出文件夹
 
-`build` 把程序库放在可执行文件旁边的 `resources/` 中。Windows 上是 `app.dll`，Linux 上是 `app.so`，macOS 上是 `app.dylib`。`module` 把它放在 `vg_module.hpp` 旁边。完整的 `emit` 还会写出 `app.ll`。`emit --abi` 和 `emit --after` 都无需 LLVM 和链接器。
+`run` 和 `build` 把程序库放在可执行文件旁边的 `resources/` 中。Windows 上是 `app.dll`，Linux 上是 `app.so`，macOS 上是 `app.dylib`。`module` 把它放在 `vg_module.hpp` 旁边。
 
-每个输出文件夹只属于一个程序或模块。其中的 `vg-files.txt` 列出构建写入的文件。再次构建时只替换这些文件，其他文件保持不变。
+这三条命令用 `vg-files.txt` 记录自己管理的文件。再次构建时替换清单中的文件，移除不再需要的旧产物。首次构建请选择新文件夹或空文件夹。
 
-- 程序用源文件主名区分。两个都叫 `main.vg` 的程序会互相替换，请用 `--out` 分开。
-- 文件夹属于另一个名称的程序，或者有内容却没有清单时，构建报错并且不改动任何文件。用 `--out` 另选文件夹，或者清空它。
-- 构建失败时恢复原来的文件。构建被强行终止时，再构建一次即可。
-- 分发程序时复制整个文件夹。可执行文件从旁边的 `resources/` 读取代码。目标机器不用安装 VG，操作系统和处理器架构须与构建环境一致，使用显卡的程序还需要显卡驱动，Linux 上还需要 Vulkan 加载库。Windows 所需的 PNG 和 zlib 动态库已经收集在文件夹中。Linux 上，下载的 VG 已经把 libpng 装进程序，从源码编译的 VG 使用系统的 libpng。
+- `run` 和 `build` 用去掉扩展名的源文件名区分程序。两个都叫 `main.vg` 的程序在同一文件夹中会互相替换。所有模块都用 `vg module` 标识，即使名称不同也会互相替换。需要同时保留时，用 `--out` 指定不同的文件夹。
+- 文件夹属于另一个程序，或构建会覆盖清单以外的文件时，VG 拒绝写入。请用 `--out` 另选文件夹。
+- 构建失败时 VG 会尝试恢复原来的文件。构建被强行终止时，再构建一次即可。
+
+**请给 `emit` 单独指定输出文件夹。** 它直接写入 `--out` 指定的位置，覆盖同名文件，不检查 `vg-files.txt`。完整的 `emit` 会写出 `app.ll` 和程序库。`emit --abi` 和 `emit --after` 都无需 LLVM 和链接器。
+
+### 分发程序
+
+分发程序时复制整个文件夹。可执行文件从旁边的 `resources/` 读取代码。目标机器不用安装 VG，操作系统和处理器架构须与构建环境一致，使用显卡的程序还需要显卡驱动，Linux 上还需要 Vulkan 加载库。Windows 所需的 PNG 和 zlib 动态库已经收集在文件夹中。Linux 上，下载的 VG 已经把 libpng 装进程序，从源码编译的 VG 使用系统的 libpng。
 
 macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 
 ## 环境变量
 
+`CC`、`CXX` 和 `VG_REUSE` 在编译 VG 程序前设置。其他变量在运行时生效，直接启动已编译的可执行文件时也可以设置。
+
+只要设置了 `VG_TRACE` 或 `VG_PROFILE`，即使值为 `0` 也会启用。要在下次运行前关闭这两项，在 PowerShell 里执行 `Remove-Item Env:VG_TRACE, Env:VG_PROFILE -ErrorAction SilentlyContinue`，在 POSIX shell 里执行 `unset VG_TRACE VG_PROFILE`。
+
 | 变量 | 作用 |
 |---|---|
 | `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项，C++ 编译器还要支持 C++20 |
 | `VG_REUSE` | 编译时读取。`off` 关闭[跨调用复用](performance.zh-CN.md#再次调用时复用结果)，`whole` 只允许整项复用。在 Vulkan 上，默认的 `auto` 自动选择整项或局部更新，`region` 在能证明安全时优先局部更新。更改后须重新构建 |
-| `VG_LAYOUT=off` | 循环始终读取原数组，不读取[行列互换的副本](performance.zh-CN.md#跨行读取的矩阵)。设为 `VG_LAYOUT=force` 时，只要可行就制作副本，即使程序因此变慢 |
+| `VG_LAYOUT=off` | 循环始终读取原数组，不读取[行列互换的副本](performance.zh-CN.md#跨行读取的矩阵)。测试时可设为 `VG_LAYOUT=force` 降低制作副本的门槛，副本仍须满足内存限制 |
+| `VG_LAYOUT_BYTES` | 供 Vulkan 测试使用，按字节限制转置副本的总存储量，只能调低默认的 256 MiB 上限。设为 `0` 时不留副本空间 |
 | `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组、依赖的派发，以及行列互换的副本是新建、沿用还是未使用。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数 |
 | `VG_THREADS=1` | `native` 只用调用线程执行参与调度的循环。循环变换和向量化仍然生效。只有值恰为 `1` 时才生效。未设置或设为其他值时自动选择，最多 6 个线程，含调用线程 |
-| `VG_PROFILE=1` | 程序结束时多输出 GPU 时间和帧间隔，见[性能与存储](performance.zh-CN.md#测量) |
+| `VG_PROFILE=1` | `vulkan` 在设备支持时间戳时输出 GPU 时间和帧间隔。`native` 把 `peak_pool_bytes` 和 `program_us` 写到标准错误。见[性能与存储](performance.zh-CN.md#测量) |
 
 ## 退出码
 

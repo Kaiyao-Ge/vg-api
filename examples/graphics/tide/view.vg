@@ -58,6 +58,8 @@ gpu void mirrorFaces(Mesh<Corner> tile, Array<int> ids, Image<vec4>& base, Image
 cpu Image<vec4> surfaces(int h, int w, int mirror, Depth& z) {
     Image<vec4> base(h,w);
     Image<vec4> normal(h,w);
+    // Reserve zero for the background. Every face ID plus one is exact in f32.
+    // With no reader of tag, the compiler can drop the attachment from both views.
     Image<float,f32> tag(h,w);
     clear(z,1);
     clear(tag,0);

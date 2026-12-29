@@ -31,7 +31,7 @@ Look at the position that the caret points to. If an imported file gives `Expect
 
 ### E0102 The target does not support a feature that is used
 
-Graphics, and vectors in GPU functions, need `--target vulkan`.
+Drawing and the use of vectors or matrices in `gpu` functions require `--target vulkan`. Both targets support these types in `cpu` functions. If the error occurs on Vulkan, check the specific operation. For example, [`srgb8` images](graphics.md#images) can be draw targets but a compute loop cannot write their pixels.
 
 ### E0103 A read-only parameter is modified, or an object is lent twice
 
@@ -65,7 +65,7 @@ gpu void count(Array<int> keys, Array<int>& bins) {
 }
 ```
 
-`+=` consists of three steps: read, add and write. If two iterations write one bin at the same time, the result is undefined, so an error is reported. Change it to:
+`+=` reads, adds and writes. Two iterations that write the same element conflict even if they write the same value or different fields. To add all contributions to each bin, use `scatterAdd`.
 
 ```cpp
 gpu void count(Array<int> keys, Array<int>& bins) {

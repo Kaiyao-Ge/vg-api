@@ -4,9 +4,9 @@
 
 The programs in this folder check two groups of examples in `examples/compute` that are adapted from open-source projects: [cuda-samples](../../examples/compute/cuda-samples/main.vg) against [NVIDIA CUDA Samples](https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878), and [micrograd](../../examples/compute/micrograd/main.vg) against [karpathy/micrograd](https://github.com/karpathy/micrograd/tree/7bc720e951fe422b8f8814aa5aa1b64121d26b4c). Run all commands in the root of the repository.
 
-The comparison of the example `gpt` is in [gpt](gpt/README.md).
+[GPT-2 comparison](gpt/README.md) covers the byte model’s forward and backward passes, optimizer state and training speed against PyTorch and llm.c.
 
-The routine test runs the examples and checks their output. It works offline:
+After building VG from source, run the routine checks offline without NumPy or the upstream projects.
 
 ```powershell
 python -m tests test_ports
@@ -14,7 +14,9 @@ python -m tests test_ports
 
 ## Full comparison
 
-NumPy is required. The first command downloads the specified versions of the upstream files and checks their SHA-256. The files and the results are all in `build/ports/`.
+Build VG from source and have NumPy and a C++ compiler for `clock.cpp` available. The first command downloads the pinned upstream files to `build/ports/`, verifies SHA-256 hashes and prepares the NVIDIA headers. The remaining commands run the VG programs and the micrograd reference. The [NVIDIA originals](#the-nvidia-originals) require an additional build below.
+
+For a CPU-only run, remove `vulkan` from the build loop and both Python commands. For Vulkan, `VG_TEST_VULKAN` selects the device by name and defaults to `RTX`.
 
 ```powershell
 python -B tests/ports/upstream.py --fetch
@@ -27,8 +29,8 @@ python -B tests/ports/samples.py vulkan native
 python -B tests/ports/gradients.py vulkan native --rounds 31
 ```
 
-- [samples.py](samples.py) uses fixed random inputs to check the complete results of the sum, the matrix multiplication and the histogram. Integers must be equal element by element. Larger matrices are compared with a double-precision result. The maximum absolute error must be less than 0.001 and the relative L2 error less than 0.00001.
-- [gradients.py](gradients.py) runs the expression tests of the upstream project and two small networks. It compares the loss, the gradients and the updated parameters, and it verifies the gradients independently with central differences.
+- [samples.py](samples.py) checks complete outputs against Python and NumPy references using fixed inputs. Sums, all histogram bins and the two small matrix products must match exactly. For the two larger products, the maximum absolute error against double precision must be below 0.001 and relative L2 error below 0.00001. The command above only validates. Add `--rounds 31` for timings. Both modes write a CSV file under `build/ports/`, named after the targets.
+- [gradients.py](gradients.py) runs the `Value` parts of two upstream expression tests without PyTorch. For two small networks it compares losses, gradients and updated weights against micrograd and checks the reference gradients by central differences. The timed rounds repeat forward and backward passes at fixed weights after a warmup. The weight update is outside the timer.
 
 ## The NVIDIA originals
 
@@ -42,7 +44,9 @@ nvcc -std=c++17 -O3 -arch=native -Xcompiler=-Wall,-Wextra -isystem "$d/upstream"
 OPENBLAS_NUM_THREADS=1 python3 -B tests/ports/samples.py vulkan nvidia --rounds 31
 ```
 
-[nvidia.cu](nvidia.cu) calls the original `reduce6`, `MatrixMulCUDA<32>` and histogram kernels. It also contains a plain matrix multiplication. Both sides warm up once. Then the time from the start of the computation until the CPU has the first result is measured. Make sure that Vulkan and CUDA use the same GPU. You can specify the Vulkan device with `VG_TEST_VULKAN`.
+[nvidia.cu](nvidia.cu) calls the original `reduce6` twice per sum and uses the original histogram kernels. For matrix sizes divisible by 32 it runs both `MatrixMulCUDA<32>` and a plain CUDA loop. The 31×33×17 case runs only the plain loop on CUDA.
+
+The 63-, 64- and 65-element sums, the 31×33×17 product and the histogram with all distinct keys are validation-only. For timed cases, both sides warm up once. Timing ends when the CPU receives the first output value. Saving and checking the complete output happens later. Set `VG_TEST_VULKAN` so that Vulkan and CUDA use the same GPU.
 
 ## Differences from the originals
 

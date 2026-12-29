@@ -1,9 +1,9 @@
-// Layers with a hand-written backward pass, and AdamW. They work for any model that is built from them.
-//
-// All weights of a model are in one long array. The weights of all L layers of one kind are together, from "at" on.
-// Their activations are in one array [L,N,C]: layer, row, channel. A row is one position of one sequence.
-// l is the layer to compute. L is the length of the activations.
-// Every backward function adds to the gradients dx and g, so results of several users add up.
+// Layers with hand-written gradients and an AdamW optimizer.
+// Each group of L layers starts at offset "at" in the flat weight array. Index l selects a layer in the group.
+// Most activations use [layer, row, channel]. Row n represents position n%T in sequence n/T.
+// Backward passes add to existing gradients so that shared weights and residual paths receive every contribution.
+// Each parallel iteration owns one output element or row. For a repeated byte, embedBack gathers the gradient
+// from every occurrence, avoiding concurrent writes to the same weight.
 
 // Row n holds the byte tokens[n] at position n%T. Weights: [V,C] for the bytes, then [T,C] for the positions.
 gpu void embed(Array<int> tokens, Array<float> w, int at, int V, int T, Array<float,3>& x) {

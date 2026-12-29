@@ -2,13 +2,15 @@
 
 [中文](library.zh-CN.md)
 
-This page lists the functions that are built into the language and the functions of the standard library `lib/`. The numeric functions and the graphics functions are available automatically. [system.vg](../lib/system.vg), [image.vg](../lib/image.vg) and [input.vg](../lib/input.vg) must be imported. The path is relative to the file that contains the `import`:
+This page lists the functions that are built into the language and the functions of the standard library `lib/`. The numeric functions and the graphics functions are available automatically. [system.vg](../lib/system.vg), [image.vg](../lib/image.vg) and [input.vg](../lib/input.vg) must be imported. Paths are relative to the importing file. For example, if `demo.vg` is in the repository root or the unpacked `vg` folder, write this in `demo.vg`.
 
 ```cpp
-import "../lib/image.vg";
+import "lib/image.vg";
 ```
 
-In the signatures, `F` stands for `float` or any floating-point vector, `V` for a floating-point vector and `T` for the type of an element or pixel. For vectors, the numeric functions work on each component, and you can mix one vector type with `float`. You can write an integer where a `float` is needed. Unless stated otherwise, the functions can be used in both CPU and GPU code.
+In the signatures, `F` stands for `float` or any floating-point vector, `V` for a floating-point vector and `T` for the type of an element or pixel. For vectors, the numeric functions work on each component, and you can mix one vector type with `float`. You can write an integer where a `float` is needed.
+
+Unless stated otherwise, functions are available in both `cpu` and `gpu` code, subject to the [target limits](cli.md#targets). On either target, `cpu` functions can use vectors and matrices. In `gpu` functions those types require `vulkan`.
 
 If an argument has a value that does not meet a requirement stated with "must", the result is undefined and no error is reported at run time. An index out of bounds and a length mismatch are exceptions. They are always reported.
 
@@ -315,7 +317,7 @@ Only for CPU code. If reading or writing fails, the program ends with `E0301`.
 
 ### argumentCount, argument
 
-`int argumentCount()`, `string argument(int i)`. The command-line arguments, counted from 0, without the program name. A program that uses these functions handles `--frames` and `--size` itself.
+`int argumentCount()` returns the number of program arguments. `string argument(int i)` reads argument `i`, starting at zero. An out-of-range index reports `E0301`. The launcher removes the executable name, `--device` and `--storage` with their values, and `--headless`. A program using either function receives the remaining arguments, including `--frames` and `--size`, and sets its own frame limit and dimensions.
 
 ### parseInt, intString
 
@@ -362,7 +364,7 @@ Only for CPU code. `readImage` and `writePng` need Vulkan. The other functions w
 
 ### previewPath
 
-`void previewPath(string path)`. Sets the file name for the last frame when the program runs without a window. The default is `preview.png`.
+`void previewPath(string path)` selects the PNG file for the last image presented by a standalone offscreen program. The launcher saves it on successful exit. An empty path restores the default `preview.png` in the working directory. Compute-only runs produce no automatic preview. Programs such as [Tidal Ruins](../examples/graphics/tide/README.md) implement `--preview` by calling this function.
 
 ### pngSize, readPng, storePng
 
@@ -391,4 +393,4 @@ The input is read once in `nextFrame()` and does not change during a frame. With
 
 ### windowWidth, windowHeight
 
-`int windowWidth()`, `int windowHeight()`. The size of the content area of the window in pixels. Without a window, they are 1440 and 1080, or the values given with `--size`.
+`int windowWidth()` and `int windowHeight()` report the window’s content area in pixels at the start of the frame. Without a window they default to 1440 and 1080. When the launcher handles `--size WxH`, it sets the initial window size or replaces those offscreen defaults. When the program reads its own arguments, `--size` is ordinary input and has no automatic effect on these functions. Images keep the dimensions given at creation.

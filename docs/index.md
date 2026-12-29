@@ -1,8 +1,23 @@
 # VG documentation
 
-[中文](index.zh-CN.md)
+[中文](index.zh-CN.md) · [Get started](#get-started) · [Examples](#explore-the-examples) · [Programming](#programming) · [Reference and development](#reference-and-development)
 
-VG is an experimental programming language in which compute and graphics are written in the same program. You mark where code runs with `cpu` and `gpu`. Both kinds of functions share arrays, images and structs. The compiler and the runtime decide where arrays are stored, when data is transferred and how work is synchronized.
+VG is an experimental language for parallel computing and graphics. A `cpu` function can launch a `gpu` loop and read its results. VG transfers the data and waits when the results are needed.
+
+<a id="getting-started"></a>
+## Get started
+
+[Install VG](install.md) on Windows or Linux x86-64. On Apple silicon, [build the macOS developer preview](install.md#macos). These pages describe `main`. The [v0.2.0 packages](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) include their own documentation. [Build from source](install.md#compiling-from-source) for GPT-2, Tidal Ruins and the latest compiler optimizations.
+
+Open a terminal in the unpacked `vg` folder or the repository root after compiling VG. On Linux and macOS, use `./vg`. This first command runs entirely on the CPU and prints `84`.
+
+```powershell
+.\vg run examples/compute/arrays.vg --target native
+```
+
+### Write your first loop
+
+Save this program as `squares.vg`. Each iteration writes one element. After the loop, `main` reads the square of 12.
 
 ```cpp
 Array<int> numbers(1000);
@@ -21,37 +36,38 @@ cpu void main() {
 144
 ```
 
-`fill` runs on the GPU and `print` reads the result on the CPU. VG handles the waiting and the transfer between them.
+```powershell
+.\vg run squares.vg --target native
+```
 
-## Getting started
+Omit `--target native` to run `fill` on a Vulkan 1.3 device. Both targets print the same value.
 
-- [Installation](install.md): download or compile VG, check the installation.
-- [Install the VS Code extension](editor.md) and connect it to the built-in language server, `vg lsp`.
-- [Tutorial](tutorial.md): from the first array to particles that the GPU updates and draws, in nine sections with eight complete programs.
-- [How programs are compiled](process.md): four programs that show how the compiler arranges storage, dispatches, draws and waits.
-- [Examples](../examples/README.md): grouped into compute, graphics and simulation.
+[Set up VS Code](editor.md) for diagnostics, completion and navigation, or go straight to the [tutorial](tutorial.md) to update and draw particles.
 
-## Using VG
+## Explore the examples
 
-- [Check programs](cli.md#check) with `vg check`. Give it several entry files or a folder to check each program without building it.
-- [Read the dispatch plan](cli.md#explain) with `vg check FILE --plan`. The JSON report shows source locations, array reads and writes, and storage decisions for each planned dispatch.
-- [Compute](compute.md): arrays, parallel loops, whole-array operations, live length.
-- [Graphics](graphics.md): images, meshes, drawing, depth, blending, instances.
-- [Performance and storage](performance.md): what the compiler optimizes, how to measure, comparison with hand-written programs.
-- [Calling C and C++, and being called](interop.md): call native functions, use VG in a C++ project.
-- [Errors and troubleshooting](errors.md): error codes, common causes and what to change.
+[Browse the examples](../examples/README.md) by topic or try a complete project.
 
-## Reference
+![Sunlight and reflections in Tidal Ruins](../assets/tide.png)
 
-- [Library reference](library.md): all built-in functions and standard library functions.
-- [Command line](cli.md): commands, options, environment variables, output folder.
-- [Language specification](spec.zh-CN.md) (in Chinese): the exact definition of every rule.
+- [Byte-level GPT-2](../examples/compute/gpt/README.md) trains on a text file and generates text.
+- [Tidal Ruins](../examples/graphics/tide/README.md) shows how editing the terrain changes the lighting and reflections.
+- [Fluid simulation](../examples/simulation/fluid/README.md) records your brush strokes and replays them.
 
-## Developing VG
+<a id="using-vg"></a>
+## Programming
 
-- [Internals](internals.md): the steps of compilation, the runtime, the folders.
-- [Development and testing](contributing.md): build, test, generate the documentation, code conventions.
+- Learn how [compute](compute.md) handles neighboring reads, reductions and filters. See how [graphics](graphics.md) turns meshes into pixels. Drawing requires Vulkan, even offscreen.
+- Use [`vg check`](cli.md#check) to check a file or directory. Look up a diagnostic in [Errors and troubleshooting](errors.md).
+- Add [`--plan`](cli.md#explain) to see the planned reads, writes and dispatches. [How programs are compiled](process.md) traces the steps back to the source.
+- See when VG can change a [matrix layout](performance.md#matrices-that-are-read-across-their-rows), [schedule a loop across CPU threads](performance.md#how-native-runs-two-dimensional-loops) or [reuse a result](performance.md#reusing-a-result-across-calls). [Measure a run](performance.md#measuring) to see how much work it did.
 
-## Current status
+<a id="reference"></a>
+## Reference and development
 
-VG is an experimental language. The syntax and the rules may change. It supports Windows and Linux on x86-64. You can build the [macOS arm64 developer preview](install.md#macos) from source. Using the GPU requires a driver that supports Vulkan 1.3. The `native` target runs on the CPU and supports compute only. There is no package manager or debugger yet.
+- Look up [library functions](library.md), [command-line options](cli.md) or the [language specification](spec.zh-CN.md) (in Chinese).
+- [Call C or C++ from VG, or use VG in a C++ project](interop.md).
+- <a id="developing-vg"></a>Explore the [compiler and runtime](internals.md) and learn to [build, test and generate the documentation](contributing.md).
+
+<a id="current-status"></a>
+The language and its rules may change. The [target comparison](cli.md#targets) lists which programs can run on the CPU alone.

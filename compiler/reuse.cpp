@@ -97,6 +97,8 @@ string_view candidate(const Program& p, string_view name, const Conditions& fact
     if (helper.external) return text("external call to ", key);
     if (auto reason = check(helper.body); !reason.empty()) return reason;
   }
+  // A later loop may read an earlier output of this entry. A read before its first write would instead
+  // depend on the result of the previous call, so that array cannot be an output of a reusable entry.
   for (Node loop : fn.body) {
     if (!is(loop, Parallel, Scan)) return "requires a parallel loop or scan";
     const auto size = fixedExtent(loop->args[1], fixed);

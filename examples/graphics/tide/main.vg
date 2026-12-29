@@ -1,5 +1,5 @@
 // vg run examples/graphics/tide/main.vg -- --headless --demo --frames 900 --size 1920x1080
-// WASD, Q/E, arrows or hold F and drag. LMB removes, RMB places. 1..9 material,
+// WASD, Q/E, arrows or hold F and move the mouse. LMB removes, RMB places. 1..9 material,
 // B toggles the 3x3 brush, Z undoes, R resets. V switches view, Space pauses,
 // N advances one step. P saves both views of the same paused frame.
 import "view.vg";
@@ -232,6 +232,7 @@ cpu void main() {
             commit(action.op,action.wide,tick);
             if (action.op==0) releaseStones(tick);
         }
+        // Request the list even on a miss. The GPU knows whether commit wrote any cells.
         extract();
         if (frame==0 || action.op!=idle) {
             updateShore();
@@ -242,6 +243,7 @@ cpu void main() {
             fall(tick);
             propagate();
         }
+        // Skipped frames still affect the journal, falling stones and waves used by the first draw.
         if (frame<first) continue;
         // The click referred to the previous picture. Highlight the first
         // visible block in this picture, including any just-placed block.

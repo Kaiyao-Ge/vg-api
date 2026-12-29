@@ -8,7 +8,7 @@ This page is for people who want to read or change the source code of VG.
 
 ```text
 main.vg ──► compiler build/vg/vg ──┬─► app.*        CPU code, compiled by LLVM and linked for this system
-  lib/*.vg                         ├─► *.spv        a SPIR-V module for each compute loop and draw
+  lib/*.vg                         ├─► *.spv        compute, vertex and fragment shader modules
                                    ├─► plan.txt     dispatch order, resource reads and writes, versions
                                    └─► globals.bin, meshes.bin
                                             │
@@ -19,7 +19,7 @@ prebuilt launcher (with the runtime) ───────┴─► executable +
 - **The runtime** (`runtime/`) is compiled into the launcher in advance. It opens the program library, executes the dispatch plan, and manages GPU memory, data versions, synchronization, windows and errors.
 - **The standard library** (`lib/`) is written mainly in VG and is compiled together with the user's program. A small amount of C++ implements image files, window input and file access.
 
-`vg build` copies a launcher and puts the generated files into `resources/` next to it.
+`vg build` copies a launcher and puts the generated files into `resources/` next to it. The diagram shows a Vulkan program. A `native` build compiles the parallel loops into `app.*` alongside the host code and omits the shaders and Vulkan plan.
 
 ### Loading a program
 
@@ -31,28 +31,30 @@ Two sessions can use the same library simultaneously. The first parameter of eac
 
 ## Compilation steps
 
-`vg emit SOURCE --out FOLDER --after PLACE` stops after one of these steps and writes the program as text:
+Follow `compile()` in [compiler/compile.cpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/compile.cpp). `vg emit SOURCE --out FOLDER --after PLACE` stops at the chosen step and writes `FOLDER/PLACE.ir`.
 
 | Place | After this step | Main files |
 |---|---|---|
-| `typed` | Names, overloads and types are resolved, and generic functions are expanded | `lexer`, `parser`, `calls`, `vgtypes` |
-| `access` | The ranges that array parameters read and write, lengths, capacities and bounds checks are determined | `flow`, `borrows`, `access` |
-| `streams` | Every `map`, `filter` and loop that can be fused is fused | `streams`, `collectives`, `elements` |
-| `logical` | The target-independent program is complete. The targets diverge from here | `domains`, `disjoint`, `versions`, `logical` |
-| `target` | Storage and the way scalars are passed are decided for the target | `targets`, `reuse`, `regions`, `forward`, `host`, `shapes` |
-| `plan` | Decide dispatch and draw order, array versions, write conflict checks, bindings, loop schedules and matrix copy variants | `plan`, `schedule`, `turns`, `codegen` |
+| `typed` | Parse the source and imports, resolve names, overloads and types, expand generics and bind the program | `lexer`, `parser`, `calls`, `vgtypes` |
+| `access` | `checkProgram` finds reachable code, infers lengths, inlines scalar expressions and inserts GPU access checks where needed | `logical`, `domains`, `access` |
+| `streams` | Lower stream operations, join compatible loops and omit unused array stores and draw attachments when safe | `streams`, `join`, `elements` |
+| `logical` | `share` prepares serial integer sums and scans, preserves shared array values and checks draws and derivatives | `logical`, `versions`, `access` |
+| `target` | `adapt` selects the target, analyzes reuse, specializes resource arguments and binds scalars and lengths. Vulkan also forwards values, splits collective operations into passes and plans partial updates | `targets`, `reuse`, `domains`, `forward`, `collectives`, `regions` |
+| `plan` | `finalize` groups draws, checks parallel writes, selects loop versions, flattens indices and records bindings, schedules and guarded variants | `plan`, `versions`, `shapes`, `schedule`, `turns` |
 
-`elements.cpp` follows calls to find readers of arrays and draw attachments. Before scans are split, `reuse.cpp` identifies reusable computations and their inputs and outputs, and records reasons for rejection. After splitting, `regions.cpp` generates indirect commands for conditional dispatch and partial updates on Vulkan. `aot.cpp` tracks each result across CPU stores and GPU calls as they execute.
+`shareValues` and `versionLoop` solve different problems. At `logical`, assigning an array to another variable can create two handles to one value. A subsequent write may require a private copy. At `plan`, `versionLoop` decides whether iterations need separate storage for old and new values within a single parallel loop. For example, every cell in a [pressure iteration](../examples/compute/pressure.vg) reads its neighbors from the previous round.
 
-`compiler/schedule.cpp` analyzes two-dimensional loops using their coordinates before flattening. It selects a traversal order and builds guards for native row kernels. On Vulkan it can change how a shader maps invocations to coordinates. See the [dispatch plan](cli.md#explain) for these decisions.
+`reuse.cpp` identifies repeatable entries before Vulkan splits scans. Then `regions.cpp` can give each launch an indirect command. The generated host code in `aot.cpp` tracks the result of each entry separately. If the writer runs twice before the next request, its second command replaces the first. The next request then recomputes the full result.
 
-The text first lists the types, the source locations and the nodes, then the parts of the program. The number after `@` at the end of a node refers to a source location. Each line that starts with `plan` is a batch: one or more loops or draws that are executed together.
+`compiler/schedule.cpp` analyzes two-dimensional loops using the original coordinates saved before flattening. It selects a traversal order and builds guards for native row kernels. On Vulkan it can change how a shader maps invocations to coordinates. See the [dispatch plan](cli.md#explain) for these decisions.
 
-Finally, `aot` writes the CPU code and `spirv` writes the shaders.
+The text first lists types, source locations and nodes. An `@` number at the end of a node refers to a source location. Each line starting with `plan` describes a batch of work. The plan includes alternative batches, so counting those lines gives no reliable measure of the number of dispatches at run time.
+
+After `plan`, `products()` builds the launch layout. `aot.cpp` emits `app.ll` for both targets. Vulkan also needs shader modules from `spirv.cpp` and the assets described above.
 
 [`vg check`](cli.md#check) follows the `vg build` compilation steps and stops after `plan`. In `compiler/check.cpp`, `check()` calls `compile()` with `Place::Plan` and includes the plan in the JSON report when [`--plan`](cli.md#explain) is set. The [language server](editor.md) (`compiler/lsp.cpp`) answers navigation and completion requests from the incremental index in `compiler/index.cpp`. It runs `check()` in the background and discards results from obsolete revisions.
 
-The intermediate representation (`ir.hpp`) describes only typed computation. It is independent of the target language, resource slots and devices. Compute and graphics use the same representation of loops. They differ in the execution domain.
+[compiler/ir.hpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/ir.hpp) defines the intermediate representation shared by all six steps. A `Program` begins with typed functions, arrays and source locations. Later stages add the selected `target`, decisions in `reuse` and `reuseRejected`, and the batches in `plan`. Each `Batch` can refer to a faster variant, a loop schedule or a transposed matrix copy.
 
 ## Design principles
 
@@ -68,8 +70,8 @@ The intermediate representation (`ir.hpp`) describes only typed computation. It 
 | `device`, `queue`, `frames` | Vulkan device, submissions, timeline semaphores, resources of each frame |
 | `arrays` | Allocation, reuse, versions and CPU access of arrays |
 | `images`, `pipelines`, `launch`, `render` | Images, pipelines, dispatches and draws |
-| `runtime/schedule.hpp`, `plan` | Read `plan.txt` and execute its steps |
-| `rows.hpp` | Assign contiguous rows to native threads and synchronize them between steps |
+| `plan.hpp`, `schedule.hpp` | Read Vulkan batch descriptions and use each call’s actual resources to derive dependencies between submissions |
+| `compute.cpp`, `rows.hpp` | Pool native host buffers, distribute contiguous rows among workers and synchronize between repeated steps |
 | `diagnostics` | Collect errors on the GPU and locate them in the source code |
 | `vk` | Load the Vulkan library |
 | `window`, `presenter` | Win32, X11 and AppKit windows, display, headless output |

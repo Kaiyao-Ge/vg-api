@@ -1,33 +1,57 @@
 # VG
 
-[中文](README.zh-CN.md)
+[中文](README.zh-CN.md) · [Install](docs/install.md) · [Tutorial](docs/tutorial.md) · [Examples](examples/README.md) · [VS Code](docs/editor.md) · [Online docs](https://kaiyao-ge.github.io/vg-api/)
 
-VG is an experimental programming language in which compute and graphics are written in the same program. You mark where code runs with `cpu` and `gpu`. The compiler and the runtime decide where arrays are stored, when data is transferred and how work is synchronized.
+VG is an experimental language for parallel computing and graphics. You can simulate a fluid and draw it in the same program. Write the simulation and drawing as `parallel for` loops in `gpu` functions and call them from `cpu` code. VG manages memory, transfers and synchronization.
 
-The default target is `vulkan`: VG compiles the compute and drawing code for the GPU to SPIR-V and runs it on the GPU through Vulkan. CPU code can also call a `gpu` function directly if the function contains no parallel loop and no whole-array operation. It then runs on the CPU. VG supports Windows and Linux. There is also a [developer preview for Apple silicon](docs/install.md#macos).
+**Try it without a GPU.** [Download VG](https://github.com/Kaiyao-Ge/vg-api/releases) for Windows or Linux x86-64. Unpack the archive and run this in the `vg` folder. On Linux, use `./vg`. On Apple silicon, [build the macOS preview](docs/install.md#macos) first and use `./vg` in the repository root.
 
-[Installation](docs/install.md) · [VS Code](docs/editor.md) · [Tutorial](docs/tutorial.md) · [How programs are compiled](docs/process.md) · [Documentation](docs/index.md) ([web version](https://kaiyao-ge.github.io/vg-api/)) · [Examples](examples/README.md) · [Language specification](docs/spec.zh-CN.md) (in Chinese)
+```powershell
+.\vg run examples/compute/arrays.vg --target native
+```
 
-| | | |
-|:---:|:---:|:---:|
-| <img src="assets/fluid.png" width="270"><br>[Two-dimensional fluid](examples/simulation/fluid/README.md) | <img src="assets/room.png" width="270"><br>[Materials, shadows and 96 lamps](examples/graphics/room/main.vg) | <img src="assets/flow.png" width="270"><br>[Water surface and one million points of light](examples/simulation/flow/main.vg) |
+The program prints `84`. With a Vulkan 1.3 driver, omit `--target native` to run the same computation on the GPU.
 
-The [examples](examples/README.md) contain more pictures and programs.
+![A broken sun wheel reflected in the water in Tidal Ruins](./assets/tide.png)
+
+In [Tidal Ruins](examples/graphics/tide/README.md) on `main`, removing a block from the ceiling lets sunlight reach the altar immediately. Ripples spread when the fragments hit the water.
+
+## What to run next
+
+The [v0.2.0 download](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) includes the [courtyard](examples/graphics/live.vg) and the [fluid simulation](examples/simulation/fluid/README.md). Both open a window and require Vulkan. Press Esc to quit.
+
+```powershell
+.\vg run examples/graphics/live.vg
+.\vg run examples/simulation/fluid/viewer.vg
+```
+
+**Source build.** [Build VG from `main`](docs/install.md#compiling-from-source) for Tidal Ruins, [byte-level GPT-2](examples/compute/gpt/README.md) and the compiler optimizations below. Run these commands from the repository root. The first requires Vulkan.
+
+```powershell
+.\vg run examples/graphics/tide/main.vg
+.\vg check examples/compute/gpt/main.vg --target native
+```
+
+The first command opens the ruins. Press V to see the exposed voxel faces. The second checks the GPT program without training it. Try [one training step on the CPU](examples/README.md#complete-projects) or train on the GPU. [Compare a training run with PyTorch and llm.c](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md).
 
 ## Three short programs
 
-### The CPU and the GPU use the same array
+### Share arrays between CPU and GPU
+
+Here is [arrays.vg](examples/compute/arrays.vg) from the first command.
 
 ```cpp
-gpu void twice(Array<int>& a) {
-    parallel for (int i : range(a.length())) a[i] *= 2;
-}
+Array<float> a(1024);
+Array<float> b(1024);
+
+gpu float twice(float x) { return x * 2; }
+
+gpu void compute() { b = map(a, twice); }
 
 cpu void main() {
-    Array<int> a(100);
-    a[42] = 42;
-    twice(&a);
-    print(a[42]);
+    a[0] = 42;
+    compute();
+    print(b[0]);
 }
 ```
 
@@ -35,9 +59,9 @@ cpu void main() {
 84
 ```
 
-`twice` runs on the GPU and `main` runs on the CPU. Both use the same `a`. `&a` allows the function to modify it. VG arranges the transfers and the synchronization. `print` needs the result, so the CPU waits for the GPU there.
+`map` applies `twice` to every element of `a`. With the default `vulkan` target, the GPU computes `b`. The CPU waits for the result when it reads `b[0]`. With `native`, the CPU runs both parts.
 
-### Each element reads its neighbors
+### Read neighboring values
 
 ```cpp
 gpu void soften(Array<float>& a) {
@@ -61,9 +85,9 @@ cpu void main() {
 0
 ```
 
-An iteration reads what it has written itself, and does not see what other iterations write during the same loop. Here `a[i-1]` and `a[i+1]` are updated by other iterations, so the reads return the values from the start of the loop. The program therefore needs only one array. The compiler allocates separate storage for the result, so the program uses the same amount of GPU memory as one with two arrays that you swap yourself. The pressure computation of the fluid is written in the same way. [How programs are compiled](docs/process.md#pressure-iteration-in-a-fluid-solver) shows what the compiler does with it.
+Each iteration sees its own writes. When it reads a neighbor, it sees the value from the start of the loop. All three interior elements therefore use the original `9`. VG keeps the old and new values in separate storage. The [pressure solver](docs/process.md#pressure-iteration-in-a-fluid-solver) uses the same rule in two dimensions.
 
-### Drawing is also a loop
+### Draw a triangle
 
 ```cpp
 struct Corner { vec2 at; vec3 color; };
@@ -87,97 +111,41 @@ cpu void main() {
 }
 ```
 
-`place` computes the position of each vertex. The loop runs once for each pixel that the triangle covers. `f.color` is the interpolated value of the three vertex colors at this pixel. The GPU hardware does the rasterization.
+`place` computes the position of each vertex. The GPU rasterizes the triangle. For each fragment, `f.color` interpolates the vertex colors and `f.emit` writes the result. This program requires Vulkan.
 
-## Features
+## Inspect the compiler's decisions
 
-- **Data has value semantics.** Arrays, images and meshes can be assigned, passed and returned, and are independent of each other afterwards. Assigning and passing do not copy the contents. A copy is made, if needed, when one of the values is modified.
-- **Automatic binding and synchronization.** VG handles descriptors, barriers and command buffers. The CPU waits when it reads a result of the GPU. Your program determines where it reads and how often.
-- **Compute and drawing are written in the same way.** Both are `parallel for` loops, and the vertex and pixel computations are ordinary `gpu` functions.
-- **VG checks for errors.** An index out of bounds, lengths that do not match, and two iterations that write the same element are reported with the source location. Accesses that the compiler can prove safe need no check. The others are checked at run time, which makes the program slower. See [Performance](#performance).
-- **Whole-array operations.** `map`, `filter`, `scan`, `sum` and `scatterAdd` can be combined. Later computations and instanced draws use the length of a filter result directly on the GPU. Some of the steps are fused into one dispatch. See [the rules](docs/performance.md#which-steps-are-fused).
-- **The standard library is written mainly in VG.** This includes the cameras, shadows and instanced drawing. Their source is in [lib/graphics.vg](lib/graphics.vg). `map`, filters, reductions, scans, accumulation by key and rasterization need support in the compiler.
-- **VG code can be part of a C++ project.** The CMake function `vg_add_module` compiles VG code and generates a C++ interface. VG programs can also call C and C++ functions. See [Calling C and C++, and being called](docs/interop.md).
-- **Compute also runs on the CPU.** Compute code that uses only scalars and arrays can be compiled to a CPU program without changes. Some two-dimensional `parallel for` loops can use several CPU threads.
-
-## Performance
-
-These are comparisons with hand-written programs on an RTX 5070. The ratio is the VG time divided by the hand-written time. A ratio below 1 means that VG takes less time.
-
-| Compared with hand-written C++ Vulkan, GPU time | Ratio | Compared with hand-written CUDA, including submission and waiting | Ratio |
-|---|---:|---|---:|
-| [Materials and lights](examples/graphics/room/main.vg) | 1.08 | Two-dimensional matrix multiplication | 0.95 |
-| [Water and points of light](examples/simulation/flow/main.vg) | 0.99 | Two-dimensional four-neighbor stencil | 1.03 |
-| [Deferred rendering](examples/graphics/deferred/main.vg) | 1.09 | Scan | 1.29 |
-| [Smoke and sparks](examples/graphics/sparks/main.vg) | 1.02 | Sum, read back to the CPU | 2.7 to 3.1 |
-
-- For the four graphics programs, the frame interval (the time between two consecutive frames) is 1.02 to 1.14 times that of the hand-written versions.
-- With a one-dimensional array and indices computed by hand, the compiler cannot prove the accesses safe and keeps the checks: the ratio is 2.13 for the matrix multiplication and 1.74 for the four-neighbor stencil. With two-dimensional arrays, the checks can be left out.
-- The sum of 1,048,576 items takes 65 to 70 microseconds. About 17.5 microseconds of this are GPU computation. The rest is overhead such as submission, synchronization and reading back.
-- The hand-written versions were written for this project. Their source is in [tests/bench](tests/bench/README.md). The measurements are from December 26, 2026. [Performance and storage](docs/performance.md#comparison-with-hand-written-programs) has the complete tables and the conditions.
-
-## Getting started
-
-On [Releases](https://github.com/Kaiyao-Ge/vg-api/releases), open **Assets** and download `vg-windows-x64.zip` for Windows or `vg-linux-x64.tar.gz` for Linux. Unpack the archive and run the examples from the `vg` folder. On Linux, replace `.\vg` with `./vg`.
-
-```powershell
-.\vg run examples/compute/arrays.vg
-.\vg run examples/graphics/live.vg
-.\vg run examples/simulation/fluid/viewer.vg
-```
-
-The first one prints `84`. The other two open a window. All three use the GPU. If the computer has no GPU that supports Vulkan 1.3, run the first one with `--target native`. [Installation](docs/install.md) lists the libraries that each system needs and describes how to compile VG from source.
-
-You need only the `vg` command to write and run VG programs. Programs that call C or C++ functions also need the corresponding compiler. The folder that `.\vg build` produces can be copied to another computer with the same operating system and run there.
-
-| Target | Where `gpu` functions run | Requires |
-|---|---|---|
-| `vulkan` (default) | On the GPU, compute and graphics | A driver that supports Vulkan 1.3 |
-| `native` | On the CPU, compute only | Nothing |
-
-A program that contains only CPU functions is built for `native` and does not use the GPU.
-
-### Checking programs and reading the plan
-
-Run `.\vg` without arguments to see whether your compiler supports `check`, `--plan` and `lsp`. If any are missing, [build VG from source](docs/install.md#compiling-from-source).
+[Check all entry points](docs/cli.md#check) in a folder or ask for the [dispatch plan](docs/cli.md#explain) of one program. Neither command runs the program.
 
 ```powershell
 .\vg check examples/simulation/thermal
-.\vg check examples/compute/pressure.vg --plan
+.\vg check examples/compute/pressure.vg --target native --plan
 ```
 
-The first command [checks both programs](docs/cli.md#check) in the folder without building or running them. It reports `OK` for `main.vg` and `viewer.vg` separately. The second prints the [dispatch plan](docs/cli.md#explain) as JSON. Look for `relax` to see how each iteration reads the old pressure from `p` and writes the new pressure to `vgNext_p`.
+The first command checks `main.vg` and `viewer.vg` separately. In the second command's JSON output, find `relax`. Its loop reads `p` and writes `vgNext_p`. The `interior` schedule on `main` handles the edges separately.
 
-For [VS Code](docs/editor.md), download `vg-language.vsix` separately if listed under **Assets**. Select it in **Extensions → … → Install from VSIX…** without unpacking it. In a trusted workspace, set `vg.executable` to the compiler's absolute path. The extension starts the built-in `vg lsp` server for diagnostics, completion and navigation across files.
+- **[Loop scheduling](docs/performance.md#how-native-runs-two-dimensional-loops).** For some two-dimensional loops, the CPU can compute adjacent outputs together and split rows across threads.
+- **[Matrix layout](docs/performance.md#matrices-that-are-read-across-their-rows).** On Vulkan, VG can use a transposed copy of a matrix so adjacent GPU threads read adjacent elements. The runtime decides when to make the copy.
+- **[Result reuse](docs/performance.md#reusing-a-result-across-calls).** Tidal Ruins requests the exposed faces every frame. While the grid stays unchanged, VG can reuse the list. For some other loops, VG can recompute just the region affected by an edit.
 
-## Documentation
+[How programs are compiled](docs/process.md) shows how VG schedules work in real programs. To measure a build, follow the [benchmark instructions](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md). The [recorded comparisons with CUDA and C++ Vulkan](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.md) apply to the builds and machines tested.
 
-| | |
-|---|---|
-| [Tutorial](docs/tutorial.md) | Nine sections with eight programs that you can run |
-| [How programs are compiled](docs/process.md) | Four programs that show how the compiler arranges storage, dispatches and draws |
-| [Compute](docs/compute.md), [Graphics](docs/graphics.md) | The capabilities of the language by topic |
-| [Library reference](docs/library.md) | Signature, meaning and requirements of every function |
-| [Calling C and C++, and being called](docs/interop.md) | Native functions and C++ modules |
-| [Command line](docs/cli.md), [Errors and troubleshooting](docs/errors.md), [Performance and storage](docs/performance.md) | Daily use |
-| [Language specification](docs/spec.zh-CN.md) (in Chinese) | The exact definition of every rule |
-| [Internals](docs/internals.md), [Development and testing](docs/contributing.md) | Changing VG itself |
+## Working with VG
 
-After you install Doxygen and run `cmake -S . -B build/cmake` again, `cmake --build build/cmake --target docs` generates the documentation as web pages with a search field. The start page is `build/docs/index.html`. This step compiles graphics examples, so VG must include the `vulkan` target. The examples are only compiled, so no GPU is needed.
+- Install [`vg-language.vsix` for VS Code](docs/editor.md) and set `vg.executable` to the compiler's absolute path in a trusted workspace. The extension starts `vg lsp` for diagnostics, completion and navigation.
+- Read the [tutorial](docs/tutorial.md), explore [compute](docs/compute.md) and [graphics](docs/graphics.md), or look up a [library function](docs/library.md) or [diagnostic](docs/errors.md).
+- Use [`vg build`](docs/cli.md) to create a standalone program. To call VG from C++, [`vg_add_module`](docs/interop.md) generates a C++ interface. VG can also call C and C++ functions.
+- See the [documentation index](docs/index.md) for the [language specification](docs/spec.zh-CN.md) (in Chinese), [internals](docs/internals.md) and [build and test instructions](docs/contributing.md).
 
 ## Status
 
-VG is an experimental project. The syntax and the rules may change before the first stable release. The current limits are:
+VG’s syntax and rules may change. Windows and Linux builds require x86-64. The [macOS developer preview](docs/install.md#macos) requires Apple silicon and macOS 26 or later.
 
-- The downloads are for x86-64 processors running Windows 10 or later, or Linux. The Linux download runs on Ubuntu 18.04 and later. The `vulkan` target requires a GPU that supports Vulkan 1.3.
-- The only numeric types are 32-bit `int` and `float`, and vectors and 4×4 matrices of `float`.
-- The `native` target supports compute only. Its `gpu` functions cannot use vectors or matrices.
-- Ray tracing, geometry shaders, tessellation and mesh shaders are not supported yet.
-- There is no debugger or package manager yet.
+The `native` target supports compute only. Its `gpu` functions cannot use vectors or matrices. The `vulkan` target supports compute and raster graphics. VG has 32-bit `int` and `float`, float vectors and 4×4 float matrices. There is no debugger or package manager yet.
 
 ## License
 
-VG is released under the [MIT License](LICENSE). The following parts come from others and keep their own licenses:
+VG uses the [MIT License](LICENSE). The following components retain their own licenses.
 
 - [examples/compute/cuda-samples](examples/compute/cuda-samples/LICENSE) is adapted from the NVIDIA CUDA Samples.
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) is adapted from micrograd by Andrej Karpathy.

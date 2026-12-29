@@ -92,6 +92,7 @@ cpu void runFluid() {
     if (replay!="") {
         Array<float> values = loadFloats(replay,9000000);
         int rows = values.length()/9;
+        // The checkpoint names the next absolute step. The recording can itself begin at a resumed step.
         offset = start-checked(values[0],0,start);
         if (frames==0) frames = rows-offset;
         if (rows*9!=values.length() || frames<=0 || offset+frames>rows) fail("Incomplete replay");

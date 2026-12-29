@@ -11,7 +11,7 @@
 | `vg check FILE...\|DIR [OPTION]...` | [Checks each entry and its imports](#check). By default it writes no files |
 | `vg lsp` | Starts the [language server](editor.md) on standard input and output |
 | `vg module SOURCE --export FUNCTION... --out FOLDER` | Generates a module that a C++ program can call, see [Calling C and C++, and being called](interop.md) |
-| `vg emit SOURCE --out FOLDER [OPTION]...` | Writes everything that the compiler produces, for inspection and testing |
+| `vg emit SOURCE --out FOLDER [OPTION]...` | Writes compiler output for inspection. Use `-` as `SOURCE` to read standard input. [Replaces files with matching names](#output) |
 | `vg --version` | Prints the version |
 
 ## Compiler options
@@ -21,12 +21,12 @@
 | `--target vulkan\|native` | All commands | Where `gpu` functions run. The default is `vulkan` |
 | `--out FOLDER` | `run`, `build`, `module`, `emit` | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the VG directory |
 | `--native FILE` | `run`, `build`, `check` | Adds C or C++ source implementing `extern cpu` functions. Repeat for multiple files. With `check`, checks each file without linking |
-| `--abi` | `emit` | Writes the [C prototypes and symbol list](interop.md#abi) for all `extern cpu` declarations in the source and its imports |
+| `--abi` | `emit` | Writes the [C prototypes and symbol list](interop.md#abi) for all `extern cpu` declarations in the source and its imports. Incompatible with `--export`, `--after`, `--no-fuse` and `--reference` |
 | `--dump-plan` | `run`, `build` | Lists each dispatch's source location, reads, writes, scheduling and storage decisions |
 | `--export FUNCTION...` | `module`, `emit`, `check` | Functions that can be called from C++ |
 | `--json` | `check` | Writes a single JSON report to standard output |
 | `--plan` | `check` | Adds the [static dispatch plan](#explain) to the report. Implies `--json` |
-| `--after PLACE` | `emit` | Stops at `typed`, `access`, `streams`, `logical`, `target` or `plan` and writes the text |
+| `--after PLACE` | `emit` | Stops at `typed`, `access`, `streams`, `logical`, `target` or `plan` and writes `PLACE.ir` in the output folder |
 | `--no-fuse` | `emit` | Does not fuse loops or merge draws |
 | `--reference` | `emit` | Computes integer sums and scans with the sequential definitions in the library, and also keeps the bounds checks of accesses that can be proved safe |
 
@@ -107,7 +107,7 @@ Use `--dump-plan` with `build` or `run` for a text summary. Set `VG_TRACE=1` whe
 | `vulkan` | Compute and draw on the GPU | A GPU driver that supports Vulkan 1.3 |
 | `native` | Run on the CPU, without support for graphics. `gpu` functions cannot use vectors and matrices | Nothing |
 
-A program that contains no dispatches, images, meshes or draws is built as `native` and does not use the GPU at run time.
+A standalone program with no reachable dispatches, images, meshes or draws is built as `native`. C++ modules keep the selected target. On either target, `cpu` functions can use vectors and matrices.
 
 ## Program options
 
@@ -116,44 +116,56 @@ Write these options after `--`, or pass them directly to the compiled program:
 | Option | Effect |
 |---|---|
 | `--device NAME` | Selects a Vulkan device whose name contains this text, for example `RTX` or `llvmpipe` |
-| `--headless` | Does not open a window. The last frame is written to `preview.png` in the current directory |
-| `--frames N` | Ends after `N` frames. Without a window, the default is 1 frame |
-| `--size WxH` | Initial size of the window. The default is 960×720 |
+| `--headless` | Runs a windowed program offscreen. The last image passed to `present` goes to `preview.png` in the working directory unless the program sets `previewPath`. Compute-only programs produce no automatic preview |
+| `--frames N` | Limits `nextFrame()` to `N` frames, with `N` positive. The launcher defaults to one frame offscreen |
+| `--size WxH` | Sets the initial window size (default 960×720) or the size reported to an offscreen program (default 1440×1080). Explicit image dimensions stay unchanged |
 | `--storage POLICY` | Where arrays are stored, see [Performance and storage](performance.md#where-arrays-are-stored) |
 
-If the program calls `argumentCount()` or `argument()`, it handles `--frames`, `--size` and the remaining arguments itself.
+The launcher always handles `--device`, `--storage` and `--headless`. Programs that use `argumentCount()` or `argument()` receive all other arguments, including `--frames` and `--size`, and set their own defaults. For example, [Tidal Ruins](../examples/graphics/tide/README.md) uses `--size` for the internal render resolution and accepts `--preview` for the output path.
+
+The first two commands draw with Vulkan. The last two build and run the thermal simulation on the CPU. On Linux or macOS, invoke `./dist/thermal/main` in the last command.
 
 ```powershell
 .\vg run examples/graphics/room/main.vg
-.\vg run examples/graphics/room/main.vg -- --headless --frames 30 --device RTX
-.\vg build examples/simulation/thermal/main.vg --out dist/thermal
+.\vg run examples/graphics/room/main.vg -- --headless --frames 30
+.\vg build examples/simulation/thermal/main.vg --target native --out dist/thermal
 .\dist\thermal\main.exe assets/coffee.png --frames 42
 ```
 
 <a id="output"></a>
 ## Output folder
 
-`build` puts the program library in `resources/` next to the executable. Its name is `app.dll` on Windows, `app.so` on Linux and `app.dylib` on macOS. `module` puts it next to `vg_module.hpp`. A full `emit` also writes `app.ll`. `emit --abi` and `emit --after` need neither LLVM nor a linker.
+`run` and `build` put the program library in `resources/` next to the executable. Its name is `app.dll` on Windows, `app.so` on Linux and `app.dylib` on macOS. `module` puts it next to `vg_module.hpp`.
 
-Each output folder belongs to only one program or module. The file `vg-files.txt` in it lists the files that the build wrote. A new build replaces only these files. Other files do not change.
+These three commands record the files they manage in `vg-files.txt`. Rebuilding replaces the listed files and removes obsolete ones. Choose a new or empty folder for the first build.
 
-- Programs are distinguished by the source file name without its extension. Two programs that are both called `main.vg` replace each other. Use `--out` to separate them.
-- If the folder belongs to a program with another name, or has contents but no list, the build reports an error and does not change any file. Choose another folder with `--out`, or empty this one.
-- If a build fails, the original files are restored. If a build was forcibly terminated, build once more.
-- To distribute a program, copy the whole folder. The executable file reads its code from `resources/` next to it. VG does not have to be installed on the target machine. The operating system and CPU architecture must match the build, and a program that uses the GPU also needs a GPU driver and, on Linux, the Vulkan loader. The PNG and zlib dynamic libraries that Windows needs are already in the folder. On Linux, the downloaded version of VG has libpng inside its programs, and a version compiled from source uses the libpng of the system.
+- `run` and `build` identify a program by the source file name without its extension. Two programs called `main.vg` replace each other in the same folder. All modules share the owner name `vg module`, so even modules with different names can replace each other. Use separate `--out` folders to keep both.
+- VG refuses a folder owned by another program or one where the build would overwrite an unlisted file. Use `--out` to select a different folder.
+- If a build fails, VG attempts to restore the previous files. If the build was forcibly terminated, build again.
+
+**Use a separate folder for `emit`.** It writes directly to `--out`, replacing files with matching names without consulting `vg-files.txt`. A full `emit` includes `app.ll` and the program library. `emit --abi` and `emit --after` need neither LLVM nor a linker.
+
+### Distributing a program
+
+Copy the whole folder. The executable file reads its code from `resources/` next to it. VG does not have to be installed on the target machine. The operating system and CPU architecture must match the build, and a program that uses the GPU also needs a GPU driver and, on Linux, the Vulkan loader. The PNG and zlib dynamic libraries that Windows needs are already in the folder. On Linux, the downloaded version of VG has libpng inside its programs, and a version compiled from source uses the libpng of the system.
 
 For the macOS developer preview, see the [signing and distribution limits](install.md#macos).
 
 ## Environment variables
 
+`CC`, `CXX` and `VG_REUSE` affect compilation. Set them before building the VG program. The remaining variables apply when running the program, including an existing executable.
+
+Setting `VG_TRACE` or `VG_PROFILE` to any value, including `0`, enables it. To turn both off before the next run, use `Remove-Item Env:VG_TRACE, Env:VG_PROFILE -ErrorAction SilentlyContinue` in PowerShell or `unset VG_TRACE VG_PROFILE` in a POSIX shell.
+
 | Variable | Effect |
 |---|---|
 | `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC, and the C++ compiler must support C++20 |
 | `VG_REUSE` | Read at compile time. `off` disables [reuse across calls](performance.md#reusing-a-result-across-calls). `whole` allows only whole results to be reused. On Vulkan, `auto` (the default) chooses between whole and partial updates. `region` prefers partial updates when proven safe. Rebuild after changing it |
-| `VG_LAYOUT=off` | Loops always read the original arrays instead of [copies with rows and columns exchanged](performance.md#matrices-that-are-read-across-their-rows). `VG_LAYOUT=force` makes these copies whenever it is possible, even if the program becomes slower |
+| `VG_LAYOUT=off` | Loops always read the original arrays instead of [copies with rows and columns exchanged](performance.md#matrices-that-are-read-across-their-rows). `VG_LAYOUT=force` lowers the thresholds for testing. The copy still has to fit in memory |
+| `VG_LAYOUT_BYTES` | For Vulkan tests, cap the total storage for transposed copies in bytes. This can lower the default 256 MiB budget. Use `0` to allow no copies |
 | `VG_TRACE=1` | On `vulkan`, prints each dispatch, its arrays and dependencies, and whether a layout copy was made, reused or skipped. On `native`, scheduled loops report rows, columns and thread count, plus the cost per point for a single dispatch (`vg_rows`) or the number of steps for a shared team (`vg_steps`) |
 | `VG_THREADS=1` | Runs scheduled `native` loops on the calling thread. Loop transformations and vectorization still apply. Only the exact value `1` has an effect. Otherwise VG chooses up to six threads, including the caller |
-| `VG_PROFILE=1` | At the end of the program, also prints GPU times and frame intervals, see [Performance and storage](performance.md#measuring) |
+| `VG_PROFILE=1` | On `vulkan`, requests GPU times and frame intervals where timestamps are supported. On `native`, prints `peak_pool_bytes` and `program_us` to standard error. See [Performance and storage](performance.md#measuring) |
 
 ## Exit codes
 

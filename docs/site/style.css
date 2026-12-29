@@ -15,7 +15,7 @@ table.markdownTable td, table.markdownTable th { padding: 6px 12px; border: 1px 
 th.markdownTableHeadLeft, th.markdownTableHeadRight, th.markdownTableHeadCenter, th.markdownTableHeadNone {
   background: var(--fragment-background-color); color: inherit; font-size: 14px; text-align: left; }
 div.contents img { max-width: 100%; }
-#projectname { font-weight: 600; }
+#projectname a { display: inline-block; font-weight: 600; }
 /* The two versions of a program, see process.py. */
 .process { margin: 16px 0; box-sizing: border-box; width: max(100%, min(1240px, 100vw - 420px)); border: 1px solid var(--separator-color); border-radius: 6px; padding: 12px; }
 .process .switch button { font: inherit; padding: 4px 14px; margin: 0 8px 12px 0; border-radius: 6px; cursor: pointer;
@@ -36,6 +36,8 @@ div.contents img { max-width: 100%; }
 .process li.pass { padding: 2px 0; border: none; }
 .process em { font-style: normal; opacity: 0.75; }
 .process details { margin-top: 12px; font-size: 13.5px; }
+.process details pre { max-height: 28em; overflow: auto; background: var(--fragment-background-color); padding: 12px; }
+.process summary { cursor: pointer; }
 @media (max-width: 1000px) { .process { width: auto; } .process .columns { grid-template-columns: minmax(0, 1fr); } }
 /* On a narrow screen the title and the search field stay above the text, without the tree of pages. */
 @media (max-width: 700px) {

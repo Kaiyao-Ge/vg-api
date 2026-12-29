@@ -42,7 +42,7 @@ cpu Text loadText(string name, string path, int validation) {
     return Text{a,stride,batches};
 }
 
-// Batch k. The target of a byte is the byte after it. After the last complete batch the first one follows.
+// Batch k predicts the next byte at each position. Wrapping k lets resume pick up from the saved update count.
 cpu void batch(Config c, Text text, int k, Array<int>& tokens, Array<int>& targets) {
     for (int b=0; b<c.B; ++b) {
         int start = (k%text.batches*c.B+b)*text.stride;
@@ -53,7 +53,7 @@ cpu void batch(Config c, Text text, int k, Array<int>& tokens, Array<int>& targe
     }
 }
 
-// The mean loss of 16 batches
+// Always start at batch zero. Short validation sets wrap around until we have averaged 16 batches.
 cpu float validate(Config c, Array<float> w, Text text) {
     Array<int> tokens(c.B*c.T);
     Array<int> targets(c.B*c.T);
@@ -66,7 +66,7 @@ cpu float validate(Config c, Array<float> w, Text text) {
     return total/16;
 }
 
-// The most likely byte after text[0..length). Only the last T bytes are read. row gets the logits of all bytes.
+// Causal attention hides the unused tail. Read logits at the last real byte of the most recent T bytes.
 cpu int nextByte(Config c, Array<float> w, Array<int> text, int length, Array<float>& row) {
     Config one = Config{1,c.T,c.C,c.H,c.L,c.V};
     int first = max(length-c.T,0);
@@ -87,7 +87,7 @@ cpu Array<float> loadWeights(Config c, string path) {
     return w;
 }
 
-// ---- The state file: 12 whole numbers, the weights and both running means, all as 32-bit floats
+// The checkpoint stores 12 integers, weights and both AdamW moments as binary32. The next step recomputes g.
 
 cpu void checkUpdates(int updates) {
     if (updates<0 || updates>=16777216) fail("The state requires 0 to 16777215 updates");

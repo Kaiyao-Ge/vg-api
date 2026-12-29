@@ -1,4 +1,6 @@
-# GPT-2 for bytes
+# Byte-level GPT-2
+
+<a id="gpt-2-for-bytes"></a>
 
 [中文](README.zh-CN.md)
 
@@ -6,13 +8,17 @@ This example trains a small GPT-2 in VG and then continues a text with it. The s
 
 ## Running it
 
-The `main` configuration takes a plain text file. It uses the first nine tenths of the bytes for training and the rest for validation. The commands use [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt), saved as `input.txt`. Run them in the downloaded folder `vg` or in the root of the repository:
+This example was added after `v0.2.0`. [Build VG from the current source](../../../docs/install.md#compiling-from-source) and run the commands in the repository root.
+
+The `main` configuration takes a plain text file. It uses the first nine tenths of the bytes for training and the rest for validation. The commands use [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt), saved as `input.txt`.
 
 ```powershell
 .\vg run examples/compute/gpt/main.vg -- train main 1000 input.txt gpt.f32
 ```
 
-At the start and after every 100 steps, the program prints the mean loss on the validation text in nat per byte. At the end it saves the weights and the state of the optimizer in `gpt.f32`. The loss is about 5.5 with random weights and about 2.2 after 1,000 steps. A model of this size only learns common letters and words. It does not write proper sentences.
+The program reports validation loss at the start, every 100 updates and after the final update. Each report averages 16 batches in nats per byte. It always starts with the first validation batch and wraps around if there are fewer than 16 complete batches. On this text, expect about 5.5 with random weights and about 2.2 after 1,000 updates. At that point the model can reproduce common letters and words but struggles with complete sentences.
+
+At the end, `train` saves the weights, both AdamW moments and the update count in `gpt.f32`. To start a new run from existing weights, append a file of raw little-endian 32-bit floats to the command as the last argument. It must contain exactly `layout(c).count` weights. The optimizer starts at step zero.
 
 Continue from the saved state up to step 2,000 and write another file:
 
@@ -20,18 +26,29 @@ Continue from the saved state up to step 2,000 and write another file:
 .\vg run examples/compute/gpt/main.vg -- resume main 2000 input.txt gpt.f32 gpt2.f32
 ```
 
-To update a state in place, pass the same path twice to `resume`. The program replaces the old file only after it has checked the new state and written and closed a temporary file in the same folder. The state stores up to 16,777,215 updates.
+Use the same configuration and text for `resume`. The saved count selects the next training batch. The checkpoint contains no text. To update it in place, pass the same path twice. The program checks the new state, writes and closes a temporary file in the same folder, then replaces the old checkpoint. The maximum update count is 16,777,215.
 
-Continue `ROMEO:`, always with the most likely byte. The program prints the values of the bytes, one per line. The second command turns them into text:
+Continue `ROMEO:` with the most likely next byte at each step. The prompt must be nonempty. The model uses at most the last 64 bytes with the default configuration. The program prints each new byte as a number on its own line. The second command decodes the bytes as UTF-8. An incomplete or invalid sequence may appear as a replacement character.
 
 ```powershell
 $out = .\vg run examples/compute/gpt/main.vg -- generate main gpt.f32 "ROMEO:" 100
--join ($out -match '^\d+$' | ForEach-Object { [char][int]$_ })
+[Text.Encoding]::UTF8.GetString([byte[]]($out -match '^\d+$'))
 ```
 
-`validate main input.txt gpt.f32` only computes the validation loss. The configuration `main` has 120,576 weights: 2 layers, 4 heads, 64 channels, and batches of 16 sequences with 64 bytes each. Change these numbers in `config` in `data.vg`. The number of channels must be a multiple of the number of heads. Each part of the UTF-8 text must hold a full batch plus its last target byte. With the defaults, `main` needs at least 10,241 bytes after `readText` converts CRLF to LF on Windows.
+To measure validation loss without training, run the following command.
 
-For a quick test, `smoke` takes exactly two lines of five bytes each, both ending in LF, for example `ababa\nbabab\n`. It uses the same batch for training and validation.
+```powershell
+.\vg run examples/compute/gpt/main.vg -- validate main input.txt gpt.f32
+```
+
+The configuration `main` has 120,576 weights, 2 layers, 4 heads and 64 channels. Each batch contains 16 sequences of 64 bytes. Change these numbers in `config` in [data.vg](data.vg). The number of channels must be a multiple of the number of heads. Each part of the UTF-8 text must hold a full batch plus its last target byte. With the defaults, `main` needs at least 10,241 bytes after `readText` converts CRLF to LF on Windows.
+
+For a quick CPU test, `smoke` takes exactly two lines of five bytes each, both ending in LF. The first four bytes on each line predict the last four. Training and validation use the same batch.
+
+```powershell
+[IO.File]::WriteAllText("$PWD/smoke.txt", "ababa`nbabab`n")
+.\vg run examples/compute/gpt/main.vg --target native -- train smoke 2 smoke.txt smoke.f32
+```
 
 ## Files
 
@@ -42,6 +59,8 @@ For a quick test, `smoke` takes exactly two lines of five bytes each, both endin
 | [data.vg](data.vg) | Configurations, batches, validation, the next byte of a text, the state file |
 | [main.vg](main.vg) | The command line |
 
-All weights are in one array with one dimension. The weights of all layers of one kind are stored together. A layer function receives the position `at` where this kind starts and the number `l` of the layer. The optimizer updates all weights in one loop. Activations are stored as `[layer, row, channel]`, where a row is one position of one sequence. VG has no automatic differentiation. Next to each forward function is a backward function written by hand, for example `linear` and `linearBack`. A new kind of layer needs both functions. In `gpt.vg` it also needs a position of its weights (`Layout`), its activations (`Activations`), initial weights, and the calls in `forward` and `backward`.
+One flat array groups the weights by layer type. A layer function receives the starting offset `at` and the layer number `l`. The byte embedding and the output projection share weights, so both backward passes add to the same gradient before AdamW updates the array. Most activations use `[layer, row, channel]`, where a row is one position in a sequence. Attention scores and probabilities use `[layer × batch × head, query position, key position]`.
 
-[tests/ports/gpt](../../../tests/ports/gpt/README.md) compares the numbers and the speed with PyTorch and llm.c.
+VG has no automatic differentiation. Each layer pairs a forward function with a hand-written backward function, for example `linear` and `linearBack`. To add a layer type, implement both functions and update `Layout`, `Activations`, the initial weights and the calls in `forward` and `backward` in [gpt.vg](gpt.vg).
+
+[tests/ports/gpt](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md) compares the numbers and the speed with PyTorch and llm.c.

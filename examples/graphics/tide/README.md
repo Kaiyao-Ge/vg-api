@@ -8,7 +8,7 @@ Open a skylight over the flooded ruins. The new shaft of sunlight reaches the al
 
 ## Play
 
-Run from the repository root with a [built VG compiler](../../../README.md) and a Vulkan device. The examples use PowerShell. On Unix, invoke `./vg` instead.
+Tidal Ruins was added after `v0.2.0`. [Build VG from the current source](../../../docs/install.md#compiling-from-source) with Vulkan support. Run the PowerShell commands in the repository root. On Unix, invoke `./vg` instead.
 
 ```powershell
 .\vg run examples/graphics/tide/main.vg
@@ -34,10 +34,12 @@ Try switching to voxels, looking up and cutting through the pale square inside t
 .\vg run examples/graphics/tide/main.vg -- --headless --demo --from 899 --frames 900 --preview after.png
 ```
 
-`--size` sets the **internal render resolution** (default 1920×1080). The window fits the image to its available area. Headless mode writes the last presented frame to `--preview`, defaulting to `preview.png`. The demo runs for 1440 frames at one 1/60 s simulation step per subsequent frame. `--from` skips drawing earlier frames while processing their input and simulation. The third command draws frame 899, counting from zero.
+`--size` sets the internal render resolution. Each dimension accepts 64 through 8192 pixels and the default is 1920×1080. The window scales the image to fit. Headless mode writes the last presented frame to `--preview`, defaulting to `preview.png`.
+
+`--frames` counts from frame zero, including frames skipped by `--from`. The third command processes input and simulation for frames 0 through 898 and draws only frame 899. Live camera control requires starting at frame zero. By default a shot lasts one frame, a benchmark lasts 1,200 frames and the demo lasts 1,440 frames. The demo advances one simulation step of 1/60 s per frame after the first. It switches to voxels at frame 300, opens the skylight at 702 and returns to full shading at 780.
 
 - `--shot 0…3` selects the main composition, arch foot, newly opened skylight or waterline. The skylight shot sends a removal command on its first frame.
-- `--view` locks the view. Use 0 for full shading, 1 for voxels, 2 for gray geometry, 3 for no fog or 4 for flat water. Modes 5 through 8 show direct light on gray material, shadow visibility, inverted sun depth and face colors. In the last mode, RGB encodes the low, middle and high bytes of the terrain face number plus one. Use the f32 attachment for exact comparisons.
+- `--view` locks the view. Use 0 for full shading, 1 for voxels, 2 for gray geometry, 3 for no fog or 4 for flat water. Modes 5 through 8 show direct light on gray material, shadow visibility, inverted sun depth and face colors. Mode 8 encodes the low, middle and high bytes of the terrain face number plus one in RGB. For exact comparisons, read the `f32` image `tag` inside `surfaces` in [view.vg](view.vg). The preview contains only the displayed colors.
 - `--bench 0…4` selects a stationary camera, camera tour, occasional removal and undo, repeated edits at separate sites, or repeated misses. Choose just one of `--bench`, `--demo`, `--shot` and `--replay`.
 
 ```powershell
@@ -50,7 +52,15 @@ The recording stores camera poses, command rays, view choices and simulation ste
 ## How a frame works
 
 1. [main.vg](main.vg) and [camera.vg](camera.vg) sample input, cast from the last presented camera and schedule up to eight simulation steps per interactive frame. [edit.vg](edit.vg) traverses the grid on the GPU and keeps 256 undoable strokes.
-2. [world.vg](world.vg) builds a single 128×64×128 grid in Z, Y, X order. [faces.vg](faces.vg) defines the list of exposed faces by filtering six candidates per cell. The main loop requests it every frame. The compiler can reuse the list while the grid stays unchanged. [view.vg](view.vg) draws the same outward-facing quads in both views. Neighbor occupancy at each corner supplies ambient occlusion. Fixed mesh indices are checked once during initialization.
+2. [world.vg](world.vg) builds a single 128×64×128 grid in Z, Y, X order. [faces.vg](faces.vg) filters six candidate faces per cell. [view.vg](view.vg) draws the same outward-facing quads in both views. Neighbor occupancy at each corner supplies ambient occlusion. Fixed mesh indices are checked once during initialization.
 3. [lighting.vg](lighting.vg) computes stone, metal and crystal colors, roughness, normals, emission and face IDs. It reconstructs positions from depth. The compiler omits the separate face ID images in both views unless the program reads them. A fixed 3072×3072 orthographic shadow map covers the world. [bounce.vg](bounce.vg) spreads sunlight and emissive color through a coarse 64×32×64 grid. These caches refresh on the next lit draw after an edit. Thin walls can leak some indirect color.
 4. [water.vg](water.vg) tracks 4096 fragments and sums impacts into a damped 512×512 wave field. [air.vg](air.vg) redraws above-water geometry at half width and height with reversed winding. Wave slopes and small procedural ripples distort that reflection on a flat plane. The water shader runs only above the pool. It mixes reflection with depth-dependent transmission and approximates caustics procedurally.
 5. The fog pass samples sun depth 72 times per half-resolution ray and upsamples by distance. Reflected paths start at the water plane. [particles.vg](particles.vg) draws debris and sunlit dust. [post.vg](post.vg) adds six bloom levels, tone maps once and smooths high-contrast edges. Voxel mode skips the mirror, fog, dust and post-processing.
+
+## Inspecting the face list
+
+```powershell
+.\vg check examples/graphics/tide/main.vg --plan --json
+```
+
+Look for `extract` in the Vulkan plan. The main loop requests the face list every frame. With reuse enabled, an unchanged world keeps the previous list and count. If a click misses, `commit` writes no cells and the GPU can issue zero work for `extract`. A successful edit changes visibility only in and around the edited cells. The first loop can therefore update a box of candidates (`conditional region`). The filter still scans and compacts the whole list after a write (`conditional full`) because removing one face can shift all later entries. Resetting the world requires a full rebuild.

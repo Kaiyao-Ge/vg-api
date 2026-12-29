@@ -42,8 +42,8 @@ gpu void diffuse(Array<Cell,2> grid, Array<int,2> wall, Array<Flow,2>& u, float 
 
 gpu int nearest(float x, int n) { return int(clamp(x,0.0,float(n-1))); }
 
-// Positions are in simulation cells, even if the dye grid is finer. The backtrace stops at a wall.
-// Checking only its endpoint could skip a thin obstacle.
+// Trace in velocity cells, stopping at the last clear sample before a wall. Convert back to the destination
+// grid for interpolation. A negative tap row marks a solid destination, which moveFlow and moveInk clear.
 gpu void backtrace(Array<Flow,2> velocity, Array<int,2> wall, Array<Taps,2>& points) {
     int h = wall.length(0);
     int w = wall.length(1);
@@ -92,7 +92,7 @@ gpu void moveInk(Array<Ink,2>& dye, Array<Taps,2> points) {
     }
 }
 
-// All arrays that a step reads and writes. cells and pixels hold the sampling points and stay allocated between steps.
+// With walls, each step reuses the storage for cells and pixels and computes new sampling points for both grids.
 struct Fluid {
     Array<Flow,2> u; Array<float,2> p; Array<Ink,2> dye;
     Array<int,2> wall; Array<Cell,2> grid; int bounded;
@@ -113,7 +113,7 @@ cpu Fluid fluid(int h, int dh) {
 
 gpu int count(Array<int,2> wall) { return sum(wall); }
 
-// Call after the walls are known.
+// Call once on a new fluid after loading its mask. An empty mask keeps the direct advection path.
 cpu void enclose(Fluid& f) {
     topology(f.wall,&f.grid);
     if (count(f.wall)==0) return;
@@ -124,6 +124,7 @@ cpu void enclose(Fluid& f) {
     f.bounded = 1;
 }
 
+// Even at zero viscosity, diffuse clears any velocity that the brush added inside a wall.
 cpu void solve(Fluid& f, int nu) {
     if (nu>0 || f.bounded==1) diffuse(f.grid,f.wall,&f.u,float(nu)*0.01);
     projectVelocity(f.grid,&f.u,&f.p);

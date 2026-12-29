@@ -8,7 +8,7 @@
 cmake --build build/cmake --target install
 ```
 
-测试命令会先自动执行这一步。
+`python -m tests` 会构建 `install`、常驻编译器和启动器工具（`serve`），以及 C++ 测试宿主（`tests/hosts/all`）。首次使用时先按[安装说明](install.zh-CN.md#从源码编译)准备 LLVM 和链接器。
 
 ## 运行测试
 
@@ -43,7 +43,7 @@ VG_TEST_VULKAN=Apple VG_TEST_STORAGE=device VG_TEST_ALL_FRAMES=1 \
 
 检查命令行、成品程序和 C++ 工程的测试仍然启动真正的程序。常驻 Vulkan 启动器在每次运行结束后释放程序库和 `--native` 用户库。下一条命令可以在同一目录装载新构建。
 
-测试中调用 VG 的 C++ 程序放在 `tests/hosts/`。它们和 VG 一起编译，连接启动器使用的同一份运行时，所以运行时只编译一次。有三个测试会在用 `add_subdirectory` 加入 VG 的工程里重新编译运行时：编译 [thermal](../examples/simulation/thermal/main.cpp) 例子的 `test_targets.ThermalComputeTest`、使用 Visual C++ 的测试，以及修改导入文件的测试。
+测试中调用 VG 的 C++ 程序放在 `tests/hosts/`。它们和 VG 一起编译，连接启动器使用的同一份运行时，所以运行时只编译一次。有三个测试会在用 `add_subdirectory` 加入 VG 的工程里重新编译运行时：编译 [thermal](https://github.com/Kaiyao-Ge/vg-api/blob/main/examples/simulation/thermal/main.cpp) 例子的 `test_targets.ThermalComputeTest`、使用 Visual C++ 的测试，以及修改导入文件的测试。
 
 ## 参考实现和差分测试
 
@@ -58,22 +58,26 @@ python -m tests.differential --targets native vulkan --extended
 
 ## 性能对照
 
-[tests/bench](../tests/bench/README.zh-CN.md) 比较图形程序与手写 Vulkan、计算程序与手写 CUDA。[tests/ports](../tests/ports/README.zh-CN.md) 把改写自 NVIDIA CUDA Samples 和 micrograd 的示例与原版比较。测量时关闭其他占用显卡的程序。
+[tests/bench](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.zh-CN.md) 比较图形程序与手写 Vulkan、计算程序与手写 CUDA。[tests/ports](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/README.zh-CN.md) 把改写自 NVIDIA CUDA Samples 和 micrograd 的示例与原版比较。[GPT-2 对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.zh-CN.md)使用 PyTorch 和 llm.c，所需的额外依赖见该页面。测量时关闭其他占用显卡的程序。
 
 ## 生成文档
 
-文档是 `docs/` 中的 Markdown 文件。英文页面的文件名是 `X.md`，中文页面是 `X.zh-CN.md`。语言规范目前只有中文版。安装 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本后，可以生成带搜索的网页。这一步还需要 Python，并且要先编译并安装带有 `vulkan` 目标的 VG，因为[编译过程](process.zh-CN.md)一页的内容由编译器给出。生成时只编译这一页的示例，不运行它们，因此不需要显卡：
+[Doxyfile](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/Doxyfile) 按侧栏顺序列出 `docs/`、`examples/` 和 `tests/` 下的页面。在 `INPUT` 中只需列一次英文路径 `X.md`，生成脚本会同时查找 `X.zh-CN.md`，收录实际存在的语言版本。规范目前只有中文。源码浏览页取自 `lib/` 和 `examples/`。
+
+添加子页面时，还要把它的英文路径写在 [build.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/build.py) 的 `SUBPAGES` 对应父页面下。中英文父页面都应链接到各自语言的子页面，链接文字用纯文本，地址不带锚点。生成脚本用第一个这样的链接建立 Doxygen 子页面。发布包里没有 `tests/`，所以随包文档指向该目录下的页面时要用仓库的 GitHub `blob/main/` 地址。
+
+先[构建并安装编译器](install.zh-CN.md#从源码编译)，再确保 CMake 配置时能找到 Python 和 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本。只构建了 native 启动器也能生成网站。
 
 ```powershell
 cmake -S . -B build/cmake
 cmake --build build/cmake --target docs
 ```
 
-英文页面的入口是 `build/docs/index.html`，中文页面在 `build/docs/zh-CN` 中。页面可以离线使用，也可以放到静态网站上。推送到 `main` 之后，GitHub Actions 生成同样的网页并发布到 [GitHub Pages](https://kaiyao-ge.github.io/vg-api/)。仓库设置中 Pages 的来源要先选为 GitHub Actions。
+可以离线打开 `build/docs/index.html` 或 `build/docs/zh-CN/index.html`。[Documentation 工作流](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/pages.yml)在推送到 `main` 时运行，也可手动触发。它构建 VG，用 Doxygen 1.10 运行 `docs/site/build.py`，再把 `build/docs` 发布到 [GitHub Pages](https://kaiyao-ge.github.io/vg-api/)。要启用部署，先在仓库设置中把 Pages 来源设为 GitHub Actions。
 
-`docs/process.md` 中的每个 `diff` 块对应一个例子的两个版本。生成网页时，[process.py](site/process.py) 编译这两个版本，用可以切换的源码和步骤列表代替这个块。
+生成[编译过程](process.zh-CN.md)时，[process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) 调用 `vg check FILE --target vulkan --plan` 获取 JSON。四个 `diff` 块对照改动前后的源码，每段原文都必须在所链接的程序中恰好匹配一次。潮汐遗迹的示例使用相同的源码，对照 `VG_REUSE=auto` 和 `VG_REUSE=off`。生成这些静态计划无需 Vulkan 启动器和显卡。
 
-`python -m tests test_docs` 检查链接、库参考是否完整，编译和运行文档中的完整程序，并编译 `docs/process.md` 中的各个版本，还检查两种语言的页面列出的程序是否相同。绘制的程序和 `docs/process.md` 需要设置 `VG_TEST_VULKAN`，否则跳过。
+`python -m tests test_docs` 检查页面是否全部收录、相对链接、库参考标题和双语一致性。没有 Vulkan 设备也会检查交互页面中的计划。测试还会运行 Markdown 中独立完整的 VG 示例。调用 `present` 的示例需要设置 `VG_TEST_VULKAN`，以离屏方式运行两帧。
 
 ## 代码约定
 
@@ -97,4 +101,6 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-推送标签后，工作流会重新生成这三个文件，附在预发布版本的草稿中。GitHub 的 Windows 机器没有显卡。请在有显卡的 Windows 电脑上解压草稿中的 Windows 压缩包，执行[检查安装](install.zh-CN.md#检查安装)中的三条命令，再[安装草稿中的 VSIX](editor.zh-CN.md)，用该编译器检查跳转功能。最后在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面发布草稿。
+推送 `v*` 标签后，[Release 工作流](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/release.yml)会重新打包。草稿任务等待 `try-linux`、`try-windows` 和 `vscode` 通过，再核对标签与 `project(vg VERSION …)` 中的版本号，把三个文件附在预发布草稿中。`macos-preview` 独立运行，请另行检查结果。
+
+请在有显卡的 Windows 电脑上解压草稿中的 Windows 压缩包，执行[检查安装](install.zh-CN.md#检查安装)中的三条命令，再[安装草稿中的 VSIX](editor.zh-CN.md)，用该编译器检查跳转功能。最后在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面发布草稿。

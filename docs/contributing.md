@@ -8,7 +8,7 @@
 cmake --build build/cmake --target install
 ```
 
-The test command runs this step first.
+`python -m tests` builds `install`, the resident compiler and launcher tools (`serve`) and the C++ test hosts (`tests/hosts/all`). First prepare LLVM and the linker as described in [Installation](install.md#compiling-from-source).
 
 ## Running the tests
 
@@ -43,7 +43,7 @@ Opening a GPU takes longer than most test programs run. So each test process sta
 
 Tests of the command line, of finished programs and of C++ projects start the real programs. The resident Vulkan launcher releases each program library and its `--native` library after the run. The next command can load a new build from the same folder.
 
-The C++ programs that call VG in the tests are in `tests/hosts/`. They are compiled together with VG and link the same runtime as the launchers, so the runtime is compiled only once. Three tests compile the runtime again in a project that adds VG with `add_subdirectory`: `test_targets.ThermalComputeTest`, which builds the [thermal](../examples/simulation/thermal/main.cpp) example, the test with Visual C++, and the test that changes an imported file.
+The C++ programs that call VG in the tests are in `tests/hosts/`. They are compiled together with VG and link the same runtime as the launchers, so the runtime is compiled only once. Three tests compile the runtime again in a project that adds VG with `add_subdirectory`: `test_targets.ThermalComputeTest`, which builds the [thermal](https://github.com/Kaiyao-Ge/vg-api/blob/main/examples/simulation/thermal/main.cpp) example, the test with Visual C++, and the test that changes an imported file.
 
 ## Reference implementation and differential testing
 
@@ -58,22 +58,26 @@ If the results differ, the original program and a reduced program are written to
 
 ## Performance comparison
 
-[tests/bench](../tests/bench/README.md) compares graphics programs with hand-written Vulkan and compute programs with hand-written CUDA. [tests/ports](../tests/ports/README.md) compares the examples that were adapted from the NVIDIA CUDA Samples and micrograd with the originals. Close other programs that use the GPU when you measure.
+[tests/bench](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md) compares graphics programs with hand-written Vulkan and compute programs with hand-written CUDA. [tests/ports](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/README.md) compares the examples that were adapted from the NVIDIA CUDA Samples and micrograd with the originals. The [GPT-2 comparison](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md) uses PyTorch and llm.c and lists its additional dependencies separately. Close other programs that use the GPU when you measure.
 
 ## Generating the documentation
 
-The documentation consists of the Markdown files in `docs/`. The English pages are named `X.md` and the Chinese pages `X.zh-CN.md`. The language specification exists only in Chinese for now. With [Doxygen](https://www.doxygen.nl/) 1.10 or later you can generate web pages with a search field. This step also needs Python, and VG must be built and installed with the `vulkan` target first, because the compiler provides the contents of the page [How programs are compiled](process.md). Only the examples of this page are compiled. They are not run, so no GPU is needed. Run:
+[Doxyfile](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/Doxyfile) lists the pages from `docs/`, `examples/` and `tests/` in sidebar order. List the English path `X.md` once in `INPUT`. The builder also looks for `X.zh-CN.md` and includes each language that exists. The specification currently has only a Chinese edition. Source listings come from `lib/` and `examples/`.
+
+For a nested page, add its English path under the parent in `SUBPAGES` in [build.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/build.py). Link to it in both versions of the parent with plain link text and no fragment. The builder uses the first such link to create a Doxygen subpage. In packaged documentation, link to pages under `tests/` with the repository’s GitHub `blob/main/` URL because the package omits `tests/`.
+
+[Build and install the compiler](install.md#compiling-from-source), then configure CMake with Python and [Doxygen](https://www.doxygen.nl/) 1.10 or later on your path. A native-only build is sufficient to generate the site.
 
 ```powershell
 cmake -S . -B build/cmake
 cmake --build build/cmake --target docs
 ```
 
-Open `build/docs/index.html`. The Chinese pages are in `build/docs/zh-CN`. The pages work offline and can also be placed on a static website. After a push to `main`, GitHub Actions generates the same pages and publishes them on [GitHub Pages](https://kaiyao-ge.github.io/vg-api/). For this, the source of Pages in the repository settings must first be set to GitHub Actions.
+Open `build/docs/index.html` or `build/docs/zh-CN/index.html` offline. [The Documentation workflow](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/pages.yml) runs on pushes to `main` and on manual dispatch. It builds VG, runs `docs/site/build.py` with Doxygen 1.10 and uploads `build/docs` to [GitHub Pages](https://kaiyao-ge.github.io/vg-api/). Set the repository’s Pages source to GitHub Actions to enable deployment.
 
-Each `diff` block in `docs/process.md` contains the two versions of one example. When the web pages are generated, [process.py](site/process.py) compiles both versions and replaces the block with the source and a list of steps, and the reader can switch between the versions.
+For [How programs are compiled](process.md), [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) obtains JSON from `vg check FILE --target vulkan --plan`. Four `diff` blocks compare source edits. Each original hunk must match exactly once in the linked program. The Tidal Ruins example instead compares the same source with `VG_REUSE=auto` and `VG_REUSE=off`. These static plans require neither a Vulkan launcher nor a GPU.
 
-`python -m tests test_docs` checks the links and the completeness of the library reference, compiles and runs the complete programs in the documentation, and compiles the versions in `docs/process.md`. It also checks that both languages show the same programs. The drawing programs and the versions in `docs/process.md` are skipped unless `VG_TEST_VULKAN` is set.
+`python -m tests test_docs` checks page coverage, relative links, library headings and consistency across languages. It checks the interactive plans even without a Vulkan device. It also runs self-contained VG programs from the Markdown pages. Examples that call `present` require `VG_TEST_VULKAN` and run headless for two frames.
 
 ## Code conventions
 
@@ -97,4 +101,6 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-Pushing the tag rebuilds all three files and attaches them to a draft prerelease. GitHub's Windows runners have no GPU. On a Windows computer with a GPU, unpack the draft's Windows archive and run the three commands in [Checking the installation](install.md#checking-the-installation). [Install the VSIX](editor.md) from the draft and check navigation with that compiler. Then publish the draft on [Releases](https://github.com/Kaiyao-Ge/vg-api/releases).
+[The Release workflow](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/release.yml) rebuilds the packages on a `v*` tag push. The draft job waits for `try-linux`, `try-windows` and `vscode`, then checks that the tag matches `project(vg VERSION …)` and creates a draft prerelease with all three files. Check `macos-preview` separately. It runs independently of the draft job.
+
+On a Windows computer with a GPU, unpack the draft’s Windows archive and run the three commands in [Checking the installation](install.md#checking-the-installation). [Install the VSIX](editor.md) from the draft and check navigation with that compiler. Then publish the draft on [Releases](https://github.com/Kaiyao-Ge/vg-api/releases).

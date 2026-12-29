@@ -8,7 +8,7 @@ The [VG compiler](install.md) includes a language server (LSP). Run the compiler
 
 ### Install the extension
 
-**Download from [Releases](https://github.com/Kaiyao-Ge/vg-api/releases).** Choose a release that lists `vg-language.vsix` under **Assets**. Download it and the compiler for your system (`vg-windows-x64.zip` or `vg-linux-x64.tar.gz`). Unpack only the compiler archive. The same VSIX includes the language client for Windows and Linux. You do not need Node.js or npm to use it.
+Download `vg-language.vsix` from **Assets** on [Releases](https://github.com/Kaiyao-Ge/vg-api/releases). On Windows or Linux, also download and unpack `vg-windows-x64.zip` or `vg-linux-x64.tar.gz`. On Apple silicon, [build the macOS arm64 developer preview from source](install.md#macos) and use the same VSIX. The extension includes the language client and needs no separate Node.js or npm installation.
 
 Select `vg-language.vsix` in **Extensions → … → Install from VSIX…** or run this command in the download folder.
 
@@ -65,7 +65,7 @@ For large projects, set **VG › Entry** to the program you work on or **VG › 
 
 With both settings empty, VG discovers programs as in [vg check](cli.md#check), including untracked sources, then indexes programs that use open files. A file without a matching program gets local queries only. Opening a standard library file alone also keeps the search local. To include callers, open a program or set its entry.
 
-A nonempty `vg.entries` replaces `vg.entry`. Keep your `vg.executable` setting when trying the following examples. Each item can override `vg.target` (default `vulkan`) and `vg.exports` (default empty).
+A nonempty `vg.entries` replaces `vg.entry`. Keep your `vg.executable` setting when trying the following examples. Each item can override `vg.target` (default `vulkan`) and `vg.exports` (default empty). The target controls static checks, so you can check a Vulkan program without a GPU. When developing for the CPU alone, set `vg.target` to `native` to catch unsupported graphics and vector operations in `gpu` functions.
 
 ```json
 {

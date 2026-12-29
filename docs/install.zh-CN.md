@@ -8,6 +8,8 @@
 
 在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
 
+**选择配套的示例。** [v0.2.0 压缩包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) 包含庭院和流体模拟。要运行 [GPT-2](../examples/compute/gpt/README.zh-CN.md) 和[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)，或使用自动矩阵布局选择、循环调度和结果复用，请[从 `main` 编译](#从源码编译)。这个标签和当前源码的 `vg --version` 都显示 `VG 0.2.0`。自行编译时，可一并记录 `git describe --tags --always` 的输出。
+
 | 文件 | 系统 | 还需要 |
 |---|---|---|
 | `vg-windows-x64.zip` | Windows 10 或更新版本 | 无需额外安装运行库 |
@@ -35,7 +37,7 @@ sudo apt-get install libvulkan1 libx11-6
 
 ## 检查安装
 
-Linux 上把 `.\vg` 写成 `./vg`：
+Linux 和 macOS 上把 `.\vg` 换成 `./vg`。没有 Vulkan 时只需执行第一条。
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
@@ -49,7 +51,7 @@ Linux 上把 `.\vg` 写成 `./vg`：
 
 ## VS Code
 
-VS Code 扩展可选装。如果 **Assets** 中有 `vg-language.vsix`，可单独下载。Windows 和 Linux 使用同一个文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
+VS Code 扩展可选装。如果 **Assets** 中有 `vg-language.vsix`，可单独下载。Windows 和 Linux 下载版、macOS 源码版共用同一个扩展文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
 
 打开你信任的项目文件夹，把 `vg.executable` 设为编译器的绝对路径（Windows 上是 `vg.exe`，Linux 和 macOS 上是 `vg`）。打开 `.vg` 文件后，扩展会自动启动 `vg lsp`，提供诊断、补全和跳转。设置留空或工作区不受信任时，只有语法高亮。
 
@@ -63,11 +65,11 @@ Windows 和 Linux 使用以下工具。
 | GCC | 13 或更新。Windows 上使用 MinGW-w64 | 编译 VG |
 | libpng、zlib | libpng 1.6 | 读写图片 |
 | LLVM | 22.1.8，由 CMake 下载 | 生成 CPU 代码 |
-| 链接器 | Windows 用 LLD 24.0.0，Linux 用 mold 3.1.0，由 CMake 下载 | 链接程序库 |
+| 链接器 | Windows 用 Chromium 的 `lld-link`，Linux 用 mold 3.1.0，由 CMake 下载 | 链接程序库 |
 | Vulkan SDK、GLM | Vulkan 1.3 | 只有 `vulkan` 目标需要 |
 | X11 头文件 | | 只有 Linux 上的 `vulkan` 目标需要 |
 
-缺少 Vulkan SDK 时，只编译 `native` 目标。
+CMake 根据能否找到 `vulkan/vulkan.hpp` 来决定是否构建 Vulkan 启动器。找到该头文件时还需要 GLM，Linux 上还需要 X11 头文件。只构建 CPU 版时，在配置命令中加入 `-DVulkan_INCLUDE_DIR=OFF`。此时仍可用 `vg check FILE --target vulkan --plan` 查看 Vulkan 执行计划。 若曾设为 `OFF`，要重新启用 Vulkan，请在配置时加上 `-UVulkan_INCLUDE_DIR` 以重新查找头文件。
 
 在 Ubuntu 24.04 上安装依赖：
 
@@ -139,7 +141,7 @@ cmake --install build/cmake --prefix dist
 cmake --install build/cmake --prefix dist --component package
 ```
 
-`dist/vg/` 包含编译器、运行时、标准库、示例和文档，可以复制到其他机器上使用。那台机器需要的运行库与下载的版本相同。Linux 上还需要 libpng，并且它的 glibc 和 GCC 运行库不能比编译 VG 的机器旧。脚本 `.github/linux-package.sh` 在 Ubuntu 18.04 的容器中生成供下载的版本，并把 libpng 和 GCC 运行库装进程序。
+`dist/vg/` 包含编译器、运行时、标准库、示例和文档，可以复制到其他机器上使用。打包时会排除 C++ 示例、CMake 工程文件和网站生成脚本。那台机器需要的运行库与下载的版本相同。Linux 上还需要 libpng，并且它的 glibc 和 GCC 运行库不能比编译 VG 的机器旧。脚本 `.github/linux-package.sh` 在 Ubuntu 18.04 的容器中生成供下载的版本，并把 libpng 和 GCC 运行库装进程序。
 
 ## 常见问题
 

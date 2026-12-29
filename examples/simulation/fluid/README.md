@@ -8,14 +8,14 @@ This example is ported from [WebGL Fluid Simulation](https://github.com/PavelDoG
 
 ## Running and replaying
 
-Open a window, load an obstacle picture and record the brush strokes:
+Open a window, load an obstacle picture and record the brush strokes. The commands below use PowerShell. Omit `--device RTX` to use the default Vulkan device, or replace `RTX` with part of your device name.
 
 ```powershell
 .\vg build examples/simulation/fluid/viewer.vg --out dist/vulkan/fluid-viewer
 .\dist\vulkan\fluid-viewer\viewer.exe --device RTX --mask assets/coffee.png --record brush.bin --save end.bin
 ```
 
-Drag with the left button held down to inject dye and momentum. Hold ↑ or ↓ to change the viscosity. Press Esc to finish and write the specified checkpoint. By default, a set of demonstration strokes repeats every 54 steps. `--quiet` keeps only the manual input. The screen and the grids are both about 4:3. The rows of the grids are numbered from bottom to top. Coordinates are converted separately when a picture is read and when the mouse is read.
+Drag with the left button held down to inject dye and momentum. Hold ↑ or ↓ to change the viscosity. Press Esc to finish and write the specified checkpoint. A set of demonstration strokes repeats every 54 steps. A manual stroke takes precedence on that step. Use `--quiet` to disable the demonstration. The viewer always renders at 1440×1080. The simulation grids can have different resolutions. Row zero is at the bottom, so both the mouse and the picture need a vertical coordinate flip.
 
 ```powershell
 # Replay headless from step 0 with the same obstacle picture.
@@ -38,7 +38,9 @@ Drag with the left button held down to inject dye and momentum. Hold ↑ or ↓ 
 | `--save path`, `--load path` | Save at exit or load at startup. When loading, you cannot also specify the sizes, the obstacle picture or the viscosity |
 | `--preview path.png` | File name of the last frame when `viewer.vg` runs headless, `fluid.png` by default |
 
-A recording saves only the events, so you must provide the same initial conditions for a replay. You can replay some steps and save, then continue from the corresponding step with `--load` and the original `--replay`. Each recording has at most 1 million steps, and the absolute step number is at most 10 million. Existing files are overwritten, so use a different path for each output. When you distribute the program, keep the resources, the runtime libraries and the license next to the executable.
+A recording saves only events. Replay from the same initial conditions, including the mask. To resume a partial replay, supply both the checkpoint and the original recording. The program subtracts the first recorded step from the checkpoint’s next step to find the next event. For example, a checkpoint at step 60 resumes at row 20 of a recording that starts at step 40, counting rows from zero.
+
+Each recording has at most 1 million steps, and the absolute step number is at most 10 million. Use a separate output path for each file. Saving writes the header first and then appends the fields, so an interrupted save can leave an incomplete checkpoint. When you distribute the program, keep the resources, the runtime libraries and the license next to the executable.
 
 ## Algorithm and data
 
@@ -54,7 +56,7 @@ The [file format](state.vg) uses little-endian binary32. The first 8 values of a
 
 In the [solver](solver.vg), velocity, pressure and dye each have only one variable. Each Jacobi iteration updates the pressure with `relax(grid,rhs,&p)`. Each cell reads the pressure that its four neighbors had at the start of the iteration, and the next iteration reads the new values. After the velocity advection finishes, the dye advection reads the new velocity. Obstacles, viscosity, display and checkpoints also use these variables.
 
-Run `.\vg build examples/simulation/fluid/main.vg --target vulkan --dump-plan` to see the source location and the storage decisions of each kernel. The six updates that read neighbors are all marked `overwrite`: they write the whole next version directly, so the old contents do not have to be copied. [Performance and storage](../../../docs/performance.md#what-the-compiler-optimizes) explains the marks.
+Run `.\vg build examples/simulation/fluid/main.vg --target vulkan --dump-plan` to see the source locations and storage decisions. Look for `overwrite` in `relax`, `diffuse`, both loops in `advect`, `moveFlow` and `moveInk`. Each reads its neighbors from the old version and fills a separate new version, saving a copy. A run uses either `advect` for an empty mask or `moveFlow` and `moveInk` for obstacles. With obstacles, `diffuse` also clears velocity inside walls, even at zero viscosity. See [Performance and storage](../../../docs/performance.md#what-the-compiler-optimizes).
 
 ## Verification
 
@@ -63,7 +65,7 @@ $env:VG_TEST_VULKAN = 'RTX'
 python -m tests test_fluid
 ```
 
-The [test](../../../tests/test_fluid.py) checks `native` and the specified Vulkan device against a separately written Python solver in double precision. The velocity and pressure grids are 32 × 24, and the dye grid is 64 × 48. All field values of the first four steps are checked step by step. The maximum absolute error must be less than 0.001 and the relative L2 error less than 0.0001. The test also verifies viscosity, obstacles, recording, resuming after an interruption, damaged input and the size limits.
+The [test](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/test_fluid.py) checks `native` and the specified Vulkan device against a separately written Python solver in double precision. The velocity and pressure grids are 32 × 24, and the dye grid is 64 × 48. All field values of the first four steps are checked step by step. The maximum absolute error must be less than 0.001 and the relative L2 error less than 0.0001. The test also verifies viscosity, obstacles, recording, resuming after an interruption, damaged input and the size limits.
 
 To compare with the upstream project, prepare the specified version of `script.js` and a Chromium browser that supports WebGL 2. The optional test below loads a local page in a separate temporary profile, verifies the hash of the source code, fixes the input and the time step, and skips the random initialization, the GUI and the optional post-processing.
 
@@ -74,4 +76,4 @@ git -C build/webgl-fluid checkout --detach a2d292931f19d9b3b9f564e23e6c32729d212
 python -B -m tests.compare_fluid build/webgl-fluid "C:\Program Files\Google\Chrome\Application\chrome.exe" dist/vulkan/fluid-main/main.exe
 ```
 
-The [comparison program](../../../tests/compare_fluid.py) reports the maximum absolute error and the relative L2 error of each step. WebGL uses half-precision textures and hardware filtering. VG uses 32-bit floating-point arrays and explicit interpolation. The two results differ slightly.
+The [comparison program](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/compare_fluid.py) reports the maximum absolute error and the relative L2 error of each step. WebGL uses half-precision textures and hardware filtering. VG uses 32-bit floating-point arrays and explicit interpolation. The two results differ slightly.

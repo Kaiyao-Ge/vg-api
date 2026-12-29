@@ -19,7 +19,7 @@ The shaders are in the same folder. Their file names start with the name of the 
 
 ## Building and running
 
-You need CMake, Ninja, a C++20 compiler, libpng, GLM and the Vulkan SDK. Run in the root of the repository:
+Build from the repository root with CMake 3.25 or later, Ninja, a C++20 compiler, libpng, GLM and the Vulkan SDK including `glslc`. Use a Vulkan 1.3 device with GPU timestamps.
 
 ```sh
 cmake -S tests/bench/hand -B build/hand -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -27,7 +27,7 @@ cmake --build build/hand
 build/hand/room --passes
 ```
 
-The program does not open a window. It draws 300 frames, saves the last one as `room.png` in the current folder and then prints the times. This is the result of one run on an RTX 5070:
+By default `room` draws 300 frames offscreen, prints the times and saves the last frame as `room.png` in the current folder. This sample from a single RTX 5070 run uses `--passes`, which adds timestamps for individual steps.
 
 ```text
 gpu        1.410 ms, p95 1.623
@@ -37,9 +37,9 @@ shade      1.189 ms, p95 1.402
 copy       0.132 ms, p95 0.132
 ```
 
-Each line gives the median first, then the 95th percentile: 95% of the frames do not take longer than this time. The first quarter of the frames is the warm-up and is not counted.
+After discarding the first quarter of the frames, the program sorts the remaining samples for each metric. For n samples, it reports the values at zero-based indices `floor((n-1)*p/100)` for p = 50 and 95.
 
-- `gpu` is the time that the GPU takes to process one frame.
+- `gpu` spans the GPU work for one frame, including the copy to host memory. Saving the file happens outside the timed interval.
 - `frame` is the interval between the completion of two consecutive frames. It includes the time in which the GPU is idle.
 - The other lines are the steps within one frame. They are printed only with `--passes`. `room` first draws the shadow map and then the picture. At the end, `copy` copies the picture to memory that the CPU can read. VG also does this in each frame when it does not open a window.
 
@@ -58,7 +58,7 @@ Each line gives the median first, then the 95th percentile: 95% of the frames do
 
 The two versions have the same models, lights, drawing order, image formats and resolution (1280×720). The picture changes over time. The first frame corresponds to 0 seconds, and each later frame advances by 1/60 second. A small number of pixels differ. [Measured results](../results.md#comparison-with-hand-written-vulkan) gives the numbers.
 
-In `room`, `flow` and `deferred`, some indices have to be checked at run time in every frame. VG confirms that the checks have passed before it displays the picture, so it waits for the GPU to finish in every frame. The hand-written versions omit the checks and by default prepare the next frame ahead. The two times are therefore compared in different ways:
+In the December 2026 tests, `room`, `flow` and `deferred` waited for the GPU each frame to check indices before presenting the image. The hand-written versions omit the checks. They allow two frames in flight by default and one with `--wait`. The report used the following comparisons.
 
 - `gpu`: the first three programs are compared with the hand-written versions with `--wait`. Both versions then wait until the GPU has finished a frame before they prepare the next one. `sparks` checks indices only at startup and does not wait while drawing each frame, so both versions use the default mode. In the measurement of December 26, 2026, the `gpu` medians of the first three hand-written programs were the same in both modes.
 - `frame`: the hand-written versions use the default mode. The additional time that VG takes because of the wait counts toward the difference.

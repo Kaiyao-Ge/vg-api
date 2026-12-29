@@ -1,4 +1,4 @@
-// CPU-only services. Arguments exclude the executable and VG runtime flags.
+// CPU-only services. The launcher consumes --device, --storage and --headless before passing arguments to VG.
 // A program that calls argumentCount or argument also receives --frames and --size and must handle them itself.
 extern cpu int argumentCount();
 // index counts from 0. An index out of range is an error.
@@ -18,7 +18,7 @@ extern cpu string fileStem(string path);
 extern cpu string joinPath(string directory, string file);
 // Also creates missing parent directories. An existing directory is not an error.
 extern cpu void makeDirectory(string path);
-// Text files are UTF-8. A zero byte in the file is an error. On Windows, readText converts CRLF to a single newline.
+// readText rejects zero bytes and converts CRLF to LF on Windows. String indexing counts bytes, including in UTF-8.
 extern cpu string readText(string path);
 extern cpu void writeText(string path, string text);
 extern cpu void appendText(string path, string text);
@@ -30,7 +30,7 @@ extern cpu int floatCount(string path);
 extern cpu void readFloats(string path, out Array<float> values);
 extern cpu void writeFloats(string path, in Array<float> values);
 extern cpu void appendFloats(string path, in Array<float> values);
-// Write and close a new file in the same folder, then atomically replace the destination.
+// Check all values first, then write and close a temporary file in the same folder before replacing the destination.
 extern cpu void replaceFloats(string path, in Array<float> values);
 
 // limit is the largest number of values allowed, not a number of bytes. A larger file or an empty file is an error.

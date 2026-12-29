@@ -3,8 +3,6 @@
     <tab type="mainpage" visible="no" title=""/>
     <tab type="pages" visible="yes" title="" intro=""/>
     <tab type="classes" visible="no" title=""/>
-    <tab type="files" visible="yes" title="">
-      <tab type="filelist" visible="yes" title="" intro=""/>
-    </tab>
+    <tab type="filelist" visible="yes" title="" intro=""/>
   </navindex>
 </doxygenlayout>

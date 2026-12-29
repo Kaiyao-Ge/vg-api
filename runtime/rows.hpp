@@ -100,6 +100,8 @@ private:
     Step step;
     std::optional<std::barrier<>> barrier{};
 
+    // Each step can read a neighboring slice from the previous step. The handoff publishes the initial
+    // input and the final join publishes the result, so only the boundaries between steps need a barrier.
     static void execute(void* ctx, int begin, int end) {
       auto& s = *static_cast<Series*>(ctx);
       for (int i = 0; i < s.steps; ++i) {

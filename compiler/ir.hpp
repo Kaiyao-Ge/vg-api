@@ -366,8 +366,8 @@ struct Reuse {
   static constexpr string_view title = "Reuse";
   Node state;
   Set<> inputs, outputs;
-  Table<int> writers;
-  std::vector<Node> packets;
+  Table<int> writers;         // State to set after a write. Zero invalidates the result, two selects a GPU command.
+  std::vector<Node> packets;  // One per launch after splitting scans. Equal full extents can share a command.
   string_view publisher = {};  // Original single writer for a command relayed through another result.
   bool small = false;          // Automatic mode chose a full command over a proven local window.
 

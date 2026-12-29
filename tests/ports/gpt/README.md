@@ -1,4 +1,6 @@
-# Comparison of GPT-2
+# GPT-2 validation and benchmarks
+
+<a id="comparison-of-gpt-2"></a>
 
 [中文](README.zh-CN.md)
 
@@ -19,7 +21,9 @@ The programs in this folder compare the example [examples/compute/gpt](../../../
 
 ## Numbers
 
-You need a Python with PyTorch and NumPy, and GCC. The compiler options are those of the Makefile of llm.c, without OpenMP. The first command downloads the specified version of llm.c and Tiny Shakespeare, checks their SHA-256 and writes the weights and the batches.
+Start with a [source build](../../../docs/install.md#compiling-from-source) of VG. The PowerShell example uses Windows, MinGW GCC for the llm.c reference, and a Python environment with PyTorch and NumPy available under `python -I`. The C build omits OpenMP. `prepare.py --fetch` downloads pinned sources and Tiny Shakespeare, checks SHA-256 and creates the weights and batches.
+
+The scripts select a Vulkan device by the substring `RTX`. For CPU-only checks, keep just `native` in the first loop and remove the two `vulkan/` entries in the second. `torch` runs PyTorch on the CPU. With a CUDA-capable GPU and CUDA-enabled PyTorch, run `python -B tests/ports/gpt/verify.py cuda` separately.
 
 ```powershell
 python -B tests/ports/gpt/prepare.py --fetch
@@ -30,16 +34,18 @@ foreach ($target in 'vulkan','native') {
     .\vg build examples/compute/gpt/main.vg --target $target --out "build/stage27/bin/$target/library"
     .\vg build tests/ports/gpt/library/check.vg --target $target --out "build/stage27/bin/$target/library-check"
 }
-foreach ($name in 'torch','llmc','cuda','vulkan/manual','native/manual','vulkan/library','native/library') {
+foreach ($name in 'torch','llmc','vulkan/manual','native/manual','vulkan/library','native/library') {
     python -B tests/ports/gpt/verify.py $name
 }
 ```
 
-[verify.py](verify.py) uses PyTorch on the CPU as the reference. It runs one step each from the states of PyTorch before steps 1 and 10, and compares all values of the forward pass, the gradients and both running means. The weights are checked against the gradients of the implementation itself and against those of the reference. It also checks the losses and the validation loss of 10 steps from the initial weights, the decay of every weight, the sums of the rows of probabilities, that a change in one row of the input leaves the other rows as they were, and gradients from central differences. The weights after these 10 steps have no limit, their differences are written to `drift.txt` in `build/stage27/runs/`.
+[verify.py](verify.py) uses PyTorch on the CPU as the reference. For steps 1 and 10, it starts each implementation from the same pre-step state, compares intermediate values and gradients, then checks the weights and AdamW moments using both the implementation’s own gradients and the reference gradients. The CUDA version of llm.c overwrites activations. Its driver compares losses, parameter gradients and updates and skips the intermediate activation and generation checks.
 
-`verify.py vulkan/library --long` trains the main configuration for 1,000 steps and compares the losses with PyTorch.
+A separate run trains from the initial weights. It checks training loss at steps 1 and 10 and, for `main`, validation loss before and after the ten updates. It records drift after steps 1 and 10 in `drift.txt` files below `build/stage27/runs/` without a pass threshold for weight drift. The `smoke` configuration also checks selected gradients by central differences.
 
-[standalone.py](standalone.py) checks the standalone program: overfitting a small text and predicting its 8 bytes one by one, continuing from the state after step 7, greedy generation and wrong input. With `--long` it also trains for 1,000 steps.
+`python -B tests/ports/gpt/verify.py vulkan/library --long` trains `main` for 1,000 updates. It prints validation losses and the largest difference in training loss relative to PyTorch. The pass criterion is a drop of at least 0.25 in the implementation’s own validation loss by update 1,000.
+
+[standalone.py](standalone.py) checks the standalone program: overfitting a small text and predicting its 8 bytes one by one, continuing from the state after step 7, greedy generation and wrong input. With `--long` it also trains for 1,000 steps. For CPU-only testing, use `native/library` and add `--target native` to `repro/run.py`.
 
 ```powershell
 python -B tests/ports/gpt/standalone.py vulkan/library --long
@@ -48,7 +54,7 @@ python -B tests/ports/gpt/repro/run.py
 
 ## Changing the model
 
-`exercise.py` copies a version, applies a patch and builds it. The environment variable `GPT_EXERCISE` makes the inputs, the references and the checks use the changed model:
+`exercise.py` uses Git to apply a patch to a temporary source copy and builds both targets, including timing programs that need a C++ compiler. Set `GPT_EXERCISE` to the same name as the first argument of `exercise.py` (`layers` or `untied`) so inputs, references and checks use the changed model.
 
 ```powershell
 $env:GPT_EXERCISE = 'layers'    # or untied
@@ -63,21 +69,41 @@ Remove-Item Env:GPT_EXERCISE
 
 ## Speed and amount of code
 
-[timing.py](timing.py) trains for 60 steps from the same start and measures the last 50. The versions run in rotating order, each in a new process in every round. The loss of each step stays on the GPU and is read back once at the end. Do not run other programs while measuring: the time of PyTorch depends on how fast the CPU starts its calls, and grows if the CPU is busy. `cuda+foreach` and `cuda+fused` use these two options of AdamW in PyTorch.
+After `prepare.py --fetch`, leave `GPT_EXERCISE` unset. [timing.py](timing.py) builds VG programs with the C++ clock in [clock.cpp](../clock.cpp), so a C++ compiler must be available. Each of five rounds rotates the program order and starts a fresh process per implementation. Each process trains for 60 steps on one batch and times the last 50. Keep the CPU idle during GPU measurements because the host schedules the calls.
+
+For a CPU comparison with PyTorch, run these commands.
+
+```powershell
+python -B tests/ports/gpt/timing.py --build native/library
+python -B tests/ports/gpt/timing.py native/library torch
+```
+
+For Vulkan, `--build` creates the three named timing programs. The other two require Git and `exercise.py`, which patches a temporary source copy and builds both targets. Run all three build commands before timing the five versions. `--stats` estimates per-step counter changes by subtracting a 10-step run from a 60-step run and dividing by 50.
 
 ```powershell
 python -B tests/ports/gpt/timing.py --build vulkan/runnable vulkan/manual vulkan/library
-python -B tests/ports/gpt/timing.py vulkan/runnable vulkan/manual vulkan/library vulkan/products vulkan/optimized cuda cuda+fused
+python -B tests/ports/gpt/exercise.py products library
+python -B tests/ports/gpt/exercise.py optimized library
+python -B tests/ports/gpt/timing.py vulkan/runnable vulkan/manual vulkan/library vulkan/products vulkan/optimized
 python -B tests/ports/gpt/timing.py --stats vulkan/library
+```
+
+For an optional comparison with PyTorch on CUDA, `cuda+fused` and `cuda+foreach` select the corresponding AdamW implementations. The memory sampler requires Windows PowerShell and GPU process performance counters.
+
+```powershell
+python -B tests/ports/gpt/timing.py vulkan/library vulkan/optimized cuda cuda+fused
 python -B tests/ports/gpt/timing.py --memory vulkan/library cuda
+```
+
+[lines.py](lines.py) counts lines by purpose. It reads both the `optimized` source copy from the commands above and the patched llm.c CUDA sources. Run it after `cuda.sh` below has prepared `build/stage27/cuda/` in the same checkout.
+
+```powershell
 python -B tests/ports/gpt/lines.py
 ```
 
-[lines.py](lines.py) counts the lines of code of each version by purpose.
-
 ## The CUDA version of llm.c
 
-It runs on Linux or in WSL and needs `nvcc`. [llmc-cuda.patch](llmc-cuda.patch) makes three changes: the type of one parameter for CUDA 13, the same decay for all weights, and one comparison between a signed and an unsigned number. With the original comparison, a loop on the GPU does not end if the vocabulary is smaller than 4,092.
+Run this separate reference on Linux or in WSL after `prepare.py --fetch`. It needs `patch`, `nvcc`, cuBLAS, cuBLASLt and NVML. Set `NVCC` if the compiler is outside `/usr/local/cuda/bin/`. The script recreates `build/stage27/cuda/`. [llmc-cuda.patch](llmc-cuda.patch) makes three changes: the type of one parameter for CUDA 13, the same decay for all weights, and one comparison between a signed and an unsigned number. With the original comparison, a loop on the GPU does not end if the vocabulary is smaller than 4,092.
 
 ```sh
 sh tests/ports/gpt/cuda.sh

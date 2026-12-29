@@ -94,6 +94,7 @@ gpu void fall(int tick) {
         shards[i] = s;
     }
     parallel for (int i : range(impulse.length())) impulse[i] = 0;
+    // Several shards can hit one cell in a tick. Sum integer impulses before clamping the kick.
     scatterAdd(waterCell,forceUnits,&impulse);
 }
 
