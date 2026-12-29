@@ -1,57 +1,69 @@
 # VG
 
-[English](README.md) · [安装](docs/install.zh-CN.md) · [教程](docs/tutorial.zh-CN.md) · [示例](examples/README.zh-CN.md) · [VS Code](docs/editor.zh-CN.md) · [在线文档](https://kaiyao-ge.github.io/vg-api/zh-CN/)
+[English](README.md) · [快速开始](#快速开始) · [示例](examples/README.zh-CN.md) · [教程](docs/tutorial.zh-CN.md) · [VS Code](docs/editor.zh-CN.md) · [在线文档](https://kaiyao-ge.github.io/vg-api/zh-CN/)
 
-VG 是一门面向并行计算和图形绘制的实验性语言。你可以在同一个程序里模拟流体，再把它画出来。计算和绘制都用 `gpu` 函数里的 `parallel for` 循环来写，由 `cpu` 代码调用。内存分配、数据传输和同步由 VG 处理。
+**VG 是一门面向 CPU 和 GPU 的实验性异构并行编程语言。** 用 `cpu` 函数安排任务，在 `gpu` 函数里用同一种 `parallel for` 循环遍历矩阵元素、网格单元或片元。编译器根据各函数读写的数据生成执行计划，运行时负责存储、传输和同步。
 
-**没有显卡也能试。** [下载 VG](https://github.com/Kaiyao-Ge/vg-api/releases) 的 Windows 或 Linux x86-64 版，解压后在 `vg` 文件夹中运行下面的命令。Linux 上把 `.\vg` 换成 `./vg`。使用 Apple 芯片的 Mac 请先[编译 macOS 预览版](docs/install.zh-CN.md#macos)，再在仓库根目录运行 `./vg`。
+| [字节级 GPT-2](examples/compute/gpt/README.zh-CN.md) | [流体模拟](examples/simulation/fluid/README.zh-CN.md) |
+|:---:|:---:|
+| [<img src="assets/gpt.svg" width="410" alt="GPT-2 训练 1,000 步的验证损失曲线">](examples/compute/gpt/README.zh-CN.md)<br>手写反向传播，用 AdamW 更新权重。 | [<img src="assets/fluid.png" width="410" alt="二维流体中旋转的彩色染料">](examples/simulation/fluid/README.zh-CN.md)<br>用鼠标搅动染料，录制并回放操作。 |
+| **[百万光点](examples/simulation/flow/main.vg)** | **[潮汐遗迹](examples/graphics/tide/README.zh-CN.md)** |
+| [<img src="assets/flow.png" width="410" alt="光点勾勒出水面的波纹">](examples/simulation/flow/main.vg)<br>波浪推动粒子，光点在水面上留下轨迹。 | [<img src="assets/tide.png" width="410" alt="体素遗迹中的断环与水中倒影">](examples/graphics/tide/README.zh-CN.md)<br>打开天窗，观察光照和水中倒影的变化。 |
+
+<details>
+<summary>GPT-2 训练 1,000 步的验证损失 · 5.55 → 2.13 nat/字节</summary>
+
+[查看大图](assets/gpt.svg) · [CSV](assets/gpt.csv) · [与 PyTorch 和 llm.c 的对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.zh-CN.md)
+
+这次本机训练使用 VG `149ac7f` 和 GPT-2 的 `main` 配置，在 RTX 5070 上通过 Vulkan 运行。模型从固定的初始权重开始，用 Tiny Shakespeare 训练。从第 0 步起，每 100 步记录一次验证损失，共 11 次。验证损失从 5.54889 降至 2.13136 nat/字节。这个小模型续写时仍会重复词句。
+
+先[从源码编译支持 Vulkan 的 VG](docs/install.zh-CN.md#从源码编译)。首次准备标准输入时，在仓库根目录打开 PowerShell，用装有 NumPy 和 PyTorch 的 Python 下载 Tiny Shakespeare 和 llm.c 源文件并生成初始权重。已有相同输入可跳过这一步。
+
+```powershell
+python -B tests/ports/gpt/prepare.py --fetch
+```
+
+输入准备好后再开始训练。如需保留已有的 `build/stage27/chart.f32`，请为新检查点另取文件名。
+
+```powershell
+.\vg run examples/compute/gpt/main.vg --target vulkan --out build/stage27/bin/chart -- `
+    train main 1000 build/stage27/upstream/input.txt `
+    build/stage27/chart.f32 build/stage27/main/init.f32
+```
+
+</details>
+
+## 快速开始
+
+Windows 和 Linux x86-64 用户可以[下载 v0.2.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0)，解压后在 `vg` 文件夹中打开终端。使用 Apple 芯片的 Mac 请先[编译 macOS 预览版](docs/install.zh-CN.md#macos)，再在仓库根目录运行命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
 ```
 
-程序会打印 `84`。如果显卡驱动支持 Vulkan 1.3，去掉 `--target native` 就能在 GPU 上运行同一段计算。
-
-![潮汐遗迹中的断环与水中倒影](./assets/tide.png)
-
-在 `main` 分支的[潮汐遗迹](examples/graphics/tide/README.zh-CN.md)里拆掉天窗上的方块，阳光立刻照到祭台上。等碎石落进水里，涟漪才一圈圈散开。
-
-## 接下来可以试什么
-
-[v0.2.0 下载包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0)中有[庭院](examples/graphics/live.vg)和[流体模拟](examples/simulation/fluid/README.zh-CN.md)。两个程序都需要 Vulkan，运行后会打开窗口，按 Esc 退出。
+这条命令只用 CPU，打印 `84`。去掉 `--target native`，就能在支持 Vulkan 1.3 的设备上运行同一段计算。有 Vulkan 时还可以试试 v0.2.0 中的流体模拟和百万光点，按 Esc 退出。
 
 ```powershell
-.\vg run examples/graphics/live.vg
 .\vg run examples/simulation/fluid/viewer.vg
+.\vg run examples/simulation/flow/main.vg
 ```
 
-**源码版**　[从 `main` 编译 VG](docs/install.zh-CN.md#从源码编译) 后，就可以试用潮汐遗迹、[字节级 GPT-2](examples/compute/gpt/README.zh-CN.md) 和下文介绍的编译优化。下面的命令在仓库根目录运行，第一条需要 Vulkan。
+`main` 分支增加了 GPT-2、潮汐遗迹和新的编译优化。[从源码编译 VG](docs/install.zh-CN.md#从源码编译) 后，可以在仓库根目录[用 CPU 训练一步 GPT-2](examples/README.zh-CN.md#完整项目)，或在支持 Vulkan 的设备上运行 `.\vg run examples/graphics/tide/main.vg` 打开潮汐遗迹。
 
-```powershell
-.\vg run examples/graphics/tide/main.vg
-.\vg check examples/compute/gpt/main.vg --target native
-```
+## CPU 和 GPU 共用一个数组
 
-第一条命令打开潮汐遗迹，按 V 可以查看体素的外露面。第二条命令只检查 GPT 程序，不启动训练。可以先[用 CPU 训练一步](examples/README.zh-CN.md#完整项目)，也可以用 GPU 训练，再[对照 PyTorch 和 llm.c 的结果](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.zh-CN.md)。
-
-## 三个短程序
-
-### CPU 和 GPU 共用数组
-
-第一条命令运行的 [arrays.vg](examples/compute/arrays.vg) 只有几行。
+把下面的程序保存为 `twice.vg`。运行 `.\vg run twice.vg` 使用 Vulkan，运行 `.\vg run twice.vg --target native` 只用 CPU。
 
 ```cpp
-Array<float> a(1024);
-Array<float> b(1024);
-
-gpu float twice(float x) { return x * 2; }
-
-gpu void compute() { b = map(a, twice); }
+gpu void twice(Array<int>& a) {
+    parallel for (int i : range(a.length())) a[i] *= 2;
+}
 
 cpu void main() {
-    a[0] = 42;
-    compute();
-    print(b[0]);
+    Array<int> a(100);
+    a[42] = 42;
+    twice(&a);
+    print(a[42]);
 }
 ```
 
@@ -59,81 +71,70 @@ cpu void main() {
 84
 ```
 
-`map` 对 `a` 的每个元素调用一次 `twice`。使用默认的 `vulkan` 目标时，GPU 计算 `b`，CPU 读取 `b[0]` 时等待结果。换成 `native`，两部分都在 CPU 上运行。
+`&a` 允许 `twice` 修改数组。使用 Vulkan 时，`twice` 返回后 GPU 可能还在计算。CPU 读取 `a[42]` 时，如果结果还没准备好，就会等待。程序里不用显式写数据传输或同步屏障。
 
-### 读取邻居的值
+## 从矩阵元素到片元
 
-```cpp
-gpu void soften(Array<float>& a) {
-    parallel for (int i : range(a.length()))
-        if (i > 0 && i + 1 < a.length()) a[i] = (a[i-1] + a[i] + a[i+1]) / 3;
-}
+以下三个循环摘自上面的示例。留意每次迭代处理的对象。
 
-cpu void main() {
-    Array<float> a(5);
-    a[2] = 9;
-    soften(&a);
-    for (int i = 0; i < 5; ++i) print(a[i]);
-}
-```
-
-```text
-0
-3
-3
-3
-0
-```
-
-每次迭代能读到自己刚写入的值，读取邻居时则看到循环开始时的值。因此中间三个元素计算平均值时都用到了原来的 `9`。VG 把新旧值分开存放。[流体的压力迭代](docs/process.zh-CN.md#流体的压力迭代)在二维网格上用的也是这条规则。
-
-### 画一个三角形
+**[GPT-2 线性层](examples/compute/gpt/layers.vg)**　`w` 存放多层的权重和偏置，`l` 是层号。每次迭代计算位置 `n` 上的一个输出通道 `o`。先读出偏置，再加上输入与权重的点积。
 
 ```cpp
-struct Corner { vec2 at; vec3 color; };
-Mesh<Corner> triangle = {
-    { vec2( 0.0,-0.7), vec3(0.9,0.3,0.2) }, { vec2(-0.7,0.6), vec3(0.2,0.6,0.4) }, { vec2(0.7,0.6), vec3(0.2,0.4,0.9) }
-};
-
-gpu vec4 place(Corner c) { return vec4(c.at, 0, 1); }
-
-gpu void draw(Image<vec4>& picture) {
-    parallel for (auto f : rasterize(triangle, place, target(picture))) f.emit(f.color);
-}
-
-cpu void main() {
-    while (nextFrame()) {
-        Image<vec4> picture(480, 640);
-        clear(picture, vec4(0.05, 0.05, 0.08, 1));
-        draw(&picture);
-        present(picture);
-    }
+parallel for (int n, int o : range(y.length(1),y.length(2))) {
+    int O = y.length(2);
+    int I = x.length(2);
+    float s = w[at+(y.length(0)*I+l)*O+o];
+    for (int i=0; i<I; ++i) s += x[l,n,i]*w[at+(l*O+o)*I+i];
+    y[l,n,o] = s;
 }
 ```
 
-`place` 计算每个顶点的位置，GPU 负责光栅化。循环处理每个片元时，`f.color` 是顶点颜色的插值，`f.emit` 把颜色写入图像。这个程序需要 Vulkan。
+**[流体压力迭代](examples/simulation/fluid/solver.vg)**　每个格子读取邻居在本轮开始时的压力。源码中只写一个压力数组，VG 把新值另存一份。
 
-## 查看编译器的决定
+```cpp
+parallel for (int y, int x : range(p.length(0),p.length(1))) {
+    Cell n = grid[y,x];
+    p[y,x] = 0.25*(p[y,n.l]+p[y,n.r]+p[n.b,x]+p[n.t,x]-rhs[y,x]);
+}
+```
 
-可以[检查目录下的各个入口](docs/cli.zh-CN.md#check)，也可以查看某个程序的[派发计划](docs/cli.zh-CN.md#explain)。两条命令都不会运行程序。
+**[粒子绘制](examples/simulation/flow/main.vg)**　程序调用 `drift(&motes)` 更新粒子，再把数组交给 `drawMotes`，中途无需把粒子读回 CPU。GPU 为每个粒子光栅化一个四边形，每个片元把亮度叠加到画面上。
+
+```cpp
+parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z))) {
+    float w = max(1.0 - dot(f.at,f.at), 0);
+    f.add(f.light*w*w);
+}
+```
+
+| [材质与 96 盏灯](examples/graphics/room/main.vg) | [延迟渲染](examples/graphics/deferred/main.vg) | [烟雾与火花](examples/graphics/sparks/main.vg) |
+|:---:|:---:|:---:|
+| [<img src="assets/room.png" width="260" alt="不同材质的圆环和球体">](examples/graphics/room/main.vg) | [<img src="assets/deferred.png" width="260" alt="夜晚的城市灯光">](examples/graphics/deferred/main.vg) | [<img src="assets/sparks.png" width="260" alt="发亮的火花和半透明烟雾">](examples/graphics/sparks/main.vg) |
+
+## 查看执行计划
+
+[`vg check`](docs/cli.zh-CN.md#check) 逐个检查程序入口，不运行程序。加上 [`--plan`](docs/cli.zh-CN.md#explain) 可以用 JSON 查看编译器的决定。
 
 ```powershell
 .\vg check examples/simulation/thermal
-.\vg check examples/compute/pressure.vg --target native --plan
+.\vg check examples/compute/pressure.vg --plan
 ```
 
-第一条命令分别检查 `main.vg` 和 `viewer.vg`。在第二条命令输出的 JSON 里找到 `relax`，可以看到循环读取 `p`，写入 `vgNext_p`。在 `main` 分支上，`interior` 调度把边界与内部的计算分开。
+第一条命令分别检查 `main.vg` 和 `viewer.vg`。在第二份报告中查找 `relax`，可以看到压力求解器的读写安排。用 `main` 分支的编译器，还能在各示例的计划中看到以下优化。
 
-- **[循环调度](docs/performance.zh-CN.md#native-怎样执行二维循环)**　对于部分二维循环，CPU 可以一次计算几个相邻的结果，也可以把不同的行分给多个线程。
-- **[矩阵布局](docs/performance.zh-CN.md#跨行读取的矩阵)**　在 Vulkan 上，VG 可以使用矩阵的转置副本，让相邻的 GPU 线程读取相邻的元素。何时建立副本由运行时决定。
-- **[结果复用](docs/performance.zh-CN.md#再次调用时复用结果)**　潮汐遗迹每帧都请求体素的外露面列表。只要网格没变，VG 就可以沿用这份列表。对于另一些循环，VG 可以只重算受修改影响的区域。
+| 示例 | 编译器能做什么 |
+|---|---|
+| [压力求解器](docs/process.zh-CN.md#流体的压力迭代) | 读 `p`，写 `vgNext_p`。循环会写满每个格子，因此可以用 `overwrite` 省去事先复制旧值的步骤。 |
+| [GPT-2](docs/performance.zh-CN.md#跨行读取的矩阵) | 为 `linear` 提供 `turned` 备选方案。运行时可以转置权重，让相邻的 GPU 线程读取相邻元素。 |
+| [灯笼](docs/process.zh-CN.md#筛选可见的灯笼) | 把 `map` 合并到 `filter` 中。`compact` 循环写出可见灯笼和它们的数量，GPU 直接用这个数量绘制。 |
+| [潮汐遗迹](docs/process.zh-CN.md#复用潮汐遗迹的面表) | 只移动相机时，`extract` 复用外露面列表。改动方块后，更新附近的候选面，再重新筛选整张表。 |
 
-[编译过程](docs/process.zh-CN.md)用实际程序解释这些决定。要测量自己构建的版本，可以照着[性能对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.zh-CN.md)操作。[与 CUDA 和 C++ Vulkan 的对照数据](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.zh-CN.md)只反映当时测试的版本和机器。
+[编译过程](docs/process.zh-CN.md)把执行计划和源码逐项对照。[`native` 循环调度](docs/performance.zh-CN.md#native-怎样执行二维循环)还可以把不同的行分给多个 CPU 线程。关于性能，可以查看[与 CUDA 和 C++ Vulkan 的历史对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.zh-CN.md)及当时的测试条件，也可以[测量自己的构建版本](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.zh-CN.md)。
 
 ## 使用 VG
 
 - 安装 [VS Code 扩展 `vg-language.vsix`](docs/editor.zh-CN.md)，在受信任的工作区中把 `vg.executable` 设为编译器的绝对路径。扩展会启动 `vg lsp`，提供诊断、补全和跳转。
-- 从[教程](docs/tutorial.zh-CN.md)入门，按主题了解[计算](docs/compute.zh-CN.md)和[图形](docs/graphics.zh-CN.md)，或查阅[库函数](docs/library.zh-CN.md)和[错误说明](docs/errors.zh-CN.md)。
+- 按[安装说明](docs/install.zh-CN.md)准备好 VG，从[教程](docs/tutorial.zh-CN.md)入门，按主题了解[计算](docs/compute.zh-CN.md)和[图形](docs/graphics.zh-CN.md)，或查阅[库函数](docs/library.zh-CN.md)和[错误说明](docs/errors.zh-CN.md)。
 - 用 [`vg build`](docs/cli.zh-CN.md) 生成独立程序。在 C++ 工程里调用 VG 时，可以用 [`vg_add_module`](docs/interop.zh-CN.md) 生成 C++ 接口。VG 也能调用 C 和 C++ 函数。
 - [文档目录](docs/index.zh-CN.md)还收录了[语言规范](docs/spec.zh-CN.md)、[内部结构](docs/internals.zh-CN.md)和[开发与测试](docs/contributing.zh-CN.md)。
 

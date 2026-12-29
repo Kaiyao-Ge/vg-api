@@ -1,57 +1,69 @@
 # VG
 
-[中文](README.zh-CN.md) · [Install](docs/install.md) · [Tutorial](docs/tutorial.md) · [Examples](examples/README.md) · [VS Code](docs/editor.md) · [Online docs](https://kaiyao-ge.github.io/vg-api/)
+[中文](README.zh-CN.md) · [Quick start](#quick-start) · [Examples](examples/README.md) · [Tutorial](docs/tutorial.md) · [VS Code](docs/editor.md) · [Online docs](https://kaiyao-ge.github.io/vg-api/)
 
-VG is an experimental language for parallel computing and graphics. You can simulate a fluid and draw it in the same program. Write the simulation and drawing as `parallel for` loops in `gpu` functions and call them from `cpu` code. VG manages memory, transfers and synchronization.
+**VG is an experimental language for heterogeneous parallel programming on CPUs and GPUs.** Use `cpu` functions to coordinate work and `gpu` functions to iterate over matrix elements, grid cells or fragments with the same `parallel for` syntax. The compiler builds an execution plan from each function’s reads and writes, and the runtime manages storage, transfers and synchronization.
 
-**Try it without a GPU.** [Download VG](https://github.com/Kaiyao-Ge/vg-api/releases) for Windows or Linux x86-64. Unpack the archive and run this in the `vg` folder. On Linux, use `./vg`. On Apple silicon, [build the macOS preview](docs/install.md#macos) first and use `./vg` in the repository root.
+| [Byte-level GPT-2](examples/compute/gpt/README.md) | [Fluid simulation](examples/simulation/fluid/README.md) |
+|:---:|:---:|
+| [<img src="assets/gpt.svg" width="410" alt="GPT-2 validation loss over 1,000 training steps">](examples/compute/gpt/README.md)<br>Write the backward pass and update weights with AdamW. | [<img src="assets/fluid.png" width="410" alt="Swirls of colored dye in a two-dimensional fluid">](examples/simulation/fluid/README.md)<br>Stir the dye, record your strokes and replay them. |
+| **[A million particles](examples/simulation/flow/main.vg)** | **[Tidal Ruins](examples/graphics/tide/README.md)** |
+| [<img src="assets/flow.png" width="410" alt="Points of light tracing waves on water">](examples/simulation/flow/main.vg)<br>Follow the trails of particles carried by waves. | [<img src="assets/tide.png" width="410" alt="A broken sun wheel reflected in a flooded voxel ruin">](examples/graphics/tide/README.md)<br>Open a skylight and watch the reflections change. |
+
+<details>
+<summary>GPT-2 validation loss over 1,000 steps · 5.55 → 2.13 nats per byte</summary>
+
+[Full-size chart](assets/gpt.svg) · [CSV](assets/gpt.csv) · [Comparison with PyTorch and llm.c](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md)
+
+We trained the `main` configuration on Tiny Shakespeare from fixed initial weights in one local run (VG `149ac7f`, Vulkan, RTX 5070). We measured validation loss every 100 steps, including step 0. The first and last of the 11 readings were 5.54889 and 2.13136 nats per byte. This small model still repeats words when generating text.
+
+[Build VG from source](docs/install.md#compiling-from-source) with Vulkan support. In PowerShell at the repository root, use Python with NumPy and PyTorch to download Tiny Shakespeare and llm.c sources and prepare the standard inputs. Skip this step if you already have the same inputs.
+
+```powershell
+python -B tests/ports/gpt/prepare.py --fetch
+```
+
+Once the inputs are ready, start training. To keep an existing checkpoint, change the output path `build/stage27/chart.f32` first.
+
+```powershell
+.\vg run examples/compute/gpt/main.vg --target vulkan --out build/stage27/bin/chart -- `
+    train main 1000 build/stage27/upstream/input.txt `
+    build/stage27/chart.f32 build/stage27/main/init.f32
+```
+
+</details>
+
+## Quick start
+
+[Download v0.2.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) for Windows or Linux x86-64. Unpack it and open a terminal in `vg`. On Apple silicon, [build the macOS preview](docs/install.md#macos) and work in the repository root. On Linux and macOS, replace `.\vg` with `./vg`.
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
 ```
 
-The program prints `84`. With a Vulkan 1.3 driver, omit `--target native` to run the same computation on the GPU.
-
-![A broken sun wheel reflected in the water in Tidal Ruins](./assets/tide.png)
-
-In [Tidal Ruins](examples/graphics/tide/README.md) on `main`, removing a block from the ceiling lets sunlight reach the altar immediately. Ripples spread when the fragments hit the water.
-
-## What to run next
-
-The [v0.2.0 download](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) includes the [courtyard](examples/graphics/live.vg) and the [fluid simulation](examples/simulation/fluid/README.md). Both open a window and require Vulkan. Press Esc to quit.
+This prints `84` without a GPU. Omit `--target native` to run the same calculation on a Vulkan 1.3 device. With Vulkan you can also run the fluid viewer or the particle simulation included in v0.2.0. Press Esc to quit.
 
 ```powershell
-.\vg run examples/graphics/live.vg
 .\vg run examples/simulation/fluid/viewer.vg
+.\vg run examples/simulation/flow/main.vg
 ```
 
-**Source build.** [Build VG from `main`](docs/install.md#compiling-from-source) for Tidal Ruins, [byte-level GPT-2](examples/compute/gpt/README.md) and the compiler optimizations below. Run these commands from the repository root. The first requires Vulkan.
+[Build VG from `main`](docs/install.md#compiling-from-source) for GPT-2, Tidal Ruins and the latest compiler optimizations. From the repository root, [train GPT-2 for one step on the CPU](examples/README.md#complete-projects) or run `.\vg run examples/graphics/tide/main.vg` to explore the ruins on Vulkan.
 
-```powershell
-.\vg run examples/graphics/tide/main.vg
-.\vg check examples/compute/gpt/main.vg --target native
-```
+## One array, two processors
 
-The first command opens the ruins. Press V to see the exposed voxel faces. The second checks the GPT program without training it. Try [one training step on the CPU](examples/README.md#complete-projects) or train on the GPU. [Compare a training run with PyTorch and llm.c](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md).
-
-## Three short programs
-
-### Share arrays between CPU and GPU
-
-Here is [arrays.vg](examples/compute/arrays.vg) from the first command.
+Save this program as `twice.vg`. Run `.\vg run twice.vg` for Vulkan or `.\vg run twice.vg --target native` for the CPU.
 
 ```cpp
-Array<float> a(1024);
-Array<float> b(1024);
-
-gpu float twice(float x) { return x * 2; }
-
-gpu void compute() { b = map(a, twice); }
+gpu void twice(Array<int>& a) {
+    parallel for (int i : range(a.length())) a[i] *= 2;
+}
 
 cpu void main() {
-    a[0] = 42;
-    compute();
-    print(b[0]);
+    Array<int> a(100);
+    a[42] = 42;
+    twice(&a);
+    print(a[42]);
 }
 ```
 
@@ -59,81 +71,70 @@ cpu void main() {
 84
 ```
 
-`map` applies `twice` to every element of `a`. With the default `vulkan` target, the GPU computes `b`. The CPU waits for the result when it reads `b[0]`. With `native`, the CPU runs both parts.
+`&a` lets `twice` modify the array. On Vulkan, `twice` can return while the GPU is still working. Reading `a[42]` makes the CPU wait if needed. VG handles transfers and barriers.
 
-### Read neighboring values
+## From matrix elements to fragments
 
-```cpp
-gpu void soften(Array<float>& a) {
-    parallel for (int i : range(a.length()))
-        if (i > 0 && i + 1 < a.length()) a[i] = (a[i-1] + a[i] + a[i+1]) / 3;
-}
+These three loops come from the examples above. What changes is the set of items each loop visits.
 
-cpu void main() {
-    Array<float> a(5);
-    a[2] = 9;
-    soften(&a);
-    for (int i = 0; i < 5; ++i) print(a[i]);
-}
-```
-
-```text
-0
-3
-3
-3
-0
-```
-
-Each iteration sees its own writes. When it reads a neighbor, it sees the value from the start of the loop. All three interior elements therefore use the original `9`. VG keeps the old and new values in separate storage. The [pressure solver](docs/process.md#pressure-iteration-in-a-fluid-solver) uses the same rule in two dimensions.
-
-### Draw a triangle
+**[GPT-2 linear layer](examples/compute/gpt/layers.vg).** `w` stores weights and biases for multiple layers, and `l` selects the layer. Each iteration calculates one output channel `o` at one position `n`. It starts with the bias and adds a dot product.
 
 ```cpp
-struct Corner { vec2 at; vec3 color; };
-Mesh<Corner> triangle = {
-    { vec2( 0.0,-0.7), vec3(0.9,0.3,0.2) }, { vec2(-0.7,0.6), vec3(0.2,0.6,0.4) }, { vec2(0.7,0.6), vec3(0.2,0.4,0.9) }
-};
-
-gpu vec4 place(Corner c) { return vec4(c.at, 0, 1); }
-
-gpu void draw(Image<vec4>& picture) {
-    parallel for (auto f : rasterize(triangle, place, target(picture))) f.emit(f.color);
-}
-
-cpu void main() {
-    while (nextFrame()) {
-        Image<vec4> picture(480, 640);
-        clear(picture, vec4(0.05, 0.05, 0.08, 1));
-        draw(&picture);
-        present(picture);
-    }
+parallel for (int n, int o : range(y.length(1),y.length(2))) {
+    int O = y.length(2);
+    int I = x.length(2);
+    float s = w[at+(y.length(0)*I+l)*O+o];
+    for (int i=0; i<I; ++i) s += x[l,n,i]*w[at+(l*O+o)*I+i];
+    y[l,n,o] = s;
 }
 ```
 
-`place` computes the position of each vertex. The GPU rasterizes the triangle. For each fragment, `f.color` interpolates the vertex colors and `f.emit` writes the result. This program requires Vulkan.
+**[Fluid pressure](examples/simulation/fluid/solver.vg).** Each cell reads the pressures its neighbors had at the start of the loop. VG keeps the new values separate even though the source uses just one pressure array.
 
-## Inspect the compiler's decisions
+```cpp
+parallel for (int y, int x : range(p.length(0),p.length(1))) {
+    Cell n = grid[y,x];
+    p[y,x] = 0.25*(p[y,n.l]+p[y,n.r]+p[n.b,x]+p[n.t,x]-rhs[y,x]);
+}
+```
 
-[Check all entry points](docs/cli.md#check) in a folder or ask for the [dispatch plan](docs/cli.md#explain) of one program. Neither command runs the program.
+**[Particle rendering](examples/simulation/flow/main.vg).** The simulation calls `drift(&motes)` and passes the updated array to `drawMotes` without reading it back to the CPU. The GPU rasterizes one quad per particle. Each fragment adds light to the scene.
+
+```cpp
+parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z))) {
+    float w = max(1.0 - dot(f.at,f.at), 0);
+    f.add(f.light*w*w);
+}
+```
+
+| [Materials and 96 lights](examples/graphics/room/main.vg) | [Deferred rendering](examples/graphics/deferred/main.vg) | [Smoke and sparks](examples/graphics/sparks/main.vg) |
+|:---:|:---:|:---:|
+| [<img src="assets/room.png" width="260" alt="Rings and spheres with different materials">](examples/graphics/room/main.vg) | [<img src="assets/deferred.png" width="260" alt="City lights at night">](examples/graphics/deferred/main.vg) | [<img src="assets/sparks.png" width="260" alt="Glowing sparks and translucent smoke">](examples/graphics/sparks/main.vg) |
+
+## Inspect the execution plan
+
+[`vg check`](docs/cli.md#check) checks each entry point without running it. Add [`--plan`](docs/cli.md#explain) to see the compiler’s decisions as JSON.
 
 ```powershell
 .\vg check examples/simulation/thermal
-.\vg check examples/compute/pressure.vg --target native --plan
+.\vg check examples/compute/pressure.vg --plan
 ```
 
-The first command checks `main.vg` and `viewer.vg` separately. In the second command's JSON output, find `relax`. Its loop reads `p` and writes `vgNext_p`. The `interior` schedule on `main` handles the edges separately.
+The first command checks `main.vg` and `viewer.vg` separately. In the second report, find `relax`. The following examples show what to look for in plans from `main`.
 
-- **[Loop scheduling](docs/performance.md#how-native-runs-two-dimensional-loops).** For some two-dimensional loops, the CPU can compute adjacent outputs together and split rows across threads.
-- **[Matrix layout](docs/performance.md#matrices-that-are-read-across-their-rows).** On Vulkan, VG can use a transposed copy of a matrix so adjacent GPU threads read adjacent elements. The runtime decides when to make the copy.
-- **[Result reuse](docs/performance.md#reusing-a-result-across-calls).** Tidal Ruins requests the exposed faces every frame. While the grid stays unchanged, VG can reuse the list. For some other loops, VG can recompute just the region affected by an edit.
+| Example | What the compiler can do |
+|---|---|
+| [Pressure solver](docs/process.md#pressure-iteration-in-a-fluid-solver) | Read `p` and write `vgNext_p`. The loop fills every cell, so `overwrite` avoids copying the old values first. |
+| [GPT-2](docs/performance.md#matrices-that-are-read-across-their-rows) | Offer a `turned` variant of `linear`. At run time, VG can transpose the weights so neighboring GPU threads read adjacent elements. |
+| [Lanterns](docs/process.md#selecting-the-visible-lanterns) | Fuse `map` into `filter`. The `compact` loop writes the visible lanterns and their count, which the GPU uses for drawing. |
+| [Tidal Ruins](docs/process.md#reusing-the-face-list-in-tidal-ruins) | Reuse the face list in `extract` when only the camera moves. After a block edit, update nearby candidates and filter the full list again. |
 
-[How programs are compiled](docs/process.md) shows how VG schedules work in real programs. To measure a build, follow the [benchmark instructions](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md). The [recorded comparisons with CUDA and C++ Vulkan](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.md) apply to the builds and machines tested.
+[How programs are compiled](docs/process.md) connects plan entries to source lines. The [native scheduler](docs/performance.md#how-native-runs-two-dimensional-loops) can split rows across CPU threads. See the [historical CUDA and C++ Vulkan comparisons](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.md) for the tested builds and hardware, or [benchmark your own build](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md).
 
 ## Working with VG
 
 - Install [`vg-language.vsix` for VS Code](docs/editor.md) and set `vg.executable` to the compiler's absolute path in a trusted workspace. The extension starts `vg lsp` for diagnostics, completion and navigation.
-- Read the [tutorial](docs/tutorial.md), explore [compute](docs/compute.md) and [graphics](docs/graphics.md), or look up a [library function](docs/library.md) or [diagnostic](docs/errors.md).
+- Follow the [installation guide](docs/install.md) and [tutorial](docs/tutorial.md), explore [compute](docs/compute.md) and [graphics](docs/graphics.md), or look up a [library function](docs/library.md) or [diagnostic](docs/errors.md).
 - Use [`vg build`](docs/cli.md) to create a standalone program. To call VG from C++, [`vg_add_module`](docs/interop.md) generates a C++ interface. VG can also call C and C++ functions.
 - See the [documentation index](docs/index.md) for the [language specification](docs/spec.zh-CN.md) (in Chinese), [internals](docs/internals.md) and [build and test instructions](docs/contributing.md).
 

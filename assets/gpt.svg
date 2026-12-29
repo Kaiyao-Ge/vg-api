@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1080" viewBox="0 0 1440 1080"
+     role="img" aria-labelledby="title desc" font-family="Arial, Helvetica, sans-serif">
+  <title id="title">Byte-level GPT-2 validation loss on Tiny Shakespeare</title>
+  <desc id="desc">VG revision 149ac7f, main configuration, 120,576 parameters, fixed initial weights,
+    Vulkan on an NVIDIA GeForce RTX 5070. Eleven measurements from assets/gpt.csv, recorded every
+    100 training steps from 0 to 1,000. Validation loss falls from 5.54889 to 2.13136 nats per byte,
+    with a small increase from step 500 to step 600. Straight segments connect the measurements.</desc>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#1c1439"/>
+      <stop offset=".5" stop-color="#080e22"/>
+      <stop offset="1" stop-color="#08272f"/>
+    </linearGradient>
+    <linearGradient id="series" gradientUnits="userSpaceOnUse" x1="150" y1="358" x2="890" y2="840">
+      <stop stop-color="#cb9dff"/>
+      <stop offset=".45" stop-color="#8caeff"/>
+      <stop offset="1" stop-color="#57f2d8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1440" height="1080" fill="url(#night)"/>
+  <text x="78" y="130" fill="#f6f7ff" font-size="96" font-weight="700" letter-spacing="-2">Byte-level GPT-2</text>
+  <text x="81" y="206" fill="#c2c9e4" font-size="53">Tiny Shakespeare · 120,576 parameters</text>
+  <text x="81" y="300" fill="#edf2ff" font-size="50" font-weight="700">Validation loss<tspan
+        dx="15" fill="#b7c2dd" font-size="46" font-weight="400">(nats/byte)</tspan></text>
+
+  <path d="M150 440H1320 M150 590H1320 M150 740H1320 M150 890H1320"
+        stroke="#435170" stroke-width="3"/>
+  <g text-anchor="end" fill="#c0cbe3" font-size="46">
+    <text x="111" y="455">5</text>
+    <text x="111" y="605">4</text>
+    <text x="111" y="755">3</text>
+    <text x="111" y="905">2</text>
+  </g>
+  <path d="M150 890v16 M384 890v16 M618 890v16 M852 890v16 M1086 890v16 M1320 890v16"
+        stroke="#94a6c7" stroke-width="3"/>
+  <g text-anchor="middle" fill="#c0cbe3" font-size="46">
+    <text x="150" y="963">0</text>
+    <text x="384" y="963">200</text>
+    <text x="618" y="963">400</text>
+    <text x="852" y="963">600</text>
+    <text x="1086" y="963">800</text>
+    <text x="1320" y="963">1000</text>
+    <text x="735" y="1037" font-size="46" fill="#edf2ff">Training step</text>
+  </g>
+
+  <!-- assets/gpt.csv, in source order. x = 150 + 1.17 * step, y = 1190 - 150 * validation_loss_nats_per_byte. -->
+  <polyline id="loss" fill="none" stroke="url(#series)" stroke-width="10" stroke-linejoin="round"
+            points="150,357.6665 267,762.0995 384,792.5 501,808.4735 618,822.2435 735,835.67
+                    852,834.4595 969,841.565 1086,843.65 1203,852.659 1320,870.296"/>
+  <g stroke="#091128" stroke-width="5">
+    <circle cx="150" cy="357.6665" r="21" fill="#cb9dff"/>
+    <circle cx="267" cy="762.0995" r="14" fill="#a1abff"/>
+    <circle cx="384" cy="792.5" r="14" fill="#8caeff"/>
+    <circle cx="501" cy="808.4735" r="14" fill="#82baf7"/>
+    <circle cx="618" cy="822.2435" r="14" fill="#75ccee"/>
+    <circle cx="735" cy="835.67" r="14" fill="#67dfe3"/>
+    <circle cx="852" cy="834.4595" r="14" fill="#5beedb"/>
+    <circle cx="969" cy="841.565" r="14" fill="#57f2d8"/>
+    <circle cx="1086" cy="843.65" r="14" fill="#57f2d8"/>
+    <circle cx="1203" cy="852.659" r="14" fill="#57f2d8"/>
+    <circle cx="1320" cy="870.296" r="21" fill="#57f2d8"/>
+  </g>
+  <g font-size="70" font-weight="700">
+    <text x="204" y="398" fill="#cfaaff">5.55</text>
+    <text x="1334" y="817" fill="#5bf6dc" text-anchor="end">2.13</text>
+  </g>
+</svg>
