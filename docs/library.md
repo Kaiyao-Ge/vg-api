@@ -341,11 +341,13 @@ Only for CPU code. If reading or writing fails, the program ends with `E0301`.
 
 `string readText(string path)`, `void writeText(string path, string text)`, `void appendText(string path, string text)`. Read and write UTF-8 text files.
 
-### loadFloats, floatCount, readFloats, writeFloats, appendFloats
+### loadFloats, floatCount, readFloats, writeFloats, appendFloats, replaceFloats
 
 `Array<float> loadFloats(string path, int limit)`. Reads a whole file. If the file is empty or holds more than `limit` numbers, the program ends with an error.
 
 `int floatCount(string path)`, `void readFloats(string path, a)`, `void writeFloats(string path, a)`, `void appendFloats(string path, a)`. These return the number of values, fill the array `a` from the file, write the array and append it. `readFloats` requires that the file holds exactly as many values as the array.
+
+`void replaceFloats(string path, a)` writes the array to a new file in the same folder. After closing it successfully, the function atomically renames it to `path`. If the call fails, any previous file at `path` remains intact. The replacement affects only the directory entry at `path` (including a symbolic link itself), so other hard links still refer to the old file and the new file may have different permissions.
 
 The files hold little-endian 32-bit floating-point numbers without a file header. NaN or infinity is an error both when reading and when writing.
 

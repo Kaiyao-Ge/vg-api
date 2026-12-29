@@ -21,6 +21,7 @@ struct Presenter {
   vk::CommandBuffer presentCmd =
       dev.allocateCommandBuffers({.commandPool = *commands, .commandBufferCount = 1})[0];
   Clock::time_point start{};
+  uint64_t frameStart = 0, previousStart = 0;  // Keep images across one skipped frame.
   size_t frame = 0, imageCopies = 0, imageCopyBytes = 0;
   vk::Extent2D shown{width, height};
   bool active = false, presented = false, finished = false;
@@ -78,8 +79,9 @@ struct Presenter {
     if (!active)
       return;
     arrays.trim();
-    images.dropImages(images.frameStart);
-    images.frameStart = jobs.issued;
+    images.dropImages(previousStart);
+    previousStart = frameStart;
+    frameStart = jobs.issued;
     active = false;
     ++frame;
     if (live && implicit.storage)

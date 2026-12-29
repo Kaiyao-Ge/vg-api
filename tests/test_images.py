@@ -970,6 +970,23 @@ cpu void main() {{ while (nextFrame()) {{ once(4,4); once(2,8); once(8,2); }} }}
             with self.subTest(place):
                 self.assertEqual(*(self.execute(source, frames=n)[2]["image_allocations"] for n in (2, 6)))
 
+    def test_images_survive_a_skipped_frame(self):
+        source = SHOW + """
+cpu void once(int w) { Image<vec4> a(1,w); fill(&a); read(a); show(1); }
+cpu void main() {
+    for (int frame=0; nextFrame(); ++frame) {
+        if (frame%PERIOD==0) once(WIDTH);
+        once(2);
+    }
+}
+"""
+        # Width 2 survives a miss for a new size. Width 1 survives one idle frame and is freed after two.
+        for width, period, count in (("frame+1", 2, 4), ("1", 2, 2), ("1", 3, 3)):
+            with self.subTest(width=width, period=period):
+                program = source.replace("WIDTH", width).replace("PERIOD", str(period))
+                _, _, stats = self.execute(program, frames=6)
+                self.assertEqual(stats["image_allocations"], count)
+
     def test_present(self):
         source = """
 Image<vec4> color(3,5);

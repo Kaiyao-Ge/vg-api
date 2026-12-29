@@ -1,0 +1,127 @@
+// The surface buffers carry eye distance in alpha. A reflection ray starts
+// its atmospheric path at the water plane, the primary ray ends there.
+gpu vec4 hazeAt(vec3 eye, vec3 d, float start, float end, float jitter, Depth map) {
+    float extent = min(max(end-start,0),119);
+    float stride = extent/72;
+    float transmission = 1;
+    float beam = 0;
+    vec3 p = eye+d*(start+jitter*stride);
+    vec3 q = (sunClip*vec4(p,1)).xyz;
+    vec3 delta = (sunClip*vec4(d*stride,0)).xyz;
+    float extinction = exp(-0.006*stride);
+    for (int i=0; i<72; ++i) {
+        float visible = step(q.z,sample(map,0.5*q.xy+0.5,0));
+        float cave = smoothstep(24,45,p.z)*(1-smoothstep(47,56,p.y));
+        beam += visible*transmission*stride*cave;
+        transmission *= extinction;
+        p += d*stride;
+        q += delta;
+    }
+    // Only a few low-frequency samples are needed for scattering from
+    // the emissive blocks. The source volume changes on the edit frame.
+    vec3 aureole = vec3(0);
+    for (int k=0; k<18; ++k) {
+        vec3 at = eye+d*(start+(k+0.5)*extent/18);
+        vec3 tint = probe(indirectField,at).rgb;
+        aureole += tint*smoothstep(0.16,0.66,max(tint.x,tint.z));
+    }
+    float depth = 1-transmission;
+    float distant = smoothstep(48,113,extent);
+    vec3 fog = vec3(0.047,0.164,0.242)*depth*depth + vec3(0.024,0.123,0.172)*distant;
+    return vec4(fog+0.00094*extent*aureole+vec3(0.049,0.027,0.008)*beam,transmission);
+}
+gpu void scatterAir(Image<vec4> source, Depth map, int mirror, Image<vec4>& scatter) {
+    parallel for (int y, int x : range(scatter.length(0),scatter.length(1))) {
+        vec2 pixel = vec2(x,y)+0.5;
+        vec2 uv = pixel/vec2(scatter.length(1),scatter.length(0));
+        vec3 d = normalize(sight(uv));
+        vec3 eye = lens.eye;
+        float start = 0;
+        if (mirror!=0) {
+            d.y = -d.y;
+            eye = mirrorPoint(eye);
+            start = max(0.0,(waterY-eye.y)/max(0.0001,d.y));
+        }
+        int i = int(uv.x*source.length(1));
+        int j = int(uv.y*source.length(0));
+        float end = source[j,i].a;
+        float jitter = fract(52.9829189*fract(dot(pixel,vec2(0.06711056,0.00583715))));
+        vec4 air = hazeAt(eye,d,start,end,jitter,map);
+        scatter[y,x] = vec4(air.rgb,end);
+    }
+}
+gpu void resolveAir(Image<vec4> source, Image<vec4> scatter, int mirror, Image<vec4>& targetImage) {
+    parallel for (int y, int x : range(source.length(0),source.length(1))) {
+        vec4 c = source[y,x];
+        vec2 uv = (vec2(x,y)+0.5)/vec2(source.length(1),source.length(0));
+        vec2 p = uv*vec2(scatter.length(1),scatter.length(0))-0.5;
+        vec3 sum = vec3(0);
+        float weight = 0;
+        for (int k=0; k<16; ++k) {
+            vec2 t = floor(p)+vec2(k%4-1,k/4-1);
+            vec4 s = scatter[clamp(int(t.y),0,scatter.length(0)-1),clamp(int(t.x),0,scatter.length(1)-1)];
+            vec2 f = 1-abs(t-p)*0.5;
+            float w = f.x*f.y/(0.33+abs(s.a-c.a));
+            weight += w;
+            sum += w*s.rgb;
+        }
+        float start = mirror==0 ? 0 : max(0.0,(lens.eye.y-waterY)/max(0.0001,-normalize(sight(uv)).y));
+        float transmittance = exp(-0.006*clamp(c.a-start,0,119))*(1-0.53*smoothstep(48,113,c.a-start));
+        targetImage[y,x] = vec4(c.rgb*transmittance+sum/max(weight,0.000001),c.a);
+    }
+}
+cpu Image<vec4> atmosphere(Image<vec4> source, int mirror) {
+    if (tideMode==3) return source;
+    int h = source.length(0);
+    int w = source.length(1);
+    Image<vec4> scatter((h+1)/2,(w+1)/2);
+    Image<vec4> result(h,w);
+    scatterAir(source,sunlightMap,mirror,&scatter);
+    resolveAir(source,scatter,mirror,&result);
+    return result;
+}
+gpu vec4 waterVertex(Corner v) {
+    return lens.clip*vec4(64+64*v.at.x,waterY,64+64*v.at.y,1);
+}
+gpu vec2 waterSlope(vec2 p, Image<float> motion) {
+    vec2 uv = p/128;
+    vec2 du = vec2(1.0/512,0);
+    vec2 dv = vec2(0,1.0/512);
+    vec2 slope = 2*vec2(sample(motion,uv+du,0)-sample(motion,uv-du,0),
+                        sample(motion,uv+dv,0)-sample(motion,uv-dv,0));
+    float t = tideTime;
+    vec2 a = vec2(grain2(p*vec2(0.61,1.8)+vec2(0.26*t,0.33*t)),
+                  grain2(p*vec2(0.33,1.1)-vec2(0.19*t,0.34*t)))-0.5;
+    vec2 b = vec2(grain2(p*vec2(1.8,4.3)-vec2(0.4*t,0.41*t)),
+                  grain2(p*vec2(1.11,3.85)+vec2(0.17*t,0.52*t)))-0.5;
+    return slope+0.044*a+0.029*b;
+}
+gpu void flood(Mesh<Corner> tile, Image<vec4> land, Image<vec4> mirror, Image<float> motion, Depth z, Image<vec4>& ocean) {
+    parallel for (auto f : rasterize(tile,waterVertex,target(ocean,in z))) {
+        vec2 uv = f.pixel/vec2(land.length(1),land.length(0));
+        vec3 d = normalize(sight(uv));
+        float t = (waterY-lens.eye.y)/min(-0.00001,d.y);
+        vec3 p = lens.eye+t*d;
+        vec4 under = land[int(f.pixel.y),int(f.pixel.x)];
+        float thickness = max(0.0,under.a-t);
+        float shore = smoothstep(0,1.7,thickness);
+        vec2 slope = tideMode==4 ? vec2(0) : waterSlope(p.xz,motion)*shore;
+        vec3 n = normalize(vec3(-slope.x,1,-slope.y));
+        float facing = max(0.0,-dot(d,n));
+        float fresnel = 0.19+0.81*pow(max(1-facing,0),3.3);
+        vec2 border = min(uv,1-uv);
+        vec2 at = uv+vec2(slope.x*0.34,slope.y*1.75)*smoothstep(0,0.06,min(border.x,border.y));
+        vec4 reflection = sample(mirror,clamp(at,0,1),0);
+        if (reflection.a<t || min(min(at.x,at.y),min(1-at.x,1-at.y))<0) reflection = sample(mirror,uv,0);
+        vec3 filter = exp(-thickness*vec3(0.22,0.12,0.11));
+        float shimmer = grain2(p.xz*vec2(0.22,0.72)+0.08*tideTime);
+        vec3 pool = vec3(0.004,0.089,0.108)*(0.58+0.76*shimmer);
+        float glint = pow(max(0.0,0.68+7*slope.y+3.3*slope.x),9);
+        pool += vec3(0.026,0.192,0.21)*min(glint,2.0);
+        pool += vec3(0.017,0.15,0.126)*exp(-0.27*thickness);
+        pool += 1.1*probe(broadField,p+vec3(0,3.7,0)).rgb;
+        vec3 c = mix(pool,under.rgb+vec3(0.008,0.095,0.109),filter);
+        c = mix(c,reflection.rgb,fresnel);
+        f.emit(vec4(c,t));
+    }
+}

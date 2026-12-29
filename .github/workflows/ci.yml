@@ -46,7 +46,7 @@ jobs:
           done
           echo 'cpu void main() { print(cross(vec3(1,2,3), vec3(0,1,0)).z); }' > build/vectors.vg
           ./vg run build/vectors.vg | grep -x 1
-          python3 -m tests test_aot test_targets test_app test_reference test_diagnostics test_differential test_shapes test_text
+          python3 -m tests test_aot test_targets test_app test_gpt test_reference test_diagnostics test_differential test_shapes test_text
           VG_TEST_TARGETS=native python3 -m tests test_lengths
 
       - name: Install Vulkan and build its launcher

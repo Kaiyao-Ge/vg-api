@@ -3,7 +3,9 @@
 #include <bit>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
+#include <random>
 
 namespace fs = std::filesystem;
 
@@ -132,5 +134,28 @@ int32_t vg_lib_writeFloats(vg_context* c, const char* path, const float* a, int3
 }
 int32_t vg_lib_appendFloats(vg_context* c, const char* path, const float* a, int32_t n) {
   return saveFloats(c,path,a,n,std::ios::app);
+}
+int32_t vg_lib_replaceFloats(vg_context* c, const char* path, const float* a, int32_t n) {
+  return c->invoke([&] {
+    checkFloats(a,n,path);
+    const auto dest = vg::fromUtf8(path);
+    auto temp = dest;
+    temp += ".tmp." + std::to_string(std::random_device{}());
+    // Exclusive creation also protects existing links. Only remove a file we created.
+#ifdef _WIN32
+    auto file = _wfopen(temp.c_str(), L"wbx");
+#else
+    auto file = std::fopen(temp.c_str(), "wbx");
+#endif
+    if (!file) throw std::runtime_error(std::string("Cannot create temporary file for ") + path);
+    const bool written = !n || (std::fwrite(a, sizeof(float), n, file) == size_t(n) && !std::ferror(file));
+    std::error_code ec;
+    if (std::fclose(file) == 0 && written) {
+      fs::rename(temp, dest, ec);
+      if (!ec) return;
+    }
+    fs::remove(temp, ec);
+    throw std::runtime_error(std::string("Cannot replace ") + path);
+  });
 }
 }

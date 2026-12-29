@@ -1,0 +1,259 @@
+// vg run examples/graphics/tide/main.vg -- --headless --demo --frames 900 --size 1920x1080
+// WASD, Q/E, arrows or hold F and drag. LMB removes, RMB places. 1..9 material,
+// B toggles the 3x3 brush, Z undoes, R resets. V switches view, Space pauses,
+// N advances one step. P saves both views of the same paused frame.
+import "view.vg";
+import "camera.vg";
+import "../../../lib/system.vg";
+import "../../../lib/input.vg";
+import "../../../lib/image.vg";
+
+cpu int dimension(string value, int second) {
+    int result = 0;
+    int part = 0;
+    for (int i=0; i<value.length(); ++i) {
+        int digit = value[i]-48;
+        if (value[i]==120 && part==0) part = 1;
+        else if (digit<0 || digit>9 || result>8192) fail("Use --size WIDTHxHEIGHT");
+        else if (part==second) result = 10*result+digit;
+    }
+    if (result<64 || result>8192) fail("Dimensions must be in 64..8192");
+    return result;
+}
+
+cpu void resetScene() {
+    buildWorld();
+    resetEdits();
+    resetWater();
+    clear(waves,0);
+}
+
+// A recording contains only CPU inputs. In particular, the ray is from the
+// last presented frame, even if the camera is moving on the current frame.
+struct Action { int op; int wide; vec3 origin; vec3 ray; };
+const int idle = -2;
+const int reset = -3;
+const int columns = 22;
+const int maxRecordedFrames = 1000000;
+cpu int integerField(float x, int low, int high) {
+    if (x<low || x>high || x!=floor(x)) fail("Invalid integer in replay");
+    return int(x);
+}
+cpu vec3 readPoint(Array<float> data, int i) {
+    vec3 p = vec3(data[i],data[i+1],data[i+2]);
+    if (length(p)>100000) fail("Replay position is out of range");
+    return p;
+}
+cpu void recordFrame(string path, int frame, int tick, int steps, Pose pose, int mode, Action action,
+                     int w, int h, int backlog) {
+    Array<float> row = {3001,frame,tick,steps,mode,pose.eye.x,pose.eye.y,pose.eye.z,pose.aim.x,pose.aim.y,pose.aim.z,
+                        action.op,action.wide,action.origin.x,action.origin.y,action.origin.z,
+                        action.ray.x,action.ray.y,action.ray.z,w,h,backlog};
+    if (frame==0) writeFloats(path,row);
+    else appendFloats(path,row);
+}
+
+cpu Action testAction(int bench, int frame) {
+    vec3 eye = vec3(60,19,105);
+    if (bench==2 && frame%240==60) return {0,1,eye,normalize(hatch-eye)};
+    if (bench==2 && frame%240==120) return {-1,1,eye,vec3(0)};
+    if (bench==3) {
+        // Alternate between distant surfaces, then restore both in LIFO order.
+        if (frame%4==0) return {0,1,eye,normalize(hatch-eye)};
+        if (frame%4==1) return {0,1,eye,normalize(vec3(79,17,72)-eye)};
+        return {-1,0,eye,vec3(0)};
+    }
+    if (bench==4) return {0,1,vec3(64,65,64),vec3(0,1,0)};
+    return {idle,0,eye,vec3(0)};
+}
+
+cpu void main() {
+    int w = 1920;
+    int h = 1080;
+    int viewOverride = -1;
+    int frames = 0;
+    int demo = 0;
+    int shot = -1;
+    int bench = -1;
+    int first = 0;
+    bool sized = false;
+    string record = "";
+    string replay = "";
+    for (int i=0; i<argumentCount(); ++i) {
+        string key = argument(i);
+        if (key=="--demo") { demo = 1; continue; }
+        ++i;
+        if (i>=argumentCount()) fail("Missing value for "+key);
+        string value = argument(i);
+        if (key=="--frames") {
+            frames = parseInt(value);
+            if (frames<1 || frames>10000000) fail("Invalid frame count");
+        } else if (key=="--view") viewOverride = parseInt(value);
+        else if (key=="--shot") shot = parseInt(value);
+        else if (key=="--bench") bench = parseInt(value);
+        else if (key=="--from") first = parseInt(value);
+        else if (key=="--record") record = value;
+        else if (key=="--replay") replay = value;
+        else if (key=="--size") {
+            sized = true;
+            w = dimension(value,0);
+            h = dimension(value,1);
+        } else if (key=="--preview") previewPath(value);
+        else fail("Unknown option "+key);
+    }
+    if (shot< -1 || shot>3 || viewOverride< -1 || viewOverride>8 || bench< -1 || bench>4) fail("Invalid preset");
+    int presets = demo+int(shot>=0)+int(bench>=0)+int(replay!="");
+    if (presets>1 || (replay!="" && record!="")) fail("Use one source of input");
+    Array<float> tape(1);
+    if (replay!="") {
+        tape = loadFloats(replay,columns*maxRecordedFrames);
+        if (frames==0) frames = tape.length()/columns;
+        if (frames*columns>tape.length() || tape.length()%columns!=0) fail("Incomplete recording");
+        if (!sized) {
+            w = integerField(tape[19],64,8192);
+            h = integerField(tape[20],64,8192);
+        }
+    }
+    bool live = hasWindow()==1 && presets==0;
+    if (record!="" && frames>maxRecordedFrames) fail("Recordings are limited to 1000000 frames");
+    if (record!="" && live && frames==0) frames = maxRecordedFrames;
+    if (frames==0) frames = demo!=0 ? 1440 : bench>=0 ? 1200 : live ? 10000000 : 1;
+    if (first<0 || first>=frames || (live && first!=0)) fail("Invalid first frame");
+    Pose pose = still(max(0,shot));
+    int mode = 0;
+    int tick = 0;
+    int material = 2;
+    int wide = 0;
+    int paused = 0;
+    int oldV = 0;
+    int oldZ = 0;
+    int oldR = 0;
+    int oldB = 0;
+    int oldSpace = 0;
+    int oldN = 0;
+    int oldP = 0;
+    int oldButton = 0;
+    int oldX = -1;
+    int oldY = -1;
+    int repeat = 0;
+    float debt = 0;
+    resetScene();
+    for (int frame=0; frame<frames && nextFrame(); ++frame) {
+        int steps = frame==0 ? 0 : 1;
+        int marks = 0;
+        int pointerX = -1;
+        int pointerY = -1;
+        bool save = false;
+        Action action = {idle,0,pose.eye,vec3(0)};
+        if (replay!="") {
+            int j = frame*columns;
+            if (tape[j]!=3001 || tape[j+1]!=frame || tape[j+2]!=tick) fail("Unexpected replay step");
+            steps = integerField(tape[j+3],0,8);
+            mode = integerField(tape[j+4],0,8);
+            pose = {readPoint(tape,j+5),readPoint(tape,j+8)};
+            action = {integerField(tape[j+11],reset,9),integerField(tape[j+12],0,1),
+                      readPoint(tape,j+13),readPoint(tape,j+16)};
+            if (length(pose.eye.xz-pose.aim.xz)<0.001 ||
+                (action.op>=0 && abs(length(action.ray)-1)>0.001)) fail("Invalid replay direction");
+            integerField(tape[j+19],64,8192);
+            integerField(tape[j+20],64,8192);
+            integerField(tape[j+21],0,100000000);
+        } else if (demo!=0 || shot==2) {
+            if ((demo!=0 && frame==openingFrame) || (shot==2 && frame==0))
+                action = {0,1,pose.eye,pixelRay(pose,w/2,h/2,w,h)};
+            if (demo!=0) {
+                pose = flight(frame);
+                mode = int(frame>=300 && frame<780);
+            }
+        } else if (bench>=0) {
+            if (bench==1) pose = flight(frame%1440);
+            action = testAction(bench,frame);
+        } else if (live) {
+            int v = keyDown(86);
+            int z = keyDown(90);
+            int r = keyDown(82);
+            int b = keyDown(66);
+            int space = keyDown(32);
+            int n = keyDown(78);
+            int p = keyDown(80);
+            if (v>oldV) mode = 1-mode;
+            if (space>oldSpace) paused = 1-paused;
+            save = paused!=0 && p>oldP;
+            if (b>oldB) wide = 1-wide;
+            for (int i=1; i<=9; ++i) if (keyDown(48+i)==1) material = i;
+            int x = mouseX();
+            int y = mouseY();
+            bool valid = frame>0 && x>=0 && x<w && y>=0 && y<h;
+            bool dragging = valid && keyDown(70)==1;
+            int button = mouseDown(1)==1 ? 1 : 2*mouseDown(2);
+            if (paused==0) {
+                debt += deltaTime()*60;
+                steps = min(int(debt),8);
+                debt -= steps;
+                if (r>oldR) {
+                    action.op = reset;
+                    pose = still(0);
+                    debt = 0;
+                    steps = 0;
+                    repeat = 0;
+                } else {
+                    if (z>oldZ) action.op = -1;
+                    else if (valid && !dragging && button!=0 && (button!=oldButton || tick>=repeat)) {
+                        action = {button==1 ? 0 : material,wide,pose.eye,pixelRay(pose,x,y,w,h)};
+                        repeat = tick+(button==oldButton ? 6 : 16);
+                    }
+                    bool turn = dragging && oldX>=0;
+                    pose = steer(pose,steps/60.0,turn ? x-oldX : 0,turn ? y-oldY : 0);
+                }
+            } else steps = int(n>oldN);
+            if (valid && !dragging && !save && record=="") {
+                marks = 1;
+                pointerX = x;
+                pointerY = y;
+            }
+            oldV = v;
+            oldZ = z;
+            oldR = r;
+            oldB = b;
+            oldSpace = space;
+            oldN = n;
+            oldP = p;
+            oldButton = valid && !dragging ? button : 0;
+            oldX = dragging && paused==0 ? x : -1;
+            oldY = y;
+        }
+        if (viewOverride>=0) mode = viewOverride;
+        if (record!="") recordFrame(record,frame,tick,steps,pose,mode,action,w,h,int(debt));
+        if (action.op==reset) {
+            resetScene();
+            tick = 0;
+        } else if (action.op!=idle) {
+            if (action.op>=0) pointAt(action.origin,action.ray);
+            commit(action.op,action.wide,tick);
+            if (action.op==0) releaseStones(tick);
+        }
+        extract();
+        if (frame==0 || action.op!=idle) {
+            updateShore();
+            if (frame>=first) shadowCurrent = 0;
+        }
+        for (int k=0; k<steps; ++k) {
+            ++tick;
+            fall(tick);
+            propagate();
+        }
+        if (frame<first) continue;
+        // The click referred to the previous picture. Highlight the first
+        // visible block in this picture, including any just-placed block.
+        if (marks!=0) pointAt(pose.eye,pixelRay(pose,pointerX,pointerY,w,h));
+        Image<vec4> result = render(pose.eye,pose.aim,w,h,tick/60.0,mode,marks);
+        if (save) {
+            for (int output=0; output<=1; ++output) {
+                string path = "tide-"+intString(frame)+"-"+intString(output)+".png";
+                if (mode==output) writePng(path,result);
+                else writePng(path,render(pose.eye,pose.aim,w,h,tick/60.0,output,0));
+            }
+        }
+        present(result);
+    }
+}

@@ -1,0 +1,69 @@
+// Each bloom level covers twice the angular width of the previous level.
+// Keep the hue of highlights (including the amber inlay) at the threshold.
+gpu vec3 fourTaps(Image<vec4> source, vec2 uv, float radius) {
+    vec2 d = radius/vec2(source.length(1),source.length(0));
+    vec2 e = vec2(d.x,-d.y);
+    return 0.25*(sample(source,uv+d,0).rgb + sample(source,uv-d,0).rgb +
+                 sample(source,uv+e,0).rgb + sample(source,uv-e,0).rgb);
+}
+gpu void reduceGlow(Image<vec4> source, Image<vec4>& lower, float threshold) {
+    parallel for (int y, int x : range(lower.length(0),lower.length(1))) {
+        vec2 uv = (vec2(x,y)+0.5)/vec2(lower.length(1),lower.length(0));
+        vec3 c = fourTaps(source,uv,0.75);
+        float peak = max(max(c.r,c.g),c.b);
+        lower[y,x] = vec4(c*max(0.0,1-threshold/max(peak,0.001)),1);
+    }
+}
+gpu void spreadGlow(Image<vec4> lower, Image<vec4>& upper) {
+    parallel for (int y, int x : range(upper.length(0),upper.length(1))) {
+        vec2 uv = (vec2(x,y)+0.5)/vec2(upper.length(1),upper.length(0));
+        upper[y,x] += vec4(fourTaps(lower,uv,0.65),0);
+    }
+}
+cpu Image<vec4> glowPyramid(Image<vec4> source, int levels, float threshold) {
+    Image<vec4> lower(max(1,source.length(0)/2),max(1,source.length(1)/2));
+    reduceGlow(source,&lower,threshold);
+    if (levels>1) spreadGlow(glowPyramid(lower,levels-1,0),&lower);
+    return lower;
+}
+gpu void develop(Image<vec4> hdr, Image<vec4> glow, Image<vec4>& film) {
+    parallel for (int y, int x : range(film.length(0),film.length(1))) {
+        vec2 uv = (vec2(x,y)+0.5)/vec2(film.length(1),film.length(0));
+        vec2 r = uv-0.5;
+        vec3 c = hdr[y,x].rgb + 0.082*sample(glow,uv,0).rgb;
+        vec3 s = tone(c*(1.05-0.85*dot(r,r)));
+        film[y,x] = vec4(s,sqrt(dot(s,vec3(0.245,0.65,0.105))));
+    }
+}
+// The alpha channel holds perceptual luma. Blend along the contour only
+// where it has enough contrast. Leave the voxel diagnostics untouched.
+gpu void antialias(Image<vec4> film, Image<vec4>& result) {
+    parallel for (auto f : rasterize(screen,cover,target(result))) {
+        vec2 d = 1.0/vec2(film.length(1),film.length(0));
+        vec2 uv = f.pixel*d;
+        vec4 center = sample(film,uv,0);
+        float a = sample(film,uv-d,0).a;
+        float b = sample(film,uv+vec2(d.x,-d.y),0).a;
+        float c = sample(film,uv+vec2(-d.x,d.y),0).a;
+        float e = sample(film,uv+d,0).a;
+        float lo = min(center.a,min(min(a,b),min(c,e)));
+        float hi = max(center.a,max(max(a,b),max(c,e)));
+        vec3 rgb = center.rgb;
+        if (hi-lo>max(0.048,hi*0.14)) {
+            vec2 edge = vec2(c+e-a-b,a+c-b-e);
+            float scale = min(abs(edge.x),abs(edge.y)) + 0.03*(a+b+c+e)+0.01;
+            vec2 stepUV = d*clamp(edge/scale,-6,6);
+            vec4 near = 0.5*(sample(film,uv-stepUV/6,0)+sample(film,uv+stepUV/6,0));
+            vec4 wide = 0.5*near + 0.25*(sample(film,uv-stepUV/2,0)+sample(film,uv+stepUV/2,0));
+            rgb = mix(rgb,wide.a<lo || wide.a>hi ? near.rgb : wide.rgb,0.8);
+        }
+        f.emit(rgb);
+    }
+}
+cpu Image<vec4> finishFrame(Image<vec4> hdr) {
+    Image<vec4> film(hdr.length(0),hdr.length(1));
+    develop(hdr,glowPyramid(hdr,6,0.61),&film);
+    Image<vec4,srgb8> result(hdr.length(0),hdr.length(1));
+    antialias(film,&result);
+    return result;
+}

@@ -33,10 +33,12 @@ class AbiTest(unittest.TestCase):
         self.assertEqual({p.name for p in self.out.iterdir()}, {"vg_native.h", "vg_native.def"})
         header = (self.out / "vg_native.h").read_text()
         self.assertIn("int32_t vg_lib_previewPath(vg_context* ctx, const char* v_path);", header)
+        self.assertIn("int32_t vg_lib_replaceFloats(vg_context* ctx, const char* v_path, "
+                      "const float* v_values, int32_t n_values);", header)
         actual = re.findall(r"int32_t (vg_lib_\w+)\(", header)
         implemented = [s for p in tools.LIB.glob("*.cpp") for s in
                        re.findall(r"int32_t (vg_lib_\w+)\(", p.read_text(encoding="utf8"))]
-        self.assertEqual(len(set(actual)), 29)
+        self.assertEqual(len(set(actual)), 30)
         self.assertCountEqual(actual, implemented)
         self.assertEqual((self.out / "vg_native.def").read_text().splitlines(), [f"VG_NATIVE({s})" for s in actual])
 

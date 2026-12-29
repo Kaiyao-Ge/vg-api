@@ -1,0 +1,110 @@
+import "faces.vg";
+import "water.vg";
+import "lighting.vg";
+import "post.vg";
+import "air.vg";
+import "particles.vg";
+
+Mesh<Corner> tileMesh = {{vec2(0)},{vec2(0)},{vec2(0)}};
+Mesh<Solid> rockMesh = {{vec3(0),vec3(0)},{vec3(0),vec3(0)},{vec3(0),vec3(0)}};
+int meshesReady;
+int shadowCurrent;
+
+struct FacePoint { vec3 p; vec3 n; vec2 corner; float ao; int id; int material; vec4 rims; };
+gpu vec3 cellCenter(int cell) { return vec3(cell%128,cell/128%64,cell/8192)+0.5; }
+gpu vec3 faceNormal(int side) { return (2*(side%2)-1)*axis(side/2); }
+gpu vec3 faceVertex(Corner v, int id) {
+    vec3 n = faceNormal(id%6);
+    vec3 t = axis((id%6/2+1)%3);
+    return cellCenter(id/6)+0.5*(n+v.at.x*t+v.at.y*cross(n,t));
+}
+gpu vec4 fromSun(Corner v,int id) { return sunClip*vec4(faceVertex(v,id),1); }
+gpu vec4 fromLens(Corner v,int id) { return lens.clip*vec4(faceVertex(v,id),1); }
+gpu vec4 fromMirror(Corner v,int id) { return lens.clip*vec4(mirrorPoint(faceVertex(v,id)),1); }
+gpu bool occupiedAt(vec3 p) {
+    return stoneAt(int(floor(p.x)),int(floor(p.y)),int(floor(p.z)));
+}
+gpu FacePoint faceInfo(Corner v, int id) {
+    vec3 center = cellCenter(id/6);
+    vec3 n = faceNormal(id%6);
+    vec3 t = axis((id%6/2+1)%3);
+    vec3 a = t*v.at.x;
+    vec3 b = cross(n,t)*v.at.y;
+    vec3 q = center+n;
+    bool left = occupiedAt(q+a);
+    bool right = occupiedAt(q+b);
+    bool diagonal = occupiedAt(q+a+b);
+    float ao = left && right ? 0.33 : 1-0.21*(int(left)+int(right)+int(diagonal));
+    int material = world[int(center.z),int(center.y),int(center.x)];
+    vec3 u = cross(n,t);
+    vec4 rims = vec4(float(!occupiedAt(center-t)),float(!occupiedAt(center+t)),
+                     float(!occupiedAt(center-u)),float(!occupiedAt(center+u)));
+    return FacePoint{faceVertex(v,id),n,v.at,ao,id,material,rims};
+}
+gpu void solarDepth(Mesh<Corner> tile, Array<int> ids, Depth& map) {
+    parallel for (auto f : instances(front(tile),ids,fromSun,fromSun,target(map))) f.emit();
+}
+gpu void mainFaces(Mesh<Corner> tile, Array<int> ids, Image<vec4>& base, Image<vec4>& normal, Image<float>& tag, Depth& z) {
+    parallel for (auto f : instances(front(tile),ids,fromLens,faceInfo,target(base,normal,tag,z))) {
+        f.emit(masonry(f.p,f.n,f.material,f.id,f.corner,f.ao,f.rims));
+    }
+}
+gpu void mirrorFaces(Mesh<Corner> tile, Array<int> ids, Image<vec4>& base, Image<vec4>& normal, Image<float>& tag, Depth& z) {
+    parallel for (auto f : instances(back(tile),ids,fromMirror,faceInfo,target(base,normal,tag,z))) {
+        if (f.p.y<waterY) discard;
+        f.emit(masonry(f.p,f.n,f.material,f.id,f.corner,f.ao,f.rims));
+    }
+}
+cpu Image<vec4> surfaces(int h, int w, int mirror, Depth& z) {
+    Image<vec4> base(h,w);
+    Image<vec4> normal(h,w);
+    Image<float,f32> tag(h,w);
+    clear(z,1);
+    clear(tag,0);
+    if (mirror!=0) {
+        mirrorFaces(tileMesh,surfaceIds,&base,&normal,&tag,&z);
+        reflectedDebris(rockMesh,shards,&base,&normal,&tag,&z);
+    } else {
+        mainFaces(tileMesh,surfaceIds,&base,&normal,&tag,&z);
+        if (tideMode!=8) debrisFaces(rockMesh,shards,&base,&normal,&tag,&z);
+    }
+    Image<vec4> lit(h,w);
+    illuminate(z,base,normal,sunlightMap,mirror,&lit);
+    return lit;
+}
+cpu Image<vec4> render(vec3 eye, vec3 aim, int w, int h, float time, int mode, int marks) {
+    if (meshesReady==0) {
+        tileMesh = quad();
+        rockMesh = cube();
+        seedDust();
+        meshesReady = 1;
+    }
+    vec3 forward = normalize(aim-eye);
+    vec3 right = normalize(cross(forward,vec3(0,1,0)));
+    float reach = tan(radians(24));
+    lens = {perspective(eye,aim,radians(48),1.0*w/h,0.1,240),eye,forward,right*(reach*w/h),cross(forward,right)*reach};
+    vec3 center = vec3(64,32,64);
+    sunClip = ortho(center+120*normalize(sunDir),center,vec2(96),0,240);
+    tideTime = time;
+    tideMode = mode;
+    tideMarks = marks;
+    if (shadowCurrent==0 && mode!=1 && mode!=2) {
+        clear(sunlightMap,1);
+        solarDepth(tileMesh,surfaceIds,&sunlightMap);
+        updateLighting(sunlightMap);
+        shadowCurrent = 1;
+    }
+    Depth z(h,w);
+    Image<vec4> scene = surfaces(h,w,0,&z);
+    if (mode==1 || mode==2 || mode>=5) return scene;
+    if (eye.y>waterY) {
+        Depth reflectedZ((h+1)/2,(w+1)/2);
+        Image<vec4> mirror = atmosphere(surfaces((h+1)/2,(w+1)/2,1,&reflectedZ),1);
+        Image<vec4> ocean = scene;
+        flood(tileMesh,scene,mirror,waves,z,&ocean);
+        scene = ocean;
+    }
+    Image<vec4> air = atmosphere(scene,0);
+    drawDust(tileMesh,motes,sunlightMap,z,&air);
+    return finishFrame(air);
+}

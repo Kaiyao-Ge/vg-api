@@ -6,7 +6,7 @@ This example trains a small GPT-2 in VG and then continues a text with it. The s
 
 ## Running it
 
-You need a plain text file. The first nine tenths are for training, the rest is for validation. The commands use [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt), saved as `input.txt`. Run them in the downloaded folder `vg` or in the root of the repository:
+The `main` configuration takes a plain text file. It uses the first nine tenths of the bytes for training and the rest for validation. The commands use [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt), saved as `input.txt`. Run them in the downloaded folder `vg` or in the root of the repository:
 
 ```powershell
 .\vg run examples/compute/gpt/main.vg -- train main 1000 input.txt gpt.f32
@@ -20,6 +20,8 @@ Continue from the saved state up to step 2,000 and write another file:
 .\vg run examples/compute/gpt/main.vg -- resume main 2000 input.txt gpt.f32 gpt2.f32
 ```
 
+To update a state in place, pass the same path twice to `resume`. The program replaces the old file only after it has checked the new state and written and closed a temporary file in the same folder. The state stores up to 16,777,215 updates.
+
 Continue `ROMEO:`, always with the most likely byte. The program prints the values of the bytes, one per line. The second command turns them into text:
 
 ```powershell
@@ -27,7 +29,9 @@ $out = .\vg run examples/compute/gpt/main.vg -- generate main gpt.f32 "ROMEO:" 1
 -join ($out -match '^\d+$' | ForEach-Object { [char][int]$_ })
 ```
 
-`validate main input.txt gpt.f32` only computes the validation loss. The configuration `main` has 120,576 weights: 2 layers, 4 heads, 64 channels, and batches of 16 sequences with 64 bytes each. Change these numbers in `config` in `data.vg`. The number of channels must be a multiple of the number of heads. The text is encoded in UTF-8. Its validation part must also hold one batch, so a text for `main` has at least about 10.3 KB.
+`validate main input.txt gpt.f32` only computes the validation loss. The configuration `main` has 120,576 weights: 2 layers, 4 heads, 64 channels, and batches of 16 sequences with 64 bytes each. Change these numbers in `config` in `data.vg`. The number of channels must be a multiple of the number of heads. Each part of the UTF-8 text must hold a full batch plus its last target byte. With the defaults, `main` needs at least 10,241 bytes after `readText` converts CRLF to LF on Windows.
+
+For a quick test, `smoke` takes exactly two lines of five bytes each, both ending in LF, for example `ababa\nbabab\n`. It uses the same batch for training and validation.
 
 ## Files
 

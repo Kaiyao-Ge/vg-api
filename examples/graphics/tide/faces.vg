@@ -1,0 +1,26 @@
+import "world.vg";
+
+// Stable z,y,x,side order. The host requests the list every frame without
+// reading back the hit or the face count.
+Array<int> candidates(6*128*64*128);
+Array<int> surfaceIds;
+
+gpu bool stoneAt(int x, int y, int z) {
+    if (x<0 || y<0 || z<0 || x>=128 || y>=64 || z>=128) return false;
+    return world[z,y,x]!=0;
+}
+gpu bool exposed(int x, int y, int z, int side) {
+    int d = 2*(side%2)-1;
+    int nx = side<2 ? x+d : x;
+    int ny = side/2==1 ? y+d : y;
+    int nz = side>=4 ? z+d : z;
+    return world[z,y,x]!=0 && !stoneAt(nx,ny,nz);
+}
+gpu bool validFace(int id) { return id>=0; }
+gpu void extract() {
+    parallel for (int i : range(candidates.length())) {
+        int cell = i/6;
+        candidates[i] = exposed(cell%128,cell/128%64,cell/8192,i%6) ? i : -1;
+    }
+    surfaceIds = filter(candidates,validFace);
+}

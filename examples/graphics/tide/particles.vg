@@ -1,0 +1,71 @@
+// Immutable seed positions. Drifting in world space makes pause, camera
+// motion and replays independent of how often a view is drawn.
+Array<vec4> motes(14400);
+gpu void seedDust() {
+    parallel for (int i : range(motes.length())) {
+        int k = i%997;
+        int j = i/997;
+        motes[i] = vec4(hash(k,j,1),hash(k,j,2),hash(k,j,3),hash(k,j,4));
+    }
+}
+struct DustPoint { vec3 p; vec2 uv; float intensity; };
+gpu vec3 drift(vec4 seed) {
+    float phase = 63*seed.w+tideTime;
+    vec3 p = vec3(44,12,46)+vec3(52,38,49)*seed.xyz;
+    return p+vec3(0.51*sin(0.73*phase+21*seed.y),0.61*cos(0.57*phase),0.48*sin(0.81*phase));
+}
+gpu vec4 dustVertex(Corner v, vec4 seed) {
+    vec3 p = drift(seed);
+    vec4 q = lens.clip*vec4(p,1);
+    float size = (0.066+0.089*seed.w*seed.w);
+    return q+vec4(size*v.at*vec2(1/length(lens.right),1/length(lens.down)),0,0);
+}
+gpu DustPoint dustInfo(Corner v, vec4 seed) {
+    return DustPoint{drift(seed),v.at,seed.w*(0.69+0.31*sin(1.37*tideTime+53*seed.x))};
+}
+gpu void drawDust(Mesh<Corner> tile, Array<vec4> seeds, Depth map, Depth z, Image<vec4>& result) {
+    parallel for (auto f : instances(tile,seeds,dustVertex,dustInfo,target(result,in z))) {
+        vec3 q = (sunClip*vec4(f.p,1)).xyz;
+        float visible = smoothstep(0,0.0008,sample(map,0.5*q.xy+0.5,0)-q.z);
+        float r2 = dot(f.uv,f.uv);
+        float power = (4.2*exp(-18*r2)+0.16*exp(-3*r2))*f.intensity*f.intensity;
+        f.add(vec3(1,0.67,0.21)*visible*power);
+    }
+}
+
+gpu vec3 tumble(vec3 p, Shard rock) {
+    return rotateY(p,tideTime*175+31*rock.v.x);
+}
+gpu vec3 shardVertex(Solid s, Shard rock) {
+    return rock.p+rock.size*tumble(s.position,rock);
+}
+gpu vec4 shardClip(Solid s, Shard rock) {
+    if (rock.size<=0) return vec4(2,2,2,1);
+    return lens.clip*vec4(shardVertex(s,rock),1);
+}
+gpu vec4 reflectedClip(Solid s, Shard rock) {
+    if (rock.size<=0) return vec4(2,2,2,1);
+    return lens.clip*vec4(mirrorPoint(shardVertex(s,rock)),1);
+}
+struct Debris { vec3 p; vec3 n; int material; };
+gpu Debris shardInfo(Solid s, Shard rock) {
+    return Debris{shardVertex(s,rock),tumble(s.normal,rock),rock.material};
+}
+gpu Buffers fragmentRock(int material, vec3 n) {
+    vec3 color = palette(material);
+    if (tideMode==1 || tideMode==2) return Buffers{vec4(color*(0.68+0.28*n.y-0.19*n.x),1),vec4(n,-1),0};
+    return Buffers{vec4(color,0.67),vec4(n,0.20+0.13*n.y+0.11*n.x),0};
+}
+gpu void debrisFaces(Mesh<Solid> shape, Array<Shard> debris, Image<vec4>& base, Image<vec4>& normal,
+                     Image<float>& tag, Depth& z) {
+    parallel for (auto f : instances(front(shape),debris,shardClip,shardInfo,target(base,normal,tag,z))) {
+        f.emit(fragmentRock(f.material,f.n));
+    }
+}
+gpu void reflectedDebris(Mesh<Solid> shape, Array<Shard> debris, Image<vec4>& base, Image<vec4>& normal,
+                         Image<float>& tag, Depth& z) {
+    parallel for (auto f : instances(back(shape),debris,reflectedClip,shardInfo,target(base,normal,tag,z))) {
+        if (f.p.y<waterY) discard;
+        f.emit(fragmentRock(f.material,f.n));
+    }
+}

@@ -8,35 +8,44 @@ cpu Config config(string name) {
     return Config{16,64,64,4,2,256};
 }
 
-// ---- Batches. The first nine tenths of a text are for training, the rest is for validation.
+// ---- Batches. Only smoke uses the same batch for training and validation.
 
 struct Text {
     Array<int> bytes;
     int stride;  // From the start of a row to the start of the next one
+    int batches;
 };
 
-cpu Text loadText(Config c, string path, int validation) {
+cpu Text loadText(string name, string path, int validation) {
+    Config c = config(name);
     string file = readText(path);
-    int cut = 9*file.length()/10;
-    int first = validation==1 ? cut : 0;
-    int end = validation==1 ? file.length() : cut;
+    int first = 0;
+    int end = file.length();
     int stride = c.T;
-    if (file.length()==c.B*(c.T+2) && file[c.T+1]==10) {  // One line for each row of a batch: the text is used whole.
-        first = 0;
-        end = file.length();
+    int batches = 1;
+    if (name=="smoke") {
         stride = c.T+2;
+        if (end!=c.B*stride) fail("Invalid smoke text: "+path);
+        for (int i=0; i<end; ++i) {
+            if (i%stride==c.T+1 ? file[i]!=10 : file[i]==10) fail("Invalid smoke text: "+path);
+        }
+    } else {
+        // floor(9*n/10) without overflowing int. The last target also belongs to this part.
+        int cut = end/10*9+end%10*9/10;
+        if (validation==1) first = cut;
+        else end = cut;
+        if (end-first<=c.B*c.T) fail("The text is shorter than one batch: "+path);
+        batches = (end-first-1)/(c.B*c.T);
     }
-    if (end-first<=c.B*stride-(stride-c.T)) fail("The text is shorter than one batch: "+path);
     Array<int> a(end-first);
     for (int i=first; i<end; ++i) a[i-first] = file[i];
-    return Text{a,stride};
+    return Text{a,stride,batches};
 }
 
 // Batch k. The target of a byte is the byte after it. After the last complete batch the first one follows.
 cpu void batch(Config c, Text text, int k, Array<int>& tokens, Array<int>& targets) {
-    int batches = max((text.bytes.length()-1)/(c.B*text.stride),1);
     for (int b=0; b<c.B; ++b) {
-        int start = (k%batches*c.B+b)*text.stride;
+        int start = (k%text.batches*c.B+b)*text.stride;
         for (int t=0; t<c.T; ++t) {
             tokens[b*c.T+t] = text.bytes[start+t];
             targets[b*c.T+t] = text.bytes[start+t+1];
@@ -80,15 +89,28 @@ cpu Array<float> loadWeights(Config c, string path) {
 
 // ---- The state file: 12 whole numbers, the weights and both running means, all as 32-bit floats
 
+cpu void checkUpdates(int updates) {
+    if (updates<0 || updates>=16777216) fail("The state requires 0 to 16777215 updates");
+}
+
 cpu Array<float> header(Config c, int updates) {
     return {27001,1,c.B,c.T,c.C,c.H,c.L,c.V,c.V,layout(c).count,updates,updates};
 }
 
 cpu void save(string path, Config c, Weights p) {
-    writeFloats(path,header(c,p.updates));
-    appendFloats(path,p.w);
-    appendFloats(path,p.m);
-    appendFloats(path,p.v);
+    checkUpdates(p.updates);
+    int P = layout(c).count;
+    if (p.w.length()!=P || p.m.length()!=P || p.v.length()!=P) fail("Wrong state size: "+path);
+    Array<float> h = header(c,p.updates);
+    Array<float> a(12+3*P);
+    for (int i=0; i<12; ++i) a[i] = h[i];
+    for (int i=0; i<P; ++i) {
+        if (p.v[i]<0) fail("Negative second moment: "+path);
+        a[12+i] = p.w[i];
+        a[12+P+i] = p.m[i];
+        a[12+2*P+i] = p.v[i];
+    }
+    replaceFloats(path,a);
 }
 
 gpu void copyFrom(Array<float> a, int first, Array<float>& part) {

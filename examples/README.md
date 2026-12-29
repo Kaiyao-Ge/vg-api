@@ -54,13 +54,14 @@ The last frame is written to `preview.png` in the current folder. `sail`, `court
 | [room](graphics/room/main.vg) | Eight materials with normal maps, 576 objects, 96 lamps, multisampling |
 | [deferred](graphics/deferred/main.vg) | A city at night: deferred rendering, ambient occlusion, bloom |
 | [sparks](graphics/sparks/main.vg) | Smoke blended in order, additive sparks, text |
+| [tide](graphics/tide/README.md) | Edit a voxel ruin and watch sunlight, shadows and reflections change as you open a skylight |
 
 | | | |
 |:---:|:---:|:---:|
 | ![sail](../assets/sail.png) sail | ![courtyard](../assets/courtyard.png) courtyard, live | ![lanterns](../assets/lanterns.png) lanterns |
 | ![views](../assets/views.png) views | ![soft-shadows](../assets/soft-shadows.png) soft-shadows | ![reflections](../assets/reflections.png) reflections |
 | ![gbuffer](../assets/fog.png) gbuffer | ![room](../assets/room.png) room | ![deferred](../assets/deferred.png) deferred |
-| ![sparks](../assets/sparks.png) sparks | | |
+| ![sparks](../assets/sparks.png) sparks | ![tide](../assets/tide.png) tide | |
 
 [scene.vg](graphics/scene.vg) contains shapes and formulas that several graphics programs share. Those programs import it.
 

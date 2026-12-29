@@ -54,13 +54,14 @@
 | [room](graphics/room/main.vg) | 八种带法线贴图的材质、576 个物体、96 盏灯、多重采样 |
 | [deferred](graphics/deferred/main.vg) | 夜晚的城市：延迟渲染、环境光遮蔽、泛光 |
 | [sparks](graphics/sparks/main.vg) | 烟雾按次序混合、火花叠加、文字 |
+| [tide](graphics/tide/README.zh-CN.md) | 在体素遗迹里拆开天窗，观察阳光、阴影和水中倒影的变化 |
 
 | | | |
 |:---:|:---:|:---:|
 | ![sail](../assets/sail.png) sail | ![courtyard](../assets/courtyard.png) courtyard、live | ![lanterns](../assets/lanterns.png) lanterns |
 | ![views](../assets/views.png) views | ![soft-shadows](../assets/soft-shadows.png) soft-shadows | ![reflections](../assets/reflections.png) reflections |
 | ![gbuffer](../assets/fog.png) gbuffer | ![room](../assets/room.png) room | ![deferred](../assets/deferred.png) deferred |
-| ![sparks](../assets/sparks.png) sparks | | |
+| ![sparks](../assets/sparks.png) sparks | ![tide](../assets/tide.png) tide | |
 
 [scene.vg](graphics/scene.vg) 是几个图形程序共用的形状和公式，由它们导入。
 

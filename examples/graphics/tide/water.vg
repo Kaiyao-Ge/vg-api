@@ -1,0 +1,116 @@
+import "edit.vg";
+Image<float,f32> waves(512,512);
+struct Shard { vec3 p; vec3 v; float size; int material; };
+Array<Shard> shards(4096);
+
+// A released block yields four fragments. A ring cursor always evicts the
+// oldest ones first. Keep impact times until the same slots are used again.
+Array<int> cursor(1);
+Array<int> impactStep(4096);
+Array<int> waterCell(4096);
+Array<int> forceUnits(4096);
+Array<int> impulse(512*512);
+Array<float,2> velocity(512,512);
+Array<int,2> dryCells(128,128);
+
+gpu void resetWater() {
+    parallel for (int i : range(1)) cursor[i] = 0;
+    parallel for (int i : range(shards.length())) {
+        shards[i] = {vec3(0),vec3(0),0,0};
+        impactStep[i] = -1;
+    }
+    parallel for (int z, int x : range(512,512)) velocity[z,x] = 0;
+}
+
+gpu void releaseStones(int tick) {
+    parallel for (int k : range(1)) {
+        int index = cursor[0];
+        for (int i=0; i<9; ++i) {
+            Change c = changes[i];
+            if (c.id<0 || c.after!=0) continue;
+            vec3 center = vec3(c.id%128,c.id/128%64,c.id/8192)+0.5;
+            for (int j=0; j<4; ++j) {
+                vec3 noise = vec3(hash(c.id,j,tick%1009),hash(c.id,j+4,tick%1009),hash(c.id,j+8,tick%1009));
+                vec3 p = center+vec3(0.48*(j%2)-0.24,0.32*noise.y-0.16,0.48*(j/2)-0.24);
+                vec3 v = vec3(2.6*noise.x-1.3,-0.4-3.5*noise.y,2.6*noise.z-1.3);
+                shards[index] = {p,v,j==0 ? 0.56 : 0.22+0.2*noise.y,c.before};
+                impactStep[index] = -1;
+                index = (index+1)%4096;
+            }
+        }
+        cursor[0] = index;
+    }
+}
+
+// At the water line, stones either touching or straddling the plane are
+// land. A newly revealed water cell starts flat, including on a zero-step frame.
+gpu void updateShore() {
+    parallel for (int z, int x : range(128,128)) {
+        int y = int(waterY);
+        dryCells[z,x] = int(world[z,y-1,x]!=0 || world[z,y,x]!=0);
+    }
+    parallel for (int z, int x : range(512,512)) {
+        if (dryCells[z/4,x/4]!=0) {
+            waves[z,x] = 0;
+            velocity[z,x] = 0;
+        }
+    }
+}
+
+// Return -2 for continued flight, -1 for a dry collision, or the water
+// cell of the first impact. Compare times along the same motion segment.
+gpu int impact(float x, float y, float z, float dx, float dy, float dz) {
+    Hit rock = trace(x,y,z,dx,dy,dz,1);
+    if (y>waterY && y+dy<=waterY) {
+        float t = (waterY-y)/dy;
+        float px = x+t*dx;
+        float pz = z+t*dz;
+        if ((rock.cell<0 || t<rock.t) && px>=0 && px<128 && pz>=0 && pz<128) {
+            if (dryCells[int(pz),int(px)]==0) return int(pz*4)*512+int(px*4);
+        }
+        return -1;
+    }
+    if (rock.cell>=0 || y+dy<0 || x+dx<0 || z+dz<0 || x+dx>=128 || z+dz>=128) return -1;
+    return -2;
+}
+
+gpu void fall(int tick) {
+    parallel for (int i : range(shards.length())) {
+        waterCell[i] = 0;
+        forceUnits[i] = 0;
+        Shard s = shards[i];
+        if (s.size==0) continue;
+        vec3 dv = vec3(0,-9.81/60.0,0);
+        vec3 d = (s.v+0.5*dv)/60.0;
+        int cell = impact(s.p.x,s.p.y,s.p.z,d.x,d.y,d.z);
+        if (cell>=0) {
+            waterCell[i] = cell;
+            forceUnits[i] = int(min(-s.v.y,32)*s.size*60)+80;
+            impactStep[i] = tick;
+        }
+        s.p += d;
+        s.v += dv;
+        if (cell!= -2) s.size = 0;
+        shards[i] = s;
+    }
+    parallel for (int i : range(impulse.length())) impulse[i] = 0;
+    scatterAdd(waterCell,forceUnits,&impulse);
+}
+
+// One cell spans a quarter of a block. Courant number 0.5 < 1/sqrt(2).
+gpu float waveSpeed(float v, float h, float around, int force) {
+    float kick = min(0.3,force*0.00015);
+    return 0.989*(v+0.25*(around-4*h)-kick);
+}
+// The height image is the previous time slice everywhere in this stencil.
+gpu void propagate() {
+    parallel for (int z, int x : range(512,512)) {
+        if (dryCells[z/4,x/4]!=0) continue;
+        float h = waves[z,x];
+        float around = waves[z,max(x-1,0)] + waves[z,min(x+1,511)]
+                     + waves[max(z-1,0),x] + waves[min(z+1,511),x];
+        float v = waveSpeed(velocity[z,x],h,around,impulse[z*512+x]);
+        velocity[z,x] = v;
+        waves[z,x] = h+v;
+    }
+}

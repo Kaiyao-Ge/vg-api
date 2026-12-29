@@ -30,6 +30,8 @@ extern cpu int floatCount(string path);
 extern cpu void readFloats(string path, out Array<float> values);
 extern cpu void writeFloats(string path, in Array<float> values);
 extern cpu void appendFloats(string path, in Array<float> values);
+// Write and close a new file in the same folder, then atomically replace the destination.
+extern cpu void replaceFloats(string path, in Array<float> values);
 
 // limit is the largest number of values allowed, not a number of bytes. A larger file or an empty file is an error.
 cpu Array<float> loadFloats(string path, int limit) {

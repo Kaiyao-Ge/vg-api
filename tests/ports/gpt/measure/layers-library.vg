@@ -13,7 +13,7 @@ cpu void main() {
     Config c = config("main");
     Layout at = layout(c);
     Weights p = newWeights(loadWeights(c,"build/stage27/main/init.f32"));
-    Text text = loadText(c,"build/stage27/upstream/input.txt",0);
+    Text text = loadText("main","build/stage27/upstream/input.txt",0);
     Array<int> tokens(c.B*c.T);
     Array<int> targets(c.B*c.T);
     batch(c,text,0,&tokens,&targets);

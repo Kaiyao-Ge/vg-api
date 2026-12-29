@@ -14,10 +14,11 @@ gpu float observe(Array<int> first, Array<float> w, Array<float> m, Array<float>
 gpu void keep(float value, int at, Array<float>& losses) { parallel for (int i : range(1)) losses[at] = value; }
 
 cpu void main() {
-    Config c = config(argument(0));
+    string name = argument(0);
+    Config c = config(name);
     int steps = parseInt(argument(1));
-    string folder = "build/stage27/"+argument(0);
-    Text text = loadText(c,c.T==4 ? folder+"/input.txt" : "build/stage27/upstream/input.txt",0);
+    string folder = "build/stage27/"+name;
+    Text text = loadText(name,name=="smoke" ? folder+"/input.txt" : "build/stage27/upstream/input.txt",0);
     Weights p = newWeights(loadWeights(c,folder+"/init.f32"));
     Array<int> tokens(c.B*c.T);
     Array<int> targets(c.B*c.T);

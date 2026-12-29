@@ -1,0 +1,231 @@
+import "../scene.vg";
+
+// Cell (x,y,z) occupies [x,x+1) x [y,y+1) x [z,z+1).
+const float waterY = 12.0;
+const vec3 sunDir = vec3(-0.44,1,0.53);
+Array<int,3> world(128,64,128);
+
+// Rock, ashlar, limestone, bronze, moss, amber, crystal, foliage, basalt.
+
+gpu float strata(vec2 p) {
+    return 2.8*sin(0.21*p.x+0.09*p.y)+1.6*cos(0.27*p.y-0.12*p.x)
+           +0.8*sin(0.43*p.y+0.71*p.x);
+}
+
+// Fluted sea stacks narrow where the waves undercut them.
+gpu int stack(vec3 p, float radius, float height) {
+    float t = p.y/height;
+    float r = length(p.xz+vec2(0.1,0.047)*p.y)+0.32*strata(p.xz*3);
+    float tip = height+0.8*strata(p.xz)-0.35*r;
+    if (p.y>tip) return 0;
+    float rim = radius*(1.0-0.48*t)+0.43*strata(p.xy)+max(0,11-p.y)*0.6;
+    if (r>rim) return 0;
+    return p.y>tip-1.4 || (r>rim-1.2 && p.y>14 && p.y<17) ? 5 : 1;
+}
+gpu int reef(vec3 p) {
+    if (p.y<5+0.43*strata(p.xz)) return 1;
+    float cliff = min(p.x-23,111-p.x)+strata(p.zy)+strata(p.zy*0.5);
+    float shore = min(cliff,123-p.z+strata(p.xy));
+    float ledge = 16+1.1*strata(p.xz);
+    if (p.z>18+1.8*strata(p.xy)) {
+        if (shore<0) return 1;
+        if (p.y<ledge && shore<16-0.55*p.y) return p.y>ledge-1.5 ? 5 : 1;
+    }
+    // The opening follows the solar rays along the entire thickness of the vault.
+    // The second shaft is capped by an editable one-cell plate at y=52.
+    if (p.y>40 && p.z>36+2*strata(p.xy)) {
+        vec2 port = abs(p.xz-vec2(63.5,90.5));
+        if (port.x<7 && port.y<8) {
+            if (p.y<52 || p.y>53) return 0;
+            if (max(port.x,port.y)<2) return 3;
+            return max(port.x,port.y)<3 ? 4 : 2;
+        }
+        vec2 ray = p.xz-(p.y-34)*sunDir.xz;
+        float aperture = length((ray-vec2(76,56))/vec2(6,3.8));
+        aperture = min(aperture,length((ray-vec2(65,59))/vec2(2.2,2.6)));
+        aperture = min(aperture,length((ray-vec2(83,59))/vec2(1.7,2.1)));
+        if (aperture>1 && p.y>=50+strata(p.xz)-max(0,12-cliff)*0.54) return 1;
+    }
+    if (p.z<40) {
+        // The far gallery sits under its own shelf, silhouetted against the sea.
+        if (p.y>54+strata(p.xz) && p.x<97 && p.z<37 && p.x>41) return 1;
+        int spire = stack(p-vec3(40,0,22),16,60);
+        if (spire==0) spire = stack(p-vec3(109,0,19),15,38);
+        if (spire==0) spire = stack(p-vec3(65,0,5),13,35);
+        if (spire==0) spire = stack(p-vec3(81,0,7),10,25);
+        if (spire==0) spire = stack(p-vec3(56,0,28),12,54);
+        if (spire==0) spire = stack(p-vec3(101,0,25),11,62);
+        if (spire==0) spire = stack(p-vec3(94,0,7),5,38);
+        if (spire==0 && p.z<15 && p.z>7 && p.x>68 && p.x<88) {
+            float column = abs(mod(p.x-68,6)-3);
+            if (p.y<23 && p.z<12) return 9;
+            if (p.y<26 && column<2) return 2;
+            if (p.y<35 && column<1 && p.z<12) return 9;
+            if (p.y>33 && p.y<36 && p.x<80 && p.z<13) return 2;
+        }
+        return spire;
+    }
+    if (p.x<53) {
+        int rock = stack(p-vec3(41,0,53),11,55);
+        if (rock==0) rock = stack(p-vec3(36,0,71),14,31);
+        if (rock==0) rock = stack(p-vec3(43,0,91),8,45);
+        return rock;
+    }
+    if (p.x>83) {
+        int rock = stack(p-vec3(106,0,54),9,54);
+        if (rock==0) rock = stack(p-vec3(102,0,68),8,30);
+        if (rock==0) rock = stack(p-vec3(88,0,78),5,21);
+        return rock;
+    }
+    return 0;
+}
+
+// The top course and capital project past the shaft. The opposing pier
+// has lost its capital and only its low courses remain.
+gpu int gate(vec3 p) {
+    float dz = abs(p.z-82);
+    if (dz>6) return 0;
+    float dx = p.x-64;
+    float pier = abs(abs(dx)-17);
+    float h = p.y;
+    if (h<20 && (dx<0 || h<16+strata(p.xz))) {
+        float edge = max(pier,dz);
+        if (edge<5 && h<14) return h<13 ? 9 : 2;
+        if (edge<4 && h>=18) return h<19 ? 9 : 2;
+        if (edge<3) return min(pier,dz)<1 ? 9 : 2;
+    }
+    float r = length(vec2(dx,h-19));
+    if (h<20 || r<14 || r>22 || dx>0.47*strata(p.xy)) return 0;
+    if (r<15 || (r>=18 && r<19)) return dz<4 ? 2 : 0;
+    if (dz>3) return 0;
+    if (r>21 && dx<1) return 5;
+    return r>19 ? 1 : 9;
+}
+
+// A hollow sun dial. Radial studs and keystones pin a narrow bronze band
+// to the pale stone. The amber lining is exposed at both broken ends.
+gpu int solarWheel(vec3 p) {
+    vec2 d = p.xy-vec2(72,27);
+    float r = length(d);
+    float dz = abs(p.z-55);
+    if (dz>3 || r>17 || r<9) return 0;
+    float end = min(d.y-0.20*d.x,2*d.x-d.y);
+    bool fracture = d.x>0 && d.y>0;
+    if (fracture && end>0.29*strata(p.xy*2)) {
+        if (p.z>55 && p.z<56 && abs(d.x-8.5)+abs(d.y-9.5)<1) return 4;
+        if (p.z>54 && p.z<55 && abs(d.x-13.5)+abs(d.y-6.5)<1) return 6;
+        return 0;
+    }
+    if (fracture && end>-1.1 && r>=10 && r<14 && dz<2) return 6;
+    float spoke = min(min(abs(d.x),abs(d.y)),0.71*abs(abs(d.x)-abs(d.y)));
+    if (spoke+abs(r-13)<2.25) {
+        if (spoke+abs(r-13)<0.9 && dz>2) return 6;
+        return 4;
+    }
+    if (r>=10 && r<14 && dz<2) {
+        if (r<11) return 6;
+        if (r>=13) return 4;
+        return 3;
+    }
+    if (dz<1 && r>=14 && r<16 && spoke<1.5) return 4;
+    if (dz<1 && r>=14 && r<15 && spoke>4) return 4;
+    return 0;
+}
+
+gpu int foundation(vec3 p) {
+    float h = p.y;
+    vec2 d = abs(p.xz-vec2(79.5,72.5));
+    float altar = max(d.x,d.y);
+    if (altar<=3 && h<17) {
+        if (h>16) return altar==2 ? 4 : 3;
+        if (h>15) return 9;
+        if (altar<3) return min(d.x,d.y)==0 ? 4 : 2;
+        if (h<13) return 2;
+    }
+    if (altar<5 && h<11) return 9;
+    vec2 base = abs(p.xz-vec2(72,55));
+    if (base.y<4 && base.x<10 && h<15) {
+        if (h<13) return 9;
+        return h>14 ? 3 : 2;
+    }
+    if (base.y<3 && base.x<12 && base.x>8 && h<18) return h>17 ? 4 : 2;
+    if (base.y<6 && base.x<13 && h<11) return 9;
+    return 0;
+}
+
+// The path continues below the waterline. Broken risers open into the pool.
+gpu int landing(vec3 p) {
+    if (p.z<83 || p.z>119 || p.x>58) return 0;
+    float edge = 54+0.19*(p.z-96);
+    float run = floor((p.z-88)/3);
+    float h = 17-run;
+    float chip = hash(int(p.x),int(p.z),37);
+    if (p.x<edge-5 && p.y<17+strata(p.xz)) return 1;
+    if (p.z>97 && p.x<edge-1 && p.y<14+0.4*strata(p.xz*1.4)) return 1;
+    if (p.x<edge && p.x>edge-8 && p.z>89) {
+        if (p.x>edge-2 && chip>0.58) h -= 1;
+        if (p.z<93 && p.x>edge-1) h -= 2;
+        if (p.x<edge-3 && p.y<h+0.7 && chip>0.78) return 5;
+        if (p.y<h) return p.y<h-1 ? 9 : 2;
+    }
+    if (p.z<90 && p.x<56 && p.y<9+0.5*strata(p.xz)) return 1;
+    return 0;
+}
+
+// A ruined colonnade behind the main arch and the fluted gateposts.
+gpu int portico(vec3 p) {
+    float h = p.y;
+    float dz = abs(p.z-61);
+    float dx = abs(abs(p.x-72)-21);
+    float r = max(dx,dz);
+    if (r>5) return 0;
+    float breakAt = p.x>72 ? 26+strata(p.xz) : 35;
+    if (h<15) return h<14 ? 9 : 2;
+    if (h>breakAt) {
+        if (h<breakAt+1 && r<3) return 5;
+        return 0;
+    }
+    if (h>32) return r<4 || h>34 ? 2 : 0;
+    if (h<17 && r<4) return 2;
+    if (r>3) return 0;
+    if (h>30 || h<18) return h>31 ? 2 : 9;
+    if (r>2 && min(dx,dz)<1) return 0;
+    return 2;
+}
+
+gpu int overgrowth(vec3 p) {
+    float h = p.y;
+    // Ivy spilling over the arch and the broken gallery.
+    if (h>17 && h<35 && (p.x<58 || p.x>87)) {
+        float foot = 32+2*strata(p.xz*2);
+        bool near = p.z>84 && p.z<85 && p.x>46 && p.x<57;
+        bool far = p.z>65 && p.z<66 && p.x>46 && p.x<55;
+        if (near && h>foot && h<34) return h<foot+1 ? 5 : 8;
+        if (far && h>foot-5) return h<foot ? 8 : 5;
+        if (p.z>85 && p.z<86 && p.x>50 && p.x<51 && h>22) return 8;
+        if (p.z>84 && p.z<85 && p.x>52 && p.x<53 && h>25) return 8;
+    }
+    // A single sheltered pocket of blue crystals behind the gate.
+    vec2 d = p.xz-vec2(52.5,68.5);
+    if (length(d)<3.5 && h<21) {
+        if (h<13+0.36*strata(d)) return h<13 ? 1 : 5;
+        float cx = d.x+0.27*(h-13);
+        if ((abs(cx)<0.6 && abs(d.y)<0.9 && h<17) ||
+            (abs(d.x-2)<0.65 && abs(d.y)<0.6 && h<15) ||
+            (abs(d.x+2)<0.7 && abs(d.y-1)<0.75 && h<16)) return 7;
+    }
+    return 0;
+}
+gpu void buildWorld() {
+    parallel for (int z, int y, int x : range(128,64,128)) {
+        vec3 p = vec3(x,y,z)+0.5;
+        int m = reef(p);
+        if (m==0) m = gate(p);
+        if (m==0) m = solarWheel(p);
+        if (m==0) m = foundation(p);
+        if (m==0) m = landing(p);
+        if (m==0) m = portico(p);
+        if (m==0) m = overgrowth(p);
+        world[z,y,x] = m;
+    }
+}

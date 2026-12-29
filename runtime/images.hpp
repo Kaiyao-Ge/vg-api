@@ -127,7 +127,6 @@ struct ImagePool {
   const bool computeOnly = device.computeOnly;
   const Samples samples = colorSamples();
   uint64_t imageBytes = 0, allocations = 0;
-  uint64_t frameStart = 0;  // The last job of the previous frame.
   std::vector<Target> targets{};
 
   // Images of kind Color and Depth use this sample count: four if the program draws and the device supports it for both
@@ -197,8 +196,7 @@ struct ImagePool {
         return target.ref;
       }
     }
-    // Keep the images of this frame for the next one. Freeing them here would only force new allocations later.
-    dropImages(frameStart);
+    // Other sizes from the last frame may still be needed later in this one.
     size_t waiting = 0;
     for (const auto& t : targets)
       if (t.ref.use_count() == 1)

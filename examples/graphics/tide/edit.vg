@@ -1,0 +1,135 @@
+import "world.vg";
+Array<int> pick = {-1,-1,-1,-1};
+
+// Segment r(t) = origin + t*direction, with t in [0,limit]. Debris uses
+// its displacement with limit=1, picking uses a unit vector and a far limit.
+struct Hit { int cell; int side; int previous; float t; };
+gpu int cellAt(int x, int y, int z) {
+    if (x<0 || x>=128 || y<0 || y>=64 || z<0 || z>=128) return -1;
+    return (z*64+y)*128+x;
+}
+gpu float entry(float p, float d, float lengthOfAxis) {
+    if (d==0) return p<0 || p>=lengthOfAxis ? 1e20 : -1e20;
+    return ((d<0 ? lengthOfAxis : 0.0)-p)/d;
+}
+gpu float boundary(int a, float p, float d) {
+    return d==0 ? 1e20 : (float(a+int(d>0))-p)/d;
+}
+// At box entry take the cell just ahead on every crossing axis. Testing
+// the boundary time avoids a positional epsilon, even on the upper edge.
+// Origins already inside the box keep the usual half-open convention.
+gpu int firstCell(float p, float d, float t, int outside, int last) {
+    int index = int(floor(p+d*t));
+    if (outside==1 && d!=0 && boundary(index,p,d)<=t) index += d>0 ? 1 : -1;
+    return clamp(index,0,last);
+}
+gpu Hit trace(float ox, float oy, float oz, float dx, float dy, float dz, float limit) {
+    Hit miss = {-1,-1,-1,limit};
+    float a = entry(ox,dx,128);
+    float b = entry(oy,dy,64);
+    float c = entry(oz,dz,128);
+    float start = max(max(a,b),c);
+    float stop = min(-entry(ox,-dx,128),min(-entry(oy,-dy,64),-entry(oz,-dz,128)));
+    float t = max(0.0,start);
+    if (t>limit || t>stop) return miss;
+    bool outside = cellAt(int(floor(ox)),int(floor(oy)),int(floor(oz)))<0;
+    if (outside && t==stop) return miss;
+    int x = firstCell(ox,dx,t,int(outside),127);
+    int y = firstCell(oy,dy,t,int(outside),63);
+    int z = firstCell(oz,dz,t,int(outside),127);
+    int side = -1;
+    // A simultaneous internal crossing must not win over the exposed box
+    // face. Break ties among the box faces in X, Y, Z order.
+    if (outside) side = a==start ? int(dx<0) : b==start ? 2+int(dy<0) : 4+int(dz<0);
+    int previous = -1;
+    for (int i=0; i<=320; ++i) {
+        int id = cellAt(x,y,z);
+        if (id<0) break;
+        if (world[z,y,x]!=0) return Hit{id,side,previous,t};
+        previous = id;
+        // Recompute from the origin to avoid accumulated drift at corners.
+        float u = boundary(x,ox,dx);
+        float v = boundary(y,oy,dy);
+        float w = boundary(z,oz,dz);
+        t = min(u,min(v,w));
+        if (t>limit || t>stop) break;
+        side = t==u ? int(dx<0) : t==v ? 2+int(dy<0) : 4+int(dz<0);
+        if (u==t) x += dx>0 ? 1 : -1;
+        if (v==t) y += dy>0 ? 1 : -1;
+        if (w==t) z += dz>0 ? 1 : -1;
+    }
+    return miss;
+}
+
+gpu int adjacentCell(int id, int side) {
+    int k = 2*(side%2)-1;
+    return cellAt(id%128+(side<2 ? k : 0),id/128%64+(side/2==1 ? k : 0),id/8192+(side>=4 ? k : 0));
+}
+gpu void pointAt(vec3 origin, vec3 direction) {
+    parallel for (int i : range(1)) {
+        Hit hit = trace(origin.x,origin.y,origin.z,direction.x,direction.y,direction.z,240);
+        pick[0] = hit.cell;
+        pick[1] = hit.side;
+        pick[2] = hit.previous;
+        pick[3] = cellAt(int(floor(origin.x)),int(floor(origin.y)),int(floor(origin.z)));
+    }
+}
+
+// One slot per brush stroke. All nine candidates occupy different cells in
+// the plane tangent to the hit. Undo walks these complete strokes backwards.
+struct Change { int id; int before; int after; int tick; };
+Array<Change> journal(256*9);
+Array<int> historyState(2);  // next free slot, count
+Array<Change> changes(9);
+
+gpu void resetEdits() {
+    parallel for (int i : range(2)) historyState[i] = 0;
+    parallel for (int j : range(4)) pick[j] = -1;
+}
+
+// op = -1 undo, 0 erase, 1..9 place. Never manufacture a face for an
+// interior start, or place across an edge/corner crossed on several axes.
+gpu void commit(int op, int wide, int tick) {
+    parallel for (int k : range(1)) {
+        int next = historyState[0];
+        int count = historyState[1];
+        int side = pick[1];
+        int hit = pick[0];
+        bool place = op>0 && hit>=0 && side>=0 && pick[2]>=0 && pick[2]==adjacentCell(hit,side);
+        int center = op==0 ? hit : place ? pick[2] : -1;
+        int used = 0;
+        for (int i=0; i<9; ++i) {
+            Change edit = {-1,0,0,tick};
+            if (op<0 && count>0) {
+                Change old = journal[((next+255)%256)*9+i];
+                edit = {old.id,old.after,old.before,tick};
+            } else if (center>=0 && (i==4 || (wide!=0 && side>=0))) {
+                int u = i%3-1;
+                int v = i/3-1;
+                int x = center%128+(side<2 ? 0 : u);
+                int y = center/128%64+(side<2 ? u : side<4 ? 0 : v);
+                int z = center/8192+(side>=4 ? 0 : v);
+                int id = cellAt(x,y,z);
+                if (id>=0) {
+                    int old = world[z,y,x];
+                    if ((op==0 && old!=0) || (place && old==0 && id!=pick[3])) edit = {id,old,op,tick};
+                }
+            }
+            changes[i] = edit;
+            if (edit.id>=0) {
+                world[edit.id/8192,edit.id/128%64,edit.id%128] = edit.after;
+                ++used;
+            }
+        }
+        if (used>0) {
+            if (op>=0) {
+                for (int j=0; j<9; ++j) journal[next*9+j] = changes[j];
+                historyState[0] = (next+1)%256;
+                historyState[1] = min(count+1,256);
+            } else {
+                historyState[0] = (next+255)%256;
+                historyState[1] = count-1;
+            }
+        }
+    }
+}

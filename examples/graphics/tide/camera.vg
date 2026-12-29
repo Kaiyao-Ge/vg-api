@@ -1,0 +1,69 @@
+// All views, including the demolition shot, use the same vertical field of view.
+struct Pose { vec3 eye; vec3 aim; };
+const vec3 hatch = vec3(63.5,52,90.5);
+const int openingFrame = 702;
+
+cpu Pose still(int shot) {
+    if (shot==1) return {vec3(52,14,91),vec3(56,19,74)};
+    if (shot==2) return {vec3(61.5,19.5,105),hatch};
+    if (shot==3) return {vec3(60,13,103),vec3(70,18,62)};
+    return {vec3(58,18,109),vec3(61,23,55)};
+}
+
+cpu vec3 pixelRay(Pose pose, int x, int y, int w, int h) {
+    vec3 forward = normalize(pose.aim-pose.eye);
+    vec3 right = normalize(cross(forward,vec3(0,1,0)));
+    vec2 uv = vec2(2*x+1-w,2*y+1-h)*(tan(radians(24))/h);
+    return normalize(forward+uv.x*right+uv.y*cross(forward,right));
+}
+
+// Angles turn uniformly along the tilt, where interpolating world targets
+// would move much faster when close to the camera.
+cpu vec3 angles(vec3 forward) {
+    vec3 d = normalize(forward);
+    return vec3(atan(d.x,-d.z),asin(clamp(d.y,-1,1)),0);
+}
+cpu vec3 heading(vec3 a) {
+    return vec3(sin(a.x)*cos(a.y),sin(a.y),-cos(a.x)*cos(a.y));
+}
+
+cpu Pose flight(int frame) {
+    float t = frame/60.0;
+    Pose hero = still(0);
+    Pose roof = still(2);
+    float lift = smoothstep(0,4,t);
+    float track = smoothstep(5.25,9.8,t);
+    float tilt = smoothstep(8.8,11.28,t);
+    float retreat = smoothstep(18.45,22,t);
+    vec3 eye = mix(vec3(57,14.25,115),hero.eye,lift);
+    eye = mix(eye,roof.eye,track);
+    eye += vec3(-1.6,-1.1,1.9)*smoothstep(12,18.6,t);
+    eye = mix(eye,hero.eye,retreat);
+    vec3 gaze = mix(vec3(61,11.4,77),hero.aim,lift)+vec3(3,0,0)*track;
+    vec3 angle = mix(angles(gaze-eye),angles(hatch-eye),tilt);
+    // Follow free fall before easing into the wider landing shot.
+    float dt = max(0,t-openingFrame/60.0);
+    float ease = clamp(dt-2.35,0,0.4);
+    float fallTime = min(dt,2.35)+ease*(1-1.25*ease);
+    vec3 pebble = hatch-vec3(0,1.8*fallTime+4.905*fallTime*fallTime,0);
+    angle = mix(angle,angles(pebble-eye),smoothstep(0,0.5,dt));
+    angle = mix(angle,angles(vec3(67,11.25,82)-eye),smoothstep(1.30,3.25,dt));
+    angle = mix(angle,angles(vec3(69,21,62)-eye),smoothstep(15.65,18.7,t));
+    angle = mix(angle,angles(hero.aim-hero.eye),retreat);
+    if (frame>=1320 || (frame>=240 && frame<=315)) return hero;
+    return {eye,eye+50*heading(angle)};
+}
+
+cpu Pose steer(Pose pose, float dt, int dx, int dy) {
+    if (dx==0 && dy==0 && keyDown(37)+keyDown(38)+keyDown(39)+keyDown(40)==0
+        && keyDown(87)+keyDown(83)+keyDown(68)+keyDown(65)+keyDown(69)+keyDown(81)==0) return pose;
+    vec3 a = angles(pose.aim-pose.eye);
+    a.x += dt*1.1*(keyDown(39)-keyDown(37))+0.003*dx;
+    a.y = clamp(a.y+dt*1.1*(keyDown(38)-keyDown(40))-0.003*dy,-1.54,1.54);
+    vec3 forward = vec3(sin(a.x),0,-cos(a.x));
+    vec3 motion = (keyDown(87)-keyDown(83))*forward
+                + (keyDown(68)-keyDown(65))*cross(forward,vec3(0,1,0))
+                + vec3(0,keyDown(69)-keyDown(81),0);
+    vec3 eye = pose.eye+dt*(keyDown(16)==1 ? 24 : 9)*motion/max(1,length(motion));
+    return {eye,eye+50*heading(a)};
+}

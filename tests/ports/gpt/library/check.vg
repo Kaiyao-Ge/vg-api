@@ -73,11 +73,12 @@ gpu void geluPoints(Array<float> x, Array<float>& y) {
 
 cpu void main() {
     string mode = argument(0);
-    Config c = config(argument(1));
+    string name = argument(1);
+    Config c = config(name);
     string root = "build/stage27/";
-    string folder = root+argument(1);
-    string corpus = c.T==4 ? folder+"/input.txt" : root+"upstream/input.txt";
-    Text text = loadText(c,corpus,0);
+    string folder = root+name;
+    string corpus = name=="smoke" ? folder+"/input.txt" : root+"upstream/input.txt";
+    Text text = loadText(name,corpus,0);
     Array<int> tokens(c.B*c.T);
     Array<int> targets(c.B*c.T);
     Weights p = newWeights(loadWeights(c,folder+"/init.f32"));
@@ -121,7 +122,7 @@ cpu void main() {
     if (mode=="train") {
         int steps = parseInt(argument(2));
         string out = argument(3);
-        Text rest = loadText(c,corpus,1);
+        Text rest = loadText(name,corpus,1);
         Array<float> losses(steps);
         writeText(out+"/val.f32","");
         for (int done=0; done<=steps; ++done) {
@@ -130,7 +131,7 @@ cpu void main() {
                 losses[done-1] = step(c,&p,tokens,targets, done==1 || done==10 ? out+"/"+intString(done) : "");
                 if (done<=10 || done==steps) save(out+"/state"+intString(done)+".f32",c,p);
             }
-            if (c.T>4 && (done==0 || done==10 || done==100 || done==500 || done==1000)) {
+            if (name=="main" && (done==0 || done==10 || done==100 || done==500 || done==1000)) {
                 Array<float> point = {done,validate(c,p.w,rest)};
                 appendFloats(out+"/val.f32",point);
             }
@@ -149,12 +150,12 @@ cpu void main() {
     }
     if (mode=="batches") {
         // The batches as this program takes them, and the weights after loading.
-        int count = c.T==4 ? 1 : 1000;
+        int count = name=="smoke" ? 1 : 1000;
         writeText(argument(2)+"/train-batches.f32","");
         writeText(argument(2)+"/val-batches.f32","");
         Array<float> pair(2*tokens.length());
-        for (int part=0; part<(c.T==4 ? 1 : 2); ++part) {
-            Text source = loadText(c,corpus,part);
+        for (int part=0; part<(name=="smoke" ? 1 : 2); ++part) {
+            Text source = loadText(name,corpus,part);
             for (int k=0; k<(part==0 ? count : 16); ++k) {
                 batch(c,source,k,&tokens,&targets);
                 for (int i=0; i<tokens.length(); ++i) {

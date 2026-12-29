@@ -1,0 +1,178 @@
+import "bounce.vg";
+
+// Unit-depth rays, with Y down in framebuffer space. The mirror uses
+// precisely these pixels and reverses the world-space Y coordinate.
+struct Lens { mat4 clip; vec3 eye; vec3 forward; vec3 right; vec3 down; };
+Lens lens;
+mat4 sunClip;
+float tideTime;
+int tideMode;
+int tideMarks;
+const int shadowWidth = 3072;
+Depth sunlightMap(shadowWidth,shadowWidth);
+
+gpu vec3 sight(vec2 uv) {
+    vec2 at = 2*uv-1;
+    return lens.forward+at.x*lens.right+at.y*lens.down;
+}
+gpu float linearZ(float z) { return 24.0/(240-z*239.9); }
+gpu vec3 mirrorPoint(vec3 p) { return vec3(p.x,2*waterY-p.y,p.z); }
+gpu float field2(vec2 p) {
+    vec3 q = fract(p.xyx*vec3(0.1031,0.11369,0.13787));
+    q += dot(q,q.yzx+19.19);
+    return fract((q.x+q.y)*q.z);
+}
+gpu float grain2(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 s = f*f*(3-2*f);
+    return mix(mix(field2(i),field2(i+vec2(1,0)),s.x),
+               mix(field2(i+vec2(0,1)),field2(i+1),s.x),s.y);
+}
+gpu vec3 palette(int material) {
+    if (material==2) return vec3(0.38,0.32,0.24);
+    if (material==3) return vec3(0.61,0.38,0.168);
+    if (material==4) return vec3(0.92,0.338,0.047);
+    if (material==5) return vec3(0.19,0.24,0.076);
+    if (material==6) return vec3(1,0.38,0.043);
+    if (material==7) return vec3(0.065,0.91,0.88);
+    if (material==8) return vec3(0.061,0.163,0.087);
+    if (material==9) return vec3(0.145,0.12,0.117);
+    return vec3(0.135,0.155,0.17);
+}
+
+struct Buffers { vec4 base; vec4 normal; float tag; };
+gpu Buffers masonry(vec3 p, vec3 n, int material, int id, vec2 corner, float ao, vec4 rims) {
+    vec3 c = palette(material);
+    float rough = 0.82;
+    float glow = material==6 ? 1.47 : material==7 ? 0.48 : 0.0;
+    float edge = max(abs(corner.x),abs(corner.y));
+    bool mark = tideMarks!=0 && id>=0 && id/6==pick[0];
+    if (tideMode==8) {
+        vec3 index = vec3((id+1)%256,(id+1)/256%256,(id+1)/65536);
+        return Buffers{vec4(linear(index/255),1),vec4(n,-1),float(id+1)};
+    }
+    if (tideMode==1 || mark) {
+        vec2 border = (1-abs(corner))/max(fwidth(corner),0.001);
+        float rim = 1-smoothstep(0.25,mark ? 2.5 : 1.0,min(border.x,border.y));
+        if (material==1) c = vec3(0.24,0.33,0.45);
+        if (material==2) c = vec3(0.57,0.57,0.53);
+        if (material==3) c = vec3(0.91,0.66,0.36);
+        if (material==4) c = vec3(1,0.36,0.018);
+        if (material==5) c = vec3(0.26,0.48,0.092);
+        if (material==6) c = vec3(1,0.66,0.051);
+        if (material==9) c = vec3(0.185,0.23,0.32);
+        vec3 sky = vec3(0.54,0.65,0.83);
+        if (n.y>0) sky = vec3(1.13,1.11,1.04);
+        if (n.y<0) sky = vec3(0.24,0.29,0.42);
+        if (n.x<0) sky = vec3(0.93,0.81,0.64);
+        if (n.x>0) sky = vec3(0.33,0.42,0.57);
+        if (material==4 || material==6) sky = mix(sky,vec3(1.0,0.97,0.82),0.53);
+        c *= sky*(0.22+0.78*ao*ao);
+        float rangeFade = smoothstep(56,120,distance(p,lens.eye));
+        c = mix(c,vec3(0.26,0.45,0.62),0.47*rangeFade);
+        float lineWeight = mix(0.73,0.24,smoothstep(0.20,0.75,max(fwidth(corner.x),fwidth(corner.y))));
+        c = mix(c,vec3(0.008,0.024,0.041),lineWeight*rim);
+        if (mark) c = mix(c,id%6==pick[1] ? vec3(1,0.48,0.03) : vec3(0.18,0.79,1),0.33+0.66*rim);
+        return Buffers{vec4(c,rough),vec4(n,-1),float(id+1)};
+    }
+    if (tideMode==2) return Buffers{vec4(vec3((0.33+0.23*n.y-0.12*n.x)*ao),1),vec4(n,-1),float(id+1)};
+    vec2 st = abs(n.y)>0.5 ? p.xz : vec2(abs(n.x)>0.5 ? p.z : p.x,p.y);
+    float vein = grain2(st*vec2(0.56,1.6));
+    float pore = grain2(st*vec2(3.2,6.7)+vein);
+    vec2 block = st*vec2(0.25,0.5);
+    block.x += 0.5*floor(block.y);
+    float shade = field2(floor(block));
+    vec2 gap = abs(fract(block)-0.5)*vec2(4,2);
+    float seam = 1-smoothstep(0.006,0.057,min(2-gap.x,1-gap.y)+0.028*(pore-0.5));
+    c *= (0.58+0.32*vein+0.38*pore+0.2*shade);
+    if (material==2 || material==3 || material==9) c *= 1.0-0.72*seam;
+    if (material==4 || material==6) {
+        vec2 q = p.xy-vec2(72,27);
+        float r = length(q);
+        float a = atan(q.y,q.x+0.00001);
+        float ribs = abs(fract(a*5.092958+0.5)-0.5);
+        float trim = abs(fract(2*r)-0.5);
+        float flute = smoothstep(0.28,0.49,trim);
+        if (p.z>50 && p.z<60 && abs(n.z)>0.7 && r>9 && r<16) {
+            c *= (0.8+0.34*flute)*(0.56+0.44*smoothstep(0.004,0.044,ribs));
+            if (material==6) glow *= 0.56+1.35*(1-smoothstep(0.12,0.19,abs(r-10.53)));
+        }
+    }
+    if (material==7) {
+        glow *= 0.49+smoothstep(0.77,1,edge)+0.4*abs(n.y);
+        c *= 0.61+0.36*sin(3.1*p.y+2*vein)+0.32*pore;
+    }
+    float fine = grain2(13.0*st+vec2(1.6*pore,0.37*vein));
+    float crack = 1-smoothstep(0.004,0.039,abs(0.48-vein+0.091*pore+0.03*fine));
+    float chip = 1-smoothstep(0.09,0.31,fine);
+    c *= (0.79+0.42*fine)*(1-0.25*crack-0.16*chip);
+    vec4 exposed = smoothstep(0.885+0.06*pore,1,vec4(-corner.x,corner.x,-corner.y,corner.y))*rims;
+    float rim = max(max(exposed.x,exposed.y),max(exposed.z,exposed.w));
+    c *= 1+rim*(1.07+0.99*vein);
+    float wet = 1-smoothstep(0.1,2.8,p.y-waterY+vein*0.8);
+    c *= 1-0.41*wet;
+    rough = material==4 ? 0.32 : 0.85-0.58*wet;
+    return Buffers{vec4(c,rough),vec4(n*ao,glow),float(id+1)};
+}
+gpu vec3 skyColor(vec3 d) {
+    return mix(vec3(0.138,0.30,0.38),vec3(0.022,0.081,0.15),smoothstep(0,0.62,d.y));
+}
+gpu vec3 shadeSurface(vec3 p, vec3 v, vec4 base, vec4 normal, Depth map) {
+    if (normal.w<0) return base.rgb;
+    vec3 n = normalize(normal.xyz);
+    float ao = length(normal.xyz);
+    vec3 l = normalize(sunDir);
+    float sun = max(0.0,dot(n,l));
+    if (sun>0) sun *= shadowTest(map,sunClip,p+0.16*n,n);
+    float facing = 0.64+0.35*n.y-0.19*n.x;
+    if (tideMode==5) return vec3(0.88*sun);
+    if (tideMode==6) return vec3(shadowTest(map,sunClip,p+0.16*n,n));
+    float wet = exp(-0.1*abs(p.y-waterY));
+    float sea = smoothstep(100,125,130-p.z);
+    float backlight = max(0.0,0.45*n.y-0.78*n.z-0.28*n.x);
+    float open = probe(indirectField,p+n*1.4).a;
+    vec3 bounce = probe(indirectField,p+n*1.6).rgb;
+    vec3 wash = probe(broadField,p+n*4.1).rgb;
+    float caustic = pow(max(0.0,1-3.2*abs(0.51-grain2(0.54*p.xz+p.y*0.87+0.22*tideTime))),5);
+    vec3 indirect = vec3(0.099,0.154,0.235)*facing + vec3(0.06,0.33,0.42)*backlight;
+    indirect += vec3(0.01,0.066,0.064)*wet*(1+1.6*caustic);
+    indirect += vec3(0.076,0.26,0.32)*sea;
+    indirect *= 0.35+0.65*open;
+    indirect += 0.81*bounce + 1.03*wash;
+    float power = 10+90*(1-base.a);
+    float specular = pow(max(0.0,dot(n,normalize(l+v))),power)*(1-base.a);
+    vec3 c = (base.rgb+specular)*sun*vec3(3.0,1.9,0.98);
+    c += indirect*base.rgb*ao*ao;
+    float edgeLight = pow(max(0.0,1-dot(n,v)),3);
+    c += vec3(0.023,0.088,0.124)*edgeLight*wet*ao;
+    float gloss = pow(max(0.0,1-base.a),2);
+    c += (0.23+0.77*edgeLight)*wash*gloss;
+    // Glossy ledges catch a much wider lobe of the reflected radiance
+    // field than the specular image on the water below them.
+    if (n.y>0.5) {
+        vec3 beyond = p+20*reflect(-v,n);
+        vec3 sheen = probe(broadField,beyond).rgb;
+        sheen += 0.65*probe(broadField,beyond+vec3(-7,3,0)).rgb;
+        c += sheen*ao*wet*(0.32+edgeLight);
+    }
+    c += base.rgb*normal.w;
+    return c;
+}
+gpu void illuminate(Depth z, Image<vec4> base, Image<vec4> normals, Depth map, int mirror, Image<vec4>& result) {
+    parallel for (int y, int x : range(result.length(0),result.length(1))) {
+        vec2 uv = (vec2(x,y)+0.5)/vec2(result.length(1),result.length(0));
+        vec3 ray = sight(uv);
+        vec3 eye = lens.eye;
+        if (mirror!=0) {
+            ray.y = -ray.y;
+            eye = mirrorPoint(eye);
+        }
+        vec3 p = eye+linearZ(z[y,x])*ray;
+        vec3 c = tideMode==1 ? vec3(0.48,0.72,0.92) : tideMode==2 ? vec3(0.075,0.12,0.18) : skyColor(normalize(ray));
+        if (z[y,x]<1) c = shadeSurface(p,-normalize(ray),base[y,x],normals[y,x],map);
+        if (tideMode==7) c = vec3(1-sample(map,uv,0));
+        else if (tideMode>4 && z[y,x]==1) c = vec3(0);
+        result[y,x] = vec4(c,length(p-eye));
+    }
+}

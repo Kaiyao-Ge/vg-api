@@ -341,11 +341,13 @@ cpu void main() {
 
 `string readText(string path)`、`void writeText(string path, string text)`、`void appendText(string path, string text)`。读写 UTF-8 文本文件。
 
-### loadFloats, floatCount, readFloats, writeFloats, appendFloats
+### loadFloats, floatCount, readFloats, writeFloats, appendFloats, replaceFloats
 
 `Array<float> loadFloats(string path, int limit)`。读取整个文件。文件为空或超过 `limit` 个数时程序报错结束。
 
 `int floatCount(string path)`、`void readFloats(string path, a)`、`void writeFloats(string path, a)`、`void appendFloats(string path, a)`。数的个数、读满数组 `a`、写出、追加。`readFloats` 要求文件中数的个数与数组长度相同。
+
+`void replaceFloats(string path, a)` 将数组写入同一目录下的新文件，成功关闭后以原子方式将其重命名为 `path`。调用失败时，`path` 处已有的文件保持不变。替换只影响 `path` 对应的目录项（若为符号链接，替换链接本身），其他硬链接仍指向旧文件，新文件的权限可能与旧文件不同。
 
 文件是小端 32 位浮点数，没有文件头。读写时遇到 NaN 或无穷大都报错。
 

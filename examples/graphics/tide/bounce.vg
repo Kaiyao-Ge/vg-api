@@ -1,0 +1,69 @@
+// Two world units per probe. Stack the XZ slices in one image, keeping
+// their half-texel borders separate when sampling between adjacent heights.
+Image<vec4> indirectField(2048,64);
+Image<vec4> broadField(2048,64);
+gpu vec4 probe(Image<vec4> field, vec3 p) {
+    vec3 at = clamp(p*0.5,vec3(0.5),vec3(63.5,31.5,63.5));
+    float layer = floor(at.y-0.5);
+    vec2 uv = vec2(at.x/64,(at.z+64*layer)/2048);
+    return mix(sample(field,uv,0),sample(field,uv+vec2(0,1.0/32),0),at.y-0.5-layer);
+}
+gpu void seedLight(Depth map, Image<vec4>& seeds) {
+    parallel for (int row, int x : range(2048,64)) {
+        int y = row/64;
+        int z = row%64;
+        int solids = 0;
+        vec3 energy = vec3(0);
+        for (int k=0; k<8; ++k) {
+            int m = world[2*z+k/4,2*y+k/2%2,2*x+k%2];
+            if (m!=0) ++solids;
+            if (m==6) energy += vec3(0.51,0.145,0.013);
+            if (m==7) energy += vec3(0.016,0.54,0.64);
+        }
+        vec3 p = 2*vec3(x,y,z)+1;
+        vec3 q = (sunClip*vec4(p,1)).xyz;
+        float depth = 240*(sample(map,q.xy*0.5+0.5,0)-q.z);
+        if (abs(depth)<1.15) energy += vec3(0.85,0.37,0.088);
+        if (depth>1.15) energy += vec3(0.065,0.065,0.055);
+        seeds[row,x] = vec4(energy,1-solids/8.0);
+    }
+}
+gpu void diffuseLight(Image<vec4> seeds, Image<vec4> prev, Image<vec4>& next) {
+    parallel for (int y, int x : range(2048,64)) {
+        vec4 source = seeds[y,x];
+        vec3 sum = prev[y,max(x-1,0)].rgb+prev[y,min(x+1,63)].rgb+
+                   prev[y>=64 ? y-64 : y,x].rgb+prev[y<1984 ? y+64 : y,x].rgb+
+                   prev[y%64>0 ? y-1 : y,x].rgb+prev[y%64<63 ? y+1 : y,x].rgb;
+        next[y,x] = vec4(source.rgb+0.15*source.a*sum,source.a);
+    }
+}
+// A wider filter carries a low-frequency color wash across the chamber.
+// It reads the same edited emissive cells and solar samples as diffuseLight.
+gpu void spreadLight(Image<vec4> prev, Image<vec4>& next, int axisIndex) {
+    parallel for (int j, int x : range(2048,64)) {
+        vec3 sum = vec3(0);
+        for (int i=-9; i<=9; ++i) {
+            int u = axisIndex==0 ? clamp(x+i,0,63) : x;
+            int y = axisIndex==1 ? clamp(j/64+i,0,31) : j/64;
+            int z = axisIndex==2 ? clamp(j%64+i,0,63) : j%64;
+            sum += prev[64*y+z,u].rgb*(10-abs(i));
+        }
+        next[j,x] = vec4(0.01*sum,1);
+    }
+}
+cpu void updateLighting(Depth map) {
+    Image<vec4> seeds(2048,64);
+    seedLight(map,&seeds);
+    Image<vec4> prev = seeds;
+    for (int i=0; i<8; ++i) {
+        Image<vec4> next(2048,64);
+        diffuseLight(seeds,prev,&next);
+        prev = next;
+    }
+    indirectField = prev;
+    Image<vec4> a(2048,64);
+    Image<vec4> b(2048,64);
+    spreadLight(prev,&a,0);
+    spreadLight(a,&b,1);
+    spreadLight(b,&broadField,2);
+}
