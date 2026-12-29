@@ -119,5 +119,7 @@ jobs:
         env:
           VK_INSTANCE_LAYERS: VK_LAYER_KHRONOS_validation
           VK_LAYER_VALIDATE_SYNC: "1"
+          # Ubuntu 24.04's validation layer misses timeline semaphore waits when staging buffers are reused.
+          VG_TEST_STORAGE: mapped
         run: |
           VG_TEST_VULKAN=llvmpipe python3 -m tests test_spirv test_diagnostics
