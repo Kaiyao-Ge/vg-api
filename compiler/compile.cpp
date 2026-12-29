@@ -38,7 +38,7 @@ Program compile(string_view input, Place end, const Options& options) {
   if (end >= Place::Streams) lowerStreams(program), keepElements(program, joinLoops(program));
   if (end >= Place::Logical) share(program);
   if (end >= Place::Target) program = adapt(std::move(program), options.target, options.reference);
-  if (end >= Place::Plan) finalize(program, options.reference && program.target == "vulkan");
+  if (end >= Place::Plan) finalize(program, options.reference);
   return program;
 }
 

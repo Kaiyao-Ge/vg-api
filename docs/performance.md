@@ -110,6 +110,16 @@ The runtime tracks up to 64 rectangles per array. When the table is full, a new 
 
 To see which loops have a second version, use [`vg check FILE --plan`](cli.md#explain) or `--dump-plan`. At the end of the program, `layout_copies` shows how many copies were made. To compare the times, set the environment variable `VG_LAYOUT=off`, and the program always reads the originals.
 
+## How native runs two-dimensional loops
+
+For some two-dimensional `parallel for` loops, the compiler can prove that each iteration writes a distinct output and reads the right version of every input. It checks any remaining assumptions about dimensions, indices and row strides before starting the loop. If the proof fails or a check fails, VG runs the original loop with its usual diagnostics.
+
+On this path the compiler can compute four adjacent results together, keeping the additions for each result in their original order. For a grid update it can separate the interior from the edges. The runtime can divide consecutive rows among several threads or let the caller handle a small loop alone.
+
+Set the environment variable `VG_TRACE=1` before running with `--target native`. A `vg_rows` line on standard error reports one scheduled loop. A `vg_steps` line reports several updates that used the same row assignments and synchronized between steps. In both cases `threads` includes the caller. The original loop emits neither line.
+
+For a timing comparison, unset `VG_TRACE` and run the same program twice in separate processes, first with `VG_THREADS=1` and then with `VG_THREADS` unset. The first run keeps the compiler's loop optimizations and uses only the calling thread for these loops.
+
 ## Writing faster programs
 
 - Use `Array<T,2>` and `Array<T,3>` for multidimensional data. The compiler can prove such indices safe more easily than indices computed by hand as `y*w+x`.

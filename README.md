@@ -98,7 +98,7 @@ cpu void main() {
 - **Whole-array operations.** `map`, `filter`, `scan`, `sum` and `scatterAdd` can be combined. Later computations and instanced draws use the length of a filter result directly on the GPU. Some of the steps are fused into one dispatch. See [the rules](docs/performance.md#which-steps-are-fused).
 - **The standard library is written mainly in VG.** This includes the cameras, shadows and instanced drawing. Their source is in [lib/graphics.vg](lib/graphics.vg). `map`, filters, reductions, scans, accumulation by key and rasterization need support in the compiler.
 - **VG code can be part of a C++ project.** The CMake function `vg_add_module` compiles VG code and generates a C++ interface. VG programs can also call C and C++ functions. See [Calling C and C++, and being called](docs/interop.md).
-- **Compute also runs on the CPU.** Compute code that uses only scalars and arrays can be compiled to a CPU program without changes. It runs on a single thread.
+- **Compute also runs on the CPU.** Compute code that uses only scalars and arrays can be compiled to a CPU program without changes. Some two-dimensional `parallel for` loops can use several CPU threads.
 
 ## Performance
 
@@ -133,7 +133,7 @@ You need only the `vg` command to write and run VG programs. Programs that call 
 | Target | Where `gpu` functions run | Requires |
 |---|---|---|
 | `vulkan` (default) | On the GPU, compute and graphics | A driver that supports Vulkan 1.3 |
-| `native` | On a single CPU thread, compute only | Nothing |
+| `native` | On the CPU, compute only | Nothing |
 
 A program that contains only CPU functions is built for `native` and does not use the GPU.
 
@@ -171,7 +171,7 @@ VG is an experimental project. The syntax and the rules may change before the fi
 
 - The downloads are for x86-64 processors running Windows 10 or later, or Linux. The Linux download runs on Ubuntu 18.04 and later. The `vulkan` target requires a GPU that supports Vulkan 1.3.
 - The only numeric types are 32-bit `int` and `float`, and vectors and 4×4 matrices of `float`.
-- The `native` target runs on a single thread and supports compute only. Its `gpu` functions cannot use vectors or matrices.
+- The `native` target supports compute only. Its `gpu` functions cannot use vectors or matrices.
 - Ray tracing, geometry shaders, tessellation and mesh shaders are not supported yet.
 - There is no debugger or package manager yet.
 

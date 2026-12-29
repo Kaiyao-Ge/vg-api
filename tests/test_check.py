@@ -106,6 +106,25 @@ class CheckTest(unittest.TestCase):
         self.assertTrue(gpu["plan"])
         self.assertEqual(sorted(self.root.rglob("*")), before)
 
+    def test_schedule_plan(self):
+        from .test_schedule import NEIGHBORS, PITCH
+        path = self.put("neighbors.vg", NEIGHBORS)
+        native, reduction = self.report(path, self.put("pitch.vg", PITCH), "--target", "native", "--plan")
+        batch = native["plan"][0]
+        schedule = batch["schedule"]
+        self.assertEqual(schedule["strategy"], "interior")
+        self.assertTrue(schedule["swapped"])
+        self.assertTrue(schedule["guards"])
+        self.assertEqual(reduction["plan"][0]["schedule"]["strategy"], "reduction4")
+        shown = subprocess.check_output([tools.VG, "build", path, "--out", self.root / "out",
+                                         "--target", "native", "--dump-plan"], encoding="utf8")
+        self.assertIn(f"schedule interior candidate, axes swapped, guards={len(schedule['guards'])}", shown)
+
+        vulkan, = self.report(path, "--target", "vulkan", "--plan")
+        batch = vulkan["plan"][0]
+        self.assertIsNone(batch["schedule"])
+        self.assertEqual(vulkan["plan"][batch["fast"]]["schedule"], {"strategy": "shader", "swapped": True})
+
     def test_versions_and_checks(self):
         from .test_versions import SCATTER
         shift = """Array<int> values(4);
@@ -121,5 +140,12 @@ cpu void main() { shift(4); print(values[0]); }"""
             self.assertEqual(batch["loops"][0]["site"]["path"], path.as_posix())
             self.assertIn("write", {a["access"] for a in batch["arrays"]})
         self.assertTrue(result["plan"][batch["fast"]]["tests"])
+        native, = self.report(path, "--target", "native", "--plan")
+        schedule = native["plan"][0]["schedule"]
+        self.assertEqual(schedule["strategy"], "original")
+        self.assertIn("2D", schedule["reason"])
+        shown = subprocess.check_output([tools.VG, "build", path, "--out", self.root / "out",
+                                         "--target", "native", "--dump-plan"], encoding="utf8")
+        self.assertIn("schedule original, " + schedule["reason"], shown)
         result, = self.report(self.put("scatter.vg", SCATTER), "--plan")
         self.assertTrue(any(c["kind"] == "writers" and c["array"] == "b" for c in result["plan"][0]["checks"]))

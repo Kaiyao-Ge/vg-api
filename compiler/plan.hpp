@@ -4,5 +4,5 @@
 
 namespace vg {
 // Runs once, after all rewrites. Consecutive draws with identical attachments can share a batch.
-void finalize(Program& program, bool sequential);
+void finalize(Program& program, bool reference);
 }

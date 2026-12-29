@@ -33,7 +33,9 @@ function(vg_options target)
 endfunction()
 
 # One runtime for each place where gpu functions can run.
+find_package(Threads REQUIRED)
 add_library(vg_native OBJECT EXCLUDE_FROM_ALL runtime/compute.cpp)
+target_link_libraries(vg_native PUBLIC Threads::Threads)
 target_compile_definitions(vg_native PUBLIC VG_COMPUTE)
 set(runtimes native)
 # The headers are enough. The launcher loads Vulkan when it opens a device.
@@ -94,7 +96,6 @@ file(GLOB sources CONFIGURE_DEPENDS compiler/*.cpp)
 list(REMOVE_ITEM sources "${PROJECT_SOURCE_DIR}/compiler/main.cpp")
 add_library(compiler STATIC ${sources})
 target_compile_definitions(compiler PUBLIC _GLIBCXX_ASSERTIONS PRIVATE VG_VERSION="${PROJECT_VERSION}")
-find_package(Threads REQUIRED)
 target_link_libraries(compiler PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 add_executable(vg compiler/main.cpp)
 target_link_libraries(vg PRIVATE compiler)

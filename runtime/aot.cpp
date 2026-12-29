@@ -2,9 +2,12 @@
 // fixed-width scalars and borrowed C strings. C++ owns all lifetime and cleanup.
 #ifdef VG_COMPUTE
 #include "compute.hpp"
+#include "rows.hpp"
+#include "schedule.hpp"
 #endif
 #include "aot.hpp"
 #include "platform.hpp"
+#include <cstdio>
 #include <iostream>
 #include <optional>
 #include <utility>
@@ -53,6 +56,9 @@ struct vg::State {
   std::vector<Binding> names{};
   std::vector<ArrayView> levels{};
   bool stale = false;  // The result of vg_turned needs new contents.
+#ifdef VG_COMPUTE
+  RowTeam team{};
+#endif
 
   template<typename T> T& save(T value) {
     objects.push_back(std::make_unique<Object>(std::move(value)));
@@ -138,6 +144,17 @@ ArrayView* vg_turned(State* s, ArrayView* v, int at, int step, int rows, int col
 }
 int vg_stale(State* s) { return std::exchange(s->stale, false); }
 #ifdef VG_COMPUTE
+int vg_scratch(ArrayView* v) {
+  return !v->whole && !v->length && v->version.use_count() <= 1;
+}
+void vg_steps(State* s, int rows, int cols, int steps, void* context, vg::RowTeam::Step step) {
+  int count = s->team.repeat(rows, cols, steps, context, step);
+  if (tracing()) std::fprintf(stderr, "vg_steps rows=%d cols=%d steps=%d threads=%d\n", rows, cols, steps, count);
+}
+void vg_rows(State* s, int rows, int cols, int cost, void* context, vg::RowTeam::Kernel kernel) {
+  int count = s->team.run(rows, cols, cost, context, kernel);
+  if (tracing()) std::fprintf(stderr, "vg_rows rows=%d cols=%d cost=%d threads=%d\n", rows, cols, cost, count);
+}
 void* vg_address(ArrayView* v, int length) {
   if (length && !v->length) return nullptr;
   return vg::address(length ? *v->length : *v);

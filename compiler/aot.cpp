@@ -11,7 +11,9 @@
 #include "instructions.hpp"
 #include "llvmtext.hpp"
 #include "native.hpp"
+#include "schedule.hpp"
 #include "shapes.hpp"
+#include "streams.hpp"
 
 namespace vg {
 using namespace llvm;
@@ -83,6 +85,7 @@ struct Generator {
 
   // The current function.
   bool kernel = false, stable = false;  // Stable: no array length can change while the kernel runs.
+  bool scheduled = false;
   Table<Val> slots = {}, lengths = {};
   Table<std::array<Val, 3>> slices = {};  // The elements, live length and capacity of each array of a kernel.
   Val ctx = {}, state = {}, data = {}, runtime = {}, imports = {}, mark = {}, lane = {};
@@ -228,11 +231,20 @@ struct Generator {
     return size;
   }
 
+  // The proof covers each intermediate subscript and the row-major
+  // prefixes. Keeping their arithmetic wide lets LLVM see adjacent loads
+  // without a no-wrap promise on ordinary VG integers.
+  Val wideIndex(Node at) {
+    if (!is(at, Add, Sub, Mul)) return b.cast("sext", expr(at), WIDE);
+    const Val left = wideIndex(at->args[0]), right = wideIndex(at->args[1]);
+    return b.op(at->op == Add ? "add" : at->op == Sub ? "sub" : "mul", left, right);
+  }
+
   Val access(Node node) {
     Node a = node->args[0], value = node->args.size() > 2 ? node->args[2] : Node();
     Type kind = a->type->element;
     if (kernel) {
-      Vals path{expr(node->args[1])};
+      Vals path{scheduled ? wideIndex(node->args[1]) : expr(node->args[1])};
       if (!node->name.empty()) path.push_back(whole(field(kind, node->name)));
       const Val to = b.step(b.cast("bitcast", slices.at(a->name)[0], pointer(type(kind))), path);
       if (!value) return b.load(to);
@@ -707,8 +719,10 @@ struct Generator {
   }
 
   void statement(Node s) {
-    if (s->op == For && !kernel)
+    if (s->op == For && !kernel) {
+      if (p.target == "native" && repeated(s)) return;
       if (auto span = continuous(s)) return window(s, *span);
+    }
     if (!is(s, Let, Assign, Store, Call, Sequence, Present, Clear) || !holds({s})) return step(s);
     // Temporary handles are released after their statement, so that the next write does not copy shared storage.
     const Val mark = rt("mark", WHOLE);
@@ -921,7 +935,7 @@ struct Generator {
   }
 
   // Give the launch its own outputs before any of them is written.
-  void prepare(const Batch& batch, Val n, const Table<Val>& known) {
+  void prepare(const Batch& batch, Val n, const Table<Val>& known, const Vals& shape = {}) {
     auto& access = batch.accesses[0];
     Node count = batch.loops[0]->args[1];
     std::vector<std::tuple<string_view, Type, string_view>> given;
@@ -952,7 +966,8 @@ struct Generator {
         } else {
           auto order = access.writesEach.get(key);
           for (int k = 0; k < int(count->args.size()); ++k) {
-            const Val side = expr(count->args[order.empty() ? k : order[k]]);
+            const int axis = order.empty() ? k : order[k];
+            const Val side = shape.empty() ? expr(count->args[axis]) : shape[axis + 1];
             sides.push_back({side, call("vg_axis", WHOLE, {get(previous), whole(k)})});
           }
         }
@@ -964,6 +979,11 @@ struct Generator {
       const Val from = get(previous);
       local(key, rt("successor", POINTER, {from, b.cast("zext", keep, WHOLE)}));
     }
+    if (!batch.schedule) prepareOwners(batch);
+    for (auto& [key, mode] : batch.resources)
+      if (key.ends_with(".vertices") && writes(mode)) rt("edit", NONE, {get(resource(key)), whole(-1)});
+  }
+  void prepareOwners(const Batch& batch) {
     for (auto& [key, name] : batch.owners) {
       Val size = capacity(name);
       if (auto sparse = batch.sparseKeys.find(key)) {
@@ -972,8 +992,6 @@ struct Generator {
       }
       local(key, allocate(INTEGERS, {size}, nothing, "Data", "Gpu"));
     }
-    for (auto& [key, mode] : batch.resources)
-      if (key.ends_with(".vertices") && writes(mode)) rt("edit", NONE, {get(resource(key)), whole(-1)});
   }
   // The mesh that a resource belongs to, or the resource itself.
   static string_view resource(string_view key) {
@@ -1133,6 +1151,17 @@ struct Generator {
     else submit();
   }
 
+  // The guard sees the same dimensions as the kernel, even when prepare
+  // switches storage. Reuse only axes captured for this invocation.
+  Table<Node, Node> captureAxes(Node loop) {
+    Table<Node, Node> axes;
+    for (auto& [name, length] : hiddenAxes(p, {loop})) {
+      local(name, expr(length));
+      if (length->op == Axis) axes[length] = make(Global, I32, {}, name);
+    }
+    return axes;
+  }
+
   void dispatch(int number, const Batch& batch, const Function& fn) {
     Node loop = unfold(batch.loops.at(0)), count = loop->args[1];
     auto& access = batch.accesses.at(0);
@@ -1142,8 +1171,9 @@ struct Generator {
     Node out = !direct && loop->op != Reduce ? loop->body.back()->args[0] : Node();
     std::vector<string_view> covered;
     if (direct && loop->args.size() == 2) covered = dispatchArrays(p, batch, loop);
-    for (auto& [name, length] : hiddenAxes(p, {loop})) local(name, expr(length));
-    const Val n = rt("extent", WHOLE, index(count) + Vals{site});
+    const auto axes = captureAxes(loop);
+    const Vals shape = index(count);
+    const Val n = rt("extent", WHOLE, shape + Vals{site});
     Table<Val> known;
     for (auto key : covered) {
       const Val length = known[key] = rt("length", WHOLE, {get(batch.origin(key))});
@@ -1165,7 +1195,32 @@ struct Generator {
     // A launch that fails its checks changes nothing.
     const bool temporaries = !batch.versions.empty() || !batch.owners.empty();
     const Val mark = temporaries ? rt("mark", WHOLE) : Val();
-    prepare(batch, n, known);
+    prepare(batch, n, known, shape);
+    auto checked = [&] { checkedBody(number, batch, fn, loop, n); };
+    if (batch.schedule) {
+      const Val safe = scheduleGuard(batch, axes, b.compare('s', Greater, n, zero));
+      b.either(safe, [&] { rows(number, batch, fn, shape); }, checked);
+    } else checked();
+    if (out) rt("publish", NONE, {get(out->name), n});
+    commit(batch);
+    if (temporaries) rt("release", NONE, {mark, nothing});
+  }
+
+  Val scheduleGuard(const Batch& batch, const Table<Node, Node>& axes, Val safe) {
+    for (Node test : batch.schedule->tests) safe = b.op("and", safe, expr(substitute(test, axes)));
+    // A successor already has separate storage. In-place writes still
+    // have to exclude a second parameter reading through the same handle.
+    for (auto& [x, kind, mode] : batch.arrays) {
+      if (!writes(mode) || batch.versions.has(x) || batch.owners.has(x)) continue;
+      for (auto& [y, t, use] : batch.arrays)
+        if (x != y && kind == t && reads(use))
+          safe = b.op("and", safe, b.compare('u', NotEqual, get(x), get(y)));
+    }
+    return safe;
+  }
+
+  void checkedBody(int number, const Batch& batch, const Function& fn, Node loop, Val n) {
+    if (batch.schedule) prepareOwners(batch);
     const auto scalars = captures(p, fn, loop);
     Vals actuals{ctx, n};
     for (auto& [key, _, mode] : batch.arrays) {
@@ -1177,9 +1232,191 @@ struct Generator {
     for (auto name : scalars) actuals.push_back(get(name));
     // The kernel has a state of its own, but shares the types and strings of the module.
     b.call(Generator(*this).body(number, loop, batch.arrays, scalars, actuals), actuals);
-    if (out) rt("publish", NONE, {get(out->name), n});
-    commit(batch);
-    if (temporaries) rt("release", NONE, {mark, nothing});
+  }
+
+  // Only a whole-array replacement with stable arguments can reuse the two
+  // buffers. A shared snapshot, an alias or a failed proof keeps the CPU loop
+  // and all its original dispatch boundaries.
+  bool repeated(Node s) {
+    if (s->body.size() != 1 || s->body[0]->op != Call || s->args[0]->op != Let) return false;
+    Node invoke = s->body[0];
+    auto fn = p.functions.find(invoke->name);
+    if (!fn || !fn->entry() || fn->body.size() != 1 || !p.entering.get(invoke->name).empty()) return false;
+    auto range = countedRange(s);
+    if (!range || range->start || range->bound->type != I32 || !is(range->bound, Literal, Var) ||
+        same(range->bound, range->index)) return false;
+    for (Node arg : invoke->args)
+      if (arg->op != Var || arg->type->name != "Array" || arg->type->rank != 2) return false;
+    auto it = std::ranges::find(p.plan, invoke->name, &Batch::function);
+    if (it == p.plan.end() || !it->schedule || !it->schedule->interior || it->versions.size() != 1 ||
+        !it->owners.empty() || !it->accesses[0].conflicts.empty()) return false;
+    const Batch& batch = *it;
+    auto& [next, version] = batch.versions.rows.front();
+    auto& [old, keep] = version;
+    if (keep != false || !fn->writable.has(old) || !batch.accesses[0].writesEach.has(next) ||
+        !std::ranges::any_of(batch.schedule->accesses, [&](auto& a) { return a.array->name == old; })) return false;
+    for (auto& [key, kind, mode] : batch.arrays)
+      if (key != next && (mode != "read" || !has(fn->params, var(kind, key)))) return false;
+    if (contain(fn->body, Global)) return false;
+
+    const Val steps = expr(range->bound);
+    b.when(b.compare('s', Greater, steps, zero), [&] { region(s, batch, *fn, steps); });
+    return true;
+  }
+
+  void region(Node s, const Batch& batch, const Function& fn, Val steps) {
+    Node launch = batch.loops[0], invoke = s->body[0];
+    auto& [next, version] = batch.versions.rows.front();
+    auto old = version.first;
+    const Vals args = exprs(invoke->args);
+    auto outer = std::exchange(slots, {});
+    for (size_t i = 0; i < args.size(); ++i) local(fn.params[i]->name, args[i]);
+    const Val grid = get(old);
+    Val safe = b.compare('s', Greater, steps, one);
+    safe = b.op("and", safe, b.compare('s', Equal, call("vg_scratch", WHOLE, {grid}), one));
+    const Val storage = call("vg_address", POINTER, {grid, zero});
+    for (size_t i = 0; i < args.size(); ++i)
+      if (fn.params[i]->name != old)
+        safe = b.op("and", safe, b.compare('u', NotEqual, storage, call("vg_address", POINTER, {args[i], zero})));
+    const auto axes = captureAxes(launch);
+    b.either(scheduleGuard(batch, axes, safe), [&] {
+      const Val mark = rt("mark", WHOLE);
+      local(next, rt("successor", POINTER, {grid, zero}));
+      rows(int(&batch - p.plan.data()), batch, fn, index(launch->args[1]), steps);
+      // After an even number of writes the result is already in the caller's buffer.
+      b.when(b.cast("trunc", steps, I1), [&] { commit(batch); });
+      rt("release", NONE, {mark, nothing});
+    }, [&] {
+      slots = std::move(outer);
+      step(s);
+    });
+  }
+
+  // The callback sees only plain values and element pointers. Its stack frame on
+  // the caller stays alive until all slices have returned.
+  void rows(int number, const Batch& batch, const Function& fn, const Vals& shape, Val steps = {}) {
+    const Schedule& plan = *batch.schedule;
+    const auto scalars = captures(p, fn, plan.loop);
+    Set<> arrays, sizes;
+    for (Node node : walk(plan.loop->body)) {
+      if (is(node, Load, Store)) arrays.add(node->args[0]->name);
+      if (node->op == Length) sizes.add(node->args[0]->name);
+    }
+    Vals fields{shape[1], shape[2]};
+    for (auto key : arrays) fields.push_back(call("vg_address", POINTER, {get(key), zero}));
+    for (auto key : sizes) fields.push_back(rt("length", WHOLE, {get(key)}));
+    for (auto key : scalars) fields.push_back(get(key));
+    std::string members;
+    for (Val field : fields) members += join(members.empty() ? "" : ", ", field.kind);
+    const Kind frame = text("{", members, "}");
+    const Val context = entry.local(frame);
+    for (size_t i = 0; i < fields.size(); ++i) b.store(fields[i], b.step(context, {zero, whole(i)}));
+
+    const bool repeat = !steps.ref.empty();
+    auto name = text(repeat ? "steps" : "rows", number, plan.swap ? ".swap" : "",
+                     plan.reduction ? ".four" : plan.interior ? ".interior" : "");
+    if (!module.known.contains(name)) {
+      std::vector<Kind> params{POINTER, WHOLE, WHOLE};
+      if (repeat) params.push_back(WHOLE);
+      auto& worker = module.function(name, NONE, params, "internal");
+      Generator{p, launches, module, strings, api, {}, types}.rowBody(worker, batch, frame, arrays, sizes, scalars);
+    }
+    const Val cost = plan.reduction ? expr(plan.reduction->args[1]->args[1]) : one;
+    const Kind callback = repeat ? "void (i8*, i32, i32, i32)*" : "void (i8*, i32, i32)*";
+    const Val worker{callback, module.known.at(name)->address().ref};
+    rt(repeat ? "steps" : "rows", NONE, {shape[1 + plan.swap], shape[2 - plan.swap], repeat ? steps : cost,
+                                        b.cast("bitcast", context, POINTER), worker});
+  }
+
+  void rowBody(Symbol& worker, const Batch& batch, Kind frame, const Set<>& arrays, const Set<>& sizes,
+               const std::vector<string_view>& scalars) {
+    kernel = stable = scheduled = true;
+    entry = {&worker, &worker.block("entry")}, b = {&worker, &worker.block("body")};
+    const Val ptr = b.cast("bitcast", worker.args[0], pointer(frame));
+    int field = 0;
+    auto take = [&] { return b.load(b.step(ptr, {zero, whole(field++)})); };
+    const Val first = take(), second = take();
+    for (auto key : arrays) slices[key][0] = take();
+    for (auto key : sizes) lengths[key] = take();
+    for (auto key : scalars) local(key, take());
+    if (worker.args.size() == 4) {
+      auto& [next, version] = batch.versions.rows.front();
+      const Val odd = b.cast("trunc", worker.args[3], I1);
+      const Val x = slices.at(version.first)[0], y = slices.at(next)[0];
+      slices[version.first][0] = b.select(odd, y, x);
+      slices[next][0] = b.select(odd, x, y);
+    }
+    slice(*batch.schedule, worker.args[1], worker.args[2], first, second);
+    finish();
+  }
+
+  void interval(Val begin, Val end, int step, auto emit) {
+    const Val cursor = entry.local(WHOLE);
+    b.store(begin, cursor);
+    loop([&] { return b.compare('s', Less, b.load(cursor), end); }, [&] {
+      const Val at = b.load(cursor);
+      emit(at);
+      b.store(b.op("add", at, whole(step)), cursor);
+    });
+  }
+
+  void slice(const Schedule& plan, Val begin, Val end, Val first, Val second) {
+    const Val height = plan.swap ? second : first, width = plan.swap ? first : second;
+    const Nodes axes = plan.loop->args[0]->args;
+    interval(begin, end, 1, [&](Val row) {
+      local(slotName(axes[plan.swap]), row);
+      auto bind = [&](Val col) {
+        local(slotName(axes[!plan.swap]), col);
+        Val i = plan.swap ? col : row, j = plan.swap ? row : col;
+        local(slotName(vg::lane()), b.op("add", b.op("mul", i, second), j));
+      };
+      auto point = [&](Val col) { bind(col), scope(plan.loop->body); };
+      if (plan.reduction) {
+        const Val full = b.op("and", width, whole(-4));
+        interval(zero, full, 4, [&](Val col) { four(plan, col, bind); });
+        interval(full, width, 1, point);
+      } else if (plan.interior) {
+        const Val last = b.op("sub", width, one);
+        Val inside = b.op("and", b.compare('s', Greater, row, zero),
+                          b.compare('s', Less, row, b.op("sub", height, one)));
+        b.either(b.op("and", inside, b.compare('s', Greater, width, whole(2))), [&] {
+          point(zero);
+          interval(one, last, 1, [&](Val col) { bind(col), scope(plan.interior->body); });
+          point(last);
+        }, [&] { interval(zero, width, 1, point); });
+      } else interval(zero, width, 1, point);
+    });
+  }
+
+  // Four sets of locals and one induction variable. Each original update runs
+  // once per iteration, including when the final store adds an old gradient.
+  void four(const Schedule& plan, Val col, auto bind) {
+    Node reduction = plan.reduction;
+    const Nodes body = plan.loop->body;
+    const auto at = std::ranges::find(body, reduction.at, &Node::at) - body.begin();
+    const auto outer = slots;
+    statement(reduction->args[0]);
+    const auto shared = slots;
+    std::array<Table<Val>, 4> lanes;
+    for (int i = 0; i < 4; ++i) {
+      slots = shared;
+      bind(b.op("add", col, whole(i)));
+      statements(body.first(at));
+      lanes[i] = std::move(slots);
+    }
+    slots = shared;
+    loop([&] { return condition(reduction->args[1]); }, [&] {
+      for (auto& lane : lanes) {
+        slots = lane;
+        scope(reduction->body);
+      }
+      statement(reduction->args[2]);
+    });
+    for (auto& lane : lanes) {
+      slots = std::move(lane);
+      statements(body.skip(at + 1));
+    }
+    slots = outer;
   }
 
   Symbol& body(int number, Node loop, const auto& arrays, const std::vector<string_view>& scalars,

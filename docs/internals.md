@@ -40,7 +40,9 @@ Two sessions can use the same library simultaneously. The first parameter of eac
 | `streams` | Every `map`, `filter` and loop that can be fused is fused | `streams`, `collectives` |
 | `logical` | The target-independent program is complete. The targets diverge from here | `domains`, `disjoint`, `versions`, `logical` |
 | `target` | Storage and the way scalars are passed are decided for the target | `targets`, `forward`, `host`, `shapes` |
-| `plan` | The order of dispatches and draws, the array versions for parallel loops, the checks for write conflicts, the bound versions and the variants that read a copy of a matrix are determined | `plan`, `turns`, `codegen` |
+| `plan` | Decide dispatch and draw order, array versions, write conflict checks, bindings, loop schedules and matrix copy variants | `plan`, `schedule`, `turns`, `codegen` |
+
+`compiler/schedule.cpp` analyzes two-dimensional loops using their coordinates before flattening. It selects a traversal order and builds guards for native row kernels. On Vulkan it can change how a shader maps invocations to coordinates. See the [dispatch plan](cli.md#explain) for these decisions.
 
 The text first lists the types, the source locations and the nodes, then the parts of the program. The number after `@` at the end of a node refers to a source location. Each line that starts with `plan` is a batch: one or more loops or draws that are executed together.
 
@@ -64,7 +66,8 @@ The intermediate representation (`ir.hpp`) describes only typed computation. It 
 | `device`, `queue`, `frames` | Vulkan device, submissions, timeline semaphores, resources of each frame |
 | `arrays` | Allocation, reuse, versions and CPU access of arrays |
 | `images`, `pipelines`, `launch`, `render` | Images, pipelines, dispatches and draws |
-| `schedule`, `plan` | Read `plan.txt` and execute its steps |
+| `runtime/schedule.hpp`, `plan` | Read `plan.txt` and execute its steps |
+| `rows.hpp` | Assign contiguous rows to native threads and synchronize them between steps |
 | `diagnostics` | Collect errors on the GPU and locate them in the source code |
 | `vk` | Load the Vulkan library |
 | `window`, `presenter` | Win32, X11 and AppKit windows, display, headless output |

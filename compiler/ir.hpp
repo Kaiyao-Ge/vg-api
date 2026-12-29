@@ -2,6 +2,7 @@
 // Typed VG computation. No target language, resource slots or device handles.
 #include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <memory_resource>
 #include <optional>
 #include <span>
@@ -331,6 +332,9 @@ struct Batch {
   std::vector<Node> tests;
   std::optional<Turn> turn;
   Table<string_view> refused;     // array read across its rows -> why the launch cannot use a copy
+  std::shared_ptr<const struct Schedule> schedule = {};
+  string_view scheduleReason = {};
+  bool swapped = false;  // Vulkan launch axes.
 
   // The input array if the name is an output in `versions`, otherwise the name itself.
   string_view origin(string_view name) const;

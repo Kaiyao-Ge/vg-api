@@ -4,6 +4,7 @@
 
 #include "files.hpp"
 #include "lexer.hpp"
+#include "schedule.hpp"
 #include "streams.hpp"
 
 namespace vg {
@@ -71,6 +72,16 @@ Json plan(const Program& program) {
     checked(batch.loops);
     for (auto& [_, fn] : helpers(program, batch.loops)) checked(fn.body);
     for (Node test : batch.tests) tests.push_back(dump(substitute(test, sizes)));
+    Json scheduling;
+    if (auto& s = batch.schedule) {
+      Json::Array guards;
+      for (Node test : s->tests) guards.push_back(dump(substitute(test, sizes)));
+      scheduling = Json::Object{{"strategy", s->strategy()}, {"swapped", s->swap}, {"guards", guards}};
+    } else if (batch.swapped) {
+      scheduling = Json::Object{{"strategy", "shader"}, {"swapped", true}};
+    } else if (!batch.scheduleReason.empty()) {
+      scheduling = Json::Object{{"strategy", "original"}, {"reason", batch.scheduleReason}};
+    }
     Json turn;
     if (batch.turn) {
       auto expression = [&](Node x) { return Json(dump(substitute(x, sizes))); };
@@ -86,7 +97,7 @@ Json plan(const Program& program) {
     batches.push_back({{"id", batches.size()}, {"function", batch.function}, {"loops", loops}, {"arrays", arrays},
                        {"resources", resources}, {"versions", versions}, {"checks", checks},
                        {"fast", batch.fast ? Json(*batch.fast) : Json()}, {"tests", tests},
-                       {"turned", turn}, {"kept", refused}});
+                       {"schedule", scheduling}, {"turned", turn}, {"kept", refused}});
   }
   return batches;
 }

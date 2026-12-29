@@ -511,7 +511,9 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(values, [-3, 1, -8, 5, 1, 4.5, 3.75, .5, 2, .001, 32])
 
     def test_library_and_launcher_agree(self):
-        abi = int(re.search(r"VG_ABI (\d+)", (tools.HERE / "runtime/symbols.def").read_text())[1])
+        symbols = (tools.HERE / "runtime/symbols.def").read_text()
+        abi = int(re.search(r"VG_ABI (\d+)", symbols)[1])
+        before_rows = len(re.findall(r"^VG(?:_NATIVE_ONLY)?\(", symbols.split("VG_NATIVE_ONLY(vg_rows)")[0], re.M))
         with tempfile.TemporaryDirectory() as folder:
             exe = self.program(folder, "native", "cpu void main() { print(1); }")
             code = exe.parent / CODE
@@ -520,7 +522,7 @@ class LauncherTest(unittest.TestCase):
                 result = run(exe, "native")
                 self.assertEqual((result.returncode, result.stdout), (1, ""), result.stderr)
                 self.assertIn(message, result.stderr)
-                self.assertIn("Build it again" if message.startswith(("different", "Wrong")) else tools.PROGRAM,
+                self.assertIn("Build it again" if message.startswith(("different", "Wrong", "Invalid")) else tools.PROGRAM,
                               result.stderr)
 
             # Use real libraries. Patching bytes of a signed Mach-O image can kill the process before VG runs.
@@ -528,6 +530,8 @@ class LauncherTest(unittest.TestCase):
             for symbol, version, size, message in (
                     ("vg_program", abi-1, "sizeof(vg::Descriptor)", "different VG versions"),
                     ("vg_program", abi, "8", "different VG versions"),
+                    ("vg_program", abi, f"sizeof(vg::Descriptor), 0, 0, 0, 8, {before_rows}, "
+                     "0, 0, 0, 0, nullptr, nullptr, nullptr, +[](void*){}", "Invalid VG program descriptor"),
                     ("unrelated", abi, "sizeof(vg::Descriptor)", "has no symbol vg_program")):
                 other.write_text(f"""#include "program.hpp"
 extern "C" {{

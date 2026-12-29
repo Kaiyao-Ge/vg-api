@@ -22,7 +22,7 @@
 | `--out 文件夹` | `run`、`build`、`module`、`emit` | 输出位置。`run` 和 `build` 默认使用 VG 目录下的 `dist/<目标>/<源文件主名>/` |
 | `--native 文件` | `run`、`build`、`check` | 加入实现 `extern cpu` 函数的 C 或 C++ 源文件，可以重复。`check` 逐个检查这些文件，不链接 |
 | `--abi` | `emit` | 为源文件及其导入中的每个 `extern cpu` 声明写出 [C 原型和符号列表](interop.zh-CN.md#abi) |
-| `--dump-plan` | `run`、`build` | 列出每次派发的位置、读写和存储决定 |
+| `--dump-plan` | `run`、`build` | 列出每次派发的位置、读写、调度和存储决定 |
 | `--export 函数...` | `module`、`emit`、`check` | 可从 C++ 调用的函数 |
 | `--json` | `check` | 向标准输出写一份 JSON 报告 |
 | `--plan` | `check` | 报告中加入[静态派发计划](#explain)。自动启用 `--json` |
@@ -85,14 +85,25 @@ p     vgNext_p overwrite
 
 如果一个批次跨行读取矩阵，`turned` 会说明它可以改读的[副本](performance.zh-CN.md#跨行读取的矩阵)：数组、`base`、`step`、`rows`、`columns`、派发前比较的条件，以及 `variant` 给出的读取副本的批次编号。`kept` 列出同样跨行读取、但始终读取原数组的情况和原因。报告列出的是可能的方案，是否制作副本由程序在运行时决定。
 
-在 `build` 或 `run` 时加上 `--dump-plan` 可以查看文本摘要。要看实际派发次数、传输量和耗时，见[测量](performance.zh-CN.md#测量)。
+加上 `--target native`，可以查看编译器准备怎样在 CPU 上分配同一个循环的工作。
+
+```powershell
+$report = .\vg check examples/compute/pressure.vg --target native --plan | ConvertFrom-Json
+$report.entries[0].plan[0].schedule
+```
+
+这里的 `interior` 表示把内点和边缘分开处理。`swapped` 为假，说明源码中的第二个轴变化最快。其他 native 策略有逐点计算（`pointwise`）和并排计算最多四个相邻输出、保持各自累加次序（`reduction4`）。`guards` 列出候选方案的算术条件。派发范围还须非空，原地写入的数组也须通过别名检查。条件不满足时执行原循环。
+
+在 Vulkan 上，`shader` 表示这一版着色器交换了两个轴。有 `fast` 时也要查看它指向的批次。两种目标下，`original` 都表示保留原循环，原因见 `reason`。`schedule` 为 `null` 表示这个批次没有单独的调度决定。
+
+在 `build` 或 `run` 时加上 `--dump-plan` 可以查看文本摘要。运行时设置 `VG_TRACE=1` 可以看到 native 每次实际按行执行时的行数、列数和线程数。要看派发次数、传输量和耗时，见[测量](performance.zh-CN.md#测量)。
 
 ## 目标
 
 | 目标 | `gpu` 函数的执行方式 | 需要 |
 |---|---|---|
 | `vulkan` | 在显卡上计算和绘制 | 支持 Vulkan 1.3 的显卡驱动 |
-| `native` | 在 CPU 上依次执行，不支持图形。`gpu` 函数不能使用向量和矩阵 | 无 |
+| `native` | 在 CPU 上执行，不支持图形。`gpu` 函数不能使用向量和矩阵 | 无 |
 
 不含派发、图像、网格和绘制的程序按 `native` 构建，运行时不启动显卡。
 
@@ -137,7 +148,8 @@ macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 |---|---|
 | `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项，C++ 编译器还要支持 C++20 |
 | `VG_LAYOUT=off` | 循环始终读取原数组，不读取[行列互换的副本](performance.zh-CN.md#跨行读取的矩阵)。设为 `VG_LAYOUT=force` 时，只要可行就制作副本，即使程序因此变慢 |
-| `VG_TRACE=1` | 在 `vulkan` 目标上打印每次派发使用的数组和依赖的派发。如果循环可以读取这种副本，还会打印是新制作了副本、沿用了副本，还是没有使用 |
+| `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组、依赖的派发，以及行列互换的副本是新建、沿用还是未使用。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数 |
+| `VG_THREADS=1` | `native` 只用调用线程执行参与调度的循环。循环变换和向量化仍然生效。只有值恰为 `1` 时才生效。未设置或设为其他值时自动选择，最多 6 个线程，含调用线程 |
 | `VG_PROFILE=1` | 程序结束时多输出 GPU 时间和帧间隔，见[性能与存储](performance.zh-CN.md#测量) |
 
 ## 退出码

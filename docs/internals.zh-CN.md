@@ -40,7 +40,9 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 | `streams` | 能够合并的 `map`、`filter` 和循环已经合并 | `streams`、`collectives` |
 | `logical` | 与目标无关的程序已经完成。所有目标从这里分开 | `domains`、`disjoint`、`versions`、`logical` |
 | `target` | 按目标决定存储和标量的传递方式 | `targets`、`forward`、`host`、`shapes` |
-| `plan` | 派发和绘制的顺序、并行版本、写冲突检查、绑定的版本和读取矩阵副本的备选方案已经确定 | `plan`、`turns`、`codegen` |
+| `plan` | 派发和绘制的顺序、并行版本、写冲突检查、绑定的版本、循环调度和读取矩阵副本的备选方案已经确定 | `plan`、`schedule`、`turns`、`codegen` |
+
+`compiler/schedule.cpp` 用展平前的坐标分析二维循环，选择遍历方向，为 native 按行执行的内核生成检查条件。在 Vulkan 上，它可以调整着色器从调用编号到坐标的映射。可在[派发计划](cli.zh-CN.md#explain)中查看这些决定。
 
 文本先列出类型、源码位置和节点，然后是程序的各个部分。节点末尾的 `@` 编号指向源码位置。以 `plan` 开头的每一行是一个批次，即一起执行的若干个循环或绘制。
 
@@ -64,7 +66,8 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 | `device`、`queue`、`frames` | Vulkan 设备、提交、时间线信号、每帧的资源 |
 | `arrays` | 数组的分配、复用、版本和 CPU 访问 |
 | `images`、`pipelines`、`launch`、`render` | 图像、管线、派发和绘制 |
-| `schedule`、`plan` | 读取 `plan.txt`，执行其中的步骤 |
+| `runtime/schedule.hpp`、`plan` | 读取 `plan.txt`，执行其中的步骤 |
+| `rows.hpp` | 给 native 线程分配连续的行，在相邻两步之间同步线程 |
 | `diagnostics` | 收集 GPU 上的错误并定位到源码 |
 | `vk` | 加载 Vulkan 库 |
 | `window`、`presenter` | Win32、X11 和 AppKit 窗口、显示、离屏输出 |

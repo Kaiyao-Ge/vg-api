@@ -2,6 +2,7 @@
 
 #include "access.hpp"
 #include "collectives.hpp"
+#include "schedule.hpp"
 #include "shapes.hpp"
 #include "streams.hpp"
 #include "turns.hpp"
@@ -22,7 +23,8 @@ static bool passLength(Program& program, Batch& batch, string_view name, Type ki
   return true;
 }
 
-void finalize(Program& program, bool sequential) {
+void finalize(Program& program, bool reference) {
+  const bool sequential = reference && program.target == "vulkan";
   std::vector<Batch> batches;
   for (auto& [name, fn] : program.functions) {
     if (!fn.entry()) continue;
@@ -39,7 +41,9 @@ void finalize(Program& program, bool sequential) {
     }
   }
   std::vector<Table<Type>> scopes;
+  std::vector<Node> coordinates;
   for (auto& batch : batches) {
+    auto& original = coordinates.emplace_back();
     // Capture values by copy, but resolve array identities at the call site.
     auto& params = program.functions.at(batch.function).params;
     auto& scope = scopes.emplace_back();
@@ -59,7 +63,10 @@ void finalize(Program& program, bool sequential) {
       Table<Node> sources;
       for (auto& [name, version] : batch.versions) sources[name] = var(scope.at(version.first), version.first);
       for (auto& [name, a] : batch.owners) sources[name] = var(scope.at(a), a);
+      original = loop;
       loop = flatten(program, loop, params, sources);
+      if (!reference && program.target == "native" && original->op == Parallel)
+        schedule(batch, original, loop, params);
       batch.accesses.push_back(access);
     }
   }
@@ -105,6 +112,7 @@ void finalize(Program& program, bool sequential) {
     if (tests.empty()) continue;
     batches[i].fast = int(batches.size());
     auto fast = batches[i];
+    fast.schedule = {}, fast.scheduleReason = {};
     fast.loops = {loop}, fast.fast = {}, fast.tests = tests;
     if (fault) {  // Without its last check, the loop at most tests whether an earlier launch has failed.
       auto mode = program.effects(loop).get(fault->name);
@@ -146,6 +154,14 @@ void finalize(Program& program, bool sequential) {
       batches.insert(batches.end(), own.plan.begin(), own.plan.end());
     }
   }
+  if (!reference && program.target == "vulkan")
+    for (size_t i = 0; i < coordinates.size(); ++i) {
+      auto& batch = batches[i];
+      if (coordinates[i]->op != Parallel) continue;
+      if (batch.turn) batch.scheduleReason = "layout copy variant";
+      else
+        orderShader(batches[batch.fast.value_or(int(i))], coordinates[i], program.functions.at(batch.function).params);
+    }
   program.plan = batches;
 }
 }

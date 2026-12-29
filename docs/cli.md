@@ -22,7 +22,7 @@
 | `--out FOLDER` | `run`, `build`, `module`, `emit` | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the VG directory |
 | `--native FILE` | `run`, `build`, `check` | Adds C or C++ source implementing `extern cpu` functions. Repeat for multiple files. With `check`, checks each file without linking |
 | `--abi` | `emit` | Writes the [C prototypes and symbol list](interop.md#abi) for all `extern cpu` declarations in the source and its imports |
-| `--dump-plan` | `run`, `build` | Lists the source location, the reads and writes, and the storage decisions of each dispatch |
+| `--dump-plan` | `run`, `build` | Lists each dispatch's source location, reads, writes, scheduling and storage decisions |
 | `--export FUNCTION...` | `module`, `emit`, `check` | Functions that can be called from C++ |
 | `--json` | `check` | Writes a single JSON report to standard output |
 | `--plan` | `check` | Adds the [static dispatch plan](#explain) to the report. Implies `--json` |
@@ -85,14 +85,25 @@ Why does `relax` appear twice? In `plan[0]`, `checks` includes a bounds check on
 
 If a batch reads a matrix across its rows, `turned` describes the [copy](performance.md#matrices-that-are-read-across-their-rows) that it can read instead: the array, `base`, `step`, `rows`, `columns`, the conditions tested before the dispatch, and in `variant` the number of the batch that reads the copy. `kept` lists the arrays that the batch also reads across their rows but always reads from the original, with the reason. The report shows what is possible. Whether a program makes copies is decided at run time.
 
-For a text summary during `build` or `run`, use `--dump-plan`. For actual dispatch counts, transfers and timings, see [Measuring](performance.md#measuring).
+To see how VG might divide the work on the CPU, inspect the same loop with `--target native`.
+
+```powershell
+$report = .\vg check examples/compute/pressure.vg --target native --plan | ConvertFrom-Json
+$report.entries[0].plan[0].schedule
+```
+
+The `interior` strategy handles the edges separately. With `swapped` false, the second source axis varies fastest. Other native strategies compute one output at a time (`pointwise`) or up to four adjacent outputs together, preserving each sum's order (`reduction4`). The `guards` list shows the arithmetic tests for the candidate. The dispatch must also be nonempty and any in-place output must pass the alias checks. If a condition fails, VG uses the original loop.
+
+On Vulkan, `shader` means VG swapped the axes in that shader variant. Follow `fast` if present. On either target, `original` comes with a `reason` for keeping the original loop. A null `schedule` means this batch has no separate scheduling decision.
+
+Use `--dump-plan` with `build` or `run` for a text summary. Set `VG_TRACE=1` when running to see the dimensions and thread count of each actual native row dispatch. For dispatch counts, transfers and timings, see [Measuring](performance.md#measuring).
 
 ## Targets
 
 | Target | How `gpu` functions are executed | Needs |
 |---|---|---|
 | `vulkan` | Compute and draw on the GPU | A GPU driver that supports Vulkan 1.3 |
-| `native` | Run sequentially on the CPU, without support for graphics. `gpu` functions cannot use vectors and matrices | Nothing |
+| `native` | Run on the CPU, without support for graphics. `gpu` functions cannot use vectors and matrices | Nothing |
 
 A program that contains no dispatches, images, meshes or draws is built as `native` and does not use the GPU at run time.
 
@@ -137,7 +148,8 @@ For the macOS developer preview, see the [signing and distribution limits](insta
 |---|---|
 | `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC, and the C++ compiler must support C++20 |
 | `VG_LAYOUT=off` | Loops always read the original arrays instead of [copies with rows and columns exchanged](performance.md#matrices-that-are-read-across-their-rows). `VG_LAYOUT=force` makes these copies whenever it is possible, even if the program becomes slower |
-| `VG_TRACE=1` | On the `vulkan` target, prints each dispatch with its arrays and the dispatch that it depends on. If the loop could read such a copy, it also prints whether a copy was made, reused or not used |
+| `VG_TRACE=1` | On `vulkan`, prints each dispatch, its arrays and dependencies, and whether a layout copy was made, reused or skipped. On `native`, scheduled loops report rows, columns and thread count, plus the cost per point for a single dispatch (`vg_rows`) or the number of steps for a shared team (`vg_steps`) |
+| `VG_THREADS=1` | Runs scheduled `native` loops on the calling thread. Loop transformations and vectorization still apply. Only the exact value `1` has an effect. Otherwise VG chooses up to six threads, including the caller |
 | `VG_PROFILE=1` | At the end of the program, also prints GPU times and frame intervals, see [Performance and storage](performance.md#measuring) |
 
 ## Exit codes

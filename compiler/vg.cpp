@@ -11,6 +11,7 @@
 #include "llvm.hpp"
 #include "lsp.hpp"
 #include "native.hpp"
+#include "schedule.hpp"
 #include "streams.hpp"
 #include "text.hpp"
 #include "vg.hpp"
@@ -60,8 +61,8 @@ constexpr string_view USAGE = R"(Build and run VG programs.
   --abi                    Write C declarations and names for all extern cpu functions (emit)
   --export FUNCTION...     Select the functions called from C++ (module, emit, check)
   --json                   Print one JSON report (check)
-  --plan                   Include dispatch and storage decisions in the JSON report (check)
-  --dump-plan              Show dispatches, origins and array access (run, build)
+  --plan                   Include dispatch, scheduling and storage decisions in the JSON report (check)
+  --dump-plan              Show dispatches, origins, array access and scheduling decisions (run, build)
   --after PLACE            Stop there and write the program as text (emit)
   --no-fuse                Disable loop inference, fusion and draw grouping (emit)
   --reference              Use sequential VG definitions for integer sums and scans (emit))";
@@ -285,6 +286,13 @@ static void dumpPlan(const Program& program) {
     for (auto& [array, type, mode] : batch.arrays) std::cout << " " << array << ":" << mode;
     std::cout << "\n";
     for (auto& decision : batch.storagePlan()) std::cout << "  " << site << " " << decision << "\n";
+    if (auto& s = batch.schedule)
+      std::cout << "  " << site << " schedule " << s->strategy() << " candidate, axes "
+                << (s->swap ? "swapped" : "in source order") << ", guards=" << s->tests.size() << "\n";
+    else if (batch.swapped)
+      std::cout << "  " << site << " schedule shader, axes swapped\n";
+    else if (!batch.scheduleReason.empty())
+      std::cout << "  " << site << " schedule original, " << batch.scheduleReason << "\n";
     if (batch.tests.empty()) continue;
     std::cout << "  " << site << " no bounds checks if ";
     for (auto separator = ""; Node test : batch.tests)
