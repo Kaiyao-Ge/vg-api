@@ -1,0 +1,11 @@
+// The same computation with the sum in a variable.
+// expect: 3
+gpu float mean(Array<float> a) {
+    float s = sum(a);
+    return s/a.length();
+}
+
+cpu void main() {
+    Array<float> a = {1,2,3,6};
+    print(mean(a));
+}

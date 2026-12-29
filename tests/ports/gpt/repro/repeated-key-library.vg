@@ -1,0 +1,11 @@
+// The library function for repeated keys only adds whole numbers.
+// expect: E0101 scatterAdd expects int keys, int values and int bins, each from one Array
+gpu void gather(Array<int> keys, Array<float> x, Array<float>& table) { scatterAdd(keys,x,&table); }
+
+cpu void main() {
+    Array<int> keys = {1,2,1};
+    Array<float> x = {1,2,4};
+    Array<float> table(3);
+    gather(keys,x,&table);
+    print(table[1]);
+}

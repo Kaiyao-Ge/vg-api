@@ -1,0 +1,26 @@
+{
+ "sealed": "2026-12-28T12:10:30-05:00",
+ "note": "The first version that completed a training step, on vulkan and native. One correction to first/: the sum in mean() is stored in a variable.",
+ "vg": "edaddf62c2e02ff5dbfa8afbe912122a59307667",
+ "files": {
+  "gpt.vg": "7eb9d6a4c49e0c9eabadb6dbc8e2a9c6f1c52746265d62ae0b2fabde2544a61f",
+  "main.vg": "645ce82a879cc32dac3326f135b559b3ab8128ff62318d022d8ea5a8f88c12e6"
+ },
+ "outside": {
+  "lib/system.vg": "41052c0b3a380ce545e9dfceaf60caf95bc7f8e3e1107db446477006e5623816"
+ },
+ "build": [
+  "vg build tests/ports/gpt/runnable/main.vg --target vulkan --out build/stage27/bin/vulkan/runnable",
+  "vg build tests/ports/gpt/runnable/main.vg --target native --out build/stage27/bin/native/runnable"
+ ],
+ "run": [
+  "main.exe --headless --device RTX smoke 10 build/stage27/smoke/input.txt build/stage27/smoke/init.f32",
+  "main.exe --headless --device RTX main 10 build/stage27/upstream/input.txt build/stage27/main/init.f32"
+ ],
+ "inputs": {
+  "build/stage27/upstream/input.txt": "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed",
+  "build/stage27/main/init.f32": "f8469ae1d644204a4688681ca64dc4c2c89d108b38ac6ef20a01503c6bb2e808",
+  "build/stage27/smoke/init.f32": "5aa908dd352c9222d086820048d5153b7b3653979ad9aee06f0f709ceb6ad868",
+  "build/stage27/smoke/input.txt": "b6b9a37e20b43839f48add66692443bc6980478c562ac35801291b82f3fa22af"
+ }
+}

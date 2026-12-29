@@ -1,0 +1,10 @@
+// A temporary matrix inside a GPU function
+// expect: E0101 A temporary with several dimensions requires CPU scope
+gpu float corner(int n) {
+    Array<float,2> a(n,n);
+    parallel for (int y, int x : range(n,n)) a[y,x] = y*x;
+    float s = sum(a);
+    return s;
+}
+
+cpu void main() { print(corner(3)); }

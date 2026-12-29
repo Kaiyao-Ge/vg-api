@@ -1,0 +1,9 @@
+// The function gets the whole array and the index of the layer.
+// expect: 1
+gpu void ones(Array<float,3>& w, int l) { parallel for (int y, int x : range(w.length(1),w.length(2))) w[l,y,x] = 1; }
+
+cpu void main() {
+    Array<float,3> w(2,2,3);
+    ones(&w,1);
+    print(w[1,1,2]);
+}

@@ -1,0 +1,137 @@
+// Experiment 2. The causal softmax of G attention matrices [T,T] in three forms: groups G T BLOCK CALLS
+//   rows    one iteration for each row
+//   split   the maximum and the sum with one iteration for each row, then the results with one for each element
+//   blocks  like split, but each block of a row has a maximum and a sum of its own, which are combined afterwards
+import "../../../../lib/system.vg";
+extern cpu int tick(float observed);
+
+gpu void softmaxRows(Array<float,3> s, Array<float,3>& p) {
+    parallel for (int g, int t : range(s.length(0),s.length(1))) {
+        float top = s[g,t,0];
+        for (int j=1; j<=t; ++j) top = max(top,s[g,t,j]);
+        float total = 0;
+        for (int j=0; j<=t; ++j) total += exp(s[g,t,j]-top);
+        for (int j=0; j<s.length(2); ++j) p[g,t,j] = j<=t ? exp(s[g,t,j]-top)/total : 0.0;
+    }
+}
+
+gpu void softmaxSplit(Array<float,3> s, Array<float,3>& p) {
+    int G = s.length(0);
+    int T = s.length(1);
+    Array<float> top(G*T);
+    Array<float> total(G*T);
+    parallel for (int g, int t : range(G,T)) {
+        float m = s[g,t,0];
+        for (int j=1; j<=t; ++j) m = max(m,s[g,t,j]);
+        float e = 0;
+        for (int j=0; j<=t; ++j) e += exp(s[g,t,j]-m);
+        top[g*T+t] = m;
+        total[g*T+t] = e;
+    }
+    parallel for (int g, int t, int j : range(G,T,T))
+        p[g,t,j] = j<=t ? exp(s[g,t,j]-top[g*T+t])/total[g*T+t] : 0.0;
+}
+
+// Block q of row t of matrix g holds the columns q*K to q*K+K-1. The last block of a row may be shorter.
+gpu void softmaxBlocks(Array<float,3> s, int K, Array<float,3>& p) {
+    int G = s.length(0);
+    int T = s.length(1);
+    int Q = (T+K-1)/K;
+    Array<float> part(G*T*Q);
+    Array<float> top(G*T);
+    Array<float> total(G*T);
+    parallel for (int g, int t, int q : range(G,T,Q)) {
+        float m = -1e30;
+        for (int j=q*K; j<min(q*K+K,t+1); ++j) m = max(m,s[g,t,j]);
+        part[(g*T+t)*Q+q] = m;
+    }
+    parallel for (int r : range(G*T)) {
+        float m = part[r*Q];
+        for (int q=1; q<=r%T/K; ++q) m = max(m,part[r*Q+q]);
+        top[r] = m;
+    }
+    parallel for (int g, int t, int q : range(G,T,Q)) {
+        float e = 0;
+        for (int j=q*K; j<min(q*K+K,t+1); ++j) e += exp(s[g,t,j]-top[g*T+t]);
+        part[(g*T+t)*Q+q] = e;
+    }
+    parallel for (int r : range(G*T)) {
+        float e = 0;
+        for (int q=0; q<=r%T/K; ++q) e += part[r*Q+q];
+        total[r] = e;
+    }
+    parallel for (int g, int t, int j : range(G,T,T))
+        p[g,t,j] = j<=t ? exp(s[g,t,j]-top[g*T+t])/total[g*T+t] : 0.0;
+}
+
+// The sum over the whole array. It is right for wrong rows too, as long as the errors cancel.
+gpu float all(Array<float,3> p) { float s = sum(p); return s; }
+
+gpu void scores(Array<float,3>& s) {
+    parallel for (int g, int t, int j : range(s.length(0),s.length(1),s.length(2))) s[g,t,j] = 3*sin(0.7*g+1.9*t+2.3*j);
+}
+
+cpu float worst(Array<float,3> a, Array<float,3> b, int skipG, int skipT) {
+    float d = 0;
+    for (int g=0; g<min(a.length(0),3); ++g) for (int t=0; t<a.length(1); ++t) if (g!=skipG || t!=skipT)
+        for (int j=0; j<a.length(2); ++j) d = max(d,abs(a[g,t,j]-b[g,t,j]));
+    return d;
+}
+
+cpu void check(string name, Array<float,3> p) {
+    for (int g=0; g<min(p.length(0),3); ++g) for (int t=0; t<p.length(1); ++t) {
+        float s = 0;
+        for (int j=0; j<p.length(2); ++j) {
+            s += p[g,t,j];
+            if (j>t && p[g,t,j]!=0) fail(name+": a later column is not zero");
+        }
+        if (abs(s-1)>1e-5) fail(name+": a row does not add up to 1");
+    }
+    if (p[0,0,0]!=1) fail(name+": the first row is wrong");
+}
+
+cpu void main() {
+    int G = parseInt(argument(0));
+    int T = parseInt(argument(1));
+    int K = parseInt(argument(2));
+    int calls = parseInt(argument(3));
+    Array<float,3> s(G,T,T);
+    scores(&s);
+    Array<float,3> p(G,T,T);
+    Array<float,3> q(G,T,T);
+    Array<float,3> r(G,T,T);
+    softmaxRows(s,&p);
+    softmaxBlocks(s,K,&q);
+    softmaxSplit(s,&r);
+    check("rows",p);
+    check("blocks",q);
+    check("split",r);
+    if (worst(p,q,-1,-1)>1e-6 || worst(p,r,-1,-1)>1e-6) fail("The forms differ");
+
+    // A large score in another row, and one in a masked column, change nothing here.
+    Array<float,3> s2 = s;
+    s2[1,T-1,0] = 80;
+    s2[1,2,T-1] = 90;
+    Array<float,3> p2(G,T,T);
+    softmaxRows(s2,&p2);
+    if (worst(p,p2,1,T-1)!=0) fail("rows: another row changed");
+    softmaxBlocks(s2,K,&p2);
+    if (worst(q,p2,1,T-1)!=0) fail("blocks: another row changed");
+    if (p2[1,T-1,0]<0.999) fail("blocks: the changed row is wrong");
+
+    // Rows that are wrong while the sum over everything is right.
+    Array<float,3> bad = p;
+    bad[0,1,0] += 0.25;
+    bad[0,2,0] -= 0.25;
+    print("sum of all elements, right rows "+intString(int(all(p)+0.5))+", wrong rows "+intString(int(all(bad)+0.5)));
+
+    tick(s[0,0,0]);
+    for (int c=0; c<calls; ++c) softmaxRows(s,&p);
+    int a = tick(p[0,0,0]);
+    for (int c=0; c<calls; ++c) softmaxBlocks(s,K,&q);
+    int b = tick(q[0,0,0]);
+    for (int c=0; c<calls; ++c) softmaxSplit(s,&r);
+    int d = tick(r[0,0,0]);
+    print("rows "+intString(a/calls)+" us, split "+intString(d/calls)+" us, blocks "+intString(b/calls)
+          +" us, temporary floats: split "+intString(2*G*T)+", blocks "+intString(G*T*((T+K-1)/K)+2*G*T));
+}

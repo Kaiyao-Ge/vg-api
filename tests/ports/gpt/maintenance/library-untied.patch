@@ -1,0 +1,29 @@
+diff --git a/gpt.vg b/gpt.vg
+index 3529ba1..aebd2e7 100644
+--- a/gpt.vg
++++ b/gpt.vg
+@@ -8,3 +8,3 @@ struct Config { int B; int T; int C; int H; int L; int V; };
+ // The position of the weights of each kind of layer, and the number of weights.
+-struct Layout { int embedding; int ln1; int qkv; int attproj; int ln2; int fc; int fcproj; int lnf; int count; };
++struct Layout { int embedding; int ln1; int qkv; int attproj; int ln2; int fc; int fcproj; int lnf; int head; int count; };
+ 
+@@ -20,3 +20,4 @@ cpu Layout layout(Config c) {
+     int lnf = fcproj+c.L*c.C*(4*c.C+1);
+-    return Layout{0,ln1,qkv,attproj,ln2,fc,fcproj,lnf,lnf+2*c.C};
++    int head = lnf+2*c.C;
++    return Layout{0,ln1,qkv,attproj,ln2,fc,fcproj,lnf,head,head+c.V*c.C};
+ }
+@@ -82,3 +83,3 @@ cpu Activations forward(Config c, Array<float> w, Array<int> tokens) {
+     norm(a.x,c.L,w,at.lnf,0,&a.lnf,&a.lnfmean,&a.lnfrstd);
+-    head(a.lnf,w,at.embedding,&a.logits);
++    head(a.lnf,w,at.head,&a.logits);
+     softmax(a.logits,&a.probs);
+@@ -96,3 +97,3 @@ cpu Activations backward(Config c, Weights& p, Activations a, Array<int> tokens,
+     crossEntropyBack(a.probs,targets,&d.logits);
+-    headBack(d.logits,a.lnf,p.w,at.embedding,&d.lnf,&p.g);
++    headBack(d.logits,a.lnf,p.w,at.head,&d.lnf,&p.g);
+     normBack(d.lnf,a.x,c.L,p.w,at.lnf,0,a.lnfmean,a.lnfrstd,&d.x,&p.g);
+@@ -140,2 +141,3 @@ cpu Array<float> initialWeights(Config c) {
+     fillOnes(at.lnf,c.C,&w);
++    for (int i=0; i<c.V*c.C; ++i) w[at.head+i] = w[at.embedding+i];
+     return w;

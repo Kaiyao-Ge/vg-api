@@ -1,0 +1,21 @@
+--- a/llmc/cuda_utils.cuh
++++ b/llmc/cuda_utils.cuh
+@@ -217,3 +217,3 @@
+         cudaCheck_(cudaMallocManaged(out, bytes), file, line);
+-        cudaCheck_(cudaMemAdvise(*out, bytes, cudaMemAdviseSetPreferredLocation, cudaCpuDeviceId), file, line);
++        cudaCheck_(cudaMemAdvise(*out, bytes, cudaMemAdviseSetPreferredLocation, cudaMemLocation{cudaMemLocationTypeHost, 0}), file, line);
+         return 1;
+--- a/train_gpt2.cu
++++ b/train_gpt2.cu
+@@ -1076,3 +1076,3 @@
+         // - the position embeddings actively participate at every forward/backward pass
+-        float wd = (i == 0 || i == 1 || i == 4 || i == 6 || i == 10 || i == 12) ? weight_decay : 0.0f;
++        float wd = weight_decay;
+         floatX* param_ptr = (floatX*)model->params_memory + local_offset_full;
+--- a/llmc/fused_classifier.cuh
++++ b/llmc/fused_classifier.cuh
+@@ -31,3 +31,3 @@
+     // this lets us skip the bounds check in the main loop below, which improves performance
+-    while ((i+1)*x128::size > V) {
++    while ((i+1)*(int)x128::size > V) {
+         for(int k = 0; k < x128::size; ++k) {

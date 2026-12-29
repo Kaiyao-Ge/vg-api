@@ -1,0 +1,60 @@
+// Trains a small GPT-2 on the bytes of a text file and continues a text with it.
+//   train CONFIG STEPS TEXT STATE [WEIGHTS]  starts from random weights, or from the weights in a file
+//   resume CONFIG STEPS TEXT STATE OUT       continues from a saved state until STEPS updates are done
+//   validate CONFIG TEXT STATE               prints the loss on the last tenth of the text
+//   generate CONFIG STATE PROMPT COUNT       prints the next bytes as numbers
+// CONFIG is main (120,576 weights) or smoke (2,968 weights, for a text with two lines of five bytes).
+import "data.vg";
+
+cpu void train(Config c, Weights start, int steps, string path, string out) {
+    Weights p = start;
+    if (p.updates>steps) fail("The state already has more updates");
+    Text text = loadText(c,path,0);
+    Text rest = loadText(c,path,1);
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    print("The loss on the validation text in nat per byte, first after "+intString(p.updates)+" updates");
+    print(validate(c,p.w,rest));
+    while (p.updates<steps) {
+        batch(c,text,p.updates,&tokens,&targets);
+        Activations a = forward(c,p.w,tokens);
+        backward(c,&p,a,tokens,targets);
+        update(&p);
+        if (p.updates%100==0 || p.updates==steps) {
+            print("after "+intString(p.updates));
+            print(validate(c,p.w,rest));
+        }
+    }
+    save(out,c,p);
+}
+
+cpu void generate(Config c, Array<float> w, string prompt, int count) {
+    if (prompt.length()==0) fail("The prompt is empty");
+    Array<int> text(prompt.length()+count);
+    Array<float> row(c.V);
+    for (int i=0; i<prompt.length(); ++i) text[i] = prompt[i];
+    for (int i=prompt.length(); i<text.length(); ++i) {
+        text[i] = nextByte(c,w,text,i,&row);
+        print(text[i]);
+    }
+}
+
+cpu void main() {
+    int n = argumentCount();
+    string mode = n>0 ? argument(0) : "";
+    if (mode=="train" && (n==5 || n==6)) {
+        Config c = config(argument(1));
+        Array<float> w = n==6 ? loadWeights(c,argument(5)) : initialWeights(c);
+        train(c,newWeights(w),parseInt(argument(2)),argument(3),argument(4));
+    } else if (mode=="resume" && n==6) {
+        Config c = config(argument(1));
+        train(c,load(argument(4),c),parseInt(argument(2)),argument(3),argument(5));
+    } else if (mode=="validate" && n==4) {
+        Config c = config(argument(1));
+        print(validate(c,load(argument(3),c).w,loadText(c,argument(2),1)));
+    } else if (mode=="generate" && n==5) {
+        Config c = config(argument(1));
+        generate(c,load(argument(2),c).w,argument(3),parseInt(argument(4)));
+    } else fail("Usage: train CONFIG STEPS TEXT STATE [WEIGHTS], resume CONFIG STEPS TEXT STATE OUT, "
+                +"validate CONFIG TEXT STATE or generate CONFIG STATE PROMPT COUNT");
+}

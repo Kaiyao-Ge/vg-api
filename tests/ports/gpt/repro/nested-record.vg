@@ -1,0 +1,12 @@
+// A layer is weights and offsets, a model is several layers. A record cannot be a field of a record.
+// expect: E0101 Unsupported field type Linear
+struct Linear { Array<float,2> w; Array<float> b; };
+struct Model { Linear first; Linear second; };
+
+cpu void main() {
+    Array<float,2> w(2,3);
+    Array<float> b(2);
+    Model m = Model{Linear{w,b},Linear{w,b}};
+    m.second.w[1,2] = 5;
+    print(m.second.w[1,2]);
+}

@@ -1,0 +1,14 @@
+// A table of literals, one line for each character
+// expect: ROM
+cpu string character(int b) {
+    if (b==77) return "M";
+    if (b==79) return "O";
+    if (b==82) return "R";
+    return "?";
+}
+
+cpu void main() {
+    string text = "RO";
+    int next = "M"[0];
+    print(text+character(next));
+}

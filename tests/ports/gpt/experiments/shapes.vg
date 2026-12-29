@@ -1,0 +1,245 @@
+// Experiment 1. The same queries, keys and values in three layouts: shapes CALLS
+//   grid   the arrays of the hand-written version. The heads are offsets inside the last index.
+//   flat   one-dimensional arrays with every offset written out
+//   split  the heads are moved to [B*H,T,D] first and moved back after the attention
+// A linear layer is measured with a weight matrix and with weights at an offset of one long array.
+import "../manual/gpt.vg";
+import "../../../../lib/system.vg";
+extern cpu int tick(float observed);
+
+gpu void attentionFlat(Array<float> qkv, int B, int T, int C, int H, Array<float>& att, Array<float>& y) {
+    int D = C/H;
+    parallel for (int b, int t, int h : range(B,T,H)) {
+        int from = (b*T+t)*3*C+h*D;
+        int row = ((b*H+h)*T+t)*T;
+        float top = -10000;
+        for (int j=0; j<=t; ++j) {
+            int key = (b*T+j)*3*C+C+h*D;
+            float s = 0;
+            for (int i=0; i<D; ++i) s += qkv[from+i]*qkv[key+i];
+            s /= sqrt(float(D));
+            top = max(top,s);
+            att[row+j] = s;
+        }
+        float total = 0;
+        for (int j=0; j<=t; ++j) {
+            att[row+j] = exp(att[row+j]-top);
+            total += att[row+j];
+        }
+        for (int j=0; j<T; ++j) att[row+j] = j<=t ? att[row+j]/total : 0.0;
+        for (int i=0; i<D; ++i) {
+            float s = 0;
+            for (int j=0; j<=t; ++j) s += att[row+j]*qkv[(b*T+j)*3*C+2*C+h*D+i];
+            y[(b*T+t)*C+h*D+i] = s;
+        }
+    }
+}
+
+// Part 0, 1 or 2 of [L,B*T,3C] becomes [B*H,T,D].
+gpu void splitHeads(Array<float,3> qkv, int part, Array<float,3>& a) {
+    int T = a.length(1);
+    int D = a.length(2);
+    int H = qkv.length(2)/3/D;
+    parallel for (int g, int t, int i : range(a.length(0),T,D)) a[g,t,i] = qkv[0,g/H*T+t,(part*H+g%H)*D+i];
+}
+
+gpu void mergeHeads(Array<float,3> a, Array<float,3>& y) {
+    int T = a.length(1);
+    int D = a.length(2);
+    int H = y.length(2)/D;
+    parallel for (int n, int i : range(y.length(1),y.length(2))) y[0,n,i] = a[n/T*H+i/D,n%T,i%D];
+}
+
+gpu void attentionSplit(Array<float,3> q, Array<float,3> k, Array<float,3> v, Array<float,3>& att, Array<float,3>& y) {
+    parallel for (int g, int t : range(q.length(0),q.length(1))) {
+        int D = q.length(2);
+        float top = -10000;
+        for (int j=0; j<=t; ++j) {
+            float s = 0;
+            for (int i=0; i<D; ++i) s += q[g,t,i]*k[g,j,i];
+            s /= sqrt(float(D));
+            top = max(top,s);
+            att[g,t,j] = s;
+        }
+        float total = 0;
+        for (int j=0; j<=t; ++j) {
+            att[g,t,j] = exp(att[g,t,j]-top);
+            total += att[g,t,j];
+        }
+        for (int j=0; j<q.length(1); ++j) att[g,t,j] = j<=t ? att[g,t,j]/total : 0.0;
+        for (int i=0; i<D; ++i) {
+            float s = 0;
+            for (int j=0; j<=t; ++j) s += att[g,t,j]*v[g,j,i];
+            y[g,t,i] = s;
+        }
+    }
+}
+
+// The hand-written version keeps the scores for the comparison with the references. This one does not.
+gpu void attentionGrid(Array<float,3> qkv, int H, Array<float,3>& att, Array<float,3>& y) {
+    int T = att.length(1);
+    int B = qkv.length(1)/T;
+    int C = y.length(2);
+    int D = C/H;
+    parallel for (int b, int t, int h : range(B,T,H)) {
+        int row = b*H+h;
+        int q = h*D;
+        int k = C+h*D;
+        int v = 2*C+h*D;
+        float top = -10000;
+        for (int j=0; j<=t; ++j) {
+            float s = 0;
+            for (int i=0; i<D; ++i) s += qkv[0,b*T+t,q+i]*qkv[0,b*T+j,k+i];
+            s /= sqrt(float(D));
+            top = max(top,s);
+            att[row,t,j] = s;
+        }
+        float total = 0;
+        for (int j=0; j<=t; ++j) {
+            att[row,t,j] = exp(att[row,t,j]-top);
+            total += att[row,t,j];
+        }
+        for (int j=0; j<T; ++j) att[row,t,j] = j<=t ? att[row,t,j]/total : 0.0;
+        for (int i=0; i<D; ++i) {
+            float s = 0;
+            for (int j=0; j<=t; ++j) s += att[row,t,j]*qkv[0,b*T+j,v+i];
+            y[0,b*T+t,q+i] = s;
+        }
+    }
+}
+
+gpu void linearFlat(Array<float,2> x, Array<float> w, int at, int bias, Array<float,2>& y) {
+    parallel for (int n, int o : range(y.length(0),y.length(1))) {
+        int C = x.length(1);
+        float s = w[bias+o];
+        for (int i=0; i<C; ++i) s += x[n,i]*w[at+o*C+i];
+        y[n,o] = s;
+    }
+}
+
+gpu void linearGrid(Array<float,2> x, Array<float,2> w, Array<float> b, Array<float,2>& y) {
+    parallel for (int n, int o : range(y.length(0),y.length(1))) {
+        float s = b[o];
+        for (int i=0; i<x.length(1); ++i) s += x[n,i]*w[o,i];
+        y[n,o] = s;
+    }
+}
+
+gpu void gradientFlat(Array<float,2> dy, Array<float,2> x, int at, Array<float>& dw) {
+    parallel for (int o, int i : range(dy.length(1),x.length(1))) {
+        float s = 0;
+        for (int n=0; n<x.length(0); ++n) s += dy[n,o]*x[n,i];
+        dw[at+o*x.length(1)+i] += s;
+    }
+}
+
+gpu void gradientGrid(Array<float,2> dy, Array<float,2> x, Array<float,2>& dw) {
+    parallel for (int o, int i : range(dy.length(1),x.length(1))) {
+        float s = 0;
+        for (int n=0; n<x.length(0); ++n) s += dy[n,o]*x[n,i];
+        dw[o,i] += s;
+    }
+}
+
+// Every element has another value, so that no exchange of indices goes unnoticed.
+gpu void ramp(Array<float,3>& a) {
+    parallel for (int l, int n, int i : range(a.length(0),a.length(1),a.length(2)))
+        a[l,n,i] = sin(0.37*n+1.3*i+0.011*n*i);
+}
+gpu void ramp(Array<float,2>& a) { parallel for (int n, int i : range(a.length(0),a.length(1))) a[n,i] = sin(0.7*n+0.31*i); }
+
+gpu float difference(float a, float b) { return abs(a-b); }
+gpu float worst(Array<float> a, Array<float> b) {
+    Array<float> d(a.length());
+    d = map(a,b,difference);
+    float m = max(d);
+    return m;
+}
+
+cpu void same(string name, Array<float,3> a, Array<float> b) {
+    float d = 0;
+    Array<float> flat = flatten(a);
+    for (int i=0; i<b.length(); ++i) d = max(d,abs(flat[i]-b[i]));
+    if (d>1e-5) fail(name+" differs");
+}
+
+cpu void report(string name, int us, int calls) { print(name+" "+intString(us/calls)+" us"); }
+
+cpu void main() {
+    int calls = parseInt(argument(0));
+    int B = 16;
+    int T = 64;
+    int C = 64;
+    int H = 4;
+    int D = C/H;
+    Array<float,3> qkv(1,B*T,3*C);
+    ramp(&qkv);
+    Array<float,3> att(B*H,T,T);
+    Array<float,3> scores(B*H,T,T);
+    Array<float,3> y(1,B*T,C);
+    Array<float> qkv1 = flatten(qkv);
+    Array<float> att1(B*H*T*T);
+    Array<float> y1(B*T*C);
+    Array<float,3> q(B*H,T,D);
+    Array<float,3> k(B*H,T,D);
+    Array<float,3> v(B*H,T,D);
+    Array<float,3> z(B*H,T,D);
+    Array<float,3> attSplit(B*H,T,T);
+    Array<float,3> ySplit(1,B*T,C);
+    Array<float,2> x(B*T,C);
+    ramp(&x);
+    Array<float,2> w(3*C,C);
+    ramp(&w);
+    Array<float> bias(3*C);
+    Array<float> all(120576);
+    int at = 20000;
+    for (int o=0; o<3*C; ++o) for (int i=0; i<C; ++i) all[at+o*C+i] = w[o,i];
+    Array<float,2> out(B*T,3*C);
+    Array<float,2> outFlat(B*T,3*C);
+    Array<float,2> dw(3*C,C);
+    Array<float> dall(120576);
+    for (int round=0; round<2; ++round) {
+        int n = round==0 ? 3 : calls;
+        tick(qkv[0,0,0]+qkv1[0]+x[0,0]+all[at]);
+        for (int c=0; c<n; ++c) attentionGrid(qkv,H,&att,&y);
+        int grid = tick(y[0,0,0]);
+        for (int c=0; c<n; ++c) attentionFlat(qkv1,B,T,C,H,&att1,&y1);
+        int flat = tick(y1[0]);
+        for (int c=0; c<n; ++c) {
+            splitHeads(qkv,0,&q);
+            splitHeads(qkv,1,&k);
+            splitHeads(qkv,2,&v);
+            attentionSplit(q,k,v,&attSplit,&z);
+            mergeHeads(z,&ySplit);
+        }
+        int split = tick(ySplit[0,0,0]);
+        for (int c=0; c<n; ++c) attentionForward(qkv,0,H,&scores,&att,&y);
+        int kept = tick(y[0,0,0]);
+        for (int c=0; c<n; ++c) linearGrid(x,w,bias,&out);
+        int a = tick(out[0,0]);
+        for (int c=0; c<n; ++c) linearFlat(x,all,at,0,&outFlat);
+        int b = tick(outFlat[0,0]);
+        for (int c=0; c<n; ++c) gradientGrid(out,x,&dw);
+        int g = tick(dw[0,0]);
+        for (int c=0; c<n; ++c) gradientFlat(out,x,at,&dall);
+        int f = tick(dall[at]);
+        if (round==1) {
+            report("attention grid",grid,n);
+            report("attention flat",flat,n);
+            report("attention split",split,n);
+            report("attention grid with scores",kept,n);
+            report("linear grid",a,n);
+            report("linear flat",b,n);
+            report("gradient grid",g,n);
+            report("gradient flat",f,n);
+        }
+    }
+    same("flat attention",y,y1);
+    same("split attention",y,flatten(ySplit));
+    same("flat weights",att,att1);
+    for (int o=0; o<3*C; ++o) if (abs(out[5,o]-outFlat[5,o])>1e-4) fail("flat linear differs");
+    // flatten and reshape keep the order of the elements. Only splitHeads moves them.
+    Array<float,3> again = reshape(qkv1,1,B*T,3*C);
+    if (again[0,65,7]!=qkv[0,65,7]) fail("reshape moved an element");
+    print("results agree");
+}

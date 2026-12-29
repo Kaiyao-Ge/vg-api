@@ -35,6 +35,7 @@
 | [descent.vg](compute/descent.vg) | 用梯度下降拟合一条直线，各步之间不取回参数 | 约 0.044 |
 | [cuda-samples](compute/cuda-samples/main.vg) | NVIDIA CUDA Samples 中的求和、直方图与矩阵乘 | 7、3、14、32 |
 | [micrograd](compute/micrograd/main.vg) | 自动微分和一个小型神经网络，在 CPU 上训练 | 见程序 |
+| [gpt](compute/gpt/README.zh-CN.md) | 训练一个字节级的小型 GPT-2，再续写文本 | 见说明 |
 
 ## graphics：图形
 
@@ -90,4 +91,4 @@ cmake --build build/thermal
 
 ## 来源与许可
 
-`cuda-samples`、`micrograd` 和 `fluid` 改写自其他开源项目，各文件夹中的 `LICENSE` 是原项目的许可。
+`cuda-samples`、`micrograd`、`gpt` 和 `fluid` 改写自其他开源项目，各文件夹中的 `LICENSE` 是原项目的许可。

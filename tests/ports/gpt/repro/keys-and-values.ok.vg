@@ -1,0 +1,15 @@
+// With one loop for each part no write check is left.
+// expect: 6
+// writers:
+gpu void add(Array<float,2>& dqkv, int H) {
+    int C = dqkv.length(1)/2;
+    int D = C/H;
+    parallel for (int n, int h : range(dqkv.length(0),H)) for (int i=0; i<D; ++i) dqkv[n,h*D+i] += 1;
+    parallel for (int n, int h : range(dqkv.length(0),H)) for (int i=0; i<D; ++i) dqkv[n,C+h*D+i] += 2;
+}
+
+cpu void main() {
+    Array<float,2> a(1,4);
+    add(&a,2);
+    print(a[0,0]+a[0,1]+a[0,2]+a[0,3]);
+}

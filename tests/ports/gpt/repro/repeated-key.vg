@@ -1,0 +1,13 @@
+// Rows with the same key add to the same row of a table.
+// expect: E0203 parallel write conflict at index 1 with iteration 0
+gpu void gather(Array<int> keys, Array<float> x, Array<float>& table) {
+    parallel for (int n : range(keys.length())) table[keys[n]] += x[n];
+}
+
+cpu void main() {
+    Array<int> keys = {1,2,1};
+    Array<float> x = {1,2,4};
+    Array<float> table(3);
+    gather(keys,x,&table);
+    print(table[1]);
+}

@@ -1,0 +1,47 @@
+// The training loop of the library version on one batch, with a clock around the updates after the tenth.
+//   library CONFIG STEPS [read|upload]   also reads the loss, or writes the batch again, in every step
+import "../../../../examples/compute/gpt/data.vg";
+extern cpu int tick(float observed);
+
+// The first weight of each of the 16 parts of the model, with its m and v
+gpu float observe(Array<int> first, Array<float> w, Array<float> m, Array<float> v) {
+    Array<float> r(16);
+    parallel for (int i : range(16)) r[i] = w[first[i]]+m[first[i]]+v[first[i]];
+    float s = sum(r);
+    return s;
+}
+
+gpu void keep(float value, int at, Array<float>& losses) { parallel for (int i : range(1)) losses[at] = value; }
+
+cpu void main() {
+    Config c = config(argument(0));
+    int steps = parseInt(argument(1));
+    string folder = "build/stage27/"+argument(0);
+    Text text = loadText(c,c.T==4 ? folder+"/input.txt" : "build/stage27/upstream/input.txt",0);
+    Weights p = newWeights(loadWeights(c,folder+"/init.f32"));
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    batch(c,text,0,&tokens,&targets);
+    int read = argumentCount()>2 && argument(2)=="read" ? 1 : 0;
+    int upload = argumentCount()>2 && argument(2)=="upload" ? 1 : 0;
+    Layout at = layout(c);
+    int LC = c.L*c.C;
+    Array<int> first = {at.embedding,at.embedding+c.V*c.C,at.ln1,at.ln1+LC,at.qkv,at.qkv+3*LC*c.C,at.attproj,at.attproj+LC*c.C,
+                        at.ln2,at.ln2+LC,at.fc,at.fc+4*LC*c.C,at.fcproj,at.fcproj+4*LC*c.C,at.lnf,at.lnf+c.C};
+    Array<float> losses(steps);
+    for (int u=1; u<=steps; ++u) {
+        if (upload==1) batch(c,text,0,&tokens,&targets);
+        Activations a = forward(c,p.w,tokens);
+        float value = loss(&a,targets);
+        if (read==1 && value>100) fail("The training does not converge");
+        keep(value,u-1,&losses);
+        backward(c,&p,a,tokens,targets);
+        update(&p);
+        if (u==10) tick(observe(first,p.w,p.m,p.v));
+    }
+    float seen = observe(first,p.w,p.m,p.v);
+    int us = tick(seen);
+    print(us);
+    print(losses[steps-1]);
+    print(seen);
+}

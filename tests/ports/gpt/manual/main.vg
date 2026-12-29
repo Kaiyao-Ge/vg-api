@@ -1,0 +1,57 @@
+// A byte-level GPT-2 with a hand-written backward pass.
+//   main train CONFIG STEPS TEXT STATE WEIGHTS   trains from the initial weights and saves the state
+//   main resume CONFIG STEPS TEXT STATE OUT      continues up to STEPS updates
+//   main validate CONFIG TEXT STATE
+//   main generate CONFIG STATE PROMPT COUNT      prints the bytes as numbers
+import "files.vg";
+
+cpu void train(Config c, Params& p, Params& m, Params& v, int done, int steps, string path, string out) {
+    Array<int> text = loadText(c,path,0);
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    for (int u=done+1; u<=steps; ++u) {
+        batch(c,text,u-1,&tokens,&targets);
+        Activations a = activations(c);
+        forward(c,p,tokens,&a);
+        print(loss(targets,&a));
+        Activations d = activations(c);
+        Params g = params(c);
+        backward(c,p,tokens,targets,a,&d,&g);
+        updateAll(&p,g,&m,&v,u);
+    }
+    saveState(out,c,p,m,v,steps);
+}
+
+cpu void main() {
+    if (argumentCount()<4) fail("Usage: main train|resume|validate|generate CONFIG ..., see main.vg");
+    string mode = argument(0);
+    Config c = config(argument(1));
+    int P = parameterCount(c);
+    if (mode=="train") {
+        Params p = loadWeights(c,argument(5));
+        Params m = params(c);
+        Params v = params(c);
+        train(c,&p,&m,&v,0,parseInt(argument(2)),argument(3),argument(4));
+    }
+    if (mode=="resume") {
+        int steps = parseInt(argument(2));
+        Array<float> state = readState(argument(4),c,steps);
+        Params p = takeParams(c,state,12);
+        Params m = takeParams(c,state,12+P);
+        Params v = takeParams(c,state,12+2*P);
+        train(c,&p,&m,&v,int(state[10]),steps,argument(3),argument(5));
+    }
+    if (mode=="validate") print(validate(c,takeParams(c,readState(argument(3),c,1<<24),12),loadText(c,argument(2),1)));
+    if (mode=="generate") {
+        Params p = takeParams(c,readState(argument(2),c,1<<24),12);
+        string prompt = argument(3);
+        int count = parseInt(argument(4));
+        Array<int> text(prompt.length()+count);
+        Array<float> rows(c.V);
+        for (int i=0; i<prompt.length(); ++i) text[i] = prompt[i];
+        for (int i=prompt.length(); i<text.length(); ++i) {
+            text[i] = nextByte(c,p,text,i,&rows);
+            print(text[i]);
+        }
+    }
+}

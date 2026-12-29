@@ -1,0 +1,25 @@
+// T and C are both 4, so an exchange of row and channel stays inside the array. Heads and channels per head are 2 and 3
+// or 3 and 2, with the same product. Neither the compiler nor a bounds check notices either mistake.
+// expect: 24 1 3
+gpu void scale(Array<float,2> x, Array<float,2>& y) {
+    parallel for (int t, int i : range(y.length(0),y.length(1))) y[t,i] = 2*x[i,t];
+}
+gpu void head(Array<float> row, int H, int h, Array<float>& part) {
+    parallel for (int i : range(part.length())) part[i] = row[h*(row.length()/H)+i];
+}
+
+cpu void main() {
+    Array<float,2> x(4,4);
+    x[0,3] = 12;
+    Array<float,2> y(4,4);
+    scale(x,&y);
+    print(y[3,0]);
+    // Channel 0 of head 1. With three heads by mistake it is another channel.
+    Array<float> row = {0,1,2,3,4,5};
+    Array<float> two(1);
+    head(row,2,1,&two);
+    Array<float> three(1);
+    head(row,3,1,&three);
+    print(three[0]-1);
+    print(two[0]);
+}

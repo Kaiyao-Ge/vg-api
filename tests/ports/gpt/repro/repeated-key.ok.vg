@@ -1,0 +1,17 @@
+// Each element of the table looks through all rows. See experiment 3 for two forms with less reading.
+// expect: 5
+gpu void gather(Array<int> keys, Array<float> x, Array<float>& table) {
+    parallel for (int v : range(table.length())) {
+        float s = 0;
+        for (int n=0; n<keys.length(); ++n) if (keys[n]==v) s += x[n];
+        table[v] += s;
+    }
+}
+
+cpu void main() {
+    Array<int> keys = {1,2,1};
+    Array<float> x = {1,2,4};
+    Array<float> table(3);
+    gather(keys,x,&table);
+    print(table[1]);
+}

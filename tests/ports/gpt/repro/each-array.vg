@@ -1,0 +1,16 @@
+// The same update for every array of a model. A function cannot be passed to a CPU function.
+// expect: E0101 Unknown type auto
+struct Model { Array<float> a; Array<float> b; };
+gpu float twice(float x) { return 2*x; }
+
+cpu void each(Model& p, auto f) {
+    p.a = map(p.a,f);
+    p.b = map(p.b,f);
+}
+
+cpu void main() {
+    Array<float> a = {1,2};
+    Model p = Model{a,a};
+    each(&p,twice);
+    print(p.b[1]);
+}

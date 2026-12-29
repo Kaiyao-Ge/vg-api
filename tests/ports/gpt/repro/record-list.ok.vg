@@ -1,0 +1,11 @@
+// Every array of the record gets one more dimension, and every function one more index.
+// expect: 5
+struct Linear { Array<float,3> w; Array<float,2> b; };
+
+cpu void main() {
+    Array<float,3> w(2,2,3);
+    Array<float,2> b(2,2);
+    Linear layers = Linear{w,b};
+    layers.w[1,0,0] = 5;
+    print(layers.w[1,0,0]);
+}

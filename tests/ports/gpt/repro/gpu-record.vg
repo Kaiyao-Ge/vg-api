@@ -1,0 +1,21 @@
+// A record with arrays cannot be a parameter of a GPU function.
+// expect: E0101 Records containing arrays require CPU scope
+struct Linear { Array<float,2> w; Array<float> b; };
+
+gpu void apply(Array<float> x, Linear p, Array<float>& y) {
+    parallel for (int o : range(y.length())) {
+        float s = p.b[o];
+        for (int i=0; i<x.length(); ++i) s += x[i]*p.w[o,i];
+        y[o] = s;
+    }
+}
+
+cpu void main() {
+    Array<float> all = {1,2,3,4};
+    Array<float,2> w = reshape(all,2,2);
+    Array<float> b = {10,20};
+    Array<float> x = {1,1};
+    Array<float> y(2);
+    apply(x,Linear{w,b},&y);
+    print(y[1]);
+}

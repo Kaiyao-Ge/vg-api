@@ -1,0 +1,160 @@
+// Configurations, batches and the state file of tests/ports/gpt/prepare.py.
+import "../../../../lib/system.vg";
+import "gpt.vg";
+
+cpu Config config(string name) {
+    if (name=="smoke") return Config{2,4,8,1,1,256};
+    if (name!="main") fail("Expected the configuration smoke or main");
+    return Config{16,64,64,4,2,256};
+}
+
+cpu int parameterCount(Config c) { return (c.V+c.T)*c.C + c.L*(12*c.C*c.C+13*c.C) + 2*c.C; }
+
+// Copies the numbers from a[at] on into w and returns the position after them.
+gpu void copyOut(Array<float> a, int at, Array<float,2>& w) {
+    parallel for (int y, int x : range(w.length(0),w.length(1))) w[y,x] = a[at+y*w.length(1)+x];
+}
+gpu void copyOut(Array<float> a, int at, Array<float,3>& w) {
+    parallel for (int l, int y, int x : range(w.length(0),w.length(1),w.length(2)))
+        w[l,y,x] = a[at+(l*w.length(1)+y)*w.length(2)+x];
+}
+cpu int take(Array<float> a, int at, Array<float,2>& w) {
+    copyOut(a,at,&w);
+    return at+w.length();
+}
+cpu int take(Array<float> a, int at, Array<float,3>& w) {
+    copyOut(a,at,&w);
+    return at+w.length();
+}
+
+// The parameters from a[at] on: field first, then layer.
+cpu Params takeParams(Config c, Array<float> a, int start) {
+    Params p = params(c);
+    int at = take(a,start,&p.wte);
+    at = take(a,at,&p.wpe);
+    at = take(a,at,&p.ln1w);
+    at = take(a,at,&p.ln1b);
+    at = take(a,at,&p.qkvw);
+    at = take(a,at,&p.qkvb);
+    at = take(a,at,&p.attprojw);
+    at = take(a,at,&p.attprojb);
+    at = take(a,at,&p.ln2w);
+    at = take(a,at,&p.ln2b);
+    at = take(a,at,&p.fcw);
+    at = take(a,at,&p.fcb);
+    at = take(a,at,&p.fcprojw);
+    at = take(a,at,&p.fcprojb);
+    at = take(a,at,&p.lnfw);
+    at = take(a,at,&p.lnfb);
+    return p;
+}
+
+cpu void appendParams(string path, Params p) {
+    appendFloats(path,flatten(p.wte));
+    appendFloats(path,flatten(p.wpe));
+    appendFloats(path,flatten(p.ln1w));
+    appendFloats(path,flatten(p.ln1b));
+    appendFloats(path,flatten(p.qkvw));
+    appendFloats(path,flatten(p.qkvb));
+    appendFloats(path,flatten(p.attprojw));
+    appendFloats(path,flatten(p.attprojb));
+    appendFloats(path,flatten(p.ln2w));
+    appendFloats(path,flatten(p.ln2b));
+    appendFloats(path,flatten(p.fcw));
+    appendFloats(path,flatten(p.fcb));
+    appendFloats(path,flatten(p.fcprojw));
+    appendFloats(path,flatten(p.fcprojb));
+    appendFloats(path,flatten(p.lnfw));
+    appendFloats(path,flatten(p.lnfb));
+}
+
+cpu Params loadWeights(Config c, string path) {
+    Array<float> a(parameterCount(c));
+    readFloats(path,a);
+    return takeParams(c,a,0);
+}
+
+// The state file: 12 whole numbers, the parameters, both moments.
+cpu Array<float> stateHeader(Config c, int updates) {
+    return {27001,1,c.B,c.T,c.C,c.H,c.L,c.V,c.V,parameterCount(c),updates,updates};
+}
+
+cpu void saveState(string path, Config c, Params p, Params m, Params v, int updates) {
+    writeFloats(path,stateHeader(c,updates));
+    appendParams(path,p);
+    appendParams(path,m);
+    appendParams(path,v);
+}
+
+// Reads and checks a state file. The parameters start at 12, the moments follow.
+cpu Array<float> readState(string path, Config c, int limit) {
+    int P = parameterCount(c);
+    if (floatCount(path)!=12+3*P) fail("The state is cut off or belongs to another configuration: "+path);
+    Array<float> a(12+3*P);
+    readFloats(path,a);
+    int updates = int(a[10]);
+    Array<float> expected = stateHeader(c,updates);
+    for (int i=0; i<12; ++i) if (a[i]!=expected[i]) fail("The state belongs to another configuration: "+path);
+    if (updates<0 || updates>limit) fail("The state has an invalid number of updates: "+path);
+    for (int i=12+2*P; i<a.length(); ++i) if (a[i]<0) fail("The state has a negative second moment: "+path);
+    return a;
+}
+
+cpu Array<int> bytes(string text, int first, int end) {
+    Array<int> a(end-first);
+    for (int i=first; i<end; ++i) a[i-first] = text[i];
+    return a;
+}
+
+// The training part of a text, or the validation part. The smoke text is used whole.
+cpu Array<int> loadText(Config c, string path, int validation) {
+    string file = readText(path);
+    int cut = 9*file.length()/10;
+    Array<int> text = c.T==4 ? bytes(file,0,file.length()) :
+                      validation==1 ? bytes(file,cut,file.length()) : bytes(file,0,cut);
+    if (text.length()<=c.B*c.T) fail("The text is shorter than one batch");
+    return text;
+}
+
+// Row b of batch k starts at ((k mod M)*B+b)*T, where M is the number of complete batches.
+// The smoke text has one row per line.
+cpu void batch(Config c, Array<int> text, int k, Array<int>& tokens, Array<int>& targets) {
+    int M = (text.length()-1)/(c.B*c.T);
+    for (int b=0; b<c.B; ++b) {
+        int start = c.T==4 ? b*(c.T+2) : (k%M*c.B+b)*c.T;
+        for (int t=0; t<c.T; ++t) {
+            tokens[b*c.T+t] = text[start+t];
+            targets[b*c.T+t] = text[start+t+1];
+        }
+    }
+}
+
+// The mean loss of the first 16 batches. It changes nothing.
+cpu float validate(Config c, Params p, Array<int> text) {
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    float total = 0;
+    for (int k=0; k<16; ++k) {
+        batch(c,text,k,&tokens,&targets);
+        Activations a = activations(c);
+        forward(c,p,tokens,&a);
+        total += loss(targets,&a);
+    }
+    return total/16;
+}
+
+// Appends the most likely byte to text[0..length). Only the last T bytes are read. rows gets the logits.
+cpu int nextByte(Config c, Params p, Array<int> text, int length, Array<float>& rows) {
+    Config one = Config{1,c.T,c.C,c.H,c.L,c.V};
+    int first = max(length-c.T,0);
+    Array<int> tokens(c.T);
+    for (int i=first; i<length; ++i) tokens[i-first] = text[i];
+    Activations a = activations(one);
+    forward(one,p,tokens,&a);
+    int best = 0;
+    for (int v=0; v<c.V; ++v) {
+        rows[v] = a.logits[length-first-1,v];
+        if (rows[v]>rows[best]) best = v;
+    }
+    return best;
+}

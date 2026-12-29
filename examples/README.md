@@ -35,6 +35,7 @@ The last frame is written to `preview.png` in the current folder. `sail`, `court
 | [descent.vg](compute/descent.vg) | Fits a line with gradient descent. The parameters are not read back between steps | about 0.044 |
 | [cuda-samples](compute/cuda-samples/main.vg) | Sum, histogram and matrix multiplication from NVIDIA CUDA Samples | 7, 3, 14, 32 |
 | [micrograd](compute/micrograd/main.vg) | Automatic differentiation and a small neural network, trained on the CPU | see the program |
+| [gpt](compute/gpt/README.md) | Trains a small GPT-2 for bytes and continues a text with it | see its page |
 
 ## graphics: drawing
 
@@ -90,4 +91,4 @@ The last two commands build a C++ project. They work only in a repository in whi
 
 ## Sources and licenses
 
-`cuda-samples`, `micrograd` and `fluid` are adapted from other open-source projects. The `LICENSE` in each of these folders is the license of the original project.
+`cuda-samples`, `micrograd`, `gpt` and `fluid` are adapted from other open-source projects. The `LICENSE` in each of these folders is the license of the original project.

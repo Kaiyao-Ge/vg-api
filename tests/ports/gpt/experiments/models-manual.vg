@@ -1,0 +1,90 @@
+// Experiment 5. Two models of different sizes that take turns, with the hand-written version. See models-library.vg.
+import "../manual/files.vg";
+
+cpu Params start(Config c, float seed) {
+    Array<float> w(parameterCount(c));
+    for (int i=0; i<w.length(); ++i) w[i] = 0.05*sin(seed*i);
+    return takeParams(c,w,0);
+}
+
+cpu void pass(Config c, Params p, Array<int> tokens, Array<int> targets, Activations a, Params& g) {
+    Activations d = activations(c);
+    backward(c,p,tokens,targets,a,&d,&g);
+}
+
+cpu void example(Config c, int seed, Array<int>& tokens, Array<int>& targets) {
+    for (int n=0; n<c.B*c.T; ++n) {
+        tokens[n] = (n*n+seed*n)%256;
+        targets[n] = (n*7+seed)%256;
+    }
+}
+
+cpu void same(string name, Array<float> a, Array<float> b) {
+    for (int i=0; i<a.length(); ++i) if (a[i]!=b[i]) fail("Model "+name+" has another weight "+intString(i));
+}
+
+cpu void main() {
+    Config ca = config("smoke");
+    Config cb = Config{3,16,24,3,2,256};
+    Array<int> xa(ca.B*ca.T);
+    Array<int> ya(ca.B*ca.T);
+    Array<int> xb(cb.B*cb.T);
+    Array<int> yb(cb.B*cb.T);
+    example(ca,5,&xa,&ya);
+    example(cb,9,&xb,&yb);
+    Params a = start(ca,1.7);
+    Params ma = params(ca);
+    Params va = params(ca);
+    Params b = start(cb,2.3);
+    Params mb = params(cb);
+    Params vb = params(cb);
+    // together==1: both models in turns. together==0: one after the other, from the same weights.
+    Params a1 = a;
+    Params b1 = b;
+    for (int together=1; together>=0; --together) {
+        a = start(ca,1.7);
+        ma = params(ca);
+        va = params(ca);
+        b = start(cb,2.3);
+        mb = params(cb);
+        vb = params(cb);
+        if (together==1) {
+            for (int u=1; u<=4; ++u) {
+                Activations fa = activations(ca);
+                forward(ca,a,xa,&fa);
+                Activations fb = activations(cb);
+                forward(cb,b,xb,&fb);
+                Params ga = params(ca);
+                pass(ca,a,xa,ya,fa,&ga);
+                Params gb = params(cb);
+                pass(cb,b,xb,yb,fb,&gb);
+                updateAll(&a,ga,&ma,&va,u);
+                if (u<4) updateAll(&b,gb,&mb,&vb,u);
+            }
+            a1 = a;
+            b1 = b;
+        } else {
+            for (int u=1; u<=4; ++u) {
+                Activations fa = activations(ca);
+                forward(ca,a,xa,&fa);
+                Params ga = params(ca);
+                pass(ca,a,xa,ya,fa,&ga);
+                updateAll(&a,ga,&ma,&va,u);
+            }
+            for (int u=1; u<=3; ++u) {
+                Activations fb = activations(cb);
+                forward(cb,b,xb,&fb);
+                Params gb = params(cb);
+                pass(cb,b,xb,yb,fb,&gb);
+                updateAll(&b,gb,&mb,&vb,u);
+            }
+        }
+    }
+    same("A",flatten(a.wte),flatten(a1.wte));
+    same("A",flatten(a.qkvw),flatten(a1.qkvw));
+    same("A",flatten(a.fcprojb),flatten(a1.fcprojb));
+    same("B",flatten(b.wte),flatten(b1.wte));
+    same("B",flatten(b.qkvw),flatten(b1.qkvw));
+    same("B",flatten(b.fcprojb),flatten(b1.fcprojb));
+    print("both models are the same as alone");
+}

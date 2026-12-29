@@ -1,0 +1,44 @@
+// Experiment 1. The weight gradient of a linear layer, the sum over all rows n of dy[n,o]*x[n,i]: gradient I O CALLS
+//   elements  one iteration for each weight, which reads one column of x and one of dy
+//   rows      one iteration for each output, which adds one row of x after the other to its row of weights
+import "../../../../lib/system.vg";
+extern cpu int tick(float observed);
+
+gpu void elements(Array<float,2> dy, Array<float,2> x, Array<float,2>& dw) {
+    parallel for (int o, int i : range(dw.length(0),dw.length(1))) {
+        float s = 0;
+        for (int n=0; n<x.length(0); ++n) s += dy[n,o]*x[n,i];
+        dw[o,i] += s;
+    }
+}
+gpu void rows(Array<float,2> dy, Array<float,2> x, Array<float,2>& dw) {
+    parallel for (int o : range(dw.length(0)))
+        for (int n=0; n<x.length(0); ++n)
+            for (int i=0; i<x.length(1); ++i) dw[o,i] += dy[n,o]*x[n,i];
+}
+
+// Whole numbers, so that every order of the additions gives the same sum.
+gpu void fill(int seed, Array<float,2>& a) {
+    parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x] = (y*7+x*13+seed)%17-8;
+}
+
+cpu void main() {
+    int I = parseInt(argument(0));
+    int O = parseInt(argument(1));
+    int calls = parseInt(argument(2));
+    Array<float,2> x(1024,I);
+    Array<float,2> dy(1024,O);
+    fill(1,&x);
+    fill(5,&dy);
+    Array<float,2> a(O,I);
+    Array<float,2> b(O,I);
+    elements(dy,x,&a);
+    rows(dy,x,&b);
+    for (int o=0; o<O; ++o) for (int i=0; i<I; ++i) if (a[o,i]!=b[o,i]) fail("The two forms differ");
+    tick(a[0,0]);
+    for (int c=0; c<calls; ++c) elements(dy,x,&a);
+    int first = tick(a[0,0]);
+    for (int c=0; c<calls; ++c) rows(dy,x,&b);
+    int second = tick(b[0,0]);
+    print("elements "+intString(first/calls)+" us, rows "+intString(second/calls)+" us");
+}

@@ -1,0 +1,5 @@
+// A choice as a parameter of a CPU function
+// expect: E0101 Unknown type bool
+cpu int part(int n, bool last) { return last ? n/10 : n-n/10; }
+
+cpu void main() { print(part(100,true)); }

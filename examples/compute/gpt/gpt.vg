@@ -1,0 +1,142 @@
+// A GPT-2 for bytes, after train_gpt2.c of karpathy/llm.c.
+import "../../../lib/system.vg";
+import "layers.vg";
+
+// B sequences of T bytes, C channels, H heads, L layers and V different bytes.
+struct Config { int B; int T; int C; int H; int L; int V; };
+
+// The position of the weights of each kind of layer, and the number of weights.
+struct Layout { int embedding; int ln1; int qkv; int attproj; int ln2; int fc; int fcproj; int lnf; int count; };
+
+cpu Layout layout(Config c) {
+    if (c.C%c.H!=0) fail("The number of channels must be a multiple of the number of heads");
+    int norms = 2*c.L*c.C;
+    int ln1 = (c.V+c.T)*c.C;
+    int qkv = ln1+norms;
+    int attproj = qkv+c.L*3*c.C*(c.C+1);
+    int ln2 = attproj+c.L*c.C*(c.C+1);
+    int fc = ln2+norms;
+    int fcproj = fc+c.L*4*c.C*(c.C+1);
+    int lnf = fcproj+c.L*c.C*(4*c.C+1);
+    return Layout{0,ln1,qkv,attproj,ln2,fc,fcproj,lnf,lnf+2*c.C};
+}
+
+// The results of all layers. N = B*T.
+struct Activations {
+    Array<float,3> x;          // [L+1,N,C], the input of each layer, then the output of the last one
+    Array<float,3> ln1;        // [L,N,C]
+    Array<float,2> ln1mean;    // [L,N]
+    Array<float,2> ln1rstd;    // [L,N]
+    Array<float,3> qkv;        // [L,N,3C]
+    Array<float,3> preatt;     // [L*B*H,T,T]
+    Array<float,3> att;        // [L*B*H,T,T]
+    Array<float,3> atty;       // [L,N,C]
+    Array<float,3> attproj;    // [L,N,C]
+    Array<float,3> residual2;  // [L,N,C]
+    Array<float,3> ln2;        // [L,N,C]
+    Array<float,2> ln2mean;    // [L,N]
+    Array<float,2> ln2rstd;    // [L,N]
+    Array<float,3> fch;        // [L,N,4C]
+    Array<float,3> fchgelu;    // [L,N,4C]
+    Array<float,3> fcproj;     // [L,N,C]
+    Array<float,3> lnf;        // [1,N,C]
+    Array<float,2> lnfmean;    // [1,N]
+    Array<float,2> lnfrstd;    // [1,N]
+    Array<float,2> logits;     // [N,V]
+    Array<float,2> probs;      // [N,V]
+    Array<float> losses;       // [N]
+};
+
+cpu Activations activations(Config c) {
+    int N = c.B*c.T;
+    Array<float,3> x(c.L+1,N,c.C);
+    Array<float,3> rows(c.L,N,c.C);
+    Array<float,2> perRow(c.L,N);
+    Array<float,3> qkv(c.L,N,3*c.C);
+    Array<float,3> att(c.L*c.B*c.H,c.T,c.T);
+    Array<float,3> fch(c.L,N,4*c.C);
+    Array<float,3> lnf(1,N,c.C);
+    Array<float,2> lnfstat(1,N);
+    Array<float,2> logits(N,c.V);
+    Array<float> losses(N);
+    return Activations{x,rows,perRow,perRow,qkv,att,att,rows,rows,rows,rows,perRow,perRow,
+                       fch,fch,rows,lnf,lnfstat,lnfstat,logits,logits,losses};
+}
+
+cpu Activations forward(Config c, Array<float> w, Array<int> tokens) {
+    Layout at = layout(c);
+    Activations a = activations(c);
+    embed(tokens,w,at.embedding,c.V,c.T,&a.x);
+    for (int l=0; l<c.L; ++l) {
+        norm(a.x,l,w,at.ln1,l,&a.ln1,&a.ln1mean,&a.ln1rstd);
+        linear(a.ln1,w,at.qkv,l,&a.qkv);
+        attention(a.qkv,l,c.H,&a.preatt,&a.att,&a.atty);
+        linear(a.atty,w,at.attproj,l,&a.attproj);
+        add(a.x,a.attproj,l,&a.residual2,l);
+        norm(a.residual2,l,w,at.ln2,l,&a.ln2,&a.ln2mean,&a.ln2rstd);
+        linear(a.ln2,w,at.fc,l,&a.fch);
+        gelu(a.fch,l,&a.fchgelu);
+        linear(a.fchgelu,w,at.fcproj,l,&a.fcproj);
+        add(a.residual2,a.fcproj,l,&a.x,l+1);
+    }
+    norm(a.x,c.L,w,at.lnf,0,&a.lnf,&a.lnfmean,&a.lnfrstd);
+    head(a.lnf,w,at.embedding,&a.logits);
+    softmax(a.logits,&a.probs);
+    return a;
+}
+
+cpu float loss(Activations& a, Array<int> targets) { return crossEntropy(a.probs,targets,&a.losses); }
+
+// Replaces the gradient p.g. Returns the gradients of the activations.
+cpu Activations backward(Config c, Weights& p, Activations a, Array<int> tokens, Array<int> targets) {
+    Layout at = layout(c);
+    Activations d = activations(c);
+    Array<float> zero(at.count);
+    p.g = zero;
+    crossEntropyBack(a.probs,targets,&d.logits);
+    headBack(d.logits,a.lnf,p.w,at.embedding,&d.lnf,&p.g);
+    normBack(d.lnf,a.x,c.L,p.w,at.lnf,0,a.lnfmean,a.lnfrstd,&d.x,&p.g);
+    for (int l=c.L-1; l>=0; --l) {
+        addBack(d.x,l+1,&d.residual2,&d.fcproj,l);
+        linearBack(d.fcproj,a.fchgelu,p.w,at.fcproj,l,&d.fchgelu,&p.g);
+        geluBack(d.fchgelu,a.fch,l,&d.fch);
+        linearBack(d.fch,a.ln2,p.w,at.fc,l,&d.ln2,&p.g);
+        normBack(d.ln2,a.residual2,l,p.w,at.ln2,l,a.ln2mean,a.ln2rstd,&d.residual2,&p.g);
+        addBack(d.residual2,l,&d.x,&d.attproj,l);
+        linearBack(d.attproj,a.atty,p.w,at.attproj,l,&d.atty,&p.g);
+        attentionBack(d.atty,a.qkv,a.att,l,c.H,&d.att,&d.preatt,&d.qkv);
+        linearBack(d.qkv,a.ln1,p.w,at.qkv,l,&d.ln1,&p.g);
+        normBack(d.ln1,a.x,l,p.w,at.ln1,l,a.ln1mean,a.ln1rstd,&d.x,&p.g);
+    }
+    embedBack(d.x,tokens,at.embedding,c.V,c.T,&p.g);
+    return d;
+}
+
+// ---- Initial weights: random with the deviation 0.02, factors 1, offsets 0
+
+gpu float random(int i, int seed) {
+    int x = (i*2+seed)*1664525+1013904223;
+    x = (x^((x>>16)&65535))*73244475;
+    x = (x^((x>>16)&65535))*73244475;
+    return ((x^((x>>16)&65535))&16777215)/16777216.0;
+}
+gpu void fillNormal(int first, int count, float deviation, Array<float>& w) {
+    parallel for (int i : range(count))
+        w[first+i] = deviation*sqrt(-2*log(1-random(first+i,0)))*cos(6.2831853*random(first+i,1));
+}
+gpu void fillOnes(int first, int count, Array<float>& w) { parallel for (int i : range(count)) w[first+i] = 1; }
+
+cpu Array<float> initialWeights(Config c) {
+    Layout at = layout(c);
+    Array<float> w(at.count);
+    float small = 0.02/sqrt(2.0*c.L);  // For the layers that end in an addition
+    fillNormal(at.embedding,(c.V+c.T)*c.C,0.02,&w);
+    fillNormal(at.qkv,c.L*3*c.C*c.C,0.02,&w);
+    fillNormal(at.attproj,c.L*c.C*c.C,small,&w);
+    fillNormal(at.fc,c.L*4*c.C*c.C,0.02,&w);
+    fillNormal(at.fcproj,c.L*4*c.C*c.C,small,&w);
+    fillOnes(at.ln1,c.L*c.C,&w);
+    fillOnes(at.ln2,c.L*c.C,&w);
+    fillOnes(at.lnf,c.C,&w);
+    return w;
+}

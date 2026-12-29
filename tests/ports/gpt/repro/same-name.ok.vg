@@ -1,0 +1,13 @@
+// The two functions have different names.
+// expect: 4
+struct Weights { Array<float> w; };
+
+gpu void twiceAll(Array<float>& w) { parallel for (int i : range(w.length())) w[i] = 2*w[i]; }
+cpu void twice(Weights& p) { twiceAll(&p.w); }
+
+cpu void main() {
+    Array<float> w = {1,2};
+    Weights p = Weights{w};
+    twice(&p);
+    print(p.w[1]);
+}

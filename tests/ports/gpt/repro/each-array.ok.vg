@@ -1,0 +1,9 @@
+// All weights are in one array, so one loop reaches them all.
+// expect: 4
+gpu void twice(Array<float>& w) { parallel for (int i : range(w.length())) w[i] = 2*w[i]; }
+
+cpu void main() {
+    Array<float> all = {1,2,1,2};
+    twice(&all);
+    print(all[3]);
+}

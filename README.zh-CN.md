@@ -181,6 +181,7 @@ VG 按 [MIT 许可证](LICENSE)发布。下列内容来自他人，保留各自�
 
 - [examples/compute/cuda-samples](examples/compute/cuda-samples/LICENSE) 改写自 NVIDIA CUDA Samples。
 - [examples/compute/micrograd](examples/compute/micrograd/LICENSE) 改写自 Andrej Karpathy 的 micrograd。
+- [examples/compute/gpt](examples/compute/gpt/LICENSE) 参照 Andrej Karpathy 的 llm.c 编写。
 - [examples/simulation/fluid](examples/simulation/fluid/LICENSE) 移植自 Pavel Dobryakov 的 WebGL Fluid Simulation。
 - Windows 和 Linux 版使用 LLVM 22.1.8 生成 CPU 代码。Windows 使用 LLD 链接，Linux 使用 mold。相关许可在包内的 `llvm/licenses/` 中。
 - 编译器压缩包还包含 libpng、zlib 和 Vulkan-Hpp，Windows 版另外包含 MinGW-w64 运行库。它们的许可在包内的 `licenses/` 中。

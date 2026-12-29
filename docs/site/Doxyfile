@@ -14,8 +14,9 @@ WARN_AS_ERROR          = FAIL_ON_WARNINGS
 INPUT                  = docs/index.md docs/install.md docs/editor.md docs/tutorial.md docs/process.md examples/README.md \
                          docs/compute.md docs/graphics.md docs/performance.md docs/interop.md docs/errors.md \
                          docs/library.md docs/cli.md docs/spec.md docs/internals.md docs/contributing.md \
-                         examples/simulation/fluid/README.md \
+                         examples/compute/gpt/README.md examples/simulation/fluid/README.md \
                          tests/bench/README.md tests/bench/results.md tests/bench/hand/README.md tests/ports/README.md \
+                         tests/ports/gpt/README.md \
                          lib examples
 FILE_PATTERNS          = *.vg
 RECURSIVE              = YES

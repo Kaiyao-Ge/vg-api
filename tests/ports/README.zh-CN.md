@@ -4,6 +4,8 @@
 
 这里检查 `examples/compute` 中两组改写自开源项目的示例：[cuda-samples](../../examples/compute/cuda-samples/main.vg) 与 [NVIDIA CUDA Samples](https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878)，[micrograd](../../examples/compute/micrograd/main.vg) 与 [karpathy/micrograd](https://github.com/karpathy/micrograd/tree/7bc720e951fe422b8f8814aa5aa1b64121d26b4c)。所有命令在仓库根目录执行。
 
+示例 `gpt` 的对照见 [gpt](gpt/README.zh-CN.md)。
+
 日常测试运行示例并核对输出，可以离线进行：
 
 ```powershell

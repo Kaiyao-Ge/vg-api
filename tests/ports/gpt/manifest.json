@@ -1,0 +1,359 @@
+{
+ "upstream": {
+  "input.txt": "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed",
+  "llm.c/LICENSE": "c8fc942cedc336632b722d341919d6b5530c42dbf5ea6ad8a0e2ca127e2edf4d",
+  "llm.c/Makefile": "c51520f9a03256163ec170a5ff862976c6a6345332ecaf11f70682139e34a575",
+  "llm.c/dev/unistd.h": "bf3408b70d1bfea02ffedd5dbb88359fcc30d4986b4c84450638e14394fa3027",
+  "llm.c/llmc/adamw.cuh": "08a7ddbc007c092006a0ba096dc644fe12939eb793f323c3f02eb611fad24fbb",
+  "llm.c/llmc/attention.cuh": "d86bcbfaa91d46c30f8e98f4fef693da038ab3ef9b1be18c446e30077808d450",
+  "llm.c/llmc/cublas_common.h": "8b23a2da5768506fb02c110dc071cdf947b502397d6af71caf033e6ce25841cc",
+  "llm.c/llmc/cuda_common.h": "a8e62a7a6c76c5c410872d4b999e4afa167f966c7d5620d266b1fd51f719ab2e",
+  "llm.c/llmc/cuda_utils.cuh": "01d0bbf3498acd67694e78a4e20f4e20fe4a20ad5e9910dacb1d94e50f8d22e4",
+  "llm.c/llmc/cudnn_att.h": "50621fde56d739efffb95fab1506a391b2a78d7afdfafe54eaf25b59a083cba5",
+  "llm.c/llmc/dataloader.h": "66ff78fec30531d6f5e7220935ca81639933c4c1eff38f693c8f9627d4d6550a",
+  "llm.c/llmc/encoder.cuh": "a80b0164ce53a62851401a47dcf7b411c756d7f4631b96faa5c8afe4f76ca938",
+  "llm.c/llmc/fused_classifier.cuh": "64e591d812bc530b5bdba07eb6baa6c8ffaab4d3150276f6e5e58dc5ccc609f9",
+  "llm.c/llmc/gelu.cuh": "203ed0770e40c52e2eda837eb455cf8f851dc29b0638cdda33194e869a3db87b",
+  "llm.c/llmc/global_norm.cuh": "24ccc138bcb15d4755bd0e37371c29c79d586883e40af5a50e917c489f0e03b9",
+  "llm.c/llmc/layernorm.cuh": "fa66e3ef08b1b03a48ed85a5b22fb5f2447eb6a15ac09ff8e676958decb1ce6d",
+  "llm.c/llmc/logger.h": "6e676657b697da1358e259d7f40743aae9419886bf887fab0b9b0aa9f6b79c91",
+  "llm.c/llmc/matmul.cuh": "56a506fe614ec25370a3475ea893a0c0655bc0beadf3b3ee49bb5f27e4160342",
+  "llm.c/llmc/mfu.h": "ae11125a837b1c9ef6e3677d47cf20774466e0c8e0fe620aa57d3f72c54d4888",
+  "llm.c/llmc/outlier_detector.h": "5c0a71a5f3e6bda91e11ec227423633dda3f4ad21d2b98ce0a0293d0b51996f0",
+  "llm.c/llmc/rand.h": "5319491c12f5dfa2b8b33ea8abac64ee2161c5ddda430fe765c813ac482ad73b",
+  "llm.c/llmc/sampler.h": "06401eb36656617fb604b144a7ea89df0915c68226bf4d436f94a5daf2b68ac1",
+  "llm.c/llmc/schedulers.h": "1f5dfc93b57009c0f154665f75b0764226e7f933c7856d3e8a6650f30cfd434c",
+  "llm.c/llmc/tokenizer.h": "0f578cbdb2ef7668fbae737af89d5ad876648bdd4fa6e399dfe96a9d481827b9",
+  "llm.c/llmc/utils.h": "20d19f234334cf030e6d9d2154c690a9eea4fa41b2701fa4f06e6498ad9aa904",
+  "llm.c/llmc/zero.cuh": "db46ddf5c15053d66cfa3679f79b895538a6b7a9ce7fe7f757f0400680607613",
+  "llm.c/train_gpt2.c": "6737a6c0945f5ac04d8fb534100506be9871df8c406995b34b84b3deec661258",
+  "llm.c/train_gpt2.cu": "c85ab07c2b0f35229a2ab2e3547dce3598190303341d6529c2ef4b0ac042cafa",
+  "llm.c/train_gpt2.py": "757d0cea0d48cbc4c7d7d70371f955d49cdf3a7cfb4c87701a720c2fe0905c34"
+ },
+ "protocol": [
+  27001,
+  1
+ ],
+ "llm_c": "f1e2ace651495b74ae22d45d1723443fd00ecd3a",
+ "char_rnn": "6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e",
+ "configs": {
+  "smoke": {
+   "B": 2,
+   "T": 4,
+   "C": 8,
+   "H": 1,
+   "L": 1,
+   "V": 256
+  },
+  "main": {
+   "B": 16,
+   "T": 64,
+   "C": 64,
+   "H": 4,
+   "L": 2,
+   "V": 256
+  }
+ },
+ "seed": 42,
+ "split": 1003854,
+ "corpus": {
+  "bytes": 1115394,
+  "sha256": "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed"
+ },
+ "rule": "row b of batch k starts at ((k mod M)*B+b)*T, M=(n-1)//(B*T), update u uses k=u-1",
+ "command": "prepare.py --fetch",
+ "python": "3.13.14",
+ "torch": "2.14.0+cu130",
+ "numpy": "2.5.3",
+ "files": {
+  "smoke/init.f32": {
+   "type": "<f4",
+   "shape": [
+    2968
+   ],
+   "bytes": 11872,
+   "sha256": "5aa908dd352c9222d086820048d5153b7b3653979ad9aee06f0f709ceb6ad868"
+  },
+  "smoke/state0.f32": {
+   "type": "<f4",
+   "shape": [
+    8916
+   ],
+   "bytes": 35664,
+   "sha256": "d3a42260c9ed556f6f42c9ef13ecd131af91991e86f5e412fec90cd3d79cf8fb"
+  },
+  "smoke/init.bin": {
+   "type": "<f4",
+   "shape": [
+    3224
+   ],
+   "bytes": 12896,
+   "sha256": "ccd38631e48c930efe9918a588039618393ed46995b0b18509c05623626d9adf"
+  },
+  "smoke/input.txt": {
+   "type": "|u1",
+   "shape": [
+    12
+   ],
+   "bytes": 12,
+   "sha256": "b6b9a37e20b43839f48add66692443bc6980478c562ac35801291b82f3fa22af"
+  },
+  "smoke/train.i32": {
+   "type": "<i4",
+   "shape": [
+    1,
+    2,
+    2,
+    4
+   ],
+   "bytes": 64,
+   "sha256": "609f14f0b6e1940ea697e60cb64b8d0b31518fcb977bad0dd31a153c4a33bf78"
+  },
+  "main/init.f32": {
+   "type": "<f4",
+   "shape": [
+    120576
+   ],
+   "bytes": 482304,
+   "sha256": "f8469ae1d644204a4688681ca64dc4c2c89d108b38ac6ef20a01503c6bb2e808"
+  },
+  "main/state0.f32": {
+   "type": "<f4",
+   "shape": [
+    361740
+   ],
+   "bytes": 1446960,
+   "sha256": "8f285a4544ff54e4b2340937f5657b21e75ff9926af66101a3fe80e939ba00ee"
+  },
+  "main/init.bin": {
+   "type": "<f4",
+   "shape": [
+    120832
+   ],
+   "bytes": 483328,
+   "sha256": "b55a0f6b79ed8bbce858f9692281af81ecd38ebc78752633d8164ac49a75b5ad"
+  },
+  "main/train.i32": {
+   "type": "<i4",
+   "shape": [
+    1000,
+    2,
+    16,
+    64
+   ],
+   "bytes": 8192000,
+   "sha256": "4e8bd7701302d7a398f2558afed0062a188cd10ae22747cbba21b92055e0fd2e"
+  },
+  "main/val.i32": {
+   "type": "<i4",
+   "shape": [
+    16,
+    2,
+    16,
+    64
+   ],
+   "bytes": 131072,
+   "sha256": "aba6c5abfa588a842a1753cb612575413786f3c84e330588b832b2397ff06c50"
+  }
+ },
+ "exercises": {
+  "layers": {
+   "smoke/init.f32": {
+    "type": "<f4",
+    "shape": [
+     2968
+    ],
+    "bytes": 11872,
+    "sha256": "5aa908dd352c9222d086820048d5153b7b3653979ad9aee06f0f709ceb6ad868"
+   },
+   "smoke/state0.f32": {
+    "type": "<f4",
+    "shape": [
+     8916
+    ],
+    "bytes": 35664,
+    "sha256": "d3a42260c9ed556f6f42c9ef13ecd131af91991e86f5e412fec90cd3d79cf8fb"
+   },
+   "smoke/init.bin": {
+    "type": "<f4",
+    "shape": [
+     3224
+    ],
+    "bytes": 12896,
+    "sha256": "ccd38631e48c930efe9918a588039618393ed46995b0b18509c05623626d9adf"
+   },
+   "smoke/input.txt": {
+    "type": "|u1",
+    "shape": [
+     12
+    ],
+    "bytes": 12,
+    "sha256": "b6b9a37e20b43839f48add66692443bc6980478c562ac35801291b82f3fa22af"
+   },
+   "smoke/train.i32": {
+    "type": "<i4",
+    "shape": [
+     1,
+     2,
+     2,
+     4
+    ],
+    "bytes": 64,
+    "sha256": "609f14f0b6e1940ea697e60cb64b8d0b31518fcb977bad0dd31a153c4a33bf78"
+   },
+   "main/init.f32": {
+    "type": "<f4",
+    "shape": [
+     170560
+    ],
+    "bytes": 682240,
+    "sha256": "e47870ca72807c63e1fe2e781d3aae6be64e495c4ae90fc5242cb1824dcc0721"
+   },
+   "main/state0.f32": {
+    "type": "<f4",
+    "shape": [
+     511692
+    ],
+    "bytes": 2046768,
+    "sha256": "90d7873ec4a07509115ae68012053f790936c2dd3ab67101fde06e8de3ea684f"
+   },
+   "main/init.bin": {
+    "type": "<f4",
+    "shape": [
+     170816
+    ],
+    "bytes": 683264,
+    "sha256": "ae4d7102dc6c568461e7458ff3f168baced8d127c203b3c8c66d842104aef82d"
+   },
+   "main/train.i32": {
+    "type": "<i4",
+    "shape": [
+     1000,
+     2,
+     16,
+     64
+    ],
+    "bytes": 8192000,
+    "sha256": "4e8bd7701302d7a398f2558afed0062a188cd10ae22747cbba21b92055e0fd2e"
+   },
+   "main/val.i32": {
+    "type": "<i4",
+    "shape": [
+     16,
+     2,
+     16,
+     64
+    ],
+    "bytes": 131072,
+    "sha256": "aba6c5abfa588a842a1753cb612575413786f3c84e330588b832b2397ff06c50"
+   },
+   "upstream/input.txt": {
+    "type": "|u1",
+    "shape": [
+     1115394
+    ],
+    "bytes": 1115394,
+    "sha256": "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed"
+   }
+  },
+  "untied": {
+   "smoke/init.f32": {
+    "type": "<f4",
+    "shape": [
+     5016
+    ],
+    "bytes": 20064,
+    "sha256": "c336c407a4828150fc777d3a255d5f81eb82139872827e1123396a0a0500441d"
+   },
+   "smoke/state0.f32": {
+    "type": "<f4",
+    "shape": [
+     15060
+    ],
+    "bytes": 60240,
+    "sha256": "537e940fe5fea395bff7a9d7c3698400ebc2e865ed5ce9c4dc80efe446ba594d"
+   },
+   "smoke/init.bin": {
+    "type": "<f4",
+    "shape": [
+     5272
+    ],
+    "bytes": 21088,
+    "sha256": "9d88d5e12359e170cf120670a8670bfca2469d05f051fd0928d4c3de391dbecf"
+   },
+   "smoke/input.txt": {
+    "type": "|u1",
+    "shape": [
+     12
+    ],
+    "bytes": 12,
+    "sha256": "b6b9a37e20b43839f48add66692443bc6980478c562ac35801291b82f3fa22af"
+   },
+   "smoke/train.i32": {
+    "type": "<i4",
+    "shape": [
+     1,
+     2,
+     2,
+     4
+    ],
+    "bytes": 64,
+    "sha256": "609f14f0b6e1940ea697e60cb64b8d0b31518fcb977bad0dd31a153c4a33bf78"
+   },
+   "main/init.f32": {
+    "type": "<f4",
+    "shape": [
+     136960
+    ],
+    "bytes": 547840,
+    "sha256": "b53a79cbfc40c5dbeb9473791c21d1562ebffc0617dfcc8d701b4aaffb009980"
+   },
+   "main/state0.f32": {
+    "type": "<f4",
+    "shape": [
+     410892
+    ],
+    "bytes": 1643568,
+    "sha256": "9433ea418dccad837d5fad1f3efad13f3e95e97388e3cad4a6d1b6baa2a351db"
+   },
+   "main/init.bin": {
+    "type": "<f4",
+    "shape": [
+     137216
+    ],
+    "bytes": 548864,
+    "sha256": "b759face4512f38f1e753b23ce41907cef2924366edefc5953daa17b7aaa6c39"
+   },
+   "main/train.i32": {
+    "type": "<i4",
+    "shape": [
+     1000,
+     2,
+     16,
+     64
+    ],
+    "bytes": 8192000,
+    "sha256": "4e8bd7701302d7a398f2558afed0062a188cd10ae22747cbba21b92055e0fd2e"
+   },
+   "main/val.i32": {
+    "type": "<i4",
+    "shape": [
+     16,
+     2,
+     16,
+     64
+    ],
+    "bytes": 131072,
+    "sha256": "aba6c5abfa588a842a1753cb612575413786f3c84e330588b832b2397ff06c50"
+   },
+   "upstream/input.txt": {
+    "type": "|u1",
+    "shape": [
+     1115394
+    ],
+    "bytes": 1115394,
+    "sha256": "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed"
+   }
+  }
+ }
+}

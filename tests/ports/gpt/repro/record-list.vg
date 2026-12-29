@@ -1,0 +1,10 @@
+// The number of layers is only known at run time. Records with arrays cannot be elements of an array.
+// expect: E0101 Records containing arrays require CPU scope
+struct Linear { Array<float,2> w; Array<float> b; };
+
+cpu void main() {
+    Array<float,2> w(2,3);
+    Array<float> b(2);
+    Array<Linear> layers = {Linear{w,b},Linear{w,b}};
+    print(layers[1].w[0,0]);
+}

@@ -1,0 +1,11 @@
+// The fields of all layers are fields of the model.
+// expect: 5
+struct Model { Array<float,2> firstw; Array<float> firstb; Array<float,2> secondw; Array<float> secondb; };
+
+cpu void main() {
+    Array<float,2> w(2,3);
+    Array<float> b(2);
+    Model m = Model{w,b,w,b};
+    m.secondw[1,2] = 5;
+    print(m.secondw[1,2]);
+}

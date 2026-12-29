@@ -1,0 +1,62 @@
+diff --git a/files.vg b/files.vg
+index 84d8cfd..7fdfa25 100644
+--- a/files.vg
++++ b/files.vg
+@@ -10,3 +10,3 @@ cpu Config config(string name) {
+ 
+-cpu int parameterCount(Config c) { return (c.V+c.T)*c.C + c.L*(12*c.C*c.C+13*c.C) + 2*c.C; }
++cpu int parameterCount(Config c) { return (2*c.V+c.T)*c.C + c.L*(12*c.C*c.C+13*c.C) + 2*c.C; }
+ 
+@@ -48,2 +48,3 @@ cpu Params takeParams(Config c, Array<float> a, int start) {
+     at = take(a,at,&p.lnfb);
++    at = take(a,at,&p.head);
+     return p;
+@@ -68,2 +69,3 @@ cpu void appendParams(string path, Params p) {
+     appendFloats(path,flatten(p.lnfb));
++    appendFloats(path,flatten(p.head));
+ }
+diff --git a/gpt.vg b/gpt.vg
+index 1629e4e..1245394 100644
+--- a/gpt.vg
++++ b/gpt.vg
+@@ -22,2 +22,3 @@ struct Params {
+     Array<float,2> lnfb;      // [1,C]
++    Array<float,2> head;      // [V,C]
+ };
+@@ -61,3 +62,3 @@ cpu Params params(Config c) {
+     return Params{wte,wpe,perLayer,perLayer,qkvw,qkvb,attprojw,perLayer,perLayer,perLayer,
+-                  fcw,fcb,fcprojw,perLayer,last,last};
++                  fcw,fcb,fcprojw,perLayer,last,last,wte};
+ }
+@@ -176,3 +177,3 @@ gpu void matmulBackward(Array<float,3> dy, Array<float,3> x, Array<float,3> w, i
+ 
+-// The output layer uses the token embedding as its weights and has no bias.
++// The output layer has no bias.
+ gpu void headForward(Array<float,3> x, Array<float,2> w, Array<float,2>& y) {
+@@ -352,3 +353,3 @@ cpu void forward(Config c, Params p, Array<int> tokens, Activations& a) {
+     layernormForward(a.x,c.L,p.lnfw,p.lnfb,0,&a.lnf,&a.lnfmean,&a.lnfrstd);
+-    headForward(a.lnf,p.wte,&a.logits);
++    headForward(a.lnf,p.head,&a.logits);
+     softmaxForward(a.logits,&a.probs);
+@@ -365,3 +366,3 @@ cpu void backward(Config c, Params p, Array<int> tokens, Array<int> targets, Act
+     crossentropySoftmaxBackward(a.probs,targets,&d.logits);
+-    headBackward(d.logits,a.lnf,p.wte,&d.lnf,&g.wte);
++    headBackward(d.logits,a.lnf,p.head,&d.lnf,&g.head);
+     layernormBackward(d.lnf,a.x,c.L,p.lnfw,0,a.lnfmean,a.lnfrstd,&d.x,&g.lnfw,&g.lnfb);
+@@ -423,2 +424,3 @@ cpu void updateAll(Params& p, Params g, Params& m, Params& v, int u) {
+     update(&p.lnfb,g.lnfb,&m.lnfb,&v.lnfb,fix1,fix2);
++    update(&p.head,g.head,&m.head,&v.head,fix1,fix2);
+ }
+diff --git a/train.vg b/train.vg
+index 1dc74ad..040c085 100644
+--- a/train.vg
++++ b/train.vg
+@@ -14,3 +14,3 @@ gpu float total(Array<float> a) { return sum(a); }
+ cpu float observe(Params p, Params m, Params v) {
+-    Array<float> r(16);
++    Array<float> r(17);
+     sample(p.wte,m.wte,v.wte,0,&r);
+@@ -31,2 +31,3 @@ cpu float observe(Params p, Params m, Params v) {
+     sample(p.lnfb,m.lnfb,v.lnfb,15,&r);
++    sample(p.head,m.head,v.head,16,&r);
+     return total(r);

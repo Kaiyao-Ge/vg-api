@@ -1,0 +1,169 @@
+// The commands of reference.py for the library in examples/compute/gpt. Used only by verify.py.
+import "../../../../examples/compute/gpt/data.vg";
+
+cpu Array<float> part(Array<float> a, int at, int count) {
+    Array<float> r(count);
+    for (int i=0; i<count; ++i) r[i] = a[at+i];
+    return r;
+}
+
+cpu void write(string folder, string name, Array<float> a) { writeFloats(folder+"/"+name+".f32",a); }
+cpu void write(string folder, string name, Array<float,2> a) { write(folder,name,flatten(a)); }
+cpu void write(string folder, string name, Array<float,3> a) { write(folder,name,flatten(a)); }
+
+cpu void dump(string out, Config c, Activations a, Activations d, Array<float> g, float mean) {
+    int row = c.B*c.T*c.C;
+    Array<float> x = flatten(a.x);
+    write(out,"encoded",part(x,0,row));
+    write(out,"residual3",part(x,row,c.L*row));
+    write(out,"ln1",a.ln1);
+    write(out,"ln1_mean",a.ln1mean);
+    write(out,"ln1_rstd",a.ln1rstd);
+    write(out,"qkv",a.qkv);
+    write(out,"preatt",a.preatt);
+    write(out,"att",a.att);
+    write(out,"atty",a.atty);
+    write(out,"attproj",a.attproj);
+    write(out,"residual2",a.residual2);
+    write(out,"ln2",a.ln2);
+    write(out,"ln2_mean",a.ln2mean);
+    write(out,"ln2_rstd",a.ln2rstd);
+    write(out,"fch",a.fch);
+    write(out,"fch_gelu",a.fchgelu);
+    write(out,"fcproj",a.fcproj);
+    write(out,"lnf",a.lnf);
+    write(out,"lnf_mean",a.lnfmean);
+    write(out,"lnf_rstd",a.lnfrstd);
+    write(out,"logits",a.logits);
+    write(out,"probs",a.probs);
+    write(out,"losses",a.losses);
+    Array<float> one = {mean};
+    write(out,"mean_loss",one);
+    Array<float> dx = flatten(d.x);
+    write(out,"dencoded",part(dx,0,row));
+    write(out,"dresidual3",part(dx,row,c.L*row));
+    write(out,"dlogits",d.logits);
+    write(out,"dlnf",d.lnf);
+    write(out,"dresidual2",d.residual2);
+    write(out,"dfch",d.fch);
+    write(out,"dpreatt",d.preatt);
+    write(out,"dqkv",d.qkv);
+    write(out,"grads",g);
+}
+
+// One step. With a folder, every array is written there.
+cpu float step(Config c, Weights& p, Array<int> tokens, Array<int> targets, string out) {
+    Activations a = forward(c,p.w,tokens);
+    float mean = loss(&a,targets);
+    Activations d = backward(c,&p,a,tokens,targets);
+    update(&p);
+    if (out!="") {
+        dump(out,c,a,d,p.g,mean);
+        save(out+"/state.f32",c,p);
+    }
+    return mean;
+}
+
+gpu void geluPoints(Array<float> x, Array<float>& y) {
+    parallel for (int i : range(x.length())) {
+        y[i] = gelu(x[i]);
+        y[i+x.length()] = geluSlope(x[i]);
+    }
+}
+
+cpu void main() {
+    string mode = argument(0);
+    Config c = config(argument(1));
+    string root = "build/stage27/";
+    string folder = root+argument(1);
+    string corpus = c.T==4 ? folder+"/input.txt" : root+"upstream/input.txt";
+    Text text = loadText(c,corpus,0);
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    Weights p = newWeights(loadWeights(c,folder+"/init.f32"));
+    if (mode=="step" || mode=="update" || mode=="generate") p = load(argument(2),c);
+    if (mode=="step") {
+        batch(c,text,p.updates,&tokens,&targets);
+        if (argumentCount()>4) {
+            Array<float> given = loadFloats(argument(4),1<<24);
+            for (int i=0; i<tokens.length(); ++i) {
+                tokens[i] = int(given[i]);
+                targets[i] = int(given[tokens.length()+i]);
+            }
+        }
+        step(c,&p,tokens,targets,argument(3));
+    }
+    if (mode=="update") {
+        readFloats(argument(3),p.g);
+        update(&p);
+        save(argument(4)+"/state.f32",c,p);
+    }
+    if (mode=="generate") {
+        string prompt = argument(3);
+        Array<int> all(prompt.length()+32);
+        Array<float> rows(c.V);
+        Array<float> chosen(32);
+        for (int i=0; i<prompt.length(); ++i) all[i] = prompt[i];
+        writeText(argument(4)+"/logits.f32","");
+        for (int i=0; i<32; ++i) {
+            all[prompt.length()+i] = nextByte(c,p.w,all,prompt.length()+i,&rows);
+            chosen[i] = all[prompt.length()+i];
+            appendFloats(argument(4)+"/logits.f32",rows);
+        }
+        write(argument(4),"bytes",chosen);
+    }
+    if (mode=="gelu") {
+        Array<float> x = {0,0.001,-0.001,1,-1,5,-5,10,-10};
+        Array<float> y(18);
+        geluPoints(x,&y);
+        write(argument(2),"gelu",y);
+    }
+    if (mode=="train") {
+        int steps = parseInt(argument(2));
+        string out = argument(3);
+        Text rest = loadText(c,corpus,1);
+        Array<float> losses(steps);
+        writeText(out+"/val.f32","");
+        for (int done=0; done<=steps; ++done) {
+            if (done>0) {
+                batch(c,text,done-1,&tokens,&targets);
+                losses[done-1] = step(c,&p,tokens,targets, done==1 || done==10 ? out+"/"+intString(done) : "");
+                if (done<=10 || done==steps) save(out+"/state"+intString(done)+".f32",c,p);
+            }
+            if (c.T>4 && (done==0 || done==10 || done==100 || done==500 || done==1000)) {
+                Array<float> point = {done,validate(c,p.w,rest)};
+                appendFloats(out+"/val.f32",point);
+            }
+        }
+        write(out,"losses",losses);
+        batch(c,text,0,&tokens,&targets);
+        Activations a = forward(c,p.w,tokens);
+        print(loss(&a,targets));
+        int correct = 0;
+        for (int n=0; n<tokens.length(); ++n) {
+            int best = 0;
+            for (int i=0; i<c.V; ++i) if (a.logits[n,i]>a.logits[n,best]) best = i;
+            if (best==targets[n]) ++correct;
+        }
+        print(correct);
+    }
+    if (mode=="batches") {
+        // The batches as this program takes them, and the weights after loading.
+        int count = c.T==4 ? 1 : 1000;
+        writeText(argument(2)+"/train-batches.f32","");
+        writeText(argument(2)+"/val-batches.f32","");
+        Array<float> pair(2*tokens.length());
+        for (int part=0; part<(c.T==4 ? 1 : 2); ++part) {
+            Text source = loadText(c,corpus,part);
+            for (int k=0; k<(part==0 ? count : 16); ++k) {
+                batch(c,source,k,&tokens,&targets);
+                for (int i=0; i<tokens.length(); ++i) {
+                    pair[i] = tokens[i];
+                    pair[tokens.length()+i] = targets[i];
+                }
+                appendFloats(argument(2)+(part==0 ? "/train-batches.f32" : "/val-batches.f32"),pair);
+            }
+        }
+        write(argument(2),"init",p.w);
+    }
+}

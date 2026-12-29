@@ -1,0 +1,119 @@
+// Experiment 4. y = x*w, then an update of w and the gradient of x: versions FORM CALLS
+//   0  the gradient of x is computed before w changes
+//   1  the old w is kept in a second variable, w changes, then the old value is used
+//   2  like 1, but nobody reads the old value
+//   3  like 0, forward and backward in one GPU function, the product y stays inside
+//   4  like 0, forward and backward in one GPU function, the product y is also a result
+//   5  like 3, but the product y with its one-dimensional index is also a result
+//   6  like 2, without the second variable
+import "../../../../lib/system.vg";
+extern cpu int tick(float observed);
+
+gpu void forward(Array<float,2> x, Array<float,2> w, Array<float,2>& y) {
+    parallel for (int n, int o : range(y.length(0),y.length(1))) {
+        float s = 0;
+        for (int i=0; i<x.length(1); ++i) s += x[n,i]*w[o,i];
+        y[n,o] = s;
+    }
+}
+// The loss is the sum of the squares of y, divided by 2. Its gradient is y.
+gpu void inputGradient(Array<float,2> dy, Array<float,2> w, Array<float,2>& dx) {
+    parallel for (int n, int i : range(dx.length(0),dx.length(1))) {
+        float s = 0;
+        for (int o=0; o<dy.length(1); ++o) s += dy[n,o]*w[o,i];
+        dx[n,i] = s;
+    }
+}
+gpu void update(Array<float,2> dy, Array<float,2> x, Array<float,2>& w) {
+    parallel for (int o, int i : range(w.length(0),w.length(1))) {
+        float s = 0;
+        for (int n=0; n<x.length(0); ++n) s += dy[n,o]*x[n,i];
+        w[o,i] -= 0.0001*s;
+    }
+}
+
+gpu void bothFlat(Array<float,2> x, Array<float,2>& w, Array<float>& y, Array<float,2>& dx) {
+    int N = x.length(0);
+    int O = w.length(0);
+    parallel for (int n, int o : range(N,O)) {
+        float s = 0;
+        for (int i=0; i<x.length(1); ++i) s += x[n,i]*w[o,i];
+        y[n*O+o] = s;
+    }
+    parallel for (int n, int i : range(N,x.length(1))) {
+        float s = 0;
+        for (int o=0; o<O; ++o) s += y[n*O+o]*w[o,i];
+        dx[n,i] = s;
+    }
+    parallel for (int o, int i : range(O,x.length(1))) {
+        float s = 0;
+        for (int n=0; n<N; ++n) s += y[n*O+o]*x[n,i];
+        w[o,i] -= 0.0001*s;
+    }
+}
+gpu void both(Array<float,2> x, Array<float,2>& w, Array<float,2>& dx) {
+    Array<float> y(x.length(0)*w.length(0));
+    bothFlat(x,&w,&y,&dx);
+}
+gpu void bothKept(Array<float,2> x, Array<float,2>& w, Array<float,2>& y, Array<float,2>& dx) {
+    parallel for (int n, int o : range(y.length(0),y.length(1))) {
+        float s = 0;
+        for (int i=0; i<x.length(1); ++i) s += x[n,i]*w[o,i];
+        y[n,o] = s;
+    }
+    parallel for (int n, int i : range(dx.length(0),dx.length(1))) {
+        float s = 0;
+        for (int o=0; o<y.length(1); ++o) s += y[n,o]*w[o,i];
+        dx[n,i] = s;
+    }
+    parallel for (int o, int i : range(w.length(0),w.length(1))) {
+        float s = 0;
+        for (int n=0; n<x.length(0); ++n) s += y[n,o]*x[n,i];
+        w[o,i] -= 0.0001*s;
+    }
+}
+
+gpu void start(Array<float,2>& a) { parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x] = sin(0.7*y+0.31*x); }
+gpu float total(Array<float,2> a) { float s = sum(a); return s; }
+
+cpu void main() {
+    int form = parseInt(argument(0));
+    int calls = parseInt(argument(1));
+    int N = 1024;
+    int C = 64;
+    int O = 256;
+    Array<float,2> x(N,C);
+    Array<float,2> w(O,C);
+    Array<float,2> y(N,O);
+    Array<float,2> dx(N,C);
+    Array<float> flat(N*O);
+    start(&x);
+    start(&w);
+    tick(x[0,0]+w[0,0]);
+    float kept = 0;
+    for (int c=0; c<calls; ++c) {
+        if (form<3 || form==6) forward(x,w,&y);
+        if (form==0) {
+            inputGradient(y,w,&dx);
+            update(y,x,&w);
+        }
+        if (form==1 || form==2) {
+            Array<float,2> old = w;
+            update(y,x,&w);
+            if (form==1) inputGradient(y,old,&dx);
+        }
+        if (form==6) update(y,x,&w);
+        if (form==3) both(x,&w,&dx);
+        if (form==4) bothKept(x,&w,&y,&dx);
+        if (form==5) bothFlat(x,&w,&flat,&dx);
+    }
+    int us = tick(w[0,0]+dx[0,0]);
+    print("us "+intString(us/calls));
+    print(dx[0,0]);
+    print(dx[1023,63]);
+    print(w[255,63]);
+    // With the new w in place of the old one the gradient is another number. After many calls all values approach 0.
+    Array<float,2> wrong(N,C);
+    inputGradient(y,w,&wrong);
+    if (form==1 && calls<=10 && abs(wrong[0,0]-dx[0,0])<1e-4) fail("The update is too small for this check");
+}

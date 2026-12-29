@@ -1,0 +1,5 @@
+// The choice is a number.
+// expect: 10
+cpu int part(int n, int last) { return last==1 ? n/10 : n-n/10; }
+
+cpu void main() { print(part(100,1)); }

@@ -1,0 +1,64 @@
+// The training loop of the hand-written version on one batch, with a clock around the updates after the tenth.
+//   train CONFIG STEPS
+extern cpu int tick(float observed);
+
+// One number that depends on every array that the update writes.
+gpu void sample(Array<float,2> p, Array<float,2> m, Array<float,2> v, int at, Array<float>& r) {
+    parallel for (int i : range(1)) r[at] = p[0,0]+m[0,0]+v[0,0];
+}
+gpu void sample(Array<float,3> p, Array<float,3> m, Array<float,3> v, int at, Array<float>& r) {
+    parallel for (int i : range(1)) r[at] = p[0,0,0]+m[0,0,0]+v[0,0,0];
+}
+gpu float total(Array<float> a) { return sum(a); }
+cpu float observe(Params p, Params m, Params v) {
+    Array<float> r(16);
+    sample(p.wte,m.wte,v.wte,0,&r);
+    sample(p.wpe,m.wpe,v.wpe,1,&r);
+    sample(p.ln1w,m.ln1w,v.ln1w,2,&r);
+    sample(p.ln1b,m.ln1b,v.ln1b,3,&r);
+    sample(p.qkvw,m.qkvw,v.qkvw,4,&r);
+    sample(p.qkvb,m.qkvb,v.qkvb,5,&r);
+    sample(p.attprojw,m.attprojw,v.attprojw,6,&r);
+    sample(p.attprojb,m.attprojb,v.attprojb,7,&r);
+    sample(p.ln2w,m.ln2w,v.ln2w,8,&r);
+    sample(p.ln2b,m.ln2b,v.ln2b,9,&r);
+    sample(p.fcw,m.fcw,v.fcw,10,&r);
+    sample(p.fcb,m.fcb,v.fcb,11,&r);
+    sample(p.fcprojw,m.fcprojw,v.fcprojw,12,&r);
+    sample(p.fcprojb,m.fcprojb,v.fcprojb,13,&r);
+    sample(p.lnfw,m.lnfw,v.lnfw,14,&r);
+    sample(p.lnfb,m.lnfb,v.lnfb,15,&r);
+    return total(r);
+}
+
+gpu void keep(float value, int at, Array<float>& losses) { parallel for (int i : range(1)) losses[at] = value; }
+
+cpu void main() {
+    Config c = config(argument(0));
+    int steps = parseInt(argument(1));
+    string folder = "build/stage27/"+argument(0);
+    string file = readText(c.T==4 ? folder+"/input.txt" : "build/stage27/upstream/input.txt");
+    Array<int> text = bytes(file,0,c.T==4 ? file.length() : 9*file.length()/10);
+    Params p = loadWeights(c,folder+"/init.f32");
+    Params m = params(c);
+    Params v = params(c);
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    batch(c,text,0,&tokens,&targets);
+    Array<float> losses(steps);
+    for (int u=1; u<=steps; ++u) {
+        Activations a = activations(c);
+        forward(c,p,tokens,&a);
+        keep(loss(targets,&a),u-1,&losses);
+        Activations d = activations(c);
+        Params g = params(c);
+        backward(c,p,tokens,targets,a,&d,&g);
+        updateAll(&p,g,&m,&v,u);
+        if (u==10) tick(observe(p,m,v));
+    }
+    float seen = observe(p,m,v);
+    int us = tick(seen);
+    print(us);
+    print(losses[steps-1]);
+    print(seen);
+}

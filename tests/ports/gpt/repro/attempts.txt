@@ -1,0 +1,201 @@
+All attempts to build and run the versions, in order, up to the first library that runs. The failures and their reasons:
+
+  1, 2    a call after sum() in a return expression is not allowed           rule of the language   sum-in-return.vg
+          change: the sum is stored in a variable (3 lines)
+  14, 15  bool is a type of results and conditions, not of parameters        rule of the language   bool-parameter.vg
+          change: the parameter is an int, 0 or 1
+  16, 18  train() changes the weights and took them without &                slip of the author     no case
+  17, 19  saveState() was in main.vg, which check.vg does not import         slip of the author     no case
+          change: it moved to data.vg
+  24      llm.c with CUDA 13                                                 other project          llmc-cuda.patch, part 1
+  25      llm.c with 256 words                                               other project          llmc-cuda.patch, part 3
+
+# 1  first draft, vulkan
+vg build tests/ports/gpt/first/main.vg --target vulkan --out build/stage27/bin/vulkan/first
+exit 1
+VG E0101  gpt.vg:331:58 in mean()  Save the result over the whole array in a variable first
+    gpu float mean(Array<float> a) { return sum(a)/a.length(); }
+                                                             ^
+
+# 2  first draft, native
+vg build tests/ports/gpt/first/main.vg --target native --out build/stage27/bin/native/first
+exit 1
+VG E0101  gpt.vg:331:58 in mean()  Save the result over the whole array in a variable first
+    gpu float mean(Array<float> a) { return sum(a)/a.length(); }
+                                                             ^
+
+# 3  sum stored in a variable, vulkan
+vg build tests/ports/gpt/manual/main.vg --target vulkan --out build/stage27/bin/vulkan/manual
+exit 0
+build/stage27/bin/vulkan/manual/main.exe
+
+# 4  sum stored in a variable, native
+vg build tests/ports/gpt/manual/main.vg --target native --out build/stage27/bin/native/manual
+exit 0
+build/stage27/bin/native/manual/main.exe
+
+# 5  smoke, ten steps, native
+timeout 100 build/stage27/bin/native/manual/main.exe smoke 10 build/stage27/smoke/input.txt build/stage27/smoke/init.f32
+exit 0
+5.58413
+5.55653
+5.52939
+5.50379
+5.47997
+5.45774
+5.43679
+5.41685
+5.39768
+5.37908
+VG native frames=0
+
+# 6  smoke, ten steps, vulkan
+timeout 100 build/stage27/bin/vulkan/manual/main.exe --headless --device RTX smoke 10 build/stage27/smoke/input.txt build/stage27/smoke/init.f32
+exit 0
+Vulkan: NVIDIA GeForce RTX 5070
+5.58413
+5.55653
+5.52939
+5.50379
+5.47997
+5.45774
+5.43679
+5.41685
+5.39768
+5.37908
+program_us=28444 queue_submits=52 barriers=681 image_allocations=0 image_bytes=0 readback_bytes=0 max_groups_y=65535
+storage=auto mapped_arrays=2 device_arrays=7 device_only_memory=1 pool_bytes=9376 peak_pool_bytes=103280 array_allocations=107 array_reuses=497 array_releases=98 zero_bytes=371204 transfer_submits=553 staging_bytes=0 uploads=0 upload_bytes=0 downloads=0 download_bytes=0 copies=262 copy_bytes=134144 control_uploads=0 control_upload_bytes=0 control_downloads=0 control_download_bytes=0 control_copies=0 control_copy_bytes=0 diagnostic_uploads=0 diagnostic_upload_bytes=0 diagnostic_downloads=0 diagnostic_download_bytes=0 diagnostic_copies=0 diagnostic_copy_bytes=0
+targets=0 | allocated_bytes=103280 | arrays=9 | dispatches=586 | host_waits=30 | indirect=0 | host_reads=170
+
+# 7  main configuration, ten steps, vulkan
+timeout 200 build/stage27/bin/vulkan/manual/main.exe --headless --device RTX main 10 build/stage27/upstream/input.txt build/stage27/main/init.f32
+exit 0
+Vulkan: NVIDIA GeForce RTX 5070
+5.55138
+5.33338
+5.19205
+5.09221
+5.01174
+4.92706
+4.83907
+4.75176
+4.67337
+4.61143
+program_us=73972 queue_submits=52 barriers=1038 image_allocations=0 image_bytes=0 readback_bytes=0 max_groups_y=65535
+storage=auto mapped_arrays=2 device_arrays=7 device_only_memory=1 pool_bytes=4108176 peak_pool_bytes=41713568 array_allocations=109 array_reuses=506 array_releases=100 zero_bytes=205523460 transfer_submits=572 staging_bytes=0 uploads=8 upload_bytes=482304 downloads=0 download_bytes=0 copies=262 copy_bytes=147121152 control_uploads=0 control_upload_bytes=0 control_downloads=0 control_download_bytes=0 control_copies=0 control_copy_bytes=0 diagnostic_uploads=0 diagnostic_upload_bytes=0 diagnostic_downloads=0 diagnostic_download_bytes=0 diagnostic_copies=0 diagnostic_copy_bytes=0
+targets=0 | allocated_bytes=42195872 | arrays=9 | dispatches=926 | host_waits=32 | indirect=0 | host_reads=20490
+
+# 8  main configuration, ten steps, native
+timeout 300 build/stage27/bin/native/manual/main.exe main 10 build/stage27/upstream/input.txt build/stage27/main/init.f32
+exit 0
+5.55138
+5.33338
+5.19205
+5.09221
+5.01174
+4.92706
+4.83907
+4.75176
+4.67337
+4.61144
+VG native frames=0
+
+# 9  manual: standalone program, vulkan
+vg build tests/ports/gpt/manual/main.vg --target vulkan --out build/stage27/bin/vulkan/manual
+exit 0
+build/stage27/bin/vulkan/manual/main.exe
+
+# 10  manual: comparison program, vulkan
+vg build tests/ports/gpt/manual/check.vg --target vulkan --out build/stage27/bin/vulkan/manual-check
+exit 0
+build/stage27/bin/vulkan/manual-check/check.exe
+
+# 11  manual: standalone program, native
+vg build tests/ports/gpt/manual/main.vg --target native --out build/stage27/bin/native/manual
+exit 0
+build/stage27/bin/native/manual/main.exe
+
+# 12  manual: comparison program, native
+vg build tests/ports/gpt/manual/check.vg --target native --out build/stage27/bin/native/manual-check
+exit 0
+build/stage27/bin/native/manual-check/check.exe
+
+# 13  library: first build
+vg build build/stage27/tmp/try.vg --target native --out build/stage27/bin/native/try
+exit 0
+build/stage27/bin/native/try/try.exe
+
+# 14  library: standalone program, vulkan
+vg build examples/compute/gpt/main.vg --target vulkan --out build/stage27/bin/vulkan/library
+exit 1
+VG E0101  main.vg:23:47  Unknown type bool
+    cpu Text loadText(Config c, string path, bool validation) {
+                                                  ^
+
+# 15  library: standalone program, native
+vg build examples/compute/gpt/main.vg --target native --out build/stage27/bin/native/library
+exit 1
+VG E0101  main.vg:23:47  Unknown type bool
+    cpu Text loadText(Config c, string path, bool validation) {
+                                                  ^
+
+# 16  library: standalone program, vulkan
+vg build examples/compute/gpt/main.vg --target vulkan --out build/stage27/bin/vulkan/library
+exit 1
+VG E0103  main.vg:20:9 in train()  train: p_w is read-only, mark the parameter and argument with &
+            backward(c,&p,a,tokens,targets);
+            ^
+
+# 17  library: comparison program, vulkan
+vg build tests/ports/gpt/library/check.vg --target vulkan --out build/stage27/bin/vulkan/library-check
+exit 1
+VG E0101  check.vg:131:96 in main()  Unknown function saveState
+     done==steps) saveState(out+"/state"+intString(done)+".f32",c,p);
+                                                                    ^
+
+# 18  library: standalone program, native
+vg build examples/compute/gpt/main.vg --target native --out build/stage27/bin/native/library
+exit 1
+VG E0103  main.vg:20:9 in train()  train: p_w is read-only, mark the parameter and argument with &
+            backward(c,&p,a,tokens,targets);
+            ^
+
+# 19  library: comparison program, native
+vg build tests/ports/gpt/library/check.vg --target native --out build/stage27/bin/native/library-check
+exit 1
+VG E0101  check.vg:131:96 in main()  Unknown function saveState
+     done==steps) saveState(out+"/state"+intString(done)+".f32",c,p);
+                                                                    ^
+
+# 20  library: standalone program, vulkan
+vg build examples/compute/gpt/main.vg --target vulkan --out build/stage27/bin/vulkan/library
+exit 0
+build/stage27/bin/vulkan/library/main.exe
+
+# 21  library: comparison program, vulkan
+vg build tests/ports/gpt/library/check.vg --target vulkan --out build/stage27/bin/vulkan/library-check
+exit 0
+build/stage27/bin/vulkan/library-check/check.exe
+
+# 22  library: standalone program, native
+vg build examples/compute/gpt/main.vg --target native --out build/stage27/bin/native/library
+exit 0
+build/stage27/bin/native/library/main.exe
+
+# 23  library: comparison program, native
+vg build tests/ports/gpt/library/check.vg --target native --out build/stage27/bin/native/library-check
+exit 0
+build/stage27/bin/native/library-check/check.exe
+
+# 24  llm.c for CUDA, nvcc 13.3, without llmc-cuda.patch
+nvcc -t=0 --use_fast_math -std=c++17 -O3 -DENABLE_FP32 reference.cu -lcublas -lcublasLt -lnvidia-ml -o llmc-cuda
+exit 1
+llmc/cuda_utils.cuh(220): error: no suitable constructor exists to convert from "int" to "cudaMemLocation"
+          cudaCheck_(cudaMemAdvise(*out, bytes, cudaMemAdviseSetPreferredLocation, ((int)-1)), file, line);
+                                                                                   ^
+
+# 25  llm.c for CUDA with the first two parts of the patch, main configuration, called by verify.py llmc-cuda main
+llmc-cuda train build/stage27/main 16 10 build/stage27/runs/main/llmc-cuda
+no output, stopped after 500 seconds. Some threads of fused_classifier_kernel5 do not leave the loop in line 30 of
+fused_classifier.cuh if V < 4,092 with 32-bit floats: 959 of 1,024 for V = 256, counted by a simulation of the loop on the CPU.
+With a signed comparison all of them leave it.

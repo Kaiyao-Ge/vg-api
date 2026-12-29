@@ -1,0 +1,10 @@
+// The list is stored in an array first.
+// expect: 2 4
+cpu float second(Array<float> a) { return a[1]; }
+
+cpu void main() {
+    print(second({1,2}));
+    Array<float> all = {1,2,3,4};
+    Array<float,2> w = reshape(all,2,2);
+    print(w[1,1]);
+}

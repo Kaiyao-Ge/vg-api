@@ -1,0 +1,122 @@
+// Experiment 3. The gradient of an embedding table adds up all rows with the same key: gather CALLS
+//   scan    each element of the table looks through all rows
+//   blocks  each block of S rows adds to a table of its own, then the tables are added
+//   lists   the CPU sorts the row numbers by key first, each element of the table reads the rows of its key.
+//           The time is given for keys that were sorted before, and with the sorting in every call.
+import "../../../../lib/system.vg";
+extern cpu int tick(float observed);
+
+gpu void scan(Array<int> keys, Array<float,2> x, Array<float,2>& table) {
+    parallel for (int v, int i : range(table.length(0),table.length(1))) {
+        float s = 0;
+        for (int n=0; n<keys.length(); ++n) if (keys[n]==v) s += x[n,i];
+        table[v,i] += s;
+    }
+}
+
+gpu void blocks(Array<int> keys, Array<float,2> x, int S, Array<float,2>& table) {
+    int N = keys.length();
+    int V = table.length(0);
+    int C = table.length(1);
+    int Q = (N+S-1)/S;
+    Array<float> part(Q*V*C);
+    parallel for (int q, int i : range(Q,C))
+        for (int n=q*S; n<min(q*S+S,N); ++n) part[(q*V+keys[n])*C+i] += x[n,i];
+    parallel for (int v, int i : range(V,C)) {
+        float s = 0;
+        for (int q=0; q<Q; ++q) s += part[(q*V+v)*C+i];
+        table[v,i] += s;
+    }
+}
+
+// The rows with key v are order[first[v]] to order[first[v+1]-1].
+cpu void group(Array<int> keys, Array<int>& first, Array<int>& order) {
+    int V = first.length()-1;
+    Array<int> next(V+1);
+    for (int n=0; n<keys.length(); ++n) ++next[keys[n]+1];
+    for (int v=1; v<=V; ++v) next[v] += next[v-1];
+    first = next;
+    for (int n=0; n<keys.length(); ++n) {
+        order[next[keys[n]]] = n;
+        ++next[keys[n]];
+    }
+}
+
+gpu void lists(Array<int> first, Array<int> order, Array<float,2> x, Array<float,2>& table) {
+    parallel for (int v, int i : range(table.length(0),table.length(1))) {
+        float s = 0;
+        for (int k=first[v]; k<first[v+1]; ++k) s += x[order[k],i];
+        table[v,i] += s;
+    }
+}
+
+// Whole numbers, so that every order of the additions gives the same sum.
+gpu void fill(int cancel, Array<float,2>& x) {
+    parallel for (int n, int i : range(x.length(0),x.length(1))) {
+        float a = (cancel==1 ? n/2 : n)*7%101+i+1;
+        x[n,i] = cancel==1 && n%2==1 ? -a : a;
+    }
+}
+gpu void set(float value, Array<float,2>& a) { parallel for (int y, int x : range(a.length(0),a.length(1))) a[y,x] = value; }
+
+cpu void check(string name, Array<int> keys, Array<float,2> x, Array<float,2> table) {
+    Array<float,2> expected(table.length(0),table.length(1));
+    for (int v=0; v<table.length(0); ++v) for (int i=0; i<table.length(1); ++i) expected[v,i] = 5;
+    for (int n=0; n<keys.length(); ++n) for (int i=0; i<x.length(1); ++i) expected[keys[n],i] += x[n,i];
+    for (int v=0; v<table.length(0); ++v) for (int i=0; i<table.length(1); ++i)
+        if (table[v,i]!=expected[v,i]) fail(name+": wrong sum for key "+intString(v));
+}
+
+cpu void main() {
+    int calls = parseInt(argument(0));
+    int N = 1024;
+    int V = 256;
+    int C = 64;
+    int S = 32;
+    // 0: every key at most once, 1: one key, 2: half of the rows have key 3, 3: pairs that cancel, 4: like text
+    for (int kind=0; kind<5; ++kind) {
+        int rows = kind==0 ? 200 : N;
+        Array<int> keys(rows);
+        for (int n=0; n<rows; ++n) {
+            if (kind==0) keys[n] = n*77%256;
+            if (kind==1) keys[n] = 255;
+            if (kind==2) keys[n] = n%2==0 ? 3 : n*13%256;
+            if (kind==3) keys[n] = n/2%5*50;
+            if (kind==4) keys[n] = 97+n*n%26;
+        }
+        Array<float,2> x(rows,C);
+        fill(kind==3 ? 1 : 0,&x);
+        Array<float,2> a(V,C);
+        set(5,&a);
+        Array<float,2> b = a;
+        Array<float,2> c = a;
+        Array<int> first(V+1);
+        Array<int> order(rows);
+        scan(keys,x,&a);
+        check("scan",keys,x,a);
+        blocks(keys,x,S,&b);
+        check("blocks",keys,x,b);
+        group(keys,&first,&order);
+        lists(first,order,x,&c);
+        check("lists",keys,x,c);
+        for (int i=0; i<calls; ++i) scan(keys,x,&a);
+        tick(a[0,0]);
+        for (int i=0; i<calls; ++i) scan(keys,x,&a);
+        int ta = tick(a[0,0]);
+        for (int i=0; i<calls; ++i) blocks(keys,x,S,&b);
+        int tb = tick(b[0,0]);
+        for (int i=0; i<calls; ++i) lists(first,order,x,&c);
+        int tc = tick(c[0,0]);
+        for (int i=0; i<calls; ++i) {
+            group(keys,&first,&order);
+            lists(first,order,x,&c);
+        }
+        int tg = tick(c[0,0]);
+        int temporary = (rows+S-1)/S*V*C;
+        print("case "+intString(kind)+": scan "+intString(ta/calls)+" us, blocks "+intString(tb/calls)
+              +" us, lists "+intString(tc/calls)+" us, with sorting "+intString(tg/calls)+" us");
+        if (kind==4) print("elements visited: scan "+intString(V*C*rows)+", blocks "+intString(C*rows+temporary)+", lists "
+                           +intString(C*rows)+". Temporary: blocks "+intString(temporary)+" floats, lists "+intString(V+1+rows)+" ints");
+    }
+    print("all sums agree");
+}

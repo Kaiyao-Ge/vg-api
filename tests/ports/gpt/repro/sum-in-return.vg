@@ -1,0 +1,8 @@
+// Obstacle 1: the result of sum must be stored before it is used in an expression.
+// expect: E0101 Save the result over the whole array in a variable first
+gpu float mean(Array<float> a) { return sum(a)/a.length(); }
+
+cpu void main() {
+    Array<float> a = {1,2,3,6};
+    print(mean(a));
+}

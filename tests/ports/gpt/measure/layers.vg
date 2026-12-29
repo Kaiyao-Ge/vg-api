@@ -1,0 +1,75 @@
+// The time of each layer function of the hand-written version, main configuration: layers CALLS
+// Each line is the microseconds of CALLS calls, including the submission and the final read of one element.
+import "../manual/files.vg";
+extern cpu int tick(float observed);
+
+cpu void report(string name, float observed, int calls) {
+    int us = tick(observed);
+    print(name+" "+intString(us));
+    tick(0);
+}
+
+cpu void main() {
+    int calls = parseInt(argument(0));
+    Config c = config("main");
+    Params p = loadWeights(c,"build/stage27/main/init.f32");
+    Array<int> text = loadText(c,"build/stage27/upstream/input.txt",0);
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    batch(c,text,0,&tokens,&targets);
+    Activations a = activations(c);
+    forward(c,p,tokens,&a);
+    float first = loss(targets,&a);
+    Activations d = activations(c);
+    Params g = params(c);
+    backward(c,p,tokens,targets,a,&d,&g);
+    Params m = params(c);
+    Params v = params(c);
+    updateAll(&p,g,&m,&v,1);
+    // Warm up every function once more, then measure.
+    for (int round=0; round<2; ++round) {
+        if (round==1) print("measured");
+        tick(p.wte[0,0]);
+        for (int i=0; i<calls; ++i) encoderForward(tokens,p.wte,p.wpe,&a.x);
+        report("encoderForward",a.x[0,0,0],calls);
+        for (int i=0; i<calls; ++i) layernormForward(a.x,0,p.ln1w,p.ln1b,0,&a.ln1,&a.ln1mean,&a.ln1rstd);
+        report("layernormForward",a.ln1[0,0,0],calls);
+        for (int i=0; i<calls; ++i) matmulForward(a.ln1,p.qkvw,p.qkvb,0,&a.qkv);
+        report("matmulForward 64x192",a.qkv[0,0,0],calls);
+        for (int i=0; i<calls; ++i) attentionForward(a.qkv,0,c.H,&a.preatt,&a.att,&a.atty);
+        report("attentionForward",a.atty[0,0,0],calls);
+        for (int i=0; i<calls; ++i) matmulForward(a.ln2,p.fcw,p.fcb,0,&a.fch);
+        report("matmulForward 64x256",a.fch[0,0,0],calls);
+        for (int i=0; i<calls; ++i) geluForward(a.fch,0,&a.fchgelu);
+        report("geluForward",a.fchgelu[0,0,0],calls);
+        for (int i=0; i<calls; ++i) residualForward(a.x,a.attproj,0,&a.residual2,0);
+        report("residualForward",a.residual2[0,0,0],calls);
+        for (int i=0; i<calls; ++i) headForward(a.lnf,p.wte,&a.logits);
+        report("headForward",a.logits[0,0],calls);
+        for (int i=0; i<calls; ++i) softmaxForward(a.logits,&a.probs);
+        report("softmaxForward",a.probs[0,0],calls);
+        for (int i=0; i<calls; ++i) crossentropySoftmaxBackward(a.probs,targets,&d.logits);
+        report("crossentropySoftmaxBackward",d.logits[0,0],calls);
+        for (int i=0; i<calls; ++i) headBackward(d.logits,a.lnf,p.wte,&d.lnf,&g.wte);
+        report("headBackward",g.wte[0,0]+d.lnf[0,0,0],calls);
+        for (int i=0; i<calls; ++i) residualBackward(d.x,1,&d.residual2,&d.fcproj,0);
+        report("residualBackward",d.fcproj[0,0,0],calls);
+        for (int i=0; i<calls; ++i) matmulBackward(d.fch,a.ln2,p.fcw,0,&d.ln2,&g.fcw,&g.fcb);
+        report("matmulBackward 64x256",g.fcw[0,0,0]+d.ln2[0,0,0]+g.fcb[0,0],calls);
+        for (int i=0; i<calls; ++i) geluBackward(d.fchgelu,a.fch,0,&d.fch);
+        report("geluBackward",d.fch[0,0,0],calls);
+        for (int i=0; i<calls; ++i) layernormBackward(d.ln1,a.x,0,p.ln1w,0,a.ln1mean,a.ln1rstd,&d.x,&g.ln1w,&g.ln1b);
+        report("layernormBackward",d.x[0,0,0]+g.ln1w[0,0]+g.ln1b[0,0],calls);
+        for (int i=0; i<calls; ++i) attentionBackward(d.atty,a.qkv,a.att,0,c.H,&d.att,&d.preatt,&d.qkv);
+        report("attentionBackward",d.qkv[0,0,0],calls);
+        for (int i=0; i<calls; ++i) encoderBackward(tokens,d.x,&g.wte,&g.wpe);
+        report("encoderBackward",g.wte[0,0]+g.wpe[0,0],calls);
+        for (int i=0; i<calls; ++i) updateAll(&p,g,&m,&v,1);
+        report("updateAll, 16 dispatches",p.wte[0,0]+p.fcw[0,0,0]+p.lnfb[0,0],calls);
+        for (int i=0; i<calls; ++i) d = activations(c);
+        residualBackward(d.x,1,&d.residual2,&d.fcproj,0);
+        report("activations, new and unused",d.fcproj[0,0,0],calls);
+        backward(c,p,tokens,targets,a,&d,&g);
+        tick(g.wte[0,0]+g.qkvw[0,0,0]);
+    }
+}

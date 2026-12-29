@@ -1,0 +1,94 @@
+// The product y = x*w' of the feed-forward layer with two layouts of the weights: layout CALLS
+// Neighbouring iterations of (n,o) read w[o,i] one row apart, and w[i,o] next to each other. near() and apart() differ
+// only in the order of the iterations: neighbours read w[i,o] one or eight elements apart.
+// Each line is the microseconds of CALLS calls. Built with tests/ports/clock.cpp.
+import "../../../../lib/system.vg";
+extern cpu int tick(float observed);
+
+gpu void rows(Array<float,2> x, Array<float,2> w, Array<float,2>& y) {
+    parallel for (int n, int o : range(y.length(0),y.length(1))) {
+        float s = 0;
+        for (int i=0; i<x.length(1); ++i) s += x[n,i]*w[o,i];
+        y[n,o] = s;
+    }
+}
+gpu void columns(Array<float,2> x, Array<float,2> w, Array<float,2>& y) {
+    parallel for (int n, int o : range(y.length(0),y.length(1))) {
+        float s = 0;
+        for (int i=0; i<x.length(1); ++i) s += x[n,i]*w[i,o];
+        y[n,o] = s;
+    }
+}
+gpu float element(Array<float,2> x, Array<float,2> w, int n, int o) {
+    float s = 0;
+    for (int i=0; i<x.length(1); ++i) s += x[n,i]*w[i,o];
+    return s;
+}
+gpu void near(Array<float,2> x, Array<float,2> w, Array<float,2>& y) {
+    parallel for (int n, int b, int a : range(y.length(0),y.length(1)/8,8)) y[n,b*8+a] = element(x,w,n,b*8+a);
+}
+gpu void apart(Array<float,2> x, Array<float,2> w, Array<float,2>& y) {
+    parallel for (int n, int a, int b : range(y.length(0),8,y.length(1)/8)) y[n,b*8+a] = element(x,w,n,b*8+a);
+}
+gpu void transpose(Array<float,2> w, Array<float,2>& t) {
+    parallel for (int i, int o : range(t.length(0),t.length(1))) t[i,o] = w[o,i];
+}
+gpu float difference(Array<float,2> a, Array<float,2> b) {
+    Array<float> d(a.length(0));
+    parallel for (int n : range(a.length(0)))
+        for (int o=0; o<a.length(1); ++o) d[n] = max(d[n],abs(a[n,o]-b[n,o]));
+    float top = max(d);
+    return top;
+}
+gpu void fill(Array<float,2>& a) {
+    parallel for (int n, int o : range(a.length(0),a.length(1))) a[n,o] = sin(float(n*13+o*7));
+}
+
+cpu void measure(int N, int I, int O, int calls) {
+    Array<float,2> x(N,I);
+    Array<float,2> w(O,I);
+    Array<float,2> t(I,O);
+    Array<float,2> a(N,O);
+    Array<float,2> b(N,O);
+    fill(&x);
+    fill(&w);
+    transpose(w,&t);
+    print("inputs "+intString(I)+", outputs "+intString(O));
+    for (int round=0; round<2; ++round) {
+        rows(x,w,&a);
+        columns(x,t,&b);
+        tick(a[0,0]+b[0,0]);
+        for (int c=0; c<calls; ++c) rows(x,w,&a);
+        int us = tick(a[0,0]);
+        if (round==1) print("  weights in rows "+intString(us));
+        tick(0);
+        for (int c=0; c<calls; ++c) columns(x,t,&b);
+        us = tick(b[0,0]);
+        if (round==1) print("  weights in columns "+intString(us));
+        tick(0);
+        for (int c=0; c<calls; ++c) {
+            transpose(w,&t);
+            columns(x,t,&b);
+        }
+        us = tick(b[0,0]);
+        if (round==1) print("  transposed before every call "+intString(us));
+        tick(0);
+        for (int c=0; c<calls; ++c) near(x,t,&b);
+        us = tick(b[0,0]);
+        if (round==1) print("  columns, neighbours 1 apart "+intString(us));
+        tick(0);
+        for (int c=0; c<calls; ++c) apart(x,t,&b);
+        us = tick(b[0,0]);
+        if (round==1) print("  columns, neighbours 8 apart "+intString(us));
+    }
+    float d = difference(a,b);
+    print("  largest difference");
+    print(d);
+}
+
+cpu void main() {
+    int calls = parseInt(argument(0));
+    measure(1024,64,192,calls);
+    measure(1024,64,256,calls);
+    measure(1024,256,64,calls);
+}

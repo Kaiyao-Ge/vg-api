@@ -1,0 +1,16 @@
+// The first t+1 columns of row t, head h, sequence b in one long array. The rows are separate, every write is checked.
+// expect: 18
+// writers: att
+gpu void fill(int B, int T, int H, Array<float>& att) {
+    parallel for (int b, int t, int h : range(B,T,H)) {
+        int row = ((b*H+h)*T+t)*T;
+        for (int j=0; j<=t; ++j) att[row+j] = 1;
+    }
+}
+gpu float total(Array<float> a) { float s = sum(a); return s; }
+
+cpu void main() {
+    Array<float> att(24);
+    fill(3,2,2,&att);
+    print(total(att));
+}

@@ -1,0 +1,14 @@
+// With an array of three dimensions no write check is left.
+// expect: 18
+// writers:
+gpu void fill(int B, int H, Array<float,3>& att) {
+    parallel for (int b, int t, int h : range(B,att.length(1),H))
+        for (int j=0; j<=t; ++j) att[b*H+h,t,j] = 1;
+}
+gpu float total(Array<float,3> a) { float s = sum(a); return s; }
+
+cpu void main() {
+    Array<float,3> att(6,2,2);
+    fill(3,2,&att);
+    print(total(att));
+}

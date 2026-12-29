@@ -1,0 +1,13 @@
+// A CPU function that calls the GPU function of the same name with the fields of a record. Functions may share a name if
+// both are CPU functions or both are GPU functions. The message does not name this reason.
+// expect: E0101 Duplicate declaration twice
+struct Weights { Array<float> w; };
+
+gpu void twice(Array<float>& w) { parallel for (int i : range(w.length())) w[i] = 2*w[i]; }
+cpu void twice(Weights& p) { twice(&p.w); }
+
+cpu void main() {
+    Weights p = Weights{{1,2}};
+    twice(&p);
+    print(p.w[1]);
+}

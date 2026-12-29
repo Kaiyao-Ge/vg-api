@@ -1,0 +1,9 @@
+diff --git a/files.vg b/files.vg
+index 84d8cfd..c432598 100644
+--- a/files.vg
++++ b/files.vg
+@@ -7,3 +7,3 @@ cpu Config config(string name) {
+     if (name!="main") fail("Expected the configuration smoke or main");
+-    return Config{16,64,64,4,2,256};
++    return Config{16,64,64,4,3,256};
+ }

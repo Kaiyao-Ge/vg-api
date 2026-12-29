@@ -1,0 +1,8 @@
+// Two of the four dimensions share one index. Every reader has to know how.
+// expect: 7
+cpu void main() {
+    int H = 4;
+    Array<float,3> q(2*H,3,5);
+    q[1*H+3,2,4] = 7;
+    print(q[1*H+3,2,4]);
+}

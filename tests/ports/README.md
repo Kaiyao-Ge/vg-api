@@ -4,6 +4,8 @@
 
 The programs in this folder check two groups of examples in `examples/compute` that are adapted from open-source projects: [cuda-samples](../../examples/compute/cuda-samples/main.vg) against [NVIDIA CUDA Samples](https://github.com/NVIDIA/cuda-samples/tree/0ec046d5e99d7214cc8e9fbac2cc1e66f3019878), and [micrograd](../../examples/compute/micrograd/main.vg) against [karpathy/micrograd](https://github.com/karpathy/micrograd/tree/7bc720e951fe422b8f8814aa5aa1b64121d26b4c). Run all commands in the root of the repository.
 
+The comparison of the example `gpt` is in [gpt](gpt/README.md).
+
 The routine test runs the examples and checks their output. It works offline:
 
 ```powershell

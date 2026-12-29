@@ -1,0 +1,9 @@
+// A list can be an argument of a CPU function, but not of reshape.
+// expect: E0101 Expected an expression, got {
+cpu float second(Array<float> a) { return a[1]; }
+
+cpu void main() {
+    print(second({1,2}));
+    Array<float,2> w = reshape({1,2,3,4},2,2);
+    print(w[1,1]);
+}

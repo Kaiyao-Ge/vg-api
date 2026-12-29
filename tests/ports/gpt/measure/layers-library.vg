@@ -1,0 +1,57 @@
+// The time of each layer function of the library, like layers.vg: layers-library CALLS
+import "../../../../examples/compute/gpt/data.vg";
+extern cpu int tick(float observed);
+
+cpu void report(string name, float observed, int calls) {
+    int us = tick(observed);
+    print(name+" "+intString(us));
+    tick(0);
+}
+
+cpu void main() {
+    int calls = parseInt(argument(0));
+    Config c = config("main");
+    Layout at = layout(c);
+    Weights p = newWeights(loadWeights(c,"build/stage27/main/init.f32"));
+    Text text = loadText(c,"build/stage27/upstream/input.txt",0);
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    batch(c,text,0,&tokens,&targets);
+    Activations a = forward(c,p.w,tokens);
+    float first = loss(&a,targets);
+    Activations d = backward(c,&p,a,tokens,targets);
+    update(&p);
+    for (int round=0; round<2; ++round) {
+        if (round==1) print("measured");
+        tick(p.w[0]);
+        for (int i=0; i<calls; ++i) embed(tokens,p.w,0,c.V,c.T,&a.x);
+        report("encoderForward",a.x[0,0,0],calls);
+        for (int i=0; i<calls; ++i) norm(a.x,0,p.w,at.ln1,0,&a.ln1,&a.ln1mean,&a.ln1rstd);
+        report("layernormForward",a.ln1[0,0,0],calls);
+        for (int i=0; i<calls; ++i) linear(a.ln1,p.w,at.qkv,0,&a.qkv);
+        report("matmulForward 64x192",a.qkv[0,0,0],calls);
+        for (int i=0; i<calls; ++i) attention(a.qkv,0,c.H,&a.preatt,&a.att,&a.atty);
+        report("attentionForward",a.atty[0,0,0],calls);
+        for (int i=0; i<calls; ++i) linear(a.ln2,p.w,at.fc,0,&a.fch);
+        report("matmulForward 64x256",a.fch[0,0,0],calls);
+        for (int i=0; i<calls; ++i) head(a.lnf,p.w,0,&a.logits);
+        report("headForward",a.logits[0,0],calls);
+        for (int i=0; i<calls; ++i) headBack(d.logits,a.lnf,p.w,0,&d.lnf,&p.g);
+        report("headBackward",p.g[0]+d.lnf[0,0,0],calls);
+        for (int i=0; i<calls; ++i) linearBack(d.fch,a.ln2,p.w,at.fc,0,&d.ln2,&p.g);
+        report("matmulBackward 64x256",p.g[at.fc]+d.ln2[0,0,0],calls);
+        for (int i=0; i<calls; ++i) normBack(d.ln1,a.x,0,p.w,at.ln1,0,a.ln1mean,a.ln1rstd,&d.x,&p.g);
+        report("layernormBackward",d.x[0,0,0]+p.g[at.ln1],calls);
+        for (int i=0; i<calls; ++i) attentionBack(d.atty,a.qkv,a.att,0,c.H,&d.att,&d.preatt,&d.qkv);
+        report("attentionBackward",d.qkv[0,0,0],calls);
+        for (int i=0; i<calls; ++i) embedBack(d.x,tokens,0,c.V,c.T,&p.g);
+        report("encoderBackward",p.g[0],calls);
+        for (int i=0; i<calls; ++i) {
+            p.updates = 0;
+            update(&p);
+        }
+        report("update, 1 dispatch",p.w[0],calls);
+        backward(c,&p,a,tokens,targets);
+        tick(p.g[0]);
+    }
+}

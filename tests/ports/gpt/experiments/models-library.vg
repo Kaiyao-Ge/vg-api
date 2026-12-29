@@ -1,0 +1,49 @@
+// Experiment 5. Two models of different sizes that take turns, with the library.
+// The passes of A and B overlap, so that one model could overwrite values that the other one still needs.
+import "../../../../examples/compute/gpt/data.vg";
+
+cpu Weights alone(Config c, Array<float> w, Array<int> tokens, Array<int> targets, int steps) {
+    Weights p = newWeights(w);
+    for (int u=0; u<steps; ++u) {
+        Activations a = forward(c,p.w,tokens);
+        backward(c,&p,a,tokens,targets);
+        update(&p);
+    }
+    return p;
+}
+
+cpu void same(string name, Weights p, Weights q) {
+    for (int i=0; i<p.w.length(); ++i)
+        if (p.w[i]!=q.w[i] || p.m[i]!=q.m[i] || p.v[i]!=q.v[i]) fail("Model "+name+" has another weight "+intString(i));
+}
+
+cpu void example(Config c, int seed, Array<int>& tokens, Array<int>& targets) {
+    for (int n=0; n<c.B*c.T; ++n) {
+        tokens[n] = (n*n+seed*n)%256;
+        targets[n] = (n*7+seed)%256;
+    }
+}
+
+cpu void main() {
+    Config ca = config("smoke");
+    Config cb = Config{3,16,24,3,2,256};
+    Array<int> xa(ca.B*ca.T);
+    Array<int> ya(ca.B*ca.T);
+    Array<int> xb(cb.B*cb.T);
+    Array<int> yb(cb.B*cb.T);
+    example(ca,5,&xa,&ya);
+    example(cb,9,&xb,&yb);
+    Weights a = newWeights(initialWeights(ca));
+    Weights b = newWeights(initialWeights(cb));
+    for (int u=0; u<4; ++u) {
+        Activations fa = forward(ca,a.w,xa);
+        Activations fb = forward(cb,b.w,xb);
+        backward(ca,&a,fa,xa,ya);
+        backward(cb,&b,fb,xb,yb);
+        update(&a);
+        if (u<3) update(&b);
+    }
+    same("A",a,alone(ca,initialWeights(ca),xa,ya,4));
+    same("B",b,alone(cb,initialWeights(cb),xb,yb,3));
+    print("both models are the same as alone");
+}

@@ -1,0 +1,92 @@
+// Trains on the bytes of a text file: main CONFIG STEPS TEXT WEIGHTS
+// CONFIG is smoke or main. The weights are init.f32 of tests/ports/gpt/prepare.py.
+import "../../../../lib/system.vg";
+import "gpt.vg";
+
+cpu Config config(string name) {
+    if (name=="smoke") return Config{2,4,8,1,1,256};
+    if (name!="main") fail("Expected the configuration smoke or main");
+    return Config{16,64,64,4,2,256};
+}
+
+// Copies the numbers from a[at] on into w and returns the position after them.
+gpu void copyOut(Array<float> a, int at, Array<float,2>& w) {
+    parallel for (int y, int x : range(w.length(0),w.length(1))) w[y,x] = a[at+y*w.length(1)+x];
+}
+gpu void copyOut(Array<float> a, int at, Array<float,3>& w) {
+    parallel for (int l, int y, int x : range(w.length(0),w.length(1),w.length(2)))
+        w[l,y,x] = a[at+(l*w.length(1)+y)*w.length(2)+x];
+}
+cpu int take(Array<float> a, int at, Array<float,2>& w) {
+    copyOut(a,at,&w);
+    return at+w.length();
+}
+cpu int take(Array<float> a, int at, Array<float,3>& w) {
+    copyOut(a,at,&w);
+    return at+w.length();
+}
+
+cpu Params loadParams(Config c, string path) {
+    Array<float> a = loadFloats(path,1<<24);
+    Params p = params(c);
+    int at = take(a,0,&p.wte);
+    at = take(a,at,&p.wpe);
+    at = take(a,at,&p.ln1w);
+    at = take(a,at,&p.ln1b);
+    at = take(a,at,&p.qkvw);
+    at = take(a,at,&p.qkvb);
+    at = take(a,at,&p.attprojw);
+    at = take(a,at,&p.attprojb);
+    at = take(a,at,&p.ln2w);
+    at = take(a,at,&p.ln2b);
+    at = take(a,at,&p.fcw);
+    at = take(a,at,&p.fcb);
+    at = take(a,at,&p.fcprojw);
+    at = take(a,at,&p.fcprojb);
+    at = take(a,at,&p.lnfw);
+    at = take(a,at,&p.lnfb);
+    if (at!=a.length()) fail("The weights do not belong to this configuration");
+    return p;
+}
+
+cpu Array<int> bytes(string text, int count) {
+    Array<int> a(count);
+    for (int i=0; i<count; ++i) a[i] = text[i];
+    return a;
+}
+
+// Row b of batch k starts at ((k mod M)*B+b)*T, where M is the number of complete batches.
+// The smoke text has one row per line.
+cpu void batch(Config c, Array<int> text, int k, Array<int>& tokens, Array<int>& targets) {
+    int M = (text.length()-1)/(c.B*c.T);
+    for (int b=0; b<c.B; ++b) {
+        int start = c.B==2 ? b*(c.T+2) : (k%M*c.B+b)*c.T;
+        for (int t=0; t<c.T; ++t) {
+            tokens[b*c.T+t] = text[start+t];
+            targets[b*c.T+t] = text[start+t+1];
+        }
+    }
+}
+
+cpu void main() {
+    if (argumentCount()!=4) fail("Usage: main CONFIG STEPS TEXT WEIGHTS");
+    Config c = config(argument(0));
+    int steps = parseInt(argument(1));
+    string file = readText(argument(2));
+    Array<int> text = bytes(file, c.B==2 ? file.length() : 9*file.length()/10);
+    Params p = loadParams(c,argument(3));
+    Params m = params(c);
+    Params v = params(c);
+    Array<int> tokens(c.B*c.T);
+    Array<int> targets(c.B*c.T);
+    for (int u=1; u<=steps; ++u) {
+        batch(c,text,u-1,&tokens,&targets);
+        Activations a = activations(c);
+        forward(c,p,tokens,&a);
+        print(loss(targets,&a));
+        Activations d = activations(c);
+        Params g = params(c);
+        backward(c,p,tokens,targets,a,&d,&g);
+        updateAll(&p,g,&m,&v,u);
+    }
+}

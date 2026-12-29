@@ -1,0 +1,424 @@
+// GPT-2 with a hand-written backward pass, after train_gpt2.c of karpathy/llm.c.
+// B sequences of T bytes are N = B*T rows. The layer is the first index of every array that has one value per layer.
+
+struct Config { int B; int T; int C; int H; int L; int V; };
+
+struct Params {
+    Array<float,2> wte;       // [V,C]
+    Array<float,2> wpe;       // [T,C]
+    Array<float,2> ln1w;      // [L,C]
+    Array<float,2> ln1b;      // [L,C]
+    Array<float,3> qkvw;      // [L,3C,C]
+    Array<float,2> qkvb;      // [L,3C]
+    Array<float,3> attprojw;  // [L,C,C]
+    Array<float,2> attprojb;  // [L,C]
+    Array<float,2> ln2w;      // [L,C]
+    Array<float,2> ln2b;      // [L,C]
+    Array<float,3> fcw;       // [L,4C,C]
+    Array<float,2> fcb;       // [L,4C]
+    Array<float,3> fcprojw;   // [L,C,4C]
+    Array<float,2> fcprojb;   // [L,C]
+    Array<float,2> lnfw;      // [1,C]
+    Array<float,2> lnfb;      // [1,C]
+};
+
+struct Activations {
+    Array<float,3> x;          // [L+1,N,C], the input of each layer, then the output of the last one
+    Array<float,3> ln1;        // [L,N,C]
+    Array<float,2> ln1mean;    // [L,N]
+    Array<float,2> ln1rstd;    // [L,N]
+    Array<float,3> qkv;        // [L,N,3C]
+    Array<float,3> preatt;     // [L*B*H,T,T]
+    Array<float,3> att;        // [L*B*H,T,T]
+    Array<float,3> atty;       // [L,N,C]
+    Array<float,3> attproj;    // [L,N,C]
+    Array<float,3> residual2;  // [L,N,C]
+    Array<float,3> ln2;        // [L,N,C]
+    Array<float,2> ln2mean;    // [L,N]
+    Array<float,2> ln2rstd;    // [L,N]
+    Array<float,3> fch;        // [L,N,4C]
+    Array<float,3> fchgelu;    // [L,N,4C]
+    Array<float,3> fcproj;     // [L,N,C]
+    Array<float,3> lnf;        // [1,N,C]
+    Array<float,2> lnfmean;    // [1,N]
+    Array<float,2> lnfrstd;    // [1,N]
+    Array<float,2> logits;     // [N,V]
+    Array<float,2> probs;      // [N,V]
+    Array<float> losses;       // [N]
+};
+
+cpu Params params(Config c) {
+    Array<float,2> wte(c.V,c.C);
+    Array<float,2> wpe(c.T,c.C);
+    Array<float,2> perLayer(c.L,c.C);
+    Array<float,3> qkvw(c.L,3*c.C,c.C);
+    Array<float,2> qkvb(c.L,3*c.C);
+    Array<float,3> attprojw(c.L,c.C,c.C);
+    Array<float,3> fcw(c.L,4*c.C,c.C);
+    Array<float,2> fcb(c.L,4*c.C);
+    Array<float,3> fcprojw(c.L,c.C,4*c.C);
+    Array<float,2> last(1,c.C);
+    return Params{wte,wpe,perLayer,perLayer,qkvw,qkvb,attprojw,perLayer,perLayer,perLayer,
+                  fcw,fcb,fcprojw,perLayer,last,last};
+}
+
+cpu Activations activations(Config c) {
+    int N = c.B*c.T;
+    Array<float,3> x(c.L+1,N,c.C);
+    Array<float,3> rows(c.L,N,c.C);
+    Array<float,2> perRow(c.L,N);
+    Array<float,3> qkv(c.L,N,3*c.C);
+    Array<float,3> att(c.L*c.B*c.H,c.T,c.T);
+    Array<float,3> fch(c.L,N,4*c.C);
+    Array<float,3> lnf(1,N,c.C);
+    Array<float,2> lnfstat(1,N);
+    Array<float,2> logits(N,c.V);
+    Array<float> losses(N);
+    return Activations{x,rows,perRow,perRow,qkv,att,att,rows,rows,rows,rows,perRow,perRow,
+                       fch,fch,rows,lnf,lnfstat,lnfstat,logits,logits,losses};
+}
+
+// ---- The forward and backward passes of each kind of layer. Backward functions add to their results.
+
+gpu void encoderForward(Array<int> tokens, Array<float,2> wte, Array<float,2> wpe, Array<float,3>& x) {
+    parallel for (int n, int i : range(x.length(1),x.length(2)))
+        x[0,n,i] = wte[tokens[n],i] + wpe[n%wpe.length(0),i];
+}
+
+gpu void encoderBackward(Array<int> tokens, Array<float,3> dx, Array<float,2>& dwte, Array<float,2>& dwpe) {
+    parallel for (int v, int i : range(dwte.length(0),dwte.length(1))) {
+        float s = 0;
+        for (int n=0; n<tokens.length(); ++n) if (tokens[n]==v) s += dx[0,n,i];
+        dwte[v,i] += s;
+    }
+    parallel for (int t, int i : range(dwpe.length(0),dwpe.length(1))) {
+        float s = 0;
+        for (int n=t; n<tokens.length(); n+=dwpe.length(0)) s += dx[0,n,i];
+        dwpe[t,i] += s;
+    }
+}
+
+// Normalizes x[from] and writes y[l].
+gpu void layernormForward(Array<float,3> x, int from, Array<float,2> gain, Array<float,2> bias, int l,
+                          Array<float,3>& y, Array<float,2>& mean, Array<float,2>& rstd) {
+    parallel for (int n : range(y.length(1))) {
+        int C = y.length(2);
+        float m = 0;
+        for (int i=0; i<C; ++i) m += x[from,n,i];
+        m /= C;
+        float v = 0;
+        for (int i=0; i<C; ++i) v += (x[from,n,i]-m)*(x[from,n,i]-m);
+        v /= C;
+        float r = 1/sqrt(v+1e-5);
+        for (int i=0; i<C; ++i) y[l,n,i] = (x[from,n,i]-m)*r*gain[l,i] + bias[l,i];
+        mean[l,n] = m;
+        rstd[l,n] = r;
+    }
+}
+
+gpu void layernormBackward(Array<float,3> dy, Array<float,3> x, int from, Array<float,2> gain, int l,
+                           Array<float,2> mean, Array<float,2> rstd,
+                           Array<float,3>& dx, Array<float,2>& dgain, Array<float,2>& dbias) {
+    parallel for (int n : range(dy.length(1))) {
+        int C = dy.length(2);
+        float q = 0;
+        float qz = 0;
+        for (int i=0; i<C; ++i) {
+            float d = dy[l,n,i]*gain[l,i];
+            q += d;
+            qz += d*(x[from,n,i]-mean[l,n])*rstd[l,n];
+        }
+        q /= C;
+        qz /= C;
+        for (int i=0; i<C; ++i) {
+            float z = (x[from,n,i]-mean[l,n])*rstd[l,n];
+            dx[from,n,i] += (dy[l,n,i]*gain[l,i]-q-z*qz)*rstd[l,n];
+        }
+    }
+    parallel for (int i : range(dy.length(2))) {
+        float g = 0;
+        float b = 0;
+        for (int n=0; n<dy.length(1); ++n) {
+            g += dy[l,n,i]*(x[from,n,i]-mean[l,n])*rstd[l,n];
+            b += dy[l,n,i];
+        }
+        dgain[l,i] += g;
+        dbias[l,i] += b;
+    }
+}
+
+gpu void matmulForward(Array<float,3> x, Array<float,3> w, Array<float,2> b, int l, Array<float,3>& y) {
+    parallel for (int n, int o : range(y.length(1),y.length(2))) {
+        float s = b[l,o];
+        for (int i=0; i<x.length(2); ++i) s += x[l,n,i]*w[l,o,i];
+        y[l,n,o] = s;
+    }
+}
+
+gpu void matmulBackward(Array<float,3> dy, Array<float,3> x, Array<float,3> w, int l,
+                        Array<float,3>& dx, Array<float,3>& dw, Array<float,2>& db) {
+    parallel for (int n, int i : range(dx.length(1),dx.length(2))) {
+        float s = 0;
+        for (int o=0; o<dy.length(2); ++o) s += dy[l,n,o]*w[l,o,i];
+        dx[l,n,i] += s;
+    }
+    parallel for (int o, int i : range(dw.length(1),dw.length(2))) {
+        float s = 0;
+        for (int n=0; n<dy.length(1); ++n) s += dy[l,n,o]*x[l,n,i];
+        dw[l,o,i] += s;
+    }
+    parallel for (int o : range(db.length(1))) {
+        float s = 0;
+        for (int n=0; n<dy.length(1); ++n) s += dy[l,n,o];
+        db[l,o] += s;
+    }
+}
+
+// The output layer uses the token embedding as its weights and has no bias.
+gpu void headForward(Array<float,3> x, Array<float,2> w, Array<float,2>& y) {
+    parallel for (int n, int v : range(y.length(0),y.length(1))) {
+        float s = 0;
+        for (int i=0; i<x.length(2); ++i) s += x[0,n,i]*w[v,i];
+        y[n,v] = s;
+    }
+}
+
+gpu void headBackward(Array<float,2> dy, Array<float,3> x, Array<float,2> w, Array<float,3>& dx, Array<float,2>& dw) {
+    parallel for (int n, int i : range(dx.length(1),dx.length(2))) {
+        float s = 0;
+        for (int v=0; v<dy.length(1); ++v) s += dy[n,v]*w[v,i];
+        dx[0,n,i] += s;
+    }
+    parallel for (int v, int i : range(dw.length(0),dw.length(1))) {
+        float s = 0;
+        for (int n=0; n<dy.length(0); ++n) s += dy[n,v]*x[0,n,i];
+        dw[v,i] += s;
+    }
+}
+
+// Row t of head h of sequence b in layer l is preatt[(l*B+b)*H+h,t].
+gpu void attentionForward(Array<float,3> qkv, int l, int H,
+                          Array<float,3>& preatt, Array<float,3>& att, Array<float,3>& y) {
+    int T = att.length(1);
+    int B = qkv.length(1)/T;
+    int C = y.length(2);
+    int D = C/H;
+    parallel for (int b, int t, int h : range(B,T,H)) {
+        int row = (l*B+b)*H+h;
+        int q = h*D;
+        int k = C+h*D;
+        int v = 2*C+h*D;
+        float top = -10000;
+        for (int j=0; j<=t; ++j) {
+            float s = 0;
+            for (int i=0; i<D; ++i) s += qkv[l,b*T+t,q+i]*qkv[l,b*T+j,k+i];
+            s /= sqrt(float(D));
+            top = max(top,s);
+            preatt[row,t,j] = s;
+        }
+        float total = 0;
+        for (int j=0; j<=t; ++j) {
+            float e = exp(preatt[row,t,j]-top);
+            total += e;
+            att[row,t,j] = e;
+        }
+        for (int j=0; j<T; ++j) att[row,t,j] = j<=t ? att[row,t,j]/total : 0.0;
+        for (int i=0; i<D; ++i) {
+            float s = 0;
+            for (int j=0; j<=t; ++j) s += att[row,t,j]*qkv[l,b*T+j,v+i];
+            y[l,b*T+t,q+i] = s;
+        }
+    }
+}
+
+gpu void attentionBackward(Array<float,3> dy, Array<float,3> qkv, Array<float,3> att, int l, int H,
+                           Array<float,3>& datt, Array<float,3>& dpreatt, Array<float,3>& dqkv) {
+    int T = att.length(1);
+    int B = qkv.length(1)/T;
+    int C = dy.length(2);
+    int D = C/H;
+    // Each position t: the softmax of its row, then its query.
+    parallel for (int b, int t, int h : range(B,T,H)) {
+        int row = (l*B+b)*H+h;
+        int q = h*D;
+        int k = C+h*D;
+        int v = 2*C+h*D;
+        float mean = 0;
+        for (int j=0; j<=t; ++j) {
+            float s = 0;
+            for (int i=0; i<D; ++i) s += dy[l,b*T+t,q+i]*qkv[l,b*T+j,v+i];
+            datt[row,t,j] += s;
+            mean += att[row,t,j]*datt[row,t,j];
+        }
+        for (int j=0; j<=t; ++j) dpreatt[row,t,j] += att[row,t,j]*(datt[row,t,j]-mean);
+        for (int i=0; i<D; ++i) {
+            float s = 0;
+            for (int j=0; j<=t; ++j) s += dpreatt[row,t,j]*qkv[l,b*T+j,k+i];
+            dqkv[l,b*T+t,q+i] += s/sqrt(float(D));
+        }
+    }
+    // Each position j: its key and its value collect from all later positions t.
+    parallel for (int b, int j, int h : range(B,T,H)) {
+        int row = (l*B+b)*H+h;
+        int q = h*D;
+        int k = C+h*D;
+        int v = 2*C+h*D;
+        for (int i=0; i<D; ++i) {
+            float key = 0;
+            float value = 0;
+            for (int t=j; t<T; ++t) {
+                key += dpreatt[row,t,j]*qkv[l,b*T+t,q+i];
+                value += att[row,t,j]*dy[l,b*T+t,q+i];
+            }
+            dqkv[l,b*T+j,k+i] += key/sqrt(float(D));
+            dqkv[l,b*T+j,v+i] += value;
+        }
+    }
+}
+
+gpu float tanh(float x) {
+    float e = exp(-2*abs(x));
+    return x<0 ? (e-1)/(1+e) : (1-e)/(1+e);
+}
+
+gpu float gelu(float x) { return 0.5*x*(1+tanh(sqrt(2/3.14159265)*(x+0.044715*x*x*x))); }
+
+gpu float geluSlope(float x) {
+    float scale = sqrt(2/3.14159265);
+    float t = tanh(scale*(x+0.044715*x*x*x));
+    return 0.5*(1+t) + 0.5*x*(1-t*t)*scale*(1+3*0.044715*x*x);
+}
+
+gpu void geluForward(Array<float,3> x, int l, Array<float,3>& y) {
+    parallel for (int n, int i : range(y.length(1),y.length(2))) y[l,n,i] = gelu(x[l,n,i]);
+}
+
+gpu void geluBackward(Array<float,3> dy, Array<float,3> x, int l, Array<float,3>& dx) {
+    parallel for (int n, int i : range(dx.length(1),dx.length(2))) dx[l,n,i] += geluSlope(x[l,n,i])*dy[l,n,i];
+}
+
+// y[to] = a[l] + b[l]
+gpu void residualForward(Array<float,3> a, Array<float,3> b, int l, Array<float,3>& y, int to) {
+    parallel for (int n, int i : range(y.length(1),y.length(2))) y[to,n,i] = a[l,n,i]+b[l,n,i];
+}
+
+gpu void residualBackward(Array<float,3> dy, int to, Array<float,3>& da, Array<float,3>& db, int l) {
+    parallel for (int n, int i : range(dy.length(1),dy.length(2))) {
+        da[l,n,i] += dy[to,n,i];
+        db[l,n,i] += dy[to,n,i];
+    }
+}
+
+gpu void softmaxForward(Array<float,2> logits, Array<float,2>& probs) {
+    parallel for (int n : range(logits.length(0))) {
+        float top = logits[n,0];
+        for (int v=1; v<logits.length(1); ++v) top = max(top,logits[n,v]);
+        float total = 0;
+        for (int v=0; v<logits.length(1); ++v) total += exp(logits[n,v]-top);
+        for (int v=0; v<logits.length(1); ++v) probs[n,v] = exp(logits[n,v]-top)/total;
+    }
+}
+
+gpu void crossentropyForward(Array<float,2> probs, Array<int> targets, Array<float>& losses) {
+    parallel for (int n : range(losses.length())) losses[n] = -log(probs[n,targets[n]]);
+}
+
+gpu void crossentropySoftmaxBackward(Array<float,2> probs, Array<int> targets, Array<float,2>& dlogits) {
+    parallel for (int n, int v : range(dlogits.length(0),dlogits.length(1)))
+        dlogits[n,v] += (probs[n,v]-(v==targets[n] ? 1 : 0.0))/dlogits.length(0);
+}
+
+gpu float mean(Array<float> a) {
+    float s = sum(a);
+    return s/a.length();
+}
+
+// ---- The model
+
+cpu void forward(Config c, Params p, Array<int> tokens, Activations& a) {
+    encoderForward(tokens,p.wte,p.wpe,&a.x);
+    for (int l=0; l<c.L; ++l) {
+        layernormForward(a.x,l,p.ln1w,p.ln1b,l,&a.ln1,&a.ln1mean,&a.ln1rstd);
+        matmulForward(a.ln1,p.qkvw,p.qkvb,l,&a.qkv);
+        attentionForward(a.qkv,l,c.H,&a.preatt,&a.att,&a.atty);
+        matmulForward(a.atty,p.attprojw,p.attprojb,l,&a.attproj);
+        residualForward(a.x,a.attproj,l,&a.residual2,l);
+        layernormForward(a.residual2,l,p.ln2w,p.ln2b,l,&a.ln2,&a.ln2mean,&a.ln2rstd);
+        matmulForward(a.ln2,p.fcw,p.fcb,l,&a.fch);
+        geluForward(a.fch,l,&a.fchgelu);
+        matmulForward(a.fchgelu,p.fcprojw,p.fcprojb,l,&a.fcproj);
+        residualForward(a.residual2,a.fcproj,l,&a.x,l+1);
+    }
+    layernormForward(a.x,c.L,p.lnfw,p.lnfb,0,&a.lnf,&a.lnfmean,&a.lnfrstd);
+    headForward(a.lnf,p.wte,&a.logits);
+    softmaxForward(a.logits,&a.probs);
+}
+
+cpu float loss(Array<int> targets, Activations& a) {
+    crossentropyForward(a.probs,targets,&a.losses);
+    return mean(a.losses);
+}
+
+// d and g are zero before the call.
+cpu void backward(Config c, Params p, Array<int> tokens, Array<int> targets, Activations a,
+                  Activations& d, Params& g) {
+    crossentropySoftmaxBackward(a.probs,targets,&d.logits);
+    headBackward(d.logits,a.lnf,p.wte,&d.lnf,&g.wte);
+    layernormBackward(d.lnf,a.x,c.L,p.lnfw,0,a.lnfmean,a.lnfrstd,&d.x,&g.lnfw,&g.lnfb);
+    for (int l=c.L-1; l>=0; --l) {
+        residualBackward(d.x,l+1,&d.residual2,&d.fcproj,l);
+        matmulBackward(d.fcproj,a.fchgelu,p.fcprojw,l,&d.fchgelu,&g.fcprojw,&g.fcprojb);
+        geluBackward(d.fchgelu,a.fch,l,&d.fch);
+        matmulBackward(d.fch,a.ln2,p.fcw,l,&d.ln2,&g.fcw,&g.fcb);
+        layernormBackward(d.ln2,a.residual2,l,p.ln2w,l,a.ln2mean,a.ln2rstd,&d.residual2,&g.ln2w,&g.ln2b);
+        residualBackward(d.residual2,l,&d.x,&d.attproj,l);
+        matmulBackward(d.attproj,a.atty,p.attprojw,l,&d.atty,&g.attprojw,&g.attprojb);
+        attentionBackward(d.atty,a.qkv,a.att,l,c.H,&d.att,&d.preatt,&d.qkv);
+        matmulBackward(d.qkv,a.ln1,p.qkvw,l,&d.ln1,&g.qkvw,&g.qkvb);
+        layernormBackward(d.ln1,a.x,l,p.ln1w,l,a.ln1mean,a.ln1rstd,&d.x,&g.ln1w,&g.ln1b);
+    }
+    encoderBackward(tokens,d.x,&g.wte,&g.wpe);
+}
+
+// ---- AdamW. fix1 and fix2 are 1-beta^u of update u.
+
+gpu float adamw(float w, float m, float v, float fix1, float fix2) {
+    return w - 0.001*(m/fix1/(sqrt(v/fix2)+1e-8) + 0.01*w);
+}
+
+gpu void update(Array<float,2>& w, Array<float,2> g, Array<float,2>& m, Array<float,2>& v, float fix1, float fix2) {
+    parallel for (int y, int x : range(w.length(0),w.length(1))) {
+        m[y,x] = 0.9*m[y,x] + 0.1*g[y,x];
+        v[y,x] = 0.999*v[y,x] + 0.001*g[y,x]*g[y,x];
+        w[y,x] = adamw(w[y,x],m[y,x],v[y,x],fix1,fix2);
+    }
+}
+
+gpu void update(Array<float,3>& w, Array<float,3> g, Array<float,3>& m, Array<float,3>& v, float fix1, float fix2) {
+    parallel for (int l, int y, int x : range(w.length(0),w.length(1),w.length(2))) {
+        m[l,y,x] = 0.9*m[l,y,x] + 0.1*g[l,y,x];
+        v[l,y,x] = 0.999*v[l,y,x] + 0.001*g[l,y,x]*g[l,y,x];
+        w[l,y,x] = adamw(w[l,y,x],m[l,y,x],v[l,y,x],fix1,fix2);
+    }
+}
+
+cpu void updateAll(Params& p, Params g, Params& m, Params& v, int u) {
+    float fix1 = 1-pow(0.9,u);
+    float fix2 = 1-pow(0.999,u);
+    update(&p.wte,g.wte,&m.wte,&v.wte,fix1,fix2);
+    update(&p.wpe,g.wpe,&m.wpe,&v.wpe,fix1,fix2);
+    update(&p.ln1w,g.ln1w,&m.ln1w,&v.ln1w,fix1,fix2);
+    update(&p.ln1b,g.ln1b,&m.ln1b,&v.ln1b,fix1,fix2);
+    update(&p.qkvw,g.qkvw,&m.qkvw,&v.qkvw,fix1,fix2);
+    update(&p.qkvb,g.qkvb,&m.qkvb,&v.qkvb,fix1,fix2);
+    update(&p.attprojw,g.attprojw,&m.attprojw,&v.attprojw,fix1,fix2);
+    update(&p.attprojb,g.attprojb,&m.attprojb,&v.attprojb,fix1,fix2);
+    update(&p.ln2w,g.ln2w,&m.ln2w,&v.ln2w,fix1,fix2);
+    update(&p.ln2b,g.ln2b,&m.ln2b,&v.ln2b,fix1,fix2);
+    update(&p.fcw,g.fcw,&m.fcw,&v.fcw,fix1,fix2);
+    update(&p.fcb,g.fcb,&m.fcb,&v.fcb,fix1,fix2);
+    update(&p.fcprojw,g.fcprojw,&m.fcprojw,&v.fcprojw,fix1,fix2);
+    update(&p.fcprojb,g.fcprojb,&m.fcprojb,&v.fcprojb,fix1,fix2);
+    update(&p.lnfw,g.lnfw,&m.lnfw,&v.lnfw,fix1,fix2);
+    update(&p.lnfb,g.lnfb,&m.lnfb,&v.lnfb,fix1,fix2);
+}
