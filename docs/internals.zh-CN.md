@@ -37,10 +37,12 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 |---|---|---|
 | `typed` | 名称、重载和类型已经确定，泛型函数已经展开 | `lexer`、`parser`、`calls`、`vgtypes` |
 | `access` | 数组形参的读写范围、长度、容量和下标检查已经确定 | `flow`、`borrows`、`access` |
-| `streams` | 能够合并的 `map`、`filter` 和循环已经合并 | `streams`、`collectives` |
+| `streams` | 能够合并的 `map`、`filter` 和循环已经合并 | `streams`、`collectives`、`elements` |
 | `logical` | 与目标无关的程序已经完成。所有目标从这里分开 | `domains`、`disjoint`、`versions`、`logical` |
-| `target` | 按目标决定存储和标量的传递方式 | `targets`、`forward`、`host`、`shapes` |
+| `target` | 按目标决定存储和标量的传递方式 | `targets`、`reuse`、`regions`、`forward`、`host`、`shapes` |
 | `plan` | 派发和绘制的顺序、并行版本、写冲突检查、绑定的版本、循环调度和读取矩阵副本的备选方案已经确定 | `plan`、`schedule`、`turns`、`codegen` |
+
+`elements.cpp` 沿调用关系查找数组和绘制附件的读者。`reuse.cpp` 在拆分扫描之前确定可复用的计算、输入和输出，记录拒绝原因。拆分后，`regions.cpp` 为 Vulkan 生成条件派发和局部更新所需的间接命令。`aot.cpp` 为每份结果维护状态，处理实际执行的 CPU 写入和 GPU 调用。
 
 `compiler/schedule.cpp` 用展平前的坐标分析二维循环，选择遍历方向，为 native 按行执行的内核生成检查条件。在 Vulkan 上，它可以调整着色器从调用编号到坐标的映射。可在[派发计划](cli.zh-CN.md#explain)中查看这些决定。
 

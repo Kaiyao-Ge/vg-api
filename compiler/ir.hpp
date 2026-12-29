@@ -361,6 +361,25 @@ using Array = std::pair<Type, Size>;
 // An array and the function that it belongs to. A global array has no function.
 using Owner = std::pair<std::optional<string_view>, string_view>;
 
+// One result per entry. State 0 requires all work, 1 keeps the result, 2 follows the last writer's commands.
+struct Reuse {
+  static constexpr string_view title = "Reuse";
+  Node state;
+  Set<> inputs, outputs;
+  Table<int> writers;
+  std::vector<Node> packets;
+  string_view publisher = {};  // Original single writer for a command relayed through another result.
+  bool small = false;          // Automatic mode chose a full command over a proven local window.
+
+  std::string decision(const Batch& batch) const;
+
+  static void fields(auto& x, auto visit) {
+    visit("state", x.state), visit("inputs", x.inputs), visit("outputs", x.outputs);
+    visit("writers", x.writers), visit("packets", x.packets), visit("publisher", x.publisher);
+    visit("small", x.small);
+  }
+};
+
 struct Program {
   Table<Array> arrays;
   Table<Node> values;
@@ -389,6 +408,8 @@ struct Program {
   Table<std::vector<int64_t>> shapes;  // Global arrays with several axes.
   Table<string_view> formats;          // The Surface of each global image.
   Table<Node> axes;                    // Hidden kernel integer -> axis at entry.
+  Table<Reuse> reuse;
+  Table<string_view> reuseRejected;
 
   // Reserve a fresh typed name, optionally backed by an array.
   Node temporary(string_view name, std::optional<Size> capacity, Type kind = INTEGERS);
@@ -415,6 +436,8 @@ struct Program {
     visit("count_only", x.countOnly), visit("names", x.names);
     visit("declarations", x.declarations), visit("library", x.library), visit("target", x.target);
     visit("sites", x.sites), visit("shapes", x.shapes), visit("formats", x.formats), visit("axes", x.axes);
+    visit("reuse", x.reuse);
+    visit("reuse_rejected", x.reuseRejected);
   }
 };
 // The scalars and arrays that reductions and scalar launches write.

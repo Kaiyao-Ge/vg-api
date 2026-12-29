@@ -1,8 +1,10 @@
 """Loops of GPU functions that follow each other share a launch, if no iteration needs what another one writes."""
+import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from . import tools
 from .cases import each
@@ -181,7 +183,12 @@ class JoinedTest(GpuTest):
         self.compare(NAMES, 1)
 
     def test_helper_variables(self):
-        self.compare(HELPER, 4)
+        # The fused loop overwrites all of c, and a and b are unchanged on its second iteration.
+        self.compare(HELPER, 3)
+        with patch.dict(os.environ, VG_REUSE="off"):
+            values, stats = self.run_program(HELPER)
+            self.assertEqual(values, evaluate(HELPER)[0])
+            self.assertEqual(stats["dispatches"], 4)
 
     def test_inner_jumps(self):
         """A jump inside an inner loop or to the next iteration does not leave the joined loop."""

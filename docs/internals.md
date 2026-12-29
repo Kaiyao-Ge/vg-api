@@ -37,10 +37,12 @@ Two sessions can use the same library simultaneously. The first parameter of eac
 |---|---|---|
 | `typed` | Names, overloads and types are resolved, and generic functions are expanded | `lexer`, `parser`, `calls`, `vgtypes` |
 | `access` | The ranges that array parameters read and write, lengths, capacities and bounds checks are determined | `flow`, `borrows`, `access` |
-| `streams` | Every `map`, `filter` and loop that can be fused is fused | `streams`, `collectives` |
+| `streams` | Every `map`, `filter` and loop that can be fused is fused | `streams`, `collectives`, `elements` |
 | `logical` | The target-independent program is complete. The targets diverge from here | `domains`, `disjoint`, `versions`, `logical` |
-| `target` | Storage and the way scalars are passed are decided for the target | `targets`, `forward`, `host`, `shapes` |
+| `target` | Storage and the way scalars are passed are decided for the target | `targets`, `reuse`, `regions`, `forward`, `host`, `shapes` |
 | `plan` | Decide dispatch and draw order, array versions, write conflict checks, bindings, loop schedules and matrix copy variants | `plan`, `schedule`, `turns`, `codegen` |
+
+`elements.cpp` follows calls to find readers of arrays and draw attachments. Before scans are split, `reuse.cpp` identifies reusable computations and their inputs and outputs, and records reasons for rejection. After splitting, `regions.cpp` generates indirect commands for conditional dispatch and partial updates on Vulkan. `aot.cpp` tracks each result across CPU stores and GPU calls as they execute.
 
 `compiler/schedule.cpp` analyzes two-dimensional loops using their coordinates before flattening. It selects a traversal order and builds guards for native row kernels. On Vulkan it can change how a shader maps invocations to coordinates. See the [dispatch plan](cli.md#explain) for these decisions.
 

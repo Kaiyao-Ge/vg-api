@@ -643,15 +643,18 @@ struct Module {
   }
 
   // A struct has one field for each image. A single color without alpha is opaque.
-  void outputs(Node value) {
+  void outputs(Node value, Nodes selected) {
     auto fields = records.find(value->type->name);
     if (!fields) {
       if (value->type == VEC3) value = make(Construct, VEC4, {value, literal(F32, "1.0")});
       return write(output(0, value->type), value);
     }
     const uint32_t whole = this->value(value);
-    for (uint32_t i = 0; auto& [_, kind] : *fields) {
-      uint32_t part = op("CompositeExtract", kind, {whole, i});
+    uint32_t field = 0, i = 0;
+    for (auto& [_, kind] : *fields) {
+      const auto index = field++;
+      if (!selected.empty() && (i == selected.size() || integer(selected[i]) != index)) continue;
+      uint32_t part = op("CompositeExtract", kind, {whole, index});
       if (kind == VEC3) part = op("CompositeConstruct", VEC4, {part, constantOf(F32, 1)});
       run("Store", {places.at(output(i++, kind)->name).variable, part});
     }
@@ -830,7 +833,7 @@ struct Module {
       case Break: return run("Branch", {breaks});
       case Continue: return run("Branch", {continues});
       case Return: return args.empty() ? run("Return", {}) : run("ReturnValue", {value(args[0])});
-      case Emit: return args.empty() ? void() : outputs(args[0]);  // A draw into depth has no color.
+      case Emit: return args.empty() ? void() : outputs(args[0], args.skip(1));  // A draw into depth has no color.
       case Discard: return run("Kill", {});
       case Barrier: {
         const uint32_t group = constantOf(UINT, 2);

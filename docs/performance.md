@@ -82,6 +82,22 @@ The compiler follows the calls to find later reads, including those in a branch,
 
 The earlier write can also be left out if a later loop fills the whole array before the read. The compiler must know that the range of this later loop equals the lengths of the array in every dimension, and that each iteration writes a whole element.
 
+When a draw writes several images, the compiler can also omit the allocation, clear and writes of an extra local image that no caller reads. It still evaluates the fragment result, including checks in the unused field. If removing the image could hide a size mismatch, the compiler keeps it.
+
+## Reusing a result across calls
+
+In a program with `main` and no exports, the compiler looks for repeated calls to a `gpu` function that reads fixed-size global arrays and fills its outputs. It can take no arguments or scalar arguments (`int`, `float`, `bool`). Each argument must have the same expression structure at every call, even if unused. The compiler accepts literals and read-only global `int` values, optionally negated or cast. A global `int` can also be read directly. Any potential assignment rules it out. The native target excludes floating-point operations from reuse.
+
+The CPU tracks each result separately. Saving a copy preserves reuse because a later write can detach the copy. A CPU element store invalidates affected results only when it executes. The compiler rules out reuse for arrays that may be rebound, borrowed for writing or passed to an external function, even as an `in` argument.
+
+On Vulkan, a loop with one iteration can tell the GPU whether it actually wrote an input. If it wrote nothing, the GPU can set the work count to zero. For a known neighborhood, the first loop can recompute just the affected region. A stable `filter` reuses its elements and length together. When it runs again, it filters the whole input to preserve order. If the program calls the writer twice before requesting the result again, it recomputes the whole result.
+
+On Vulkan a single eligible writer can supply the condition for one more step when two functions each have one batch with the same iteration range and the second reads only arrays produced by the first. If nothing was written, both can skip the work. If iteration `i` of the second function reads only `a[i]` from a single one-dimensional input, it can share the partial dispatch command. If it reads at an offset, a write triggers a full update downstream. An overwritten command or a gap in the write history also requires a full update.
+
+Use `vg check FILE --plan --json` to inspect each batch's `resources` and optional `reuse` or `reuse_rejected` field. With `--dump-plan`, look for `reuse if unchanged`. The plan shows what can be skipped. To compare timings, rebuild with the environment variable `VG_REUSE=whole` to disable partial updates or `VG_REUSE=off` to disable reuse across calls. Leave it unset to allow both whole and partial updates.
+
+For small arrays or writes at both ends of an array, the cost of tracking writes and issuing indirect dispatches can outweigh the work saved. On Vulkan the default (`auto`) favors whole updates for simple one-dimensional computations with one input, one output and a single batch of at most 32 workgroups. This experimental cutoff comes from measurements on one GPU. To try partial updates even at these sizes, rebuild with `VG_REUSE=region`. The compiler still has to prove the update safe.
+
 ## Matrices that are read across their rows
 
 ```cpp

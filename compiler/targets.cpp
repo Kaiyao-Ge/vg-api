@@ -1,10 +1,14 @@
 #include "targets.hpp"
 
+#include <cstdlib>
+
 #include "access.hpp"
 #include "collectives.hpp"
 #include "domains.hpp"
 #include "forward.hpp"
 #include "layout.hpp"
+#include "regions.hpp"
+#include "reuse.hpp"
 #include "streams.hpp"
 
 namespace vg {
@@ -134,8 +138,11 @@ Program adapt(Program program, string_view target, bool reference) {
   // The host keeps a capacity and a length for these, without elements.
   std::vector<string_view> counted(program.countOnly.begin(), program.countOnly.end());
   std::ranges::sort(counted);
+  if (target == "native") checkCompute(program);
+  const auto option = std::getenv("VG_REUSE");
+  const string_view reuse = option ? option : "";
+  if (!reference && reuse != "off") reuseResults(program);
   if (target == "native") {
-    checkCompute(program);
     // The host reads the extents of a launch and checks every subscript itself.
     auto unchecked = [&](auto& unchecked, Node n) -> Node {
       auto change = [&](Node x) { return unchecked(unchecked, x); };
@@ -166,6 +173,9 @@ Program adapt(Program program, string_view target, bool reference) {
   if (target == "vulkan") {
     forwardValues(program);
     splitCollectives(program, reference);
+    if (!program.reuse.empty())
+      regions(program, reuse == "whole" ? RegionMode::Whole :
+                       reuse == "region" ? RegionMode::Local : RegionMode::Automatic);
   }
   // Number checks after rewriting, including generated gather and range kernels.
   program.sites = {};

@@ -96,6 +96,8 @@ The `interior` strategy handles the edges separately. With `swapped` false, the 
 
 On Vulkan, `shader` means VG swapped the axes in that shader variant. Follow `fast` if present. On either target, `original` comes with a `reason` for keeping the original loop. A null `schedule` means this batch has no separate scheduling decision.
 
+For computations that may run again, a batch’s `reuse` field lists inputs, outputs and the effect of each writer. `conditional region` allows a partial update. `conditional full` runs the whole range if a write occurs. `via` names the upstream writer that supplies the condition. When the compiler rules out reuse, `reuse_rejected` gives the reason. See `loops[].site` in the same batch for source locations.
+
 Use `--dump-plan` with `build` or `run` for a text summary. Set `VG_TRACE=1` when running to see the dimensions and thread count of each actual native row dispatch. For dispatch counts, transfers and timings, see [Measuring](performance.md#measuring).
 
 ## Targets
@@ -147,6 +149,7 @@ For the macOS developer preview, see the [signing and distribution limits](insta
 | Variable | Effect |
 |---|---|
 | `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC, and the C++ compiler must support C++20 |
+| `VG_REUSE` | Read at compile time. `off` disables [reuse across calls](performance.md#reusing-a-result-across-calls). `whole` allows only whole results to be reused. On Vulkan, `auto` (the default) chooses between whole and partial updates. `region` prefers partial updates when proven safe. Rebuild after changing it |
 | `VG_LAYOUT=off` | Loops always read the original arrays instead of [copies with rows and columns exchanged](performance.md#matrices-that-are-read-across-their-rows). `VG_LAYOUT=force` makes these copies whenever it is possible, even if the program becomes slower |
 | `VG_TRACE=1` | On `vulkan`, prints each dispatch, its arrays and dependencies, and whether a layout copy was made, reused or skipped. On `native`, scheduled loops report rows, columns and thread count, plus the cost per point for a single dispatch (`vg_rows`) or the number of steps for a shared team (`vg_steps`) |
 | `VG_THREADS=1` | Runs scheduled `native` loops on the calling thread. Loop transformations and vectorization still apply. Only the exact value `1` has an effect. Otherwise VG chooses up to six threads, including the caller |

@@ -94,10 +94,13 @@ Json plan(const Program& program) {
     }
     Json::Array refused;
     for (auto& [name, reason] : batch.refused) refused.push_back({{"array", name}, {"reason", reason}});
-    batches.push_back({{"id", batches.size()}, {"function", batch.function}, {"loops", loops}, {"arrays", arrays},
+    Json::Object row{{"id", batches.size()}, {"function", batch.function}, {"loops", loops}, {"arrays", arrays},
                        {"resources", resources}, {"versions", versions}, {"checks", checks},
                        {"fast", batch.fast ? Json(*batch.fast) : Json()}, {"tests", tests},
-                       {"schedule", scheduling}, {"turned", turn}, {"kept", refused}});
+                       {"schedule", scheduling}, {"turned", turn}, {"kept", refused}};
+    if (auto reuse = program.reuse.find(batch.function)) row["reuse"] = reuse->decision(batch);
+    if (auto reason = program.reuseRejected.find(batch.function)) row["reuse_rejected"] = *reason;
+    batches.emplace_back(std::move(row));
   }
   return batches;
 }

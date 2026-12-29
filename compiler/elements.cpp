@@ -278,6 +278,113 @@ struct Readers {
     const auto uses = program.effects(changed);
     return std::ranges::any_of(uses, [](auto& use) { return writes(use.second); }) ? changed : loop;
   }
+
+  // A partial write needs the old pixels only if somebody needs the result. Follow all uses of a
+  // local image through writable arguments. One reader anywhere keeps the whole connected group.
+  void images() const {
+    Table<size_t, Variable> first;
+    for (auto& [name, fn] : program.functions) {
+      if (!fn.entry() || fn.body.size() != 1 || program.exports.has(name) || !program.entering.get(name).empty()) continue;
+      Node loop = fn.body.front();
+      auto targets = colors(loop);
+      if (targets.size() < 2 || loop->args[3]->op != Var) continue;
+      auto anchor = std::ranges::find_if(fn.params, [&](Node p) { return same(p, targets.front()); });
+      if (anchor == fn.params.end()) continue;
+      for (Node p : fn.params)
+        if (has(Nodes(targets).skip(1), p) && !occurs(p, loop->body) && !occurs(p, loop->args.first(3)))
+          first[{name, p->name}] = anchor - fn.params.begin();
+    }
+    if (first.empty()) return;
+    Edges links;
+    Arrays keep;
+    for (auto& [owner, fn] : program.functions) {
+      if (fn.stage != "cpu") continue;
+      auto nodes = walk(fn.body);
+      Set<> changed;
+      for (Node s : nodes)
+        if (s->op == Assign) changed.add(assignedVariable(s)->name);
+      for (auto& [param, actuals] : flow.borrowed)
+        if (!program.functions.at(*param.function).entry())
+          for (auto& v : actuals)
+            if (v.function == owner) changed.add(*v.name);
+
+      // A previous allocation of identical, immutable dimensions already checks capacity. It must
+      // also be the first target of every draw, so removing an image cannot hide a size mismatch.
+      Table<Nodes> sizes;
+      for (Node s : fn.body) {
+        if (s->op != Let || s->args[1]->op != Allocate || s->args[0]->type->name != "Image") continue;
+        auto args = s->args[1]->args;
+        if (args.size() == 3 && !changed.has(s->args[0]->name) && std::ranges::all_of(args.first(2), [&](Node n) {
+              return n->op == Literal || (n->op == Var && !changed.has(n->name));
+            })) sizes[s->args[0]->name] = args.first(2);
+      }
+      auto use = [&](auto& use, Node s) -> void {
+        auto args = s->args;
+        if (s->op == Var && s->type->image()) keep.add(flow.variable(owner, s->name));
+        if (s->op == Let && sizes.has(args[0]->name)) return;
+        if (s->op == Clear && args[0]->op == Var && std::ranges::all_of(walk(args[1]), [](Node n) {
+              return is(n, Literal, Cast, Construct);
+            })) return;
+        auto callee = s->op == Call ? program.functions.find(s->name) : nullptr;
+        for (size_t i = 0; i < args.size(); ++i) {
+          Node a = args[i];
+          if (callee && a->type->image()) {
+            Variable param{s->name, callee->params[i]->name};
+            if (auto index = first.find(param)) {
+              Node base = args[*index];
+              if (a->op == Var && base->op == Var && sizes.has(a->name) && sizes.has(base->name) &&
+                  sizes.index(base->name) < sizes.index(a->name) && same(sizes.at(base->name), sizes.at(a->name))) {
+                auto v = flow.variable(owner, a->name);
+                links[param].add(v), links[v].add(param);
+                continue;
+              }
+              keep.add(param);
+            }
+          }
+          use(use, a);
+        }
+        for (Node n : s->body) use(use, n);
+      };
+      for (Node s : fn.body) use(use, s);
+    }
+    for (auto& v : reach(links, std::vector<Variable>(keep.begin(), keep.end()))) links.erase(v);
+    if (links.empty()) return;
+
+    auto functions = program.functions;
+    for (auto& [owner, fn] : functions) {
+      auto gone = [&](Node n) { return n->op == Var && links.has({owner, n->name}); };
+      if (fn.entry()) {
+        if (!std::erase_if(fn.params, gone)) continue;
+        Node loop = fn.body.front();
+        std::vector<Node> targets, fields;
+        for (size_t i = 0; Node image : colors(loop)) {
+          if (!gone(image)) fields.push_back(number(i));
+          else fn.writable.erase(image->name);
+          ++i;
+        }
+        // Evaluate the entire record once, including checks in fields with no storage.
+        auto emit = [&](auto& emit, Node s) -> Node {
+          if (s->op == Emit) return replace(s, {.args = s->args + Nodes(fields)});
+          return rebuilt(s, [&](Node n) { return emit(emit, n); });
+        };
+        for (Node a : loop->args)
+          if (!gone(a)) targets.push_back(a);
+        fn.body = {replace(loop, {.args = targets, .body = each(loop->body, [&](Node n) { return emit(emit, n); })})};
+      } else if (fn.stage == "cpu") {
+        auto cut = [&](auto& cut, Node s) -> Node {
+          if (is(s, Let, Clear) && gone(s->args[0])) return make(Block, {});
+          s = rebuilt(s, [&](Node n) { return cut(cut, n); });
+          if (s->op != Call || !std::ranges::any_of(s->args, gone)) return s;
+          std::vector<Node> args;
+          for (Node a : s->args)
+            if (!gone(a)) args.push_back(a);
+          return replace(s, {.args = args});
+        };
+        fn.body = each(fn.body, [&](Node s) { return cut(cut, s); });
+      }
+    }
+    program.functions = functions;
+  }
 };
 }
 
@@ -297,5 +404,6 @@ void keepElements(Program& program, const Set<>& joined) {
     }
   }
   program.functions = functions;
+  readers.images();
 }
 }

@@ -42,6 +42,7 @@ void finalize(Program& program, bool reference) {
   }
   std::vector<Table<Type>> scopes;
   std::vector<Node> coordinates;
+  Table<size_t> nextPacket;
   for (auto& batch : batches) {
     auto& original = coordinates.emplace_back();
     // Capture values by copy, but resolve array identities at the call site.
@@ -56,6 +57,9 @@ void finalize(Program& program, bool reference) {
       auto access = inspect(loop, program.functions);
       if (loop->op == Parallel) checkParallel(program, loop, access, batch.function);
       if (is(loop, Parallel, Scan)) std::tie(loop, access) = versionLoop(program, batch, loop, access, scope);
+      // An indirect command is also a device read, even if the shader never loads the command itself.
+      if (auto r = program.reuse.find(batch.function); r && !r->packets.empty())
+        merge(access.uses, r->packets.at(nextPacket[batch.function]++)->name, "read");
       if (sequential && integerSum(loop)) {
         loop = serial(program, loop);
         access = inspect(loop, program.functions);

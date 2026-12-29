@@ -96,6 +96,8 @@ $report.entries[0].plan[0].schedule
 
 在 Vulkan 上，`shader` 表示这一版着色器交换了两个轴。有 `fast` 时也要查看它指向的批次。两种目标下，`original` 都表示保留原循环，原因见 `reason`。`schedule` 为 `null` 表示这个批次没有单独的调度决定。
 
+对可能重复调用的计算，批次的 `reuse` 列出输入、输出和各写入函数对复用的影响。`conditional region` 可以局部更新，`conditional full` 在有写入时全量更新，`via` 标明提供条件的上游写入函数。未能复用时，`reuse_rejected` 给出原因。用同一批次的 `loops[].site` 定位源码。
+
 在 `build` 或 `run` 时加上 `--dump-plan` 可以查看文本摘要。运行时设置 `VG_TRACE=1` 可以看到 native 每次实际按行执行时的行数、列数和线程数。要看派发次数、传输量和耗时，见[测量](performance.zh-CN.md#测量)。
 
 ## 目标
@@ -147,6 +149,7 @@ macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 | 变量 | 作用 |
 |---|---|
 | `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项，C++ 编译器还要支持 C++20 |
+| `VG_REUSE` | 编译时读取。`off` 关闭[跨调用复用](performance.zh-CN.md#再次调用时复用结果)，`whole` 只允许整项复用。在 Vulkan 上，默认的 `auto` 自动选择整项或局部更新，`region` 在能证明安全时优先局部更新。更改后须重新构建 |
 | `VG_LAYOUT=off` | 循环始终读取原数组，不读取[行列互换的副本](performance.zh-CN.md#跨行读取的矩阵)。设为 `VG_LAYOUT=force` 时，只要可行就制作副本，即使程序因此变慢 |
 | `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组、依赖的派发，以及行列互换的副本是新建、沿用还是未使用。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数 |
 | `VG_THREADS=1` | `native` 只用调用线程执行参与调度的循环。循环变换和向量化仍然生效。只有值恰为 `1` 时才生效。未设置或设为其他值时自动选择，最多 6 个线程，含调用线程 |
