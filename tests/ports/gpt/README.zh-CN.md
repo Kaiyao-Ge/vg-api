@@ -21,7 +21,9 @@
 
 先[从源码构建 VG](../../../docs/install.zh-CN.md#从源码编译)。下面的 PowerShell 示例使用 Windows 和 MinGW GCC，Python 环境需能在 `python -I` 下导入 PyTorch 和 NumPy。llm.c 的 C 版不启用 OpenMP。`prepare.py --fetch` 下载指定版本的源码和 Tiny Shakespeare，核对 SHA-256，生成权重和批次。
 
-脚本按名称中的 `RTX` 选择 Vulkan 设备。只检查 CPU 时，第一个循环只保留 `native`，第二个循环去掉两个 `vulkan/` 项。`torch` 在 CPU 上运行 PyTorch。若显卡支持 CUDA 且安装了支持 CUDA 的 PyTorch，可另行运行 `python -B tests/ports/gpt/verify.py cuda`。
+将 `VG_TEST_VULKAN` 设为 Vulkan 设备名的一部分（默认 `RTX`），例如在使用 MoltenVK 的 Mac 上运行 `export VG_TEST_VULKAN="Apple M5"`。历史计时结果仅适用于当时的测试平台。在 macOS 上请跳过 CUDA 对照和 Windows 显存采样。
+
+只检查 CPU 时，第一个循环只保留 `native`，第二个循环去掉两个 `vulkan/` 项。`torch` 在 CPU 上运行 PyTorch。若显卡支持 CUDA 且安装了支持 CUDA 的 PyTorch，可另行运行 `python -B tests/ports/gpt/verify.py cuda`。
 
 ```powershell
 python -B tests/ports/gpt/prepare.py --fetch

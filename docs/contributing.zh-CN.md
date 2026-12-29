@@ -31,13 +31,16 @@ python -m tests test_shapes.ShapesTest -j 4
 
 在 Windows 上，GPU 测试默认打开 Vulkan 验证层和同步检查，任何报告都算失败。
 
-在 [Mac 开发环境](install.zh-CN.md#macos)中先测 CPU 会话。装好 MoltenVK 后，选定 Apple GPU，测试两个目标。使用 SDK 验证层时，通过 Vulkan 加载库运行，并设置 `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` 和 `VK_LAYER_VALIDATE_SYNC=1`。
+在 Mac 上先按[开发构建说明](install.zh-CN.md#macos-development)编译。测试使用 `build/cmake` 和 `build/vg`，预览版脚本另行安装到 `build/macos/vg`。在仓库根目录执行以下命令，测试 GPU 前先配置 Vulkan 加载库和 MoltenVK。
 
 ```sh
 VG_TEST_TARGETS=native python3 -m tests test_modules.SessionTest
 VG_TEST_VULKAN=Apple VG_TEST_STORAGE=device VG_TEST_ALL_FRAMES=1 \
-  python3 -m tests test_modules.SessionTest test_targets.ThermalComputeTest
+  python3 -m tests test_modules.SessionTest test_targets.ThermalComputeTest test_gpt
+./vg run examples/graphics/tide/main.vg -- --device Apple --headless --shot 0 --preview build/tide.png
 ```
+
+GPT 测试会检查训练和从检查点恢复的结果。打开 `build/tide.png` 查看离屏绘制的一帧。要启用验证层，请设置 `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` 和 `VK_LAYER_VALIDATE_SYNC=1`。
 
 打开 GPU 的时间比大多数测试程序的运行时间还长。所以每个测试进程启动一个编译器和一个启动器，它们保持运行，依次处理这个进程的程序（`tests/serve/`），调用的函数与 `vg` 和 `launchers/vulkan` 相同。其中一个崩溃时，当前测试失败，下一个测试会重新启动它。验证层在关闭 GPU 时才报告没有销毁的对象，所以这种消息出现在全部测试的最后，不指明是哪个测试。
 
@@ -92,7 +95,7 @@ GitHub Actions 对 `main` 的推送和合并请求构建并测试 VG。它使用
 
 ## 发布
 
-在 `CMakeLists.txt` 的 `project` 一行填写未用过的版本号，并更新 `.github/release.md` 中的发布说明。两者提交到 `main` 之后，在 GitHub Actions 中手动运行 **Release** 工作流。它会在没有构建工具的 Windows Server 2022、2025 和 Ubuntu 18.04 到 26.04 上试运行编译器。`macos-preview` 在 Apple 芯片 Mac 上构建并运行 `native` 示例和 C++ 模块，不上传 Mac 压缩包。手动运行只在 **Artifacts** 中保留两个编译器压缩包和一个跨平台的 `vg-language.vsix` 供检查，不创建 Release。
+在 `CMakeLists.txt` 的 `project` 一行和 `editors/vscode/{package.json,package-lock.json}` 中填写相同且未用过的版本号。更新 `.github/release.md` 中的发布说明。将改动提交到 `main` 后，在 GitHub Actions 中手动运行 **Release**。它会在没有构建工具的 Windows Server 2022、2025 和 Ubuntu 18.04 到 26.04 上试运行相应的编译器压缩包。手动运行只在 **Artifacts** 中保留两个压缩包和 `vg-language.vsix` 供检查，不创建 Release。
 
 检查通过后，给测试过的提交打标签。把 `X.Y.Z` 换成 `CMakeLists.txt` 中的版本号。
 
@@ -101,6 +104,10 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-推送 `v*` 标签后，[Release 工作流](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/release.yml)会重新打包。草稿任务等待 `try-linux`、`try-windows` 和 `vscode` 通过，再核对标签与 `project(vg VERSION …)` 中的版本号，把三个文件附在预发布草稿中。`macos-preview` 独立运行，请另行检查结果。
+推送 `v*` 标签后，[Release 工作流](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/release.yml)会重新打包。草稿任务等待 `try-linux`、`try-windows` 和 `vscode` 通过，再核对标签与 `project(vg VERSION …)` 中的版本号，把三个文件附在预发布草稿中。
+
+同一标签还会独立触发 [macOS preview](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/macos.yml)。它构建本机预览版，检查包内是否有 MoltenVK，运行 `native` 示例和 C++ 宿主，训练一步 GPT-2 并读回检查点。潮汐遗迹只编译，不运行。全程无需 GPU，不上传安装包。
+
+要重试，请在 `main` 分支手动运行 **macOS preview**。`version` 留空时检查所选提交，也可填写已发布的版本号，如 `0.3.0`，省略前缀 `v`。检查这个版本时，工作流会从自身所在的提交补入 `cmake/macos.sh`。更早的版本缺少 GPT-2 和潮汐遗迹。
 
 请在有显卡的 Windows 电脑上解压草稿中的 Windows 压缩包，执行[检查安装](install.zh-CN.md#检查安装)中的三条命令，再[安装草稿中的 VSIX](editor.zh-CN.md)，用该编译器检查跳转功能。最后在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面发布草稿。

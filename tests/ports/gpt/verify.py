@@ -31,7 +31,8 @@ def command(name, mode, config, *rest):
     if name == "llmc-cuda":
         return linux([str(WORK/"bin/llmc-cuda"), mode, str(WORK/config), str(CONFIGS[config]["B"]), *rest])
     # VG reads files of floats. special() writes its batches in both types.
-    options = ["--headless", "--device", "RTX", "--storage", "auto"] if name.startswith("vulkan") else []
+    device = os.getenv("VG_TEST_VULKAN", "RTX")
+    options = ["--headless", "--device", device, "--storage", "auto"] if name.startswith("vulkan") else []
     return [str(WORK/f"bin/{name}-check"/("check"+EXE)), *options, mode, config,
             *(a.replace(".i32", ".f32").replace("\\", "/") for a in rest)]
 

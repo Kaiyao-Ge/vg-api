@@ -1,0 +1,73 @@
+name: macOS preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version (e.g. 0.3.0). Leave blank to check the selected revision.
+        type: string
+        required: false
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-preview:
+    runs-on: macos-26
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select the requested release
+        if: inputs.version
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(gh release view "v$VERSION" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = false
+          git fetch --depth=1 origin "refs/tags/v$VERSION"
+          git checkout --detach FETCH_HEAD
+          # v0.3.0 predates the preview script. Use the workflow revision's script for that source.
+          test -f cmake/macos.sh || git restore --source="$GITHUB_SHA" -- cmake/macos.sh
+
+      - name: Build the local preview and native test hosts on Apple silicon
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: 3
+        run: |
+          test "$(uname -m)" = arm64
+          brew install cmake ninja libpng glm vulkan-headers molten-vk
+          sh cmake/macos.sh
+          cmake --build build/macos/cmake --target bridge_native calls_native
+
+      - name: Run the native C++ hosts
+        working-directory: build/macos/cmake/tests/hosts
+        run: |
+          ./bridge_native bridge_native.vg cpu | grep -x 'retained=7'
+          ./calls_native cpu | grep -x 'A B A 107 107 208'
+
+      - name: Check MoltenVK and run the packaged CPU examples
+        working-directory: build/macos/vg
+        run: |
+          test -s launchers/libMoltenVK.dylib
+          ./vg --version
+          ./vg run examples/compute/arrays.vg --target native | grep -x 84
+          ./vg run examples/compute/chain.vg --target native > chain.txt
+          grep -x 129 chain.txt
+          grep -x 66 chain.txt
+
+      - name: Train GPT-2 on the CPU and read back the checkpoint
+        working-directory: build/macos/vg
+        run: |
+          ./vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
+          test -s gpt-demo.f32
+          ./vg run examples/compute/gpt/main.vg --target native -- validate main docs/performance.md gpt-demo.f32
+
+      - name: Compile Tidal Ruins for Vulkan without running it
+        working-directory: build/macos/vg
+        run: ./vg build examples/graphics/tide/main.vg --target vulkan

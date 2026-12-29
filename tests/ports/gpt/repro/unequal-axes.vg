@@ -1,13 +1,13 @@
-// The exchange of equal-axes.vg with lengths that differ
-// expect: E0201 index out of bounds (index [4, 0], shape [4, 5], axis 0)
+// With one row and two columns, only iteration (0, 1) reads outside x after the axis swap.
+// expect: E0201 index out of bounds (index [1, 0], shape [1, 2], axis 0)
 gpu void scale(Array<float,2> x, Array<float,2>& y) {
     parallel for (int t, int i : range(y.length(0),y.length(1))) y[t,i] = 2*x[i,t];
 }
 
 cpu void main() {
-    Array<float,2> x(4,5);
-    x[0,3] = 12;
-    Array<float,2> y(4,5);
+    Array<float,2> x(1,2);
+    x[0,0] = 12;
+    Array<float,2> y(1,2);
     scale(x,&y);
-    print(y[3,0]);
+    print(y[0,0]);
 }

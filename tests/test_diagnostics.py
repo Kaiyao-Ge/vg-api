@@ -76,7 +76,8 @@ gpu void pick(Array<int> keys, Array<int,2> src, Array<int,2>& t) {
     parallel for (int y, int x : range(src.length(0),src.length(1))) t[x,y] = keys[src[y,x]];
 }
 cpu void main() {
-    Array<int,2> a(2,3); Array<int,2> b(2,3); Array<int,2> p(3,2); Array<int,2> q(3,2); Array<int,2> small(2,2);
+    Array<int,2> a(2,3); Array<int,2> b(2,3); Array<int,2> p(3,2); Array<int,2> q(3,2);
+    Array<int,2> row(1,3); Array<int,2> small(2,2);
     Array<int> keys(4); keys[3] = 5; a[0,2] = 3; b[1,1] = 2;
     BODY
 }
@@ -453,8 +454,8 @@ cpu void main() {
                 self.assertRegex(log, rf"(?s)VG E0201.*index 2, length 2.*scene\.vg:{line}:.*frame 2\n  {place}\n")
                 self.assertFalse((path.parent / "vulkan/frame.rgba").exists())
 
-    @each({"more columns": ("p[y,x]", "6,3", "E0201", "index [0, 5], shape [3, 5], axis 1", "iteration (5, 0)"),
-           "sides exchanged": ("p[y,x]", "3,5", "E0201", "index [3, 0], shape [3, 5], axis 0", "iteration (0, 3)"),
+    @each({"more columns": ("p[y,x]", "6,1", "E0201", "index [0, 5], shape [3, 5], axis 1", "iteration (5, 0)"),
+           "more rows": ("p[y,x]", "1,4", "E0201", "index [3, 0], shape [3, 5], axis 0", "iteration (0, 3)"),
            "conflict": ("p[y/2,x]", "1,2", "E0203", "parallel write conflict at index [0, 0]", "iteration (0, ")})
     def test_axis_order(self, name, place, args, code, *expected):
         """The message has the subscripts and the loop variables of the source, in their order."""
@@ -503,12 +504,12 @@ class RouteTest(GpuTest):
         self.assertEqual([(name, barrier, re.findall(r"fault:(\w+)", arrays)) for name, barrier, arrays in found[2:]],
                          [("turn", "1", []), ("turn", "0", []), ("step", "1", []), ("pick", "0", ["read_write"])])
 
-    @each({"sides that do not fit": ("turn(a,&p); print(p[2,0]); turn(a,&small); print(1);", (4,),
+    @each({"sides that do not fit": ("turn(a,&p); print(p[2,0]); turn(row,&small); print(1);", (4,),
                                       "index [2, 0]", "turn"),
            "remaining check": ("a[0,2] = 4; print(2); pick(keys,a,&p); turn(b,&q); print(q[1,1]);", (2,),
                                "index 4", "pick"),
            "earlier error": ("a[0,2] = 9; print(2); pick(keys,a,&p); for (int k=0; k<3; ++k) { turn(b,&q); "
-                             "step(&q,3,2); } turn(b,&small); print(1);", (2,), "index 9", "pick")})
+                             "step(&q,3,2); } turn(row,&small); print(1);", (2,), "index 9", "pick")})
     def test_errors(self, name, body, printed, index, function):
         values, error = self.report(ROUTES.replace("BODY", body))
         self.assertEqual(values, printed)

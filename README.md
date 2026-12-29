@@ -35,7 +35,10 @@ Once the inputs are ready, start training. To keep an existing checkpoint, chang
 
 ## Quick start
 
-[Download v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) for Windows or Linux x86-64. Unpack it and open a terminal in `vg`. On Apple silicon with macOS 26 or later, [build the developer preview from source](docs/install.md#macos) and work in the repository root. On Linux and macOS, replace `.\vg` with `./vg`.
+- **Windows or Linux x86-64** — [Download v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0), unpack it and open a terminal in `vg`.
+- **Apple silicon with macOS 26 or later** — [Install the prerequisites](docs/install.md#macos). From the repository root on `main`, run `sh cmake/macos.sh` and then `cd build/macos/vg`.
+
+On Linux and macOS, use `./vg` in place of `.\vg`.
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native

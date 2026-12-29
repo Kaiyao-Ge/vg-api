@@ -1,5 +1,5 @@
 // Rows with the same key add to the same row of a table.
-// expect: E0203 parallel write conflict at index 1 with iteration 0
+// expect: E0203 parallel write conflict at index 1
 gpu void gather(Array<int> keys, Array<float> x, Array<float>& table) {
     parallel for (int n : range(keys.length())) table[keys[n]] += x[n];
 }

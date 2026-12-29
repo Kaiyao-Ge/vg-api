@@ -31,13 +31,16 @@ The first command runs all tests. The other two run only the given modules or cl
 
 On Windows, the GPU tests turn on the Vulkan validation layers and synchronization validation by default. Any message counts as a failure.
 
-On a [development Mac](install.md#macos), run the CPU session test first. With MoltenVK available, select the Apple GPU and check both targets. For SDK validation, use the Vulkan loader and set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_LAYER_VALIDATE_SYNC=1`.
+On a Mac, follow the [development build instructions](install.md#macos-development). The tests use `build/cmake` and `build/vg`. The preview script installs a separate copy in `build/macos/vg`. Run these commands in the repository root, with the Vulkan loader and MoltenVK configured for the GPU checks.
 
 ```sh
 VG_TEST_TARGETS=native python3 -m tests test_modules.SessionTest
 VG_TEST_VULKAN=Apple VG_TEST_STORAGE=device VG_TEST_ALL_FRAMES=1 \
-  python3 -m tests test_modules.SessionTest test_targets.ThermalComputeTest
+  python3 -m tests test_modules.SessionTest test_targets.ThermalComputeTest test_gpt
+./vg run examples/graphics/tide/main.vg -- --device Apple --headless --shot 0 --preview build/tide.png
 ```
+
+The GPT tests check training and recovery from a checkpoint. Inspect `build/tide.png` for a rendered frame. To enable validation, set `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation` and `VK_LAYER_VALIDATE_SYNC=1`.
 
 Opening a GPU takes longer than most test programs run. So each test process starts one compiler and one launcher that stay open and handle its programs one after the other (`tests/serve/`). They call the same functions as `vg` and `launchers/vulkan`. If one of them crashes, the current test fails and the next test starts a new one. The validation layer reports objects that were never destroyed only when the GPU is closed, so such a message appears at the end of the run and does not name the test.
 
@@ -92,7 +95,7 @@ GitHub Actions builds and tests VG for pushes to `main` and for pull requests. I
 
 ## Releases
 
-Set an unused version in the `project` line of `CMakeLists.txt` and update `.github/release.md`. After committing both to `main`, run **Release** manually in GitHub Actions. It tests the compiler archives without build tools on Windows Server 2022 and 2025 and on Ubuntu 18.04 through 26.04. The `macos-preview` job builds and runs `native` examples and C++ modules on Apple Silicon without uploading an archive. A manual run leaves the two archives and one cross-platform `vg-language.vsix` in **Artifacts** for inspection. It creates no release.
+Set the same unused version in `CMakeLists.txt` (`project`) and `editors/vscode/{package.json,package-lock.json}`. Update `.github/release.md`. After committing the changes to `main`, run **Release** manually in GitHub Actions. It tests both archives without build tools on Windows Server 2022 and 2025 and on Ubuntu 18.04 through 26.04. A manual run leaves two compiler archives and `vg-language.vsix` in **Artifacts** for inspection. It creates no release.
 
 After checking the artifacts, tag the tested commit. Replace `X.Y.Z` with the version from `CMakeLists.txt`.
 
@@ -101,6 +104,10 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-[The Release workflow](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/release.yml) rebuilds the packages on a `v*` tag push. The draft job waits for `try-linux`, `try-windows` and `vscode`, then checks that the tag matches `project(vg VERSION …)` and creates a draft prerelease with all three files. Check `macos-preview` separately. It runs independently of the draft job.
+[Release](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/release.yml) rebuilds the packages on a `v*` tag push. The draft job waits for `try-linux`, `try-windows` and `vscode`, then checks that the tag matches `project(vg VERSION …)` and creates a draft prerelease with all three files.
+
+The same tag starts [macOS preview](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/macos.yml) independently. It builds the local preview, checks for MoltenVK, runs native examples and C++ hosts, trains GPT-2 for one step and reads back the checkpoint. It compiles Tidal Ruins without running it. The workflow needs no GPU and uploads no package.
+
+To retry, run **macOS preview** from `main`. Leave `version` blank to check the selected revision or enter a published version without the `v`, such as `0.3.0`. For that release the workflow supplies the missing `cmake/macos.sh` from its own revision. Earlier releases lack GPT-2 and Tidal Ruins.
 
 On a Windows computer with a GPU, unpack the draft’s Windows archive and run the three commands in [Checking the installation](install.md#checking-the-installation). [Install the VSIX](editor.md) from the draft and check navigation with that compiler. Then publish the draft on [Releases](https://github.com/Kaiyao-Ge/vg-api/releases).

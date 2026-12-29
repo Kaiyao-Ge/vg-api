@@ -35,7 +35,10 @@ python -B tests/ports/gpt/prepare.py --fetch
 
 ## 快速开始
 
-Windows 和 Linux x86-64 用户可以[下载 v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)，解压后在 `vg` 文件夹中打开终端。使用 Apple 芯片且运行 macOS 26 或更新版本的 Mac，请先[从源码编译开发预览版](docs/install.zh-CN.md#macos)，再在仓库根目录运行命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
+- **Windows 或 Linux x86-64**　[下载 v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)，解压后在 `vg` 文件夹中打开终端。
+- **Apple 芯片 Mac，macOS 26 或更新版本**　[安装所需工具和库](docs/install.zh-CN.md#macos)，在 `main` 分支的仓库根目录运行 `sh cmake/macos.sh`，再执行 `cd build/macos/vg`。
+
+Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native

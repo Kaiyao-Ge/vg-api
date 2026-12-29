@@ -151,18 +151,20 @@ def matrix(body, rows=4):
 
 
 # The source, the subscripts and the lane of the message, and what the launches do with copies before it.
+# Only one parallel iteration may fail when we compare the full diagnostic across targets and layouts.
 ERRORS = {name: (reads(f"LOOK(w) trial(w,{rectangle});"), f"{index}, length 40", lane, "made0") for
           name, rectangle, index, lane in (
-              ("negative", "-1,5,4,3,4", -1, "(0, 0)"), ("far", "2147483640,5,4,3,4", 2147483640, "(0, 0)"),
-              ("offset", "21,5,5,3,4", 40, "(0, 3)"), ("rows", "0,5,5,3,9", 40, "(0, 8)"))}
-ERRORS["column"] = matrix("across(m,6,&y); show(y);"), "[0, 5], shape [4, 5], axis 1", "(0, 0)", ""
-ERRORS["row"] = (matrix("Array<float,2> z(3,6); across(m,5,&z); show(z);"), "[4, 0], shape [4, 5], axis 0",
-                           "(0, 4)", "")
+              ("negative", "-1,5,4,1,4", -1, "(0, 0)"), ("far", "2147483640,5,9,1,1", 2147483640, "(0, 0)"),
+              ("offset", "21,5,5,1,4", 40, "(0, 3)"), ("rows", "0,5,5,1,9", 40, "(0, 8)"))}
+ERRORS["column"] = (matrix("Array<float,2> z(1,1); across(m,6,&z); show(z);"), "[0, 5], shape [4, 5], axis 1",
+                    "(0, 0)", "")
+ERRORS["row"] = (matrix("Array<float,2> z(1,5); across(m,5,&z); show(z);"), "[4, 0], shape [4, 5], axis 0",
+                 "(0, 4)", "")
 
 # These rectangles lie inside the array, but not inside each axis.
-ERRORS["next row"] = (matrix("Array<float,2> z(3,3); part(m,0,3,&z); show(z); part(m,1,3,&z); show(z);"),
+ERRORS["next row"] = (matrix("Array<float,2> z(1,1); part(m,0,3,&z); show(z); part(m,1,3,&z); show(z);"),
                       "[0, 5], shape [4, 5], axis 1", "(0, 0)", "made0 made0")
-ERRORS["next layer"] = (matrix("Array<float,3> a(2,4,5); Array<float,2> z(3,5); for (int k=0; k<40; ++k) a[k/20,k/5%4,k%5] = k; "
+ERRORS["next layer"] = (matrix("Array<float,3> a(2,4,5); Array<float,2> z(1,5); for (int k=0; k<40; ++k) a[k/20,k/5%4,k%5] = k; "
                                "deep(a,0,&z); show(z);"), "[0, 4, 0], shape [2, 4, 5], axis 1", "(0, 4)", "")
 
 

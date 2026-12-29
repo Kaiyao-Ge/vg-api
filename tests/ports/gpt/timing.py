@@ -69,7 +69,8 @@ def command(name, steps, config="main"):
         return linux([os.environ["GPT_LINUX_PYTHON"], "-I", "-B", str(HERE/"reference.py"), "time", "main", "1", "--cuda"])
     name, _, extra = name.partition("+")
     target, version = name.split("/")
-    options = ["--headless", "--device", "RTX", "--storage", "auto"] if target == "vulkan" else []
+    device = os.getenv("VG_TEST_VULKAN", "RTX")
+    options = ["--headless", "--device", device, "--storage", "auto"] if target == "vulkan" else []
     folder = WORK/f"bin/{target}/{version}-time"
     program = folder/(version+EXE)  # exercise.py names it after train.vg.
     return [str(program if program.exists() else folder/("train"+EXE)), *options, config, str(steps), *([extra] if extra else [])]

@@ -23,7 +23,8 @@ class Program:
     def __init__(self, name):
         self.name = name
         self.path = WORK/"bin"/name/("main"+EXE)
-        self.options = ["--headless", "--device", "RTX", "--storage", "auto"] if name.startswith("vulkan") else []
+        device = os.getenv("VG_TEST_VULKAN", "RTX")
+        self.options = ["--headless", "--device", device, "--storage", "auto"] if name.startswith("vulkan") else []
 
     def run(self, *args):
         """Return the exit code, the printed lines and all output."""

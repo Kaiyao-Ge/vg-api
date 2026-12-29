@@ -95,21 +95,43 @@ cmake --build build/cmake --target install
 <a id="macos"></a>
 ### macOS arm64 开发预览版
 
-使用运行 macOS 26 或更新版本的 Apple 芯片 Mac，安装 Apple Command Line Tools 和 Homebrew 后在本机编译。默认部署目标取编译机器的系统主版本，`CMAKE_OSX_DEPLOYMENT_TARGET` 最低为 `26.0`。CMake 下载 LLVM 22.1.8。VG 构建程序和模块时通过 `/usr/bin/clang` 调用 Apple 链接器。请保留开发工具。在仓库根目录运行以下命令。
+使用搭载 Apple 芯片、运行 macOS 26 或更新版本的 Mac。安装 Apple Command Line Tools 和 Homebrew。请保留 Command Line Tools，VG 每次构建程序或模块都要通过 `/usr/bin/clang` 调用链接器。
+
+#### 自带 MoltenVK 的本机预览版
+
+在 [`main` 分支](https://github.com/Kaiyao-Ge/vg-api/tree/main)的仓库根目录运行以下命令。[预览版构建脚本](https://github.com/Kaiyao-Ge/vg-api/blob/main/cmake/macos.sh)是 `v0.3.0` 发布后新增的。
 
 ```sh
 export PATH="/opt/homebrew/bin:$PATH"
-brew install libpng cmake ninja
+brew install cmake ninja libpng glm vulkan-headers molten-vk
+sh cmake/macos.sh
+cd build/macos/vg
+./vg run examples/compute/arrays.vg --target native
+./vg run examples/compute/arrays.vg
+./vg run examples/graphics/tide/main.vg
+```
+
+两个数组示例都打印 `84`，第一个用 CPU，第二个用 GPU。最后一条命令打开[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)，按 Esc 退出。
+
+请在 `build/macos/vg` 中运行 `./vg`。标准库、示例和文档也在这里。脚本将 `libMoltenVK.dylib` 复制到 Vulkan 启动器旁边，无需另装 Vulkan 加载库或设置驱动环境变量。仓库根目录的 `./vg` 调用的是 `build/vg` 中的开发版本。
+
+预览版供本机使用。启用 Hardened Runtime 时，macOS 的库验证可能阻止装载本机生成的程序库。尚未验证 Developer ID 签名、公证和向其他 Mac 分发的流程。
+
+<a id="macos-development"></a>
+#### 开发与测试用的构建
+
+只用 CPU 时，在仓库根目录运行以下命令。这组 CMake 命令也适用于 `v0.3.0` 的源码。CMake 会下载 LLVM 22.1.8，默认部署目标为本机系统的主版本，`CMAKE_OSX_DEPLOYMENT_TARGET` 最低为 `26.0`。
+
+```sh
+brew install cmake ninja libpng
 cmake -P cmake/llvm.cmake
-cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DVulkan_INCLUDE_DIR=OFF
 cmake --build build/cmake --target install
 ./vg run examples/compute/arrays.vg --target native
 ./vg run examples/compute/chain.vg --target native
 ```
 
-第一例应输出 `84`，第二例应输出 `129` 和 `66`。在 M5 上，两例也通过 MoltenVK 在 Vulkan 目标上运行过。
-
-开发 GPU 程序时，请在同一个终端配置 Vulkan 加载库和 MoltenVK。以下命令使用 Homebrew。如果已安装 [macOS Vulkan SDK](https://vulkan.lunarg.com/)，也可以用 `source` 加载 SDK 的 `setup-env.sh`，将 `Vulkan_INCLUDE_DIR` 改为 `$VULKAN_SDK/include`。
+第一例应输出 `84`，第二例应输出 `129` 和 `66`。要测试 GPU 和使用验证层，请在同一终端继续执行以下命令，重新配置开发版本，使用 Vulkan 加载库和 MoltenVK。
 
 ```sh
 brew install glm vulkan-headers vulkan-loader molten-vk vulkan-validationlayers spirv-tools
@@ -124,17 +146,11 @@ cmake --build build/cmake --target install
 ./vg run examples/graphics/live.vg -- --device Apple --headless --frames 2
 ```
 
-在本机直接测试 MoltenVK 时，将驱动放在 Vulkan 启动器旁边。下次 `vg build` 或 `vg run` 时，VG 会将它复制到生成的 Vulkan 可执行文件旁边。使用 C++ 宿主时，请将它放在宿主可执行文件旁边。
-
-```sh
-cp "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" build/vg/launchers/
-```
-
-此文件存在时，运行时优先打开它。要恢复使用验证层，请将该副本移出启动器目录，重新构建程序。
-
-**分发限制。** M5 实测中，使用 Hardened Runtime 签名的启动器和 C++ 宿主均受到 macOS 库验证限制，无法加载本机临时签名的程序库。普通开发构建可以运行相同的示例。尚未验证 Developer ID 签名、公证和无开发环境的 Mac。以下打包说明适用于 Windows 和 Linux。
+使用 [macOS Vulkan SDK](https://vulkan.lunarg.com/) 时，用 `source` 加载 SDK 的 `setup-env.sh`，将 `Vulkan_INCLUDE_DIR` 改为 `$VULKAN_SDK/include`。如果启动器或 C++ 宿主旁有 `libMoltenVK.dylib`，运行时会优先使用它。要使用验证层，请将该副本移出 `build/vg/launchers` 或宿主目录，再重新构建程序。
 
 ### 打包
+
+以下命令适用于 Windows 和 Linux。
 
 ```powershell
 cmake --install build/cmake --prefix dist

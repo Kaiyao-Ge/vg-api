@@ -95,21 +95,43 @@ The result of the build is in `build/vg/`. `vg.cmd` and `vg` in the root of the 
 <a id="macos"></a>
 ### macOS arm64 developer preview
 
-Build locally on an Apple silicon Mac running macOS 26 or later, with Apple's Command Line Tools and Homebrew. The deployment target defaults to the build Mac's major release. CMake accepts `CMAKE_OSX_DEPLOYMENT_TARGET` values from `26.0` up. CMake downloads LLVM 22.1.8. VG calls Apple's linker through `/usr/bin/clang` when you build a program or module. Keep the developer tools installed. The following commands start in the repository root.
+Use an Apple silicon Mac with macOS 26 or later, Apple Command Line Tools and Homebrew. Keep the Command Line Tools installed. VG calls `/usr/bin/clang` to link each program or module.
+
+#### Local preview with MoltenVK
+
+Start in the root of the [`main` source tree](https://github.com/Kaiyao-Ge/vg-api/tree/main). The [preview script](https://github.com/Kaiyao-Ge/vg-api/blob/main/cmake/macos.sh) was added after `v0.3.0`.
 
 ```sh
 export PATH="/opt/homebrew/bin:$PATH"
-brew install libpng cmake ninja
+brew install cmake ninja libpng glm vulkan-headers molten-vk
+sh cmake/macos.sh
+cd build/macos/vg
+./vg run examples/compute/arrays.vg --target native
+./vg run examples/compute/arrays.vg
+./vg run examples/graphics/tide/main.vg
+```
+
+Both array programs print `84`. The first runs on the CPU, the second on the GPU. The last command opens [Tidal Ruins](../examples/graphics/tide/README.md). Press Esc to quit.
+
+Run `./vg` in `build/macos/vg`, alongside the library, examples and documentation. The script copies `libMoltenVK.dylib` beside the Vulkan launcher, so the preview needs no separate Vulkan loader or driver settings. The repository’s `./vg` runs the development build in `build/vg`.
+
+This preview is for local use. With Hardened Runtime enabled, macOS library validation can block the locally generated program library. Developer ID signing, notarization and distribution to other Macs remain unverified.
+
+<a id="macos-development"></a>
+#### Development builds
+
+For a CPU-only build, start in the repository root. These CMake commands also work with the `v0.3.0` source. CMake downloads LLVM 22.1.8 and targets the Mac’s current major release by default. The minimum `CMAKE_OSX_DEPLOYMENT_TARGET` is `26.0`.
+
+```sh
+brew install cmake ninja libpng
 cmake -P cmake/llvm.cmake
-cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DVulkan_INCLUDE_DIR=OFF
 cmake --build build/cmake --target install
 ./vg run examples/compute/arrays.vg --target native
 ./vg run examples/compute/chain.vg --target native
 ```
 
-Expect `84`, then `129` and `66`. On an M5 these examples also ran through Vulkan with MoltenVK.
-
-For GPU development, set up the Vulkan loader and MoltenVK in the same shell. With Homebrew, use the commands below. With the [macOS Vulkan SDK](https://vulkan.lunarg.com/), source its `setup-env.sh` and use `$VULKAN_SDK/include` for `Vulkan_INCLUDE_DIR` instead.
+Expect `84`, then `129` and `66`. For GPU tests and validation layers, continue in the same shell and reconfigure this build to use the Vulkan loader and MoltenVK.
 
 ```sh
 brew install glm vulkan-headers vulkan-loader molten-vk vulkan-validationlayers spirv-tools
@@ -124,17 +146,11 @@ cmake --build build/cmake --target install
 ./vg run examples/graphics/live.vg -- --device Apple --headless --frames 2
 ```
 
-For local testing without the loader, put the driver next to the Vulkan launcher. The next `vg build` or `vg run` copies it next to the generated Vulkan executable. For a C++ host, place it next to the host executable.
-
-```sh
-cp "$(brew --prefix molten-vk)/lib/libMoltenVK.dylib" build/vg/launchers/
-```
-
-When this file is present, it takes precedence over the Vulkan loader. To use validation layers again, move this copy out of the launcher folder and rebuild the program.
-
-**Distribution limit.** In the M5 tests, macOS library validation rejected the locally generated, ad hoc signed program library in both a launcher and a C++ host signed with Hardened Runtime. The same examples ran in ordinary development builds. Developer ID signing, notarization and distribution to a clean Mac remain unverified. The packaging instructions below cover Windows and Linux.
+With the [macOS Vulkan SDK](https://vulkan.lunarg.com/), source its `setup-env.sh` and use `$VULKAN_SDK/include` for `Vulkan_INCLUDE_DIR`. A copy of `libMoltenVK.dylib` beside the launcher or a C++ host takes precedence over the loader. To use validation layers, move any such copy out of `build/vg/launchers` or the host directory and rebuild your program.
 
 ### Packaging
+
+These commands apply to Windows and Linux.
 
 ```powershell
 cmake --install build/cmake --prefix dist

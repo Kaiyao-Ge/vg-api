@@ -4,6 +4,7 @@ The line "// writers:" names the arrays whose writes the compiled program checks
 run.py [NAME...] [--target vulkan|native]
 """
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -16,7 +17,8 @@ ROOT = HERE.parents[3]
 def run(case, target):
     """Return the expected text and what happened."""
     expected = " ".join(re.findall(r"^// expect: (.*)$", case.read_text("utf8"), re.M))
-    options = ["--headless", "--device", "RTX", "--storage", "auto"] if target == "vulkan" else []
+    device = os.getenv("VG_TEST_VULKAN", "RTX")
+    options = ["--headless", "--device", device, "--storage", "auto"] if target == "vulkan" else []
     p = subprocess.run([str(ROOT/"build/vg/vg"), "run", str(case), "--target", target,
                         "--out", str(ROOT/"build/stage27/repro"/target/case.stem), *(["--", *options] if options else [])],
                        capture_output=True, text=True, cwd=ROOT)

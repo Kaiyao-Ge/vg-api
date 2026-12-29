@@ -23,7 +23,9 @@ The programs in this folder compare the example [examples/compute/gpt](../../../
 
 Start with a [source build](../../../docs/install.md#compiling-from-source) of VG. The PowerShell example uses Windows, MinGW GCC for the llm.c reference, and a Python environment with PyTorch and NumPy available under `python -I`. The C build omits OpenMP. `prepare.py --fetch` downloads pinned sources and Tiny Shakespeare, checks SHA-256 and creates the weights and batches.
 
-The scripts select a Vulkan device by the substring `RTX`. For CPU-only checks, keep just `native` in the first loop and remove the two `vulkan/` entries in the second. `torch` runs PyTorch on the CPU. With a CUDA-capable GPU and CUDA-enabled PyTorch, run `python -B tests/ports/gpt/verify.py cuda` separately.
+The scripts match Vulkan device names using `VG_TEST_VULKAN` (default `RTX`), for example `export VG_TEST_VULKAN="Apple M5"` on macOS with MoltenVK. Historical timings apply to the original hardware. On macOS, skip the CUDA comparisons and the Windows GPU memory sampler.
+
+For CPU-only checks, keep just `native` in the first loop and remove the two `vulkan/` entries in the second. `torch` runs PyTorch on the CPU. With a CUDA-capable GPU and CUDA-enabled PyTorch, run `python -B tests/ports/gpt/verify.py cuda` separately.
 
 ```powershell
 python -B tests/ports/gpt/prepare.py --fetch
