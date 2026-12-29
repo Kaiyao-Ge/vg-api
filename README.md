@@ -17,7 +17,7 @@
 
 We trained the `main` configuration on Tiny Shakespeare from fixed initial weights in one local run (VG `149ac7f`, Vulkan, RTX 5070). We measured validation loss every 100 steps, including step 0. The first and last of the 11 readings were 5.54889 and 2.13136 nats per byte. This small model still repeats words when generating text.
 
-[Build VG from source](docs/install.md#compiling-from-source) with Vulkan support. In PowerShell at the repository root, use Python with NumPy and PyTorch to download Tiny Shakespeare and llm.c sources and prepare the standard inputs. Skip this step if you already have the same inputs.
+To reproduce this run, [build VG at revision `149ac7f`](docs/install.md#compiling-from-source) with Vulkan support. The input preparation script is in the [source repository](https://github.com/Kaiyao-Ge/vg-api/tree/149ac7f7fffc1323fee37db792c3b83dcbd4fd96/tests/ports/gpt). From the repository root, use PowerShell and Python with NumPy and PyTorch to download Tiny Shakespeare and llm.c sources and generate the fixed weights. Skip this step if you already have the same inputs.
 
 ```powershell
 python -B tests/ports/gpt/prepare.py --fetch
@@ -35,20 +35,25 @@ Once the inputs are ready, start training. To keep an existing checkpoint, chang
 
 ## Quick start
 
-[Download v0.2.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) for Windows or Linux x86-64. Unpack it and open a terminal in `vg`. On Apple silicon, [build the macOS preview](docs/install.md#macos) and work in the repository root. On Linux and macOS, replace `.\vg` with `./vg`.
+[Download v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) for Windows or Linux x86-64. Unpack it and open a terminal in `vg`. On Apple silicon with macOS 26 or later, [build the developer preview from source](docs/install.md#macos) and work in the repository root. On Linux and macOS, replace `.\vg` with `./vg`.
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
 ```
 
-This prints `84` without a GPU. Omit `--target native` to run the same calculation on a Vulkan 1.3 device. With Vulkan you can also run the fluid viewer or the particle simulation included in v0.2.0. Press Esc to quit.
+This prints `84` without a GPU. Omit `--target native` to run the same calculation on a Vulkan 1.3 device. With Vulkan, you can also try these interactive examples. Press Esc to quit.
 
 ```powershell
 .\vg run examples/simulation/fluid/viewer.vg
 .\vg run examples/simulation/flow/main.vg
+.\vg run examples/graphics/tide/main.vg
 ```
 
-[Build VG from `main`](docs/install.md#compiling-from-source) for GPT-2, Tidal Ruins and the latest compiler optimizations. From the repository root, [train GPT-2 for one step on the CPU](examples/README.md#complete-projects) or run `.\vg run examples/graphics/tide/main.vg` to explore the ruins on Vulkan.
+To try [GPT-2](examples/compute/gpt/README.md) on the CPU, train for one step on the included performance guide. The command prints validation loss before and after the update and replaces any existing `gpt-demo.f32` in the current folder.
+
+```powershell
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
+```
 
 ## One array, two processors
 
@@ -120,7 +125,7 @@ parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z)
 .\vg check examples/compute/pressure.vg --plan
 ```
 
-The first command checks `main.vg` and `viewer.vg` separately. In the second report, find `relax`. The following examples show what to look for in plans from `main`.
+The first command checks `main.vg` and `viewer.vg` separately. In the second report, find `relax`. Look for these optimizations in the example plans.
 
 | Example | What the compiler can do |
 |---|---|

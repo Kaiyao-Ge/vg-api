@@ -6,9 +6,15 @@
 
 ## 运行
 
-这个示例在 `v0.2.0` 发布后加入。请[从当前源码构建 VG](../../../docs/install.zh-CN.md#从源码编译)，在仓库根目录运行命令。
+[安装 VG](../../../docs/install.zh-CN.md) 后，在解压得到的 `vg` 文件夹或编译过的仓库根目录运行以下 PowerShell 命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。默认目标需要 Vulkan 1.3。用 CPU 时，在 `--` 之前加上 `--target native`。
 
-配置 `main` 读取一个纯文本文件，按字节将前九成用于训练，其余用于验证。下列命令使用 [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt)，存为 `input.txt`。
+用随包提供的英文版《性能与存储》在 CPU 上训练一步。命令会覆盖当前目录中已有的 `gpt-demo.f32`。
+
+```powershell
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
+```
+
+配置 `main` 读取一个纯文本文件，按字节将前九成用于训练，其余用于验证。要训练 1,000 步，请下载 [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt)，在当前目录存为 `input.txt`。
 
 ```powershell
 .\vg run examples/compute/gpt/main.vg -- train main 1000 input.txt gpt.f32

@@ -17,7 +17,7 @@
 
 这次本机训练使用 VG `149ac7f` 和 GPT-2 的 `main` 配置，在 RTX 5070 上通过 Vulkan 运行。模型从固定的初始权重开始，用 Tiny Shakespeare 训练。从第 0 步起，每 100 步记录一次验证损失，共 11 次。验证损失从 5.54889 降至 2.13136 nat/字节。这个小模型续写时仍会重复词句。
 
-先[从源码编译支持 Vulkan 的 VG](docs/install.zh-CN.md#从源码编译)。首次准备标准输入时，在仓库根目录打开 PowerShell，用装有 NumPy 和 PyTorch 的 Python 下载 Tiny Shakespeare 和 llm.c 源文件并生成初始权重。已有相同输入可跳过这一步。
+要复现这次训练，请[从 `149ac7f` 版本的源码编译支持 Vulkan 的 VG](docs/install.zh-CN.md#从源码编译)。准备输入的脚本在[源码仓库](https://github.com/Kaiyao-Ge/vg-api/tree/149ac7f7fffc1323fee37db792c3b83dcbd4fd96/tests/ports/gpt)中。在仓库根目录打开 PowerShell，用装有 NumPy 和 PyTorch 的 Python 下载 Tiny Shakespeare 和 llm.c 源文件并生成固定的初始权重。已有相同输入可跳过这一步。
 
 ```powershell
 python -B tests/ports/gpt/prepare.py --fetch
@@ -35,20 +35,25 @@ python -B tests/ports/gpt/prepare.py --fetch
 
 ## 快速开始
 
-Windows 和 Linux x86-64 用户可以[下载 v0.2.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0)，解压后在 `vg` 文件夹中打开终端。使用 Apple 芯片的 Mac 请先[编译 macOS 预览版](docs/install.zh-CN.md#macos)，再在仓库根目录运行命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
+Windows 和 Linux x86-64 用户可以[下载 v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)，解压后在 `vg` 文件夹中打开终端。使用 Apple 芯片且运行 macOS 26 或更新版本的 Mac，请先[从源码编译开发预览版](docs/install.zh-CN.md#macos)，再在仓库根目录运行命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
 ```
 
-这条命令只用 CPU，打印 `84`。去掉 `--target native`，就能在支持 Vulkan 1.3 的设备上运行同一段计算。有 Vulkan 时还可以试试 v0.2.0 中的流体模拟和百万光点，按 Esc 退出。
+这条命令只用 CPU，打印 `84`。去掉 `--target native`，就能在支持 Vulkan 1.3 的设备上运行同一段计算。有 Vulkan 时还可以试试下面的交互示例，按 Esc 退出。
 
 ```powershell
 .\vg run examples/simulation/fluid/viewer.vg
 .\vg run examples/simulation/flow/main.vg
+.\vg run examples/graphics/tide/main.vg
 ```
 
-`main` 分支增加了 GPT-2、潮汐遗迹和新的编译优化。[从源码编译 VG](docs/install.zh-CN.md#从源码编译) 后，可以在仓库根目录[用 CPU 训练一步 GPT-2](examples/README.zh-CN.md#完整项目)，或在支持 Vulkan 的设备上运行 `.\vg run examples/graphics/tide/main.vg` 打开潮汐遗迹。
+也可以用随包提供的英文版《性能与存储》在 CPU 上训练一步 [GPT-2](examples/compute/gpt/README.zh-CN.md)。程序会打印更新前后的验证损失，把检查点写入当前目录的 `gpt-demo.f32`，覆盖已有的同名文件。
+
+```powershell
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
+```
 
 ## CPU 和 GPU 共用一个数组
 
@@ -120,7 +125,7 @@ parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z)
 .\vg check examples/compute/pressure.vg --plan
 ```
 
-第一条命令分别检查 `main.vg` 和 `viewer.vg`。在第二份报告中查找 `relax`，可以看到压力求解器的读写安排。用 `main` 分支的编译器，还能在各示例的计划中看到以下优化。
+第一条命令分别检查 `main.vg` 和 `viewer.vg`。在第二份报告中查找 `relax`，可以看到压力求解器的读写安排。各示例的计划中还能看到以下优化。
 
 | 示例 | 编译器能做什么 |
 |---|---|

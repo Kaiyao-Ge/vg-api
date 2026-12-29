@@ -6,18 +6,18 @@
 
 ## Complete projects
 
-| Project | What to try | Version and target |
+| Project | What to try | Target |
 |---|---|---|
-| [Byte-level GPT-2](compute/gpt/README.md) | Train on a text file, resume from a checkpoint and generate text | `main` · CPU or Vulkan |
-| [Tidal Ruins](graphics/tide/README.md) | Open a skylight and watch the light and reflections change | `main` · Vulkan |
-| [Fluid simulation](simulation/fluid/README.md) | Stir the dye, record a session and replay it | v0.2.0 and `main` · CPU or Vulkan for simulation, Vulkan for drawing |
+| [Byte-level GPT-2](compute/gpt/README.md) | Train on a text file, resume from a checkpoint and generate text | CPU or Vulkan |
+| [Tidal Ruins](graphics/tide/README.md) | Open a skylight and watch the light and reflections change | Vulkan |
+| [Fluid simulation](simulation/fluid/README.md) | Stir the dye, record a session and replay it | CPU or Vulkan for simulation, Vulkan for drawing |
 
-The [v0.2.0 download](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) includes the fluid example. [Build from source](../docs/install.md#compiling-from-source) for all three. Drawing requires Vulkan 1.3, including when running without a window.
+The [v0.3.0 packages](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) include all three projects. Drawing requires Vulkan 1.3, even without a window.
 
-**GPT-2.** Use the English performance guide as training data for one CPU update. The program prints the validation loss before and after the update and saves `build/gpt-demo.f32`. For longer runs, see the [comparison with PyTorch and llm.c](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md).
+**GPT-2.** Use the English performance guide as training data for one CPU update. The program prints the validation loss before and after the update and saves `gpt-demo.f32` in the current folder, replacing any file with that name. For longer runs, see the [comparison with PyTorch and llm.c](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md).
 
 ```powershell
-.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md build/gpt-demo.f32
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
 ```
 
 **Tidal Ruins.** Press V to see the exposed voxel faces. The [compilation walkthrough](../docs/process.md#reusing-the-face-list-in-tidal-ruins) explains how VG can reuse that list across frames.
@@ -115,11 +115,14 @@ The first command opens a courtyard scene. Press Esc to quit. The second renders
 
 ```powershell
 .\vg run examples/simulation/thermal/viewer.vg -- assets/coffee.png
+```
+
+To build the [C++ project](../docs/interop.md), run these commands from the root of a VG source checkout. For the compute-only version, add `-DVG_TARGET=native` to the CMake configuration command.
+
+```powershell
 cmake -S examples/simulation/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/thermal
 ```
-
-The first command opens the thermal viewer. The last two build the [C++ project](../docs/interop.md) from a VG source checkout. For the compute-only version, add `-DVG_TARGET=native` to the CMake configuration command.
 
 ## Sources and licenses
 

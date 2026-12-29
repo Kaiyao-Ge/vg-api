@@ -133,7 +133,7 @@ parallel for (int n, int o : range(N,O)) {
 
 运行时为每个数组最多记录 64 个矩形。记录满时，新矩形可以替换一条还没有副本的记录。所有副本合计最多持有 256 MiB 的缓冲区，包括复用缓冲区时的空余容量和设备要求的对齐填充。运行时先为原循环预留必需的数组缓冲区。副本放不下或转换超出设备单次派发上限时，循环读取原数组。
 
-在 `main` 分支上查看 [GPT-2](../examples/compute/gpt/layers.vg) 中 `linear` 层的[派发计划](cli.zh-CN.md#explain)。`turned` 列出权重数组 `w` 以及可以读取转置副本的备选方案。
+查看 [GPT-2](../examples/compute/gpt/layers.vg) 中 `linear` 层的[派发计划](cli.zh-CN.md#explain)。`turned` 列出权重数组 `w` 以及可以读取转置副本的备选方案。
 
 ```powershell
 $report = .\vg check examples/compute/gpt/main.vg --plan | ConvertFrom-Json

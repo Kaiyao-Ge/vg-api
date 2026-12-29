@@ -4,7 +4,7 @@
 
 A change of one line can add a GPU dispatch, split a render pass or make the CPU wait. The first four examples change the source. The last example keeps the code in [Tidal Ruins](../examples/graphics/tide/README.md) fixed and changes a compiler setting.
 
-On the [web page](https://kaiyao-ge.github.io/vg-api/md_docs_2process.html) you can switch between versions. Hover over a step or focus it with Tab to find its source line. Expand the JSON below the code to see the corresponding batches from the [Vulkan plan](cli.md#explain). To inspect a complete plan, run the following command from the repository root.
+On the [web page](https://kaiyao-ge.github.io/vg-api/md_docs_2process.html) you can switch between versions. Hover over a step or focus it with Tab to find its source line. Expand the JSON below the code to see the corresponding batches from the [Vulkan plan](cli.md#explain). To inspect a complete plan, run the following command from the unpacked `vg` folder or the repository root.
 
 ```powershell
 .\vg check examples/compute/pressure.vg --target vulkan --plan
@@ -189,7 +189,7 @@ Check `examples/graphics/tide/main.vg` with `--plan` and look for the batches wh
 
 The face list changes on three frames. Frame 0 builds it, frame 60 removes blocks and frame 120 undoes the edit. On each of the other 118 frames the CPU can skip all nine dispatches in `extract`, accounting for the difference of `(121 - 3) × 9 = 1062`. The count alone tells us neither how many invocations ran on the GPU nor how long they took. Reversing the run order gave the same counts and final images, but reversed which version finished faster. These runs show no consistent speedup for the whole program.
 
-We measured revision `7ffbf74` on Windows with an RTX 5070, Vulkan and default storage. The final PNG files were byte-for-byte identical. We compared only the last frame. To repeat the comparison from the repository root, rebuild for each setting and compare the two hashes.
+We measured revision `7ffbf74` on Windows with an RTX 5070, Vulkan and default storage. The final PNG files were byte-for-byte identical. We compared only the last frame. To repeat the comparison with your compiler, rebuild for each setting and compare the two hashes.
 
 ```powershell
 & {

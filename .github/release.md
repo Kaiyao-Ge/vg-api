@@ -1,118 +1,85 @@
-中文说明在英文之后。
+[中文说明](#中文)
 
-VG is an experimental programming language in which compute and graphics are written in the same program. Its syntax and rules may change in later versions.
+Train a small GPT-2 on the CPU or open a skylight in a flooded voxel ruin. Both examples ship with **VG 0.3.0**, a pre-release of an experimental language for parallel programming across CPUs and GPUs. Language rules may still change.
 
-## What's new in 0.2.0
+## Try the new examples
 
-- **Compiler optimizations.** VG can fuse adjacent parallel loops across
-  function boundaries and eliminate intermediate arrays that are no longer
-  needed. Storage reuse has also improved for long-running simulations.
-- **Developer tools.** Check multiple entry points with `vg check`, inspect
-  execution plans with `--plan`, and use the VS Code extension for diagnostics,
-  completion and navigation between VG and C++.
-- **Native program loading.** VG now generates standard shared libraries
-  and delegates loading and relocation to the operating system.
-- **macOS developer preview.** Apple Silicon support includes native
-  computation, Vulkan through MoltenVK, and AppKit windows. Build from
-  source with Apple Command Line Tools.
-- **Reliability.** Improved compiler memory management, diagnostics,
-  numerical accuracy and GPU resource lifetime handling.
+Download a compiler archive from **Assets**. Unpack it and open a terminal in the `vg` folder. On Linux, replace `.\vg` with `./vg`.
 
-Programs and C++ modules built with earlier versions must be rebuilt.
-
-## Download
-
-| File | System |
+| File | Requirements |
 |---|---|
-| `vg-windows-x64.zip` | Windows 10 or later, x86-64 |
-| `vg-linux-x64.tar.gz` | Ubuntu 18.04 or later, or another system with glibc 2.27 or later, x86-64 |
-| `vg-language.vsix` | Optional extension for VS Code 1.82 or later on Windows and Linux |
+| `vg-windows-x64.zip` | Windows 10 or later, x86-64. Windows may warn that the programs are unsigned. |
+| `vg-linux-x64.tar.gz` | Ubuntu 18.04 or later, or another x86-64 system with glibc 2.27 or later |
+| `vg-language.vsix` | Optional extension for VS Code 1.82 or later. Download separately. |
 
-Under **Assets**, download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder. On Linux, write `./vg` instead of `.\vg`.
+**[Byte-level GPT-2](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/examples/compute/gpt/README.md)** trains on text, saves checkpoints and generates text. Try one CPU update using the included performance guide as training data. No GPU, Python or extra files are needed.
 
 ```powershell
-.\vg run examples/compute/arrays.vg --target native
-.\vg run examples/graphics/live.vg
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
 ```
 
-The first command prints `84` and uses only the CPU. The second one opens a window and needs a GPU with a driver that supports Vulkan 1.3. The AMD and Intel drivers of Ubuntu 18.04 and 20.04 do not support Vulkan 1.3. [Installation](https://kaiyao-ge.github.io/vg-api/md_docs_2install.html) lists the drivers and libraries that each system needs.
+The program prints validation loss before and after the update, then writes `gpt-demo.f32`, replacing any file of that name.
 
-The programs are not signed, so Windows may show a security warning when you start them for the first time.
+**[Tidal Ruins](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/examples/graphics/tide/README.md)** requires Vulkan 1.3. On Linux, install the Vulkan loader and libX11 as well. Press V to inspect the exposed voxel faces. Left-click to remove a block.
 
-## VS Code
-
-Download `vg-language.vsix` separately from **Assets**. Select it in **Extensions → … → Install from VSIX…** without unpacking it, or run this command in the download folder.
-
-```sh
-code --install-extension ./vg-language.vsix --force
+```powershell
+.\vg run examples/graphics/tide/main.vg
 ```
 
-In a trusted workspace, set `vg.executable` to the absolute path of the extracted `vg.exe` or `vg`. Open a `.vg` file to start the compiler's built-in `vg lsp` server for diagnostics, completion and navigation.
+## What the compiler can do
 
-## Compiler archive contents
+- **Matrix layout.** For loops such as GPT-2’s linear layer, VG can use a transposed copy of the weights so adjacent GPU threads read adjacent values.
+- **CPU scheduling.** The `native` target can vectorize eligible two-dimensional loops and distribute rows across CPU threads. Small loops may stay on one thread.
+- **Result reuse.** Moving the camera in Tidal Ruins reuses the face list. Editing a block updates nearby candidates on the GPU before filtering the full list again.
+- **Unused outputs.** VG can skip storage and writes for some unread arrays and extra render targets while preserving error checks.
 
-- The `vg` command, which compiles and runs programs for the GPU (`vulkan`) or for one CPU thread (`native`, compute only).
-- The standard library, the examples and the [documentation](https://kaiyao-ge.github.io/vg-api/).
+Inspect a plan with `.\vg check examples/compute/gpt/main.vg --plan`. The `turned` field for `linear` shows a layout option. The runtime chooses whether to use it. See the [optimization guide](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/performance.md) for the conditions.
 
-## Current limits
+## Upgrading and tools
 
-- The only numeric types are 32-bit `int` and `float`, and vectors and 4×4 matrices of `float`.
-- Ray tracing, geometry shaders, tessellation and mesh shaders are not supported yet.
-- There is no debugger or package manager yet.
+- **Compatibility.** The runtime ABI changed from 17 to 20. Rebuild VG programs, modules and their C++ hosts together. [Hosting VG modules in C++](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/interop.md) requires a source build.
+- **Targets.** `vulkan` is the default. `native` supports compute only and excludes vectors and matrices in `gpu` functions. The [macOS developer preview](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/install.md#macos) requires Apple silicon, macOS 26 or later and a source build.
+- **VS Code.** Use **Extensions → … → Install from VSIX…**. In a trusted workspace, set `vg.executable` to the compiler’s absolute path. Opening a `.vg` file starts `vg lsp` for diagnostics, completion and navigation.
 
 ## 中文
 
-VG 是一门实验性编程语言，计算和图形写在同一个程序里。语言尚未冻结，后续版本可能改变语法和规则。
+用 CPU 训练一个小型 GPT-2，或在被水淹没的体素遗迹中打开天窗。**VG 0.3.0 预发布版**收录了这两个示例。VG 是一门面向 CPU 和 GPU 的实验性异构并行编程语言，后续版本仍可能调整语法和规则。
 
-### 0.2.0 更新内容
+### 试用新示例
 
-- **编译优化**　支持跨函数合并相邻并行循环，消除不再使用的中间数组，
-  改善长时间运行的模拟程序中的存储复用。
-- **开发工具**　使用 `vg check` 检查多个入口，通过 `--plan` 查看执行计划。
-  VS Code 扩展支持诊断、自动补全以及 VG 与 C++ 之间的双向跳转。
-- **原生程序装载**　VG 生成标准动态库，由操作系统负责装载和重定位。
-- **macOS 开发预览**　支持 Apple 芯片上的原生计算、MoltenVK 图形与计算、
-  AppKit 窗口。目前需要使用 Apple Command Line Tools 从源码构建。
-- **可靠性**　改善编译器内存管理、错误诊断、数值精度和 GPU 资源生命周期管理。
+在 **Assets** 中下载编译器压缩包，解压后在 `vg` 文件夹中打开终端。Linux 上把 `.\vg` 换成 `./vg`。
 
-使用旧版本构建的程序和 C++ 模块需要重新构建。
-
-### 下载
-
-| 文件 | 系统 |
+| 文件 | 系统要求 |
 |---|---|
-| `vg-windows-x64.zip` | Windows 10 或更新版本，x86-64 |
-| `vg-linux-x64.tar.gz` | Ubuntu 18.04 或更新版本，或带有 glibc 2.27 或更新版本的其他系统，x86-64 |
-| `vg-language.vsix` | 可选的 VS Code 扩展，适用于 Windows 和 Linux 上的 VS Code 1.82 及以上版本 |
+| `vg-windows-x64.zip` | Windows 10 或更新版本，x86-64。程序未经签名，Windows 可能显示安全提示。 |
+| `vg-linux-x64.tar.gz` | Ubuntu 18.04 或更新版本，或其他使用 glibc 2.27 及以上版本的 x86-64 系统 |
+| `vg-language.vsix` | 可选扩展，适用于 VS Code 1.82 或更新版本，需单独下载。 |
 
-在 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。Linux 上把 `.\vg` 写成 `./vg`。
+**[字节级 GPT-2](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/examples/compute/gpt/README.zh-CN.md)** 支持训练、保存检查点和续写文本。先用包内的英文性能指南作为语料，在 CPU 上训练一步。无需显卡、Python 或其他文件。
 
 ```powershell
-.\vg run examples/compute/arrays.vg --target native
-.\vg run examples/graphics/live.vg
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
 ```
 
-第一条命令只用 CPU，打印 `84`。第二条打开窗口，需要显卡和支持 Vulkan 1.3 的驱动。Ubuntu 18.04 和 20.04 的 AMD 与 Intel 驱动不支持 Vulkan 1.3。各系统需要的驱动和运行库见[安装](https://kaiyao-ge.github.io/vg-api/zh-CN/md_docs_2install.html)。
+程序打印这一步前后的验证损失，再写入 `gpt-demo.f32`，已有的同名文件会被替换。
 
-程序没有代码签名，第一次启动时 Windows 可能显示安全提示。
+**[潮汐遗迹](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/examples/graphics/tide/README.zh-CN.md)** 需要 Vulkan 1.3。Linux 上还需安装 Vulkan 加载器和 libX11。按 V 查看方块的外露面，单击鼠标左键移除方块。
 
-### VS Code
-
-从 **Assets** 单独下载 `vg-language.vsix`，无需解压。在 **扩展 → … → 从 VSIX 安装…** 中选中它，或在下载目录中运行以下命令。
-
-```sh
-code --install-extension ./vg-language.vsix --force
+```powershell
+.\vg run examples/graphics/tide/main.vg
 ```
 
-在受信任的工作区中把 `vg.executable` 设为解压后的 `vg.exe` 或 `vg` 的绝对路径。打开 `.vg` 文件，扩展就会启动编译器内置的 `vg lsp`，提供诊断、补全和跳转。
+### 编译器能做什么
 
-### 编译器压缩包内容
+- **矩阵布局**　对于 GPT-2 线性层这样的循环，VG 可以使用权重的转置副本，让相邻的 GPU 线程读取相邻元素。
+- **CPU 调度**　`native` 目标可以将符合条件的二维循环向量化，并把不同的行分给多个 CPU 线程。小循环可能仍由一个线程执行。
+- **结果复用**　在潮汐遗迹中，只移动相机时可以复用外露面列表。编辑方块后，GPU 先更新附近的候选面，再重新筛选整张表。
+- **消除无用输出**　对于部分没有后续读取的数组和额外的渲染目标，VG 可以省去存储分配和写入，同时保留错误检查。
 
-- `vg` 命令，编译并运行程序，目标是显卡（`vulkan`）或单个 CPU 线程（`native`，只支持计算）。
-- 标准库、示例和[文档](https://kaiyao-ge.github.io/vg-api/zh-CN/)。
+运行 `.\vg check examples/compute/gpt/main.vg --plan` 查看执行计划。`linear` 的 `turned` 字段列出备选布局，是否使用由运行时决定。各项优化的适用条件见[性能指南](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/performance.zh-CN.md)。
 
-### 目前的限制
+### 升级与工具
 
-- 数值类型只有 32 位的 `int` 和 `float`，以及 `float` 的向量和 4×4 矩阵。
-- 光线追踪、几何着色器、曲面细分和网格着色器尚未支持。
-- 调试器和包管理器尚未提供。
+- **兼容性**　运行时 ABI 从 17 升至 20。升级时请一起重新构建 VG 程序、模块和使用模块的 C++ 宿主程序。[在 C++ 中调用 VG 模块](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/interop.zh-CN.md)需要从源码编译 VG。
+- **运行目标**　默认目标是 `vulkan`。`native` 只支持计算，`gpu` 函数中不能使用向量和矩阵。[macOS 开发预览版](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/install.zh-CN.md#macos)需要 Apple 芯片和 macOS 26 或更新版本，需从源码编译。
+- **VS Code**　在 **扩展 → … → 从 VSIX 安装…** 中选中扩展文件。在受信任的工作区中把 `vg.executable` 设为编译器的绝对路径。打开 `.vg` 文件后，扩展会启动 `vg lsp`，提供诊断、补全和跳转。

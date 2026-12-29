@@ -60,6 +60,8 @@ Run `.\vg build examples/simulation/fluid/main.vg --target vulkan --dump-plan` t
 
 ## Verification
 
+These optional tests use `tests/` in the [source repository](../../../docs/contributing.md#running-the-tests). Run them from the repository root after building VG with Vulkan support. Replace `RTX` with part of your device name.
+
 ```powershell
 $env:VG_TEST_VULKAN = 'RTX'
 python -m tests test_fluid

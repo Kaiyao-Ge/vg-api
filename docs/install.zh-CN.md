@@ -6,14 +6,14 @@
 
 ## 下载
 
-在 [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 页面的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
+从 [v0.3.0 发布页](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
 
-**选择配套的示例。** [v0.2.0 压缩包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) 包含庭院和流体模拟。要运行 [GPT-2](../examples/compute/gpt/README.zh-CN.md) 和[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)，或使用自动矩阵布局选择、循环调度和结果复用，请[从 `main` 编译](#从源码编译)。这个标签和当前源码的 `vg --version` 都显示 `VG 0.2.0`。自行编译时，可一并记录 `git describe --tags --always` 的输出。
+两个压缩包都包含 [GPT-2](../examples/compute/gpt/README.zh-CN.md)、[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)和[其他 VG 示例](../examples/README.zh-CN.md)。编译器支持自动矩阵布局选择、循环调度和结果复用。[测试和基准程序](contributing.zh-CN.md#运行测试)需要源码仓库。
 
 | 文件 | 系统 | 还需要 |
 |---|---|---|
-| `vg-windows-x64.zip` | Windows 10 或更新版本 | 无需额外安装运行库 |
-| `vg-linux-x64.tar.gz` | Ubuntu 18.04 或更新版本，或带有 glibc 2.27 或更新版本的其他系统 | 使用显卡时需要 Vulkan 加载库，打开窗口时需要 libX11 |
+| [`vg-windows-x64.zip`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-windows-x64.zip) | Windows 10 或更新版本 | 无需额外安装运行库 |
+| [`vg-linux-x64.tar.gz`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-linux-x64.tar.gz) | Ubuntu 18.04 或更新版本，或带有 glibc 2.27 或更新版本的其他系统 | 使用显卡时需要 Vulkan 加载库，打开窗口时需要 libX11 |
 
 如果下载的是带有 llvmlite 的旧版，Windows 上还需要 [Microsoft Visual C++ 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)，Linux 上还需要 libstdc++ 和 zlib。
 
@@ -47,11 +47,11 @@ Linux 和 macOS 上把 `.\vg` 换成 `./vg`。没有 Vulkan 时只需执行第�
 
 前两条命令打印 `84`，第一条用 CPU，第二条用显卡。第三条打开窗口，显示光影变化的庭院。按 Esc 退出。
 
-不带参数运行 `.\vg`，查看帮助中是否列出了 [`check`](cli.zh-CN.md#check)、[`--plan`](cli.zh-CN.md#explain) 和 [`lsp`](editor.zh-CN.md)。如果缺少其中任何一项，可以[从当前源码编译 VG](#从源码编译)。
+运行 `.\vg --version`，确认输出为 `VG 0.3.0`。自行编译时，可一并记录 `git describe --tags --always` 的输出。
 
 ## VS Code
 
-VS Code 扩展可选装。如果 **Assets** 中有 `vg-language.vsix`，可单独下载。Windows 和 Linux 下载版、macOS 源码版共用同一个扩展文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
+VS Code 扩展可选装。请单独下载 [`vg-language.vsix`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-language.vsix)。Windows 和 Linux 下载版、macOS 源码版共用同一个扩展文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
 
 打开你信任的项目文件夹，把 `vg.executable` 设为编译器的绝对路径（Windows 上是 `vg.exe`，Linux 和 macOS 上是 `vg`）。打开 `.vg` 文件后，扩展会自动启动 `vg lsp`，提供诊断、补全和跳转。设置留空或工作区不受信任时，只有语法高亮。
 

@@ -9,7 +9,12 @@ arrays() {
   echo "$out" | grep -x 84
 }
 fails() { ./vg run examples/compute/arrays.vg 2>&1 | grep "$1"; }
+version=$(./vg --version)
+test "$version" = "VG $(awk '/^project\(vg VERSION / {print $3}' /vg/CMakeLists.txt)"
 arrays --target native
+./vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
+test -s gpt-demo.f32
+./vg build examples/graphics/tide/main.vg
 fails "Vulkan is missing"
 
 export DEBIAN_FRONTEND=noninteractive

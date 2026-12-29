@@ -60,6 +60,8 @@
 
 ## 复核
 
+以下可选测试需要[源码仓库](../../../docs/contributing.zh-CN.md#运行测试)中的 `tests/`。请先编译支持 Vulkan 的 VG，再从仓库根目录运行命令。把 `RTX` 换成你的设备名称中的一部分。
+
 ```powershell
 $env:VG_TEST_VULKAN = 'RTX'
 python -m tests test_fluid

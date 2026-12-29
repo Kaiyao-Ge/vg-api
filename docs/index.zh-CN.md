@@ -7,7 +7,7 @@ VG 是一门面向并行计算和图形绘制的实验性语言。`cpu` 函数�
 <a id="开始"></a>
 ## 入门
 
-在 x86-64 的 Windows 或 Linux 上可以直接[安装 VG](install.zh-CN.md)。使用 Apple 芯片的 Mac 请[编译 macOS 开发预览版](install.zh-CN.md#macos)。这份文档对应 `main` 分支，[v0.2.0 下载包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0)附带该版本的文档。要试用 GPT-2、潮汐遗迹和新的编译优化，请[从源码编译](install.zh-CN.md#从源码编译)。
+在 x86-64 的 Windows 或 Linux 上可以直接[安装 VG v0.3.0](install.zh-CN.md)。两个下载包都附带 VG 示例和文档。使用 Apple 芯片且运行 macOS 26 或更新版本的 Mac，请[从源码编译开发预览版](install.zh-CN.md#macos)。
 
 在解压得到的 `vg` 文件夹或编译过的仓库根目录打开终端。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。下面的命令只用 CPU，运行后会打印 `84`。
 

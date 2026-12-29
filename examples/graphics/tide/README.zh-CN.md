@@ -8,7 +8,7 @@
 
 ## 开始游览
 
-潮汐遗迹在 `v0.2.0` 发布后加入。请[从当前源码构建支持 Vulkan 的 VG](../../../docs/install.zh-CN.md#从源码编译)。以下 PowerShell 命令在仓库根目录运行，Unix 下把启动命令换成 `./vg`。
+[安装 VG](../../../docs/install.zh-CN.md) 并确保设备支持 Vulkan 1.3。在解压得到的 `vg` 文件夹或编译过的仓库根目录运行以下 PowerShell 命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
 ```powershell
 .\vg run examples/graphics/tide/main.vg

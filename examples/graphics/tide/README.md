@@ -8,7 +8,7 @@ Open a skylight over the flooded ruins. The new shaft of sunlight reaches the al
 
 ## Play
 
-Tidal Ruins was added after `v0.2.0`. [Build VG from the current source](../../../docs/install.md#compiling-from-source) with Vulkan support. Run the PowerShell commands in the repository root. On Unix, invoke `./vg` instead.
+[Install VG](../../../docs/install.md) with Vulkan 1.3 support. Run the PowerShell commands in the unpacked `vg` folder or the repository root after building from source. On Linux and macOS, use `./vg`.
 
 ```powershell
 .\vg run examples/graphics/tide/main.vg

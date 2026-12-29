@@ -1,6 +1,6 @@
 name: Release
 
-# A tag such as v0.1.0 makes a draft release. A manual run only builds and checks the packages.
+# A version tag makes a draft prerelease. A manual run only builds and checks the packages.
 on:
   workflow_dispatch:
   push:
@@ -87,18 +87,26 @@ jobs:
     runs-on: windows-${{ matrix.windows }}
     timeout-minutes: 15
     steps:
+      - uses: actions/checkout@v4
+
       - uses: actions/download-artifact@v4
         with:
           name: windows
 
       - name: Try the package without build tools
         run: |
+          $version = (Select-String -Pattern '^project\(vg VERSION (\S+)' -Path CMakeLists.txt).Matches.Groups[1].Value
           Expand-Archive vg-windows-x64.zip $env:RUNNER_TEMP
           Set-Location $env:RUNNER_TEMP/vg
           $env:PATH = "$env:SystemRoot\System32"
+          if ((.\vg --version) -cne "VG $version" -or $LASTEXITCODE) { throw 'Wrong VG version' }
           if ((.\vg run examples/compute/arrays.vg --target native) -notcontains '84' -or $LASTEXITCODE) { throw 'arrays.vg failed' }
+          .\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
+          if ($LASTEXITCODE -or !(Get-Item gpt-demo.f32).Length) { throw 'GPT training failed' }
           if ("$(.\vg run examples/compute/arrays.vg 2>&1)" -cnotmatch 'Vulkan') { throw 'The launcher failed' }
           .\vg build examples/graphics/lanterns.vg
+          if ($LASTEXITCODE) { throw 'lanterns.vg failed' }
+          .\vg build examples/graphics/tide/main.vg
 
   # Development preview only. Linking a VG program still needs Apple Command Line Tools.
   macos-preview:
@@ -144,11 +152,15 @@ jobs:
           npm run package
 
       - name: Check the VSIX
+        shell: bash
         run: |
           unzip -t build/vg-language.vsix extension.vsixmanifest extension/package.json extension/extension.js \
             extension/language-configuration.json extension/vg.tmLanguage.json \
             extension/node_modules/vscode-languageclient/node.js
           unzip -p build/vg-language.vsix extension/extension.js | node --check
+          version=$(unzip -p build/vg-language.vsix extension/package.json | jq -er .version)
+          grep -F "project(vg VERSION $version " CMakeLists.txt
+          unzip -p build/vg-language.vsix extension.vsixmanifest | grep '<Identity ' | grep -F "Version=\"$version\""
 
       - uses: actions/upload-artifact@v4
         with:

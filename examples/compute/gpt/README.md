@@ -8,9 +8,15 @@ This example trains a small GPT-2 in VG and then continues a text with it. The s
 
 ## Running it
 
-This example was added after `v0.2.0`. [Build VG from the current source](../../../docs/install.md#compiling-from-source) and run the commands in the repository root.
+[Install VG](../../../docs/install.md) and run the PowerShell commands in the unpacked `vg` folder or the repository root after building from source. On Linux and macOS, use `./vg`. The default target requires Vulkan 1.3. To use the CPU, insert `--target native` before `--`.
 
-The `main` configuration takes a plain text file. It uses the first nine tenths of the bytes for training and the rest for validation. The commands use [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt), saved as `input.txt`.
+For one CPU training step with the included performance guide, run the following command. It replaces any existing `gpt-demo.f32` in the current folder.
+
+```powershell
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
+```
+
+The `main` configuration takes a plain text file. It uses the first nine tenths of the bytes for training and the rest for validation. For the longer run below, download [Tiny Shakespeare](https://raw.githubusercontent.com/karpathy/char-rnn/6f9487a6fe5b420b7ca9afb0d7c078e37c1d1b4e/data/tinyshakespeare/input.txt) and save it as `input.txt` in the current folder.
 
 ```powershell
 .\vg run examples/compute/gpt/main.vg -- train main 1000 input.txt gpt.f32

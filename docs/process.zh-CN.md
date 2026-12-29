@@ -4,7 +4,7 @@
 
 改动一行代码，可能多一次派发，拆开一个渲染通道，或让 CPU 等待显卡。前四个例子改动源码，最后一个保留[《潮汐遗迹》](../examples/graphics/tide/README.zh-CN.md)的源码，只改编译设置。
 
-在[网页版](https://kaiyao-ge.github.io/vg-api/zh-CN/md_docs_2process.html)中可以切换两个版本。把鼠标移到某一步上，或按 Tab 键选中它，就能看到对应的源码行。展开代码下方的 JSON，可以查看这段代码在 [Vulkan 计划](cli.zh-CN.md#explain)中对应的批次。在仓库根目录运行下面的命令可以查看完整计划。
+在[网页版](https://kaiyao-ge.github.io/vg-api/zh-CN/md_docs_2process.html)中可以切换两个版本。把鼠标移到某一步上，或按 Tab 键选中它，就能看到对应的源码行。展开代码下方的 JSON，可以查看这段代码在 [Vulkan 计划](cli.zh-CN.md#explain)中对应的批次。在解压得到的 `vg` 文件夹或仓库根目录运行下面的命令可以查看完整计划。
 
 ```powershell
 .\vg check examples/compute/pressure.vg --target vulkan --plan
@@ -189,7 +189,7 @@ gpu void extract() {
 
 只有三帧需要更新面表。第 0 帧首次建表，第 60 帧拆除方块，第 120 帧撤销。其余 118 帧中，CPU 每帧都能省去 `extract` 的九次派发，合计正好是两组相差的 `(121 - 3) × 9 = 1062` 次。仅凭派发次数无法推算 GPU 实际执行了多少次着色器，也无法推算耗时。交换运行顺序再测一次，派发次数和末帧图像都没变，两版总耗时的快慢却对调了。这两轮测量无法说明整段程序能稳定提速。
 
-这次测量使用版本 `7ffbf74`，在 Windows 上用 RTX 5070 运行 Vulkan 目标，采用默认存储策略。两份末帧 PNG 逐字节相同，其他帧没有比对。在仓库根目录执行以下命令，分别按两种设置重新编译运行，再比较两个文件的哈希。
+这次测量使用版本 `7ffbf74`，在 Windows 上用 RTX 5070 运行 Vulkan 目标，采用默认存储策略。两份末帧 PNG 逐字节相同，其他帧没有比对。用自己的编译器复测时，执行以下命令，分别按两种设置重新编译运行，再比较两个文件的哈希。
 
 ```powershell
 & {

@@ -6,14 +6,14 @@ The downloads are for Windows and Linux (including WSL) on x86-64 processors. On
 
 ## Download
 
-On [Releases](https://github.com/Kaiyao-Ge/vg-api/releases), open **Assets** and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
+Open **Assets** on the [v0.3.0 release page](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
 
-**Choose the matching examples.** The [v0.2.0 archive](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) includes the courtyard and fluid simulation. [Build from `main`](#compiling-from-source) for [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md), automatic matrix layout selection, loop scheduling and result reuse. Both the tag and the current source report `VG 0.2.0` with `vg --version`. For a source build, record `git describe --tags --always` alongside the version.
+Both archives include [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md) and the [other VG examples](../examples/README.md). The compiler supports automatic matrix layout selection, loop scheduling and result reuse. The [tests and benchmarks](contributing.md#running-the-tests) require a source checkout.
 
 | File | System | Also required |
 |---|---|---|
-| `vg-windows-x64.zip` | Windows 10 or later | No additional libraries |
-| `vg-linux-x64.tar.gz` | Ubuntu 18.04 or later, or another system with glibc 2.27 or later | The Vulkan loader to use the GPU and libX11 to open windows |
+| [`vg-windows-x64.zip`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-windows-x64.zip) | Windows 10 or later | No additional libraries |
+| [`vg-linux-x64.tar.gz`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-linux-x64.tar.gz) | Ubuntu 18.04 or later, or another system with glibc 2.27 or later | The Vulkan loader to use the GPU and libX11 to open windows |
 
 Older packages that contain llvmlite also need the [Microsoft Visual C++ runtime](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) on Windows or libstdc++ and zlib on Linux.
 
@@ -47,11 +47,11 @@ On Linux and macOS, use `./vg`. Only the first command works without Vulkan.
 
 The first two commands print `84`. The first uses the CPU and the second uses the GPU. The third opens a window and shows a courtyard with changing light and shadow. Press Esc to exit.
 
-Run `.\vg` without arguments and look for [`check`](cli.md#check), [`--plan`](cli.md#explain) and [`lsp`](editor.md) in the help. If any are missing, [compile VG from the current source](#compiling-from-source).
+Run `.\vg --version` to check for `VG 0.3.0`. For a source build, record `git describe --tags --always` alongside the version.
 
 ## VS Code
 
-The VS Code extension is optional. If **Assets** lists `vg-language.vsix`, download it separately. The same file works with the Windows and Linux downloads and the macOS source build. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
+The VS Code extension is optional. Download [`vg-language.vsix`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-language.vsix) separately. The same file works with the Windows and Linux downloads and the macOS source build. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
 
 Open a project folder you trust and set `vg.executable` to the absolute path of the compiler (`vg.exe` on Windows or `vg` on Linux or macOS). Open a `.vg` file. The extension starts `vg lsp` automatically for diagnostics, completion and navigation. With the setting empty or the workspace untrusted, only syntax highlighting is available.
 

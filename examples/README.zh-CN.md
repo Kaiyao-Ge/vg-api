@@ -6,18 +6,18 @@
 
 ## 完整项目
 
-| 项目 | 可以试什么 | 版本和运行目标 |
+| 项目 | 可以试什么 | 运行目标 |
 |---|---|---|
-| [字节级 GPT-2](compute/gpt/README.zh-CN.md) | 用文本文件训练模型，从检查点恢复训练并续写文本 | `main` · CPU 或 Vulkan |
-| [潮汐遗迹](graphics/tide/README.zh-CN.md) | 拆开天窗，观察光照和倒影的变化 | `main` · Vulkan |
-| [流体模拟](simulation/fluid/README.zh-CN.md) | 搅动染料，录制并回放操作 | v0.2.0 和 `main` · 模拟可用 CPU 或 Vulkan，绘制需要 Vulkan |
+| [字节级 GPT-2](compute/gpt/README.zh-CN.md) | 用文本文件训练模型，从检查点恢复训练并续写文本 | CPU 或 Vulkan |
+| [潮汐遗迹](graphics/tide/README.zh-CN.md) | 拆开天窗，观察光照和倒影的变化 | Vulkan |
+| [流体模拟](simulation/fluid/README.zh-CN.md) | 搅动染料，录制并回放操作 | 模拟可用 CPU 或 Vulkan，绘制需要 Vulkan |
 
-[v0.2.0 下载包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0)包含流体示例。[从源码编译](../docs/install.zh-CN.md#从源码编译)后可以运行全部三个项目。绘制需要 Vulkan 1.3，即使不开窗口也一样。
+[v0.3.0 下载包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)包含全部三个项目。绘制需要 Vulkan 1.3，即使不开窗口也一样。
 
-**GPT-2**　用英文版《性能与存储》作为训练数据，在 CPU 上训练一步。程序会打印更新前后的验证损失，把检查点保存到 `build/gpt-demo.f32`。更长的训练见[与 PyTorch 和 llm.c 的对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.zh-CN.md)。
+**GPT-2**　用英文版《性能与存储》作为训练数据，在 CPU 上训练一步。程序会打印更新前后的验证损失，把检查点写入当前目录的 `gpt-demo.f32`，覆盖已有的同名文件。更长的训练见[与 PyTorch 和 llm.c 的对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.zh-CN.md)。
 
 ```powershell
-.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md build/gpt-demo.f32
+.\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
 ```
 
 **潮汐遗迹**　按 V 查看体素的外露面。[编译过程](../docs/process.zh-CN.md#复用潮汐遗迹的面表)解释了 VG 怎样在多帧之间复用这份面表。
@@ -115,11 +115,14 @@
 
 ```powershell
 .\vg run examples/simulation/thermal/viewer.vg -- assets/coffee.png
+```
+
+要构建 [C++ 工程](../docs/interop.zh-CN.md)，请在 VG 源码仓库根目录运行以下命令。只需计算版时，在 CMake 配置命令中加上 `-DVG_TARGET=native`。
+
+```powershell
 cmake -S examples/simulation/thermal -B build/thermal -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build/thermal
 ```
-
-第一条命令打开热扩散窗口。后两条在 VG 源码仓库中构建 [C++ 工程](../docs/interop.zh-CN.md)。只需计算版时，在 CMake 配置命令中加上 `-DVG_TARGET=native`。
 
 ## 来源与许可
 

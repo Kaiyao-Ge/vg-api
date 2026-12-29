@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(vg VERSION 0.2.0 LANGUAGES CXX)
+project(vg VERSION 0.3.0 LANGUAGES CXX)
 set(VG_TARGET "vulkan" CACHE STRING "Where the gpu functions of a C++ project run (vulkan or native)")
 if(APPLE)
   if(NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64" OR (CMAKE_OSX_ARCHITECTURES AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "arm64"))

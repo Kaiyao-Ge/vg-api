@@ -7,7 +7,7 @@ VG is an experimental language for parallel computing and graphics. A `cpu` func
 <a id="getting-started"></a>
 ## Get started
 
-[Install VG](install.md) on Windows or Linux x86-64. On Apple silicon, [build the macOS developer preview](install.md#macos). These pages describe `main`. The [v0.2.0 packages](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.2.0) include their own documentation. [Build from source](install.md#compiling-from-source) for GPT-2, Tidal Ruins and the latest compiler optimizations.
+[Install VG v0.3.0](install.md) on Windows or Linux x86-64. Both packages include the VG examples and documentation. On Apple silicon with macOS 26 or later, [build the developer preview from source](install.md#macos).
 
 Open a terminal in the unpacked `vg` folder or the repository root after compiling VG. On Linux and macOS, use `./vg`. This first command runs entirely on the CPU and prints `84`.
 

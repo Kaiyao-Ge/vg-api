@@ -133,7 +133,7 @@ A separate dispatch makes the copy. Loops that read the same rectangle share it 
 
 The runtime tracks up to 64 rectangles per array. When the table is full, a new rectangle can replace an entry that has no copy. The buffers held by all copies together are limited to 256 MiB, including unused capacity in reused buffers and any padding required by the device. The runtime reserves the original loop's array buffers first. If the copy cannot fit or would exceed the device's dispatch limit, the loop reads the original.
 
-Inspect the [plan](cli.md#explain) for the `linear` layer of [GPT-2](../examples/compute/gpt/layers.vg) on `main`. The `turned` entry names the weight array `w` and a variant that can read a transposed copy.
+Inspect the [plan](cli.md#explain) for the `linear` layer of [GPT-2](../examples/compute/gpt/layers.vg). The `turned` entry names the weight array `w` and a variant that can read a transposed copy.
 
 ```powershell
 $report = .\vg check examples/compute/gpt/main.vg --plan | ConvertFrom-Json
