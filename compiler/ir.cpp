@@ -388,6 +388,9 @@ std::vector<std::string> Batch::storagePlan() const {
   for (auto& access : accesses)
     for (auto& [pair, _] : access.conflicts)
       result.push_back(join("check writers ", pair.first, " / ", pair.second, " (possible conflict at dispatch)"));
+  if (turn) result.push_back(join("read ", turn->array->name, " from a copy with rows and columns exchanged in kernel=",
+                                  turn->variant, " if the runtime expects a gain"));
+  for (auto& [name, reason] : refused) result.push_back(join("read ", name, " across its rows (", reason, ")"));
   return result;
 }
 

@@ -3,6 +3,8 @@
 // turns a dependency into a barrier.
 #include "frames.hpp"
 #include <algorithm>
+#include <cstdlib>
+#include <iostream>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -13,6 +15,12 @@ struct Batch {
   std::string output;  // The image to show if nothing is presented.
   std::vector<std::pair<std::string, AccessMode>> effects;
 };
+
+// True if VG_TRACE is set. Every launch then writes a line to standard error.
+inline bool tracing() {
+  static const bool on = std::getenv("VG_TRACE") != nullptr;
+  return on;
+}
 
 struct Schedule {
   std::vector<Batch> batches;

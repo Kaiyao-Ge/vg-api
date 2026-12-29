@@ -1,5 +1,6 @@
 // Execute the source-ordered plan of the compiler.
 #include "launch.hpp"
+VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
 static void report(const vg::Options& options, const Device& device, const Plan& plan, GpuQueue& jobs,
                    const ArrayStore& arrays, const Pipelines& pipelines, const ImagePool& images,
@@ -63,7 +64,9 @@ void execute(Device& device, const std::filesystem::path& module, const vg::Opti
   device.allocated = 0;
   GpuQueue jobs(device.dev, device.queue, device.family, device.profile);
   Plan plan(module);
-  auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local) { return device.buffer(size, usage, local); };
+  auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local, size_t budget) {
+    return device.buffer(size, usage, local, budget);
+  };
   ArrayStore arrays(device.dev, jobs, plan.schedule, buffer, device.limits.maxStorageBufferRange, options.storage,
                     device.deviceOnlyTypes != 0);
   Pipelines pipelines(module, device, plan, options.report);

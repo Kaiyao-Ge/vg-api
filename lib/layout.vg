@@ -1,0 +1,5 @@
+// Copies the rectangle src[at + o*step + i] with o < rows. The elements of one column i are then next to each other.
+// The compiler launches it before a loop whose neighbouring lanes read neighbouring rows. It has checked the rectangle.
+gpu void vgTurn(auto src, int at, int step, int rows, auto& dst) {
+    parallel for (int k : range(dst.length())) dst[k] = src[at + k%rows*step + k/rows];
+}

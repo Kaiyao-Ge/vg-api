@@ -19,11 +19,11 @@ std::vector<string_view> dispatchArrays(const Program& program, const Batch& bat
 // The coefficients (k, b) of an affine index k*i+b. Follows only literals, negation, addition and subtraction.
 // Returns std::nullopt if the index cannot be proved to have this form. The caller then treats it as any other index.
 std::optional<std::pair<int64_t, int64_t>> affine(Node expr, Node index);
-// Returns true if every lane stores its whole element of the array on every path, and no read needs the old element
-// after a store on only some paths. `readers` are calls that read the array.
-// The caller must check separately that the lanes cover the array. If this function returns false, the launch preserves
-// the old contents.
-bool overwrites(Node loop, Node array, Nodes readers = {});
+// If every lane stores a whole element of its own on every path, and no read needs the old element after a store on
+// only some paths, returns the axis of the loop that indexes each axis of the array. `readers` are calls that read the
+// array. The caller must check separately that the lanes cover the array. Without a value, the launch preserves the old
+// contents.
+std::optional<std::vector<int>> overwrites(Node loop, Node array, Nodes readers = {});
 // Drop every check that host comparisons can cover. Return the loop and those comparisons.
 // A check without such a comparison stays. If a comparison fails, the original loop runs with every check.
 // The comparisons start at this argument of a check. On Vulkan, `adapt` puts the fault buffer in front of the others.

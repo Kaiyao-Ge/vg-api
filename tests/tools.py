@@ -53,7 +53,8 @@ def host(name, target):
 
 # These do the work of many processes in one. Opening the device for Vulkan and loading LLVM take most of a short test.
 SERVERS = {VG: TOOLS / f"serve_compiler{EXE}", launcher("vulkan"): TOOLS / f"launchers/serve_vulkan{EXE}"}
-servers = {}  # By program and environment.
+servers = {}  # By program and environment, the last used one at the end. A driver opens only so many devices at once.
+ended = []  # What the servers wrote at their end.
 valid = set()  # The hashes of the shaders that spirv-val accepts.
 
 
@@ -69,33 +70,38 @@ def start(command, folder=None, text=b""):
         return subprocess.run(command, cwd=folder, input=text, **options)
     key = server_key(service)
     if key not in servers:
+        if len(servers) == 4:
+            end(next(iter(servers)))
         # Otherwise the validation layer reports an error at most ten times per process.
         env = {**os.environ, "VK_LAYER_ENABLE_MESSAGE_LIMIT": "0"}
         servers[key] = subprocess.Popen(key[:1], stdin=subprocess.PIPE, env=env, **options)
-    server = servers[key]
+    server = servers[key] = servers.pop(key)
     texts = [os.fsencode(folder or os.getcwd()), text, *map(os.fsencode, command[1:])]
     with suppress(OSError):  # It crashed after its last command. The loop below finds its end.
         server.stdin.write(b"%d\n" % len(texts) + b"".join(b"%d\n%b" % (len(t), t) for t in texts))
         server.stdin.flush()
     output = bytearray()
-    while not (end := re.search(rb"\0(\d+)\r?\n\Z", output[-16:])):
+    while not (last := re.search(rb"\0(\d+)\r?\n\Z", output[-16:])):
         more = server.stdout.read1()
         if not more:  # It crashed. The next command starts another one.
             del servers[key]
             return subprocess.CompletedProcess(command, server.wait(), output)
         output += more
-    return subprocess.CompletedProcess(command, int(end[1]), output[:-len(end[0])])
+    return subprocess.CompletedProcess(command, int(last[1]), output[:-len(last[0])])
+
+
+def end(key):
+    server = servers.pop(key)
+    ended.append(server.communicate()[0].decode(errors="replace"))
+    if server.returncode:
+        ended.append(f"{server.args[0]} ended with {server.returncode}\n")
 
 
 def stop():
     """End the servers. Returns what goes wrong then: the validation layer reports leaks when a device closes."""
-    text = ""
-    while servers:
-        _, server = servers.popitem()
-        text += server.communicate()[0].decode(errors="replace")
-        if server.returncode:
-            text += f"{server.args[0]} ended with {server.returncode}\n"
-    return text
+    for key in list(servers):
+        end(key)
+    return "".join(ended)
 
 
 def emit(source, out, *options, source_path=None, exports=(), fuse=True, reference=False, target="vulkan"):

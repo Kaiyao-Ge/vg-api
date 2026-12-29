@@ -1,6 +1,6 @@
 // One slot per runtime service, in the same order on every target.
 // Raise the version whenever the layout, a signature or its meaning changes.
-#define VG_ABI 17
+#define VG_ABI 19
 VG(vg_mark)
 VG(vg_release)
 VG(vg_enter)
@@ -18,6 +18,8 @@ VG(vg_unshare)
 VG(vg_rebind)
 VG(vg_edit)
 VG(vg_successor)
+VG(vg_turned)
+VG(vg_stale)
 VG(vg_publish)
 VG(vg_access)
 VG(vg_each)

@@ -1,13 +1,17 @@
 """User-visible effects and source provenance are part of the VG contract."""
 from contextlib import redirect_stdout
 import io
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from . import tools
+from .cases import each
+from .gpu import GpuTest
 from .programs import analyze, parse, products
 from .test_app import APPLICATIONS, DEVICE
 
@@ -54,6 +58,29 @@ NESTED = {
 PLACES = ("cpu void main() { int k = 1;\n%s\nprint(k); }",
           "Array<int> a(4); gpu void f() { parallel for (int i : range(4)) { int k = i;\n%s\na[i] = k; } }\n"
           "cpu void main() { f(); }")
+
+# turn, step and wait pass their checks on the CPU if the sides fit. pick and look also check subscripts from an array.
+ROUTES = """
+gpu void turn(Array<int,2> src, Array<int,2>& t) {
+    parallel for (int y, int x : range(src.length(0),src.length(1))) t[x,y] = src[y,x] + 1;
+}
+gpu void step(Array<int,2>& t, int h, int w) { parallel for (int y, int x : range(h,w)) t[y,x] = t[y,x] * 2; }
+gpu int at(Array<int> keys, int k) { int s = 0; for (int j=0; j<k; ++j) s += keys[j]; return s; }
+gpu void look(Array<int> keys, Array<int,2> src, Array<int,2>& t) {
+    parallel for (int y, int x : range(src.length(0),src.length(1))) t[x,y] = at(keys,src[y,x]);
+}
+gpu void wait(Array<int,2> src, Array<int,2>& t, int h, int w) {
+    parallel for (int y, int x : range(h,w)) { int k = 0; while (k < src[y,x]) ++k; t[y,x] = k; }
+}
+gpu void pick(Array<int> keys, Array<int,2> src, Array<int,2>& t) {
+    parallel for (int y, int x : range(src.length(0),src.length(1))) t[x,y] = keys[src[y,x]];
+}
+cpu void main() {
+    Array<int,2> a(2,3); Array<int,2> b(2,3); Array<int,2> p(3,2); Array<int,2> q(3,2); Array<int,2> small(2,2);
+    Array<int> keys(4); keys[3] = 5; a[0,2] = 3; b[1,1] = 2;
+    BODY
+}
+"""
 
 
 def nested(form, count):
@@ -425,3 +452,64 @@ cpu void main() {
                 self.assertEqual(re.findall(r"(?m)^\d+$", log), ["0", "91", "1"], log)
                 self.assertRegex(log, rf"(?s)VG E0201.*index 2, length 2.*scene\.vg:{line}:.*frame 2\n  {place}\n")
                 self.assertFalse((path.parent / "vulkan/frame.rgba").exists())
+
+    @each({"more columns": ("p[y,x]", "6,3", "E0201", "index [0, 5], shape [3, 5], axis 1", "iteration (5, 0)"),
+           "sides exchanged": ("p[y,x]", "3,5", "E0201", "index [3, 0], shape [3, 5], axis 0", "iteration (0, 3)"),
+           "conflict": ("p[y/2,x]", "1,2", "E0203", "parallel write conflict at index [0, 0]", "iteration (0, ")})
+    def test_axis_order(self, name, place, args, code, *expected):
+        """The message has the subscripts and the loop variables of the source, in their order."""
+        self.fail_program(f"""gpu void update(Array<int,2>& p, int w, int h) {{
+    parallel for (int x, int y : range(w,h)) {place} = p[y,x] + (y > 0 ? p[y-1,x] : 7);
+}}
+cpu void main() {{ Array<int,2> p(3,5); print(91); update(&p,{args}); print(p[0,0]); }}""",
+                          ["VG " + code, "app.vg:2:46 in update()", "app.vg:4:51 in main()", *expected], ["91"])
+
+
+@unittest.skipUnless(DEVICE, "requires Vulkan")
+class RouteTest(GpuTest):
+    """A launch that passes its checks on the CPU does not depend on the record of the first error."""
+    def test_plan(self):
+        """A loop without a limit still reads the record, because it stops after an error."""
+        kept = {"turn": [], "step": [], "look": ["read_write"], "wait": ["read"], "pick": ["read_write"]}
+        calls = "turn(a,&p); step(&p,3,2); look(keys,a,&q); wait(p,&q,3,2); pick(keys,a,&q);"
+        plan = parse(ROUTES.replace("BODY", calls), fuse=False).plan
+        self.assertEqual({b.function for b in plan if b.fast is not None}, set(kept))
+        for batch in plan:
+            if batch.fast is not None:
+                with self.subTest(batch.function):
+                    modes = [[mode for name, _, mode in b.arrays if name.startswith("vgFault")]
+                             for b in (batch, plan[batch.fast])]
+                    self.assertEqual(modes, [["read_write"], kept[batch.function]])
+
+    @each({"independent": ("turn(a,&p); turn(b,&q);", 1, [4, 3]),
+           "dependent": ("turn(a,&p); step(&p,3,2);", 2, [8, 0]),
+           "remaining check": ("pick(keys,a,&p); pick(keys,b,&q);", 2, [5, 0])})
+    def test_barriers(self, name, calls, barriers, expected):
+        """Each round stores into the arrays of the previous one, so it needs at least one barrier."""
+        counts = []
+        for rounds in (2, 5):
+            body = f"for (int k=0; k<{rounds}; ++k) {{ {calls} }} print(p[2,0]); print(q[1,1]);"
+            values, stats = self.run_program(ROUTES.replace("BODY", body), fuse=False)
+            self.assertEqual(values, expected)
+            counts.append(stats["barriers"])
+        self.assertEqual(counts[1] - counts[0], 3 * barriers)
+
+    def test_trace(self):
+        body = "for (int k=0; k<2; ++k) { turn(a,&p); turn(b,&q); } step(&q,3,2); pick(keys,a,&p); print(p[2,0]);"
+        with patch.dict(os.environ, VG_TRACE="1"), tempfile.TemporaryDirectory() as folder:
+            _, log = self.render(ROUTES.replace("BODY", body), Path(folder), fuse=False)
+        found = re.findall(r"(?m)^VG launch job=\d+ batch=\d+ function=(\w+) dependency=\d+ barrier=(\d) "
+                           r"arrays=(\S*)$", log)
+        self.assertEqual([(name, barrier, re.findall(r"fault:(\w+)", arrays)) for name, barrier, arrays in found[2:]],
+                         [("turn", "1", []), ("turn", "0", []), ("step", "1", []), ("pick", "0", ["read_write"])])
+
+    @each({"sides that do not fit": ("turn(a,&p); print(p[2,0]); turn(a,&small); print(1);", (4,),
+                                      "index [2, 0]", "turn"),
+           "remaining check": ("a[0,2] = 4; print(2); pick(keys,a,&p); turn(b,&q); print(q[1,1]);", (2,),
+                               "index 4", "pick"),
+           "earlier error": ("a[0,2] = 9; print(2); pick(keys,a,&p); for (int k=0; k<3; ++k) { turn(b,&q); "
+                             "step(&q,3,2); } turn(b,&small); print(1);", (2,), "index 9", "pick")})
+    def test_errors(self, name, body, printed, index, function):
+        values, error = self.report(ROUTES.replace("BODY", body))
+        self.assertEqual(values, printed)
+        self.assertRegex(error, rf"(?s)^E0201 .*{re.escape(index)}.* in {function}\(\).* in main\(\)")

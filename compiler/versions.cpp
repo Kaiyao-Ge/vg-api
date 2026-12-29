@@ -208,7 +208,8 @@ std::pair<std::vector<Node>, Node> reserveWriter(Program& program, Node owner, N
 }
 }
 
-std::optional<bool> covers(const Program& program, string_view name, Node count, Node a) {
+std::optional<bool> covers(const Program& program, string_view name, Node count, Node a,
+                           const std::vector<int>& order) {
   // Never read back a count just for this.
   if (is(count, Indirect, DeviceLength)) return count->op == Indirect && count->name == a->name;
   auto fixed = program.fixed(name);
@@ -235,8 +236,9 @@ std::optional<bool> covers(const Program& program, string_view name, Node count,
   }
   std::optional<bool> result = true;
   for (size_t k = 0; k < counts.size(); ++k) {
-    if (same(counts[k], sides[k])) continue;
-    auto n = known(counts[k]), size = known(sides[k]);
+    Node side = counts[order.empty() ? k : order[k]];
+    if (same(side, sides[k])) continue;
+    auto n = known(side), size = known(sides[k]);
     if (!n || !size) result.reset();
     else if (*n != *size) return false;
   }
@@ -259,6 +261,8 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
   }
   Table<Node, Node> outputs, owners;
   std::vector<Node> prefix;
+  Node last = loop->body.empty() ? Node() : loop->body.back();
+  while (last && last->op == If && !last->body.empty()) last = last->body.back();
   // Two properties matter for each array. If the stores cannot be proved disjoint, an owner array accepts the first
   // writer of an element and reports the second. If a lane may read an element that another lane stores, the stores go
   // to a new version, which replaces the array after the launch. The batch records both arrays for later passes.
@@ -278,7 +282,7 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
                                        (separate && disjoint(loop, a, steady, true)));
     if (!direct && stores[0]->op == Store) {
       // A single final store cannot be read back in the same lane.
-      const bool readback = !inplace && !(stores.size() == 1 && stores[0].at == loop->body.back().at);
+      const bool readback = !inplace && !(stores.size() == 1 && stores[0].at == last.at);
       const bool checked = stores.size() == 1 && access.conflicts.has({a->name, a->name});
       if (readback || (!checked && !separate)) {
         Node owner = owners[a] = program.temporary(text("vgWriter_", a->name), {});
@@ -293,8 +297,9 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
     if (inplace) continue;
     Node output = outputs[a] = program.temporary(text("vgNext_", a->name), {}, a->type);
     scope[output->name] = a->type;
-    const bool whole = overwrites(loop, a, readers);
-    const auto full = direct ? covers(program, batch.function, count, a) : false;
+    const auto whole = overwrites(loop, a, readers);
+    const auto full = direct || whole ? covers(program, batch.function, count, a, whole.value_or(std::vector<int>()))
+                                      : false;
     if (full != false && !whole) {
       // A conditional store or a store to one field can leave old data in the element, so the lane copies the element
       // first. A loop with guarded accesses may have more lanes than the array has elements.
@@ -394,9 +399,10 @@ std::pair<Node, Access> versionLoop(Program& program, Batch& batch, Node loop, c
   auto result = inspect(loop, program.functions);
   result.conflicts = access.conflicts;
   for (auto& [a, _] : stored)
-    if (access.writesEach.has(a->name)) result.writesEach.add(outputs.has(a) ? outputs.at(a)->name : a->name);
+    if (auto order = access.writesEach.find(a->name))
+      result.writesEach[outputs.has(a) ? outputs.at(a)->name : a->name] = *order;
   for (Node s : prefix)
-    if (s->op == Store) result.writesEach.add(s->args[0]->name);
+    if (s->op == Store) result.writesEach[s->args[0]->name];
   return {loop, result};
 }
 }

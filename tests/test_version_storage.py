@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from . import tools
 from .cases import each
-from .differential import launched, mismatch
+from .differential import launched, mismatch, observe
+from .gpu import GpuTest
 from .programs import parse, products
 from .reference import evaluate
 from .shaders import host_calls, indirect
@@ -84,8 +85,90 @@ KINDS = {"elements": ("Array<int,2>", "Array<int,2>", ""), "field": ("Array<Pair
 CALLS = {"covered": ("trial(4,6); whole(); show(grid);", 0),
          "partial": ("trial(6,4); trial(2,12); trial(4,5); trial(5,7); turned(); show(grid);", 5)}
 
+# The loop axes are not in the order of the array. NEAR reads the old neighbours in both directions.
+TURNED = "int x, int y : range(w,h)"
+OWN = "int x, int y : range(p.length(1),p.length(0))"
+NEAR = "p[y,x]*3 + (y>0 ? p[y-1,x] : 7) - (x+1<p.length(1) ? p[y,x+1] : 2)"
+UPDATE = """
+gpu void update{number}(Array<int,2> a, Array<int,2>& p, Array<Pair,2>& r, int w, int h) {{
+    parallel for ({head}) {{ {body} }}
+}}
+cpu void trial{number}() {{
+    Array<int,2> p(3,5); Array<Pair,2> r(3,5);
+    for (int i=0; i<15; ++i) {{ p[i/5,i%5] = i*i%23; r[i/5,i%5] = Pair{{i,i*7%31}}; grid[i/5,i%5] = i*5%13; }}
+    Array<int,2> old=p;
+    update{number}(p,&p,&r,{args});
+    for (int i=0; i<15; ++i) {{
+        print(p[i/5,i%5]); print(old[i/5,i%5]); print(r[i/5,i%5].u); print(r[i/5,i%5].v); print(grid[i/5,i%5]);
+    }}
+}}
+"""
+# The array with a new version, and whether this version starts with the old elements. None: the launch compares.
+UPDATES = {
+    "straight": ("int y, int x : range(p.length(0),p.length(1))", f"p[y,x] = {NEAR};", "5,3", ("p", False)),
+    "own sides": (OWN, f"p[y,x] = {NEAR};", "5,3", ("p", False)),
+    "literals": ("int x, int y : range(5,3)", f"p[y,x] = {NEAR};".replace("p[", "grid[").replace("p.", "grid."),
+                 "5,3", ("grid", False)),
+    "parameters": (TURNED, f"p[y,x] = {NEAR};", "5,3", ("p", None)),
+    "no columns": (TURNED, f"p[y,x] = {NEAR};", "0,3", ("p", None)),
+    "no rows": (TURNED, f"p[y,x] = {NEAR};", "5,0", ("p", None)),
+    "fewer columns": (TURNED, f"p[y,x] = {NEAR};", "3,3", ("p", None)),
+    "fewer rows": (TURNED, f"p[y,x] = {NEAR};", "5,2", ("p", None)),
+    "fewer literals": ("int x, int y : range(4,3)", "grid[y,x] = y>0 ? grid[y-1,x] : 7;", "5,3", ("grid", True)),
+    "repeated axis": (TURNED, "p[x,x] = p[x,x+1] + y;", "3,1", ("p", True)),
+    "condition": (OWN, f"if (x != y) p[y,x] = {NEAR};", "5,3", ("p", True)),
+    "field": ("int x, int y : range(r.length(1),r.length(0))", "r[y,x].v = y>0 ? r[y-1,x].v : 7;", "5,3", ("r", True)),
+    "read after the store": (OWN, f"p[y,x] = {NEAR}; grid[y,x] = p[y,x];", "5,3", ("p", True)),
+    "two stores": (OWN, f"p[y,x] = {NEAR}; p[y,x] += x;", "5,3", ("p", True)),
+    "two names": (OWN, "p[y,x] = a[2-y,x];", "5,3", None),
+    "part without a load": (TURNED, "p[y,x] = x*10+y;", "4,2", None),
+}
+STEPS = """
+Array<int,2> grid(H,W);
+gpu void fill(Array<int,2>& p) { parallel for (int y, int x : range(H,W)) p[y,x] = (y*5+x*x)%7; }
+gpu void straight(Array<int,2>& p) { parallel for (int y, int x : range(p.length(0),p.length(1))) p[y,x] = NEAR; }
+gpu void literals() { parallel for (int x, int y : range(W,H)) grid[y,x] = GRID; }
+gpu void sides(Array<int,2>& p) { parallel for (OWN) p[y,x] = NEAR; }
+gpu void given(Array<int,2>& p, int w, int h) { parallel for (TURNED) p[y,x] = NEAR; }
+cpu void show(Array<int,2> p) { for (int i=0; i<H*W; ++i) print(p[i/W,i%W]); }
+cpu void main() {
+    Array<int,2> a(H,W); Array<int,2> b(H,W); Array<int,2> c(H,W);
+    fill(&a); fill(&b); fill(&c); fill(&grid);
+    for (int k=0; k<4; ++k) {
+        straight(&a); literals(); sides(&b); given(&c,W,H);
+        if (k>1) { show(a); show(grid); show(b); show(c); }
+    }
+}
+""".replace("GRID", NEAR.replace("p[", "grid[").replace("p.", "grid.")).replace("OWN", OWN).replace(
+    "TURNED", TURNED).replace("NEAR", NEAR)
+
+
+def updates(*names):
+    """One program that runs these updates, each on arrays of its own."""
+    parts = [UPDATE.format(number=n, head=head, body=body, args=args)
+             for n, (head, body, args, _) in enumerate(map(UPDATES.get, names))]
+    return ("struct Pair { int u; int v; };\nArray<int,2> grid(3,5);\n" + "".join(parts) +
+            f"cpu void main() {{ {' '.join(f'trial{n}();' for n in range(len(parts)))} }}")
+
 
 class VersionStorageTest(unittest.TestCase):
+    def test_axis_order_plan(self):
+        for target in ("native", "vulkan"):
+            for name, (*_, version) in UPDATES.items():
+                with self.subTest(name, target=target):
+                    for batch in parse(updates(name), target=target).plan:
+                        self.assertEqual(list(batch.versions.values()), [version] * bool(version))
+                        if name in ("straight", "own sides", "literals"):
+                            output, = batch.versions
+                            self.assertFalse(batch.owners)
+                            order = (0, 1) if name == "straight" else (1, 0)
+                            self.assertEqual(batch.accesses[0].writes_each[output], order)
+
+    @each(APPLICATIONS)
+    def test_axis_order_values(self, target):
+        source = updates(*UPDATES)
+        self.assertFalse(mismatch(evaluate(source), observe(source, target, {})))
+
     def test_device_extent_stays_on_device(self):
         source = """
 Array<int> data(5);
@@ -201,6 +284,19 @@ cpu void main() {
                         self.assertEqual(re.findall(r"(?m)^-?\d+$", result.stdout), [str(n-1)])
                         peaks.update(re.findall(r"peak_pool_bytes=(\d+)", log))
                 self.assertEqual(len(peaks), 1, (target, peaks))
+
+
+class AxisOrderTest(GpuTest):
+    @each({f"{h} by {w}": (h, w) for h, w in ((3, 5), (4, 4), (1, 6), (6, 1), (1, 1))})
+    def test_steps(self, name, h, w):
+        source = STEPS.replace("H", str(h)).replace("W", str(w))
+        expected, _ = evaluate(source)
+        self.assertEqual(expected[:h*w], expected[h*w:2*h*w])
+        self.assertFalse(mismatch((expected, None), observe(source, "native", {})))
+        if DEVICE:
+            values, stats = self.run_program(source)
+            self.assertEqual(values, expected)
+            self.assertEqual((stats["copies"], stats["copy_bytes"]), (0, 0))
 
 
 @unittest.skipUnless(DEVICE, "requires Vulkan")

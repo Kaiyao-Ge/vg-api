@@ -124,7 +124,21 @@ inline void checkOutputs(Arrays arrays) {
 struct DeviceRange {
   size_t source, destination;
 };
-using DispatchSize = std::variant<int, DeviceRange>;
+struct DirectRange {
+  int count;
+  Index shape;
+};
+using DispatchSize = std::variant<DirectRange, DeviceRange>;
+
+// The elements at + o*step + i of an array, for o < rows and i < columns.
+struct Matrix {
+  int at, step, rows, columns;
+  bool operator==(const Matrix&) const = default;
+};
+struct Turned {
+  ArrayView copy{};
+  bool stale = false;
+};
 
 template <typename T> struct Array {
   ArrayView view{};
@@ -175,6 +189,8 @@ struct Frames {
   std::function<void(ArrayView, ArrayView, size_t)> copyValue{};
   std::function<void(const ArrayView&, size_t, std::span<std::byte>)> readBytes{};
   std::function<void(const ArrayView&, size_t, std::span<const std::byte>)> writeBytes{};
+  // The reader's required buffers take priority over a copy of the rectangle.
+  std::function<Turned(const ArrayView&, const Matrix&, int, Arrays)> turned{};
   std::function<ArrayView(const std::string&)> lookup{};
   std::function<ArrayView(const std::string&, Surface, Index, int)> surface{};
   std::function<ArrayView(const ArrayView&, bool)> nextImage{};
@@ -450,8 +466,7 @@ struct Frames {
   void fit(const ArrayView& a, const char* site) const {
     if (!a.length) fit(a.count, maxItems, site);
   }
-  // Returns the number of iterations and stores the range, with which error messages print an iteration. Fails if a
-  // length is negative or the count exceeds int. Call this before a dispatch.
+  // Native faults use the current range to print an iteration. Vulkan carries each range in its own launch and ticket.
   int range(Index n, const char* site) const {
     diag.current.range = n;
     if (n.least() < 0)

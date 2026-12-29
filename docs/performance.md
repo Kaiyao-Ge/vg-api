@@ -7,6 +7,7 @@
 - It fuses consecutive loops, `map` operations and reductions, which saves dispatches and intermediate arrays. See [Which steps are fused](#which-steps-are-fused).
 - It leaves out bounds checks that it can prove unnecessary. If a loop calls a small function that only defines local variables and returns a value, the compiler puts the function into the loop, and proves its indices with the range and the conditions of the loop. The remaining checks of a loop can often be replaced by one comparison before the dispatch.
 - It does not copy an array when the array is assigned or passed. When an array is modified while another variable still shares its contents, or while the loop still reads the old values, the array moves to new storage, and the old contents are copied first if they are needed. In all other cases the array is updated in place.
+- On the `vulkan` target, a loop that reads a matrix across its rows can read a copy with rows and columns exchanged. See [Matrices that are read across their rows](#matrices-that-are-read-across-their-rows).
 - It uses indirect dispatches and indirect draws. Later GPU work can then directly use the lengths and scalars that the GPU has computed, and the CPU usually does not have to wait. For the exceptions, see [Which operations wait for the GPU](compute.md#which-operations-wait-for-the-gpu).
 - It merges adjacent draws that have the same target, and arranges synchronization according to the actual reads and writes.
 
@@ -81,6 +82,34 @@ The compiler follows the calls to find later reads, including those in a branch,
 
 The earlier write can also be left out if a later loop fills the whole array before the read. The compiler must know that the range of this later loop equals the lengths of the array in every dimension, and that each iteration writes a whole element.
 
+## Matrices that are read across their rows
+
+```cpp
+parallel for (int n, int o : range(N,O)) {
+    float s = 0;
+    for (int i=0; i<I; ++i) s += x[n,i]*w[o,i];
+    y[n,o] = s;
+}
+```
+
+Each iteration follows one row of `w`, but the iterations that run next to each other read different rows. At the same moment, the GPU therefore reads elements that are `I` apart. In a copy with rows and columns exchanged, these elements are adjacent. The compiler generates a second version of such a loop that reads the copy, and the runtime chooses between the two before each dispatch. The program does not change, and neither do the results, the order of the additions or the error messages.
+
+The compiler looks for reads of the form `w[base+o*step+i]` or `w[o,i]`, where `o` is the last of at least two loop variables of the `parallel for` and `i` counts up from 0 in an inner loop. A row of an array with three or more dimensions also has this form. The second version exists if all of these conditions are met:
+
+- The elements are `float`, and the loop does not write the array.
+- The CPU knows `base`, `step` and the number of columns before the dispatch, and the length of the array does not come from the GPU.
+- Every iteration of the `parallel for` reads its complete row. This excludes loops with `break`, `continue` or `return`, reads that depend on a condition, and an inner loop that is itself inside another loop.
+- The read is written in the loop itself, not in a function that the loop calls.
+- All these reads in one loop use the same part of the same array. Other reads, for example of a bias that follows the weights in the same array, stay as they are.
+
+By default, the runtime considers a copy only if the GPU has its own memory, the rectangle is in bounds, and `step` is at least 32. Since the last change to the array, the estimated number of elements read from that rectangle must reach both 2²² and 32 times the number of elements in the copy. Each eligible dispatch, including the one about to run, counts once as the number of parallel iterations times the row length, even when the loop reads the same row twice.
+
+A separate dispatch makes the copy. Loops that read the same rectangle share it until the array changes. If that happens soon after the copy is made, the cost can outweigh the savings. One example on an RTX 5070 with two reads per version ran 9% slower. The thresholds come from measurements on this GPU and may work differently on other devices.
+
+The runtime tracks up to 64 rectangles per array. When the table is full, a new rectangle can replace an entry that has no copy. The buffers held by all copies together are limited to 256 MiB, including unused capacity in reused buffers and any padding required by the device. The runtime reserves the original loop's array buffers first. If the copy cannot fit or would exceed the device's dispatch limit, the loop reads the original.
+
+To see which loops have a second version, use [`vg check FILE --plan`](cli.md#explain) or `--dump-plan`. At the end of the program, `layout_copies` shows how many copies were made. To compare the times, set the environment variable `VG_LAYOUT=off`, and the program always reads the originals.
+
 ## Writing faster programs
 
 - Use `Array<T,2>` and `Array<T,3>` for multidimensional data. The compiler can prove such indices safe more easily than indices computed by hand as `y*w+x`.
@@ -126,7 +155,9 @@ $env:VG_PROFILE = '1'
 | `barriers`, `queue_submits` | Number of barriers and submissions |
 | `host_reads`, `host_waits` | Number of array elements that the CPU read, and number of wait calls. The GPU may already be finished at the time of a wait call, so `host_waits` can be greater than the number of times the CPU actually stopped |
 | `upload_bytes`, `download_bytes`, `copy_bytes` | Bytes uploaded, read back, and copied within GPU memory |
-| `pool_bytes`, `peak_pool_bytes` | Bytes used by arrays and their peak, without images |
+| `layout_copies`, `layout_reads`, `layout_elements` | How many [copies with rows and columns exchanged](#matrices-that-are-read-across-their-rows) were made, how many dispatches read one, and the number of elements copied. These copies are not part of `copy_bytes` |
+| `peak_layout_bytes` | Peak bytes held by matrix copies. The array pool already includes these buffers |
+| `pool_bytes`, `peak_pool_bytes` | Bytes used by arrays and their peak, including matrix copies and excluding images |
 | `array_allocations`, `array_reuses` | How often storage was newly allocated and reused |
 | `image_allocations`, `image_bytes` | How often an image was created, and the GPU memory that images use |
 | `control_*`, `diagnostic_*` | Transfers of lengths and dispatch parameters, and of error states |

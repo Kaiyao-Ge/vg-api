@@ -1,5 +1,6 @@
 #include "access.hpp"
 
+#include <numeric>
 #include <set>
 
 #include "instructions.hpp"
@@ -102,9 +103,22 @@ std::optional<std::pair<int64_t, int64_t>> affine(Node expr, Node index) {
   return {};
 }
 
-bool overwrites(Node loop, Node array, Nodes readers) {
+std::optional<std::vector<int>> overwrites(Node loop, Node array, Nodes readers) {
   bool needed = false;
   auto own = [&](Node n) { return !n->args.empty() && same(n->args[0], array); };
+  Node place = loop->args[0];
+  auto lanes = axes(place);
+  std::vector<int> order(lanes.size());
+  std::iota(order.begin(), order.end(), 0);
+  auto stores = [&](Nodes nodes) {
+    auto all = walk(nodes);
+    std::erase_if(all, [&](Node n) { return !is(n, Store, Merge) || !own(n); });
+    return all;
+  };
+  // p[y, x] in a loop over (x, y) is also one element per lane. This accepts it only for a single store at the end.
+  if (auto all = stores(loop->body); lanes.size() == 2 && all.size() == 1 && stores(loop->body.last(1)).size() == 1)
+    if (Node turned = make(Index, place->type, {lanes[1], lanes[0]}); same(all[0]->args[1], turned))
+      place = turned, order = {1, 0};
   // How many paths up to here have stored the element: 0 none, 1 some, 2 all.
   auto run = [&](auto& run, Nodes nodes, int done) -> int {
     auto visit = [&](Node node, int done) {
@@ -121,7 +135,7 @@ bool overwrites(Node loop, Node array, Nodes readers) {
       }
       const int after = run(run, node->args + node->body, done);
       if (node->op == Store && own(node)) {
-        if (node->name.empty() && affine(node->args[1], loop->args[0]) == std::pair<int64_t, int64_t>(1, 0)) return 2;
+        if (node->name.empty() && affine(node->args[1], place) == std::pair<int64_t, int64_t>(1, 0)) return 2;
         needed |= !node->name.empty() && after < 2;
         return std::max(after, 1);
       }
@@ -132,7 +146,7 @@ bool overwrites(Node loop, Node array, Nodes readers) {
     for (Node n : nodes) done = visit(n, done);
     return done;
   };
-  return run(run, loop->body, 0) == 2 && !needed;
+  return run(run, loop->body, 0) == 2 && !needed ? std::optional(order) : std::nullopt;
 }
 
 // The lanes [first, count - tail) certainly pass these guards. Returns std::nullopt if a guard has another form. The
@@ -214,7 +228,7 @@ void checkParallel(const Program& program, Node loop, Access& access, string_vie
     if (n->op == Store) stored.add(n->args[0]);
   access.writesEach = {};
   for (Node a : stored)
-    if (overwrites(loop, a)) access.writesEach.add(a->name);
+    if (auto order = overwrites(loop, a)) access.writesEach[a->name] = *order;
   for (auto& [node, path] : accesses(loop->body)) {
     if (node->op != Store) continue;
     auto a = node->args[0]->name;

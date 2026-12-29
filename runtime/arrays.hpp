@@ -26,19 +26,28 @@ class ArrayStore {
   // While the program runs. A loop then finds the storage of its last round again.
   static constexpr IdleBudget running{size_t(64) << 20, 64};
   using Usage = vk::BufferUsageFlagBits;
-  using Factory = std::function<Buffer(size_t, vk::BufferUsageFlags, bool)>;
+  using Factory = std::function<Buffer(size_t, vk::BufferUsageFlags, bool, size_t)>;
+  // A part of an array with its rows and columns exchanged. It is valid while the array has the same writer.
+  struct Copy {
+    Matrix part;
+    ArrayView view{};
+    uint64_t writer = 0;
+    size_t reads = 0;  // The elements that launches have read since that writer.
+    bool valid = false;
+  };
   struct Allocation {
     ArrayView view;
     Buffer buffer;
     std::byte* mapped = nullptr;
     ArrayUse use = ArrayUse::Gpu;
-    bool zero = true;
+    bool zero = true, layout = false;
     std::vector<std::byte> known{};  // CPU copy of the bytes from offset on, valid for this writer.
     size_t offset = 0;
     uint64_t writer = 0;
     size_t from = 0, to = 0;  // The part of known that the device does not have yet.
     size_t misses = 0;  // Reads outside known since the GPU last wrote the array.
     size_t jumps = 0;  // Nonconsecutive writes since the GPU last used the array.
+    std::vector<Copy> copies{};
     bool dirty() const { return from < to; }
     bool knows(size_t begin, size_t end) const { return begin >= offset && end <= offset + known.size(); }
     size_t bytes() const { return size_t(view.count) * view.stride; }
@@ -68,6 +77,13 @@ class ArrayStore {
   size_t scratchBytes = 0, mapped = 0, transfers = 0, cleared = 0;
   std::array<Counters, 3> stats{};
   Counters& count(const ArrayView& view) { return stats[size_t(view.role)]; }
+
+  // A copy costs a launch, and one read and one write of each element. Measured on one discrete GPU, it pays off for
+  // launches that together read this many elements, if neighbouring rows are not in the same 128 bytes.
+  static constexpr size_t mostCopies = 64;
+  size_t leastReads = hasDeviceOnly ? size_t(1) << 22 : 0, copyBudget = size_t(256) << 20;
+  int leastTimes = 32, leastStep = 32;  // Each element is read this many times on average before a copy pays.
+  size_t copiesMade = 0, copyReads = 0, copiedElements = 0, peakLayout = 0;
 
   size_t allocations = 0, releases = 0, reuses = 0, bytesHeld = 0, peak = 0;
 
@@ -100,7 +116,7 @@ class ArrayStore {
   }
 
   // Gives the array memory: the smallest unused buffer that is large enough, or a new one.
-  void provide(Allocation& a) {
+  void provide(Allocation& a, size_t budget = SIZE_MAX) {
     if (a.buffer.buffer)
       return;
     // Mixed policies alternate between device and mapped memory with every allocation.
@@ -116,7 +132,8 @@ class ArrayStore {
     Allocation *best = nullptr, *grow = nullptr;
     size_t pending = 0;
     for (auto& b : pool) {
-      if (!b.buffer.buffer || b.view.storage.use_count() != 1 || (b.mapped == nullptr) != local)
+      if (!b.buffer.buffer || b.view.storage.use_count() != 1 || (b.mapped == nullptr) != local ||
+          b.buffer.bytes > budget)
         continue;
       auto prior = b.view.storage->access.lastUse;
       if (b.buffer.capacity < bytes) {
@@ -154,32 +171,37 @@ class ArrayStore {
         trim(grow);
       }
       if (grow) {
-        capacity = std::max(bytes, std::min(limit, 2 * grow->buffer.capacity));
+        // Spare capacity in a copy would count against the budget of other readers.
+        if (!a.layout) capacity = std::max(bytes, std::min(limit, 2 * grow->buffer.capacity));
         release(*grow);
       }
       auto create = [&] {
         return make(capacity, Usage::eStorageBuffer | Usage::eIndirectBuffer | Usage::eIndexBuffer |
-                              Usage::eTransferSrc | Usage::eTransferDst, local);
+                              Usage::eTransferSrc | Usage::eTransferDst, local, budget);
       };
       Buffer storage;
       try {
         storage = create();
       } catch (const vk::OutOfDeviceMemoryError&) {
+        if (a.layout) throw;  // Decline this copy without evicting the others.
+        for (auto& b : pool)
+          for (auto& copy : b.copies) copy.view = {}, copy.valid = false;
         jobs.wait(jobs.issued);
         trim(nullptr, {0, 0});
         storage = create();
       }
       if (!storage.buffer) {
+        if (a.layout) return;
         if (policy != "auto" || !local)
           throw std::runtime_error("No compatible device memory for VG arrays");
         a.use = ArrayUse::Host;
         return provide(a);
       }
-      std::swap(a.buffer, storage);
       if (!local) {
-        a.mapped = static_cast<std::byte*>(dev.mapMemory(*a.buffer.memory, 0, VK_WHOLE_SIZE));
+        a.mapped = static_cast<std::byte*>(dev.mapMemory(*storage.memory, 0, VK_WHOLE_SIZE));
         ++mapped;
       }
+      std::swap(a.buffer, storage);
       ++allocations;
       bytesHeld += a.buffer.bytes;
       peak = std::max(peak, bytesHeld);
@@ -246,6 +268,7 @@ class ArrayStore {
 
   void write(const ArrayView& v, size_t at, std::span<const std::byte> src) {
     auto& a = current(v);
+    for (auto& copy : a.copies) copy.valid = false, copy.reads = 0;
     provide(a);
     if (a.mapped) {
       jobs.wait(v.storage->access.lastUse);
@@ -321,7 +344,7 @@ class ArrayStore {
   void fetch(Allocation& a, size_t at, std::span<std::byte> dst) {
     // Every read waits for its copy, so one staging buffer suffices.
     if (scratchBytes < dst.size()) {
-      auto next = make(dst.size(), Usage::eTransferDst, false);
+      auto next = make(dst.size(), Usage::eTransferDst, false, SIZE_MAX);
       std::swap(scratch, next);
       scratchBytes = dst.size();
     }
@@ -351,6 +374,86 @@ class ArrayStore {
     });
   }
 
+  // Finds or allocates a copy. Everything that can fail happens before the launch that fills it.
+  Turned turned(const ArrayView& v, const Matrix& part, int lanes, Arrays required) {
+    const size_t count = size_t(part.rows) * part.columns, slot = v.storage->slot;
+    if (!leastReads || v.length || part.step < leastStep || count > limit / v.stride) return {};
+    flush(pool.at(slot));
+    auto log = [&](const char* action, const ArrayView& copy) {
+      if (tracing())
+        std::cerr << "VG layout action=" << action << " source=" << slot << " version=" << v.storage->access.writer
+                  << " copy=" << (copy.storage ? int64_t(copy.storage->slot) : -1) << " base=" << part.at << " step="
+                  << part.step << " rows=" << part.rows << " columns=" << part.columns << " lanes=" << lanes
+                  << std::endl;
+    };
+    auto& copies = pool.at(slot).copies;
+    size_t at = std::ranges::find(copies, part, &Copy::part) - copies.begin();
+    if (at == mostCopies) {
+      // A few one-off reads should not prevent a later reader from acquiring a copy.
+      auto cold = std::ranges::min_element(copies, {}, [](const Copy& c) {
+        return c.view.storage ? SIZE_MAX : c.reads;
+      });
+      if (cold->view.storage) return log("kept", {}), Turned();
+      at = cold - copies.begin();
+      *cold = {part};
+    } else if (at == copies.size()) copies.push_back({part});
+    auto& known = copies[at];
+    if (const auto writer = v.storage->access.writer; known.writer != writer)
+      known.writer = writer, known.valid = false, known.reads = 0;
+    known.reads += size_t(lanes) * part.columns;
+    if (known.valid || known.reads >= std::max(leastReads, leastTimes * count)) {
+      // The original launch must fit before a copy takes any memory. This can evict a cached
+      // copy on OOM, so read its handle only afterwards. Leave pending writes for prepare.
+      for (const auto& arg : required) {
+        const auto& view = arg.view;
+        if (view.image()) continue;
+        provide(pool.at(view.storage->slot));
+        if (view.length) provide(pool.at(view.length->storage->slot));
+      }
+      const bool stale = !known.valid;
+      auto view = known.view;
+      if (!view.storage) view = reserve(int(count), v.stride);
+      if (view.storage) {
+        auto& copy = pool.at(slot).copies[at];
+        copy.view = view;
+        copy.valid = true;
+        ++copyReads;
+        copiesMade += stale;
+        copiedElements += stale ? count : 0;
+        log(stale ? "made" : "reused", view);
+        return {view, stale};
+      }
+    }
+    log("kept", {});
+    return {};
+  }
+
+  ArrayView reserve(int count, size_t stride) {
+    // Count physical blocks still owned by a source or launch. An expired source may not have
+    // reached trim yet. Its copies are eligible for reuse under the usual queue dependencies.
+    for (auto& a : pool)
+      if (a.view.storage.use_count() == 1) a.copies.clear();
+    size_t held = 0;
+    for (const auto& a : pool)
+      if (a.layout && a.view.storage.use_count() > 1) held += a.buffer.bytes;
+    if (size_t(count) * stride > copyBudget - held) return {};
+    try {
+      auto view = allocate(count, stride, ArrayRole::Data, ArrayUse::Overwrite);
+      auto& a = pool.at(view.storage->slot);
+      a.layout = true;
+      provide(a, copyBudget - held);
+      if (!a.buffer.buffer) return {};
+      peakLayout = std::max(peakLayout, held + a.buffer.bytes);
+      return view;
+    } catch (const vk::SystemError& e) {
+      if (e.code() != vk::Result::eErrorOutOfDeviceMemory && e.code() != vk::Result::eErrorOutOfHostMemory &&
+          e.code() != vk::Result::eErrorMemoryMapFailed && e.code() != vk::Result::eErrorTooManyObjects) throw;
+      return {};
+    } catch (const std::bad_alloc&) {
+      return {};
+    }
+  }
+
 public:
   size_t hostReads = 0;
 
@@ -361,6 +464,12 @@ public:
     if (policy != "mapped" && policy != "device" && policy != "mixed" && policy != "mixed-reverse" &&
         policy != "auto")
       throw std::runtime_error("Unknown storage policy: " + policy);
+    // These two are for comparisons and tests.
+    const char* choice = std::getenv("VG_LAYOUT");
+    if (choice && std::string_view(choice) == "off") leastReads = 0;
+    if (choice && std::string_view(choice) == "force") leastReads = 1, leastTimes = 0, leastStep = 2;
+    if (const char* bytes = std::getenv("VG_LAYOUT_BYTES"))
+      copyBudget = std::min(copyBudget, size_t(std::strtoull(bytes, nullptr, 10)));
   }
   ~ArrayStore() {
     for (auto& a : pool)
@@ -373,6 +482,9 @@ public:
     };
     frames.readBytes = [this](const auto& v, size_t offset, auto dst) { read(v, offset, dst); };
     frames.writeBytes = [this](const auto& v, size_t offset, auto src) { write(v, offset, src); };
+    frames.turned = [this](const auto& v, const auto& part, int lanes, Arrays required) {
+      return turned(v, part, lanes, required);
+    };
     frames.copyValue = [this](auto src, auto dst, size_t offset) { snapshot(src, dst, offset); };
   }
   // This can submit jobs of its own. Call it before Schedule::submit, which reads the histories that they change.
@@ -411,6 +523,7 @@ public:
   void trim(const Allocation* reserved = nullptr, IdleBudget budget = running) {
     for (auto& a : pool) {
       const auto& ref = a.view.storage;
+      if (ref.use_count() == 1) a.copies.clear();
       if (&a == reserved || !a.buffer.buffer || ref.use_count() != 1 || !jobs.ready(ref->access.bound))
         continue;
       if (!budget.keep(a.buffer.bytes)) release(a);
@@ -426,7 +539,9 @@ public:
               << " pool_bytes=" << bytesHeld << " peak_pool_bytes=" << peak
               << " array_allocations=" << allocations << " array_reuses=" << reuses
               << " array_releases=" << releases << " zero_bytes=" << cleared
-              << " transfer_submits=" << transfers << " staging_bytes=" << scratchBytes;
+              << " transfer_submits=" << transfers << " staging_bytes=" << scratchBytes
+              << " layout_copies=" << copiesMade << " layout_reads=" << copyReads
+              << " layout_elements=" << copiedElements << " peak_layout_bytes=" << peakLayout;
     auto row = [&](ArrayRole role, const char* prefix) {
       const auto& t = stats[size_t(role)];
       std::cout << " " << prefix << "uploads=" << t.upload.calls

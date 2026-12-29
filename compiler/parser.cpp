@@ -579,6 +579,7 @@ Table<Function> Parser::expansions() const {
         for (string_view name : {"vgCompact", "vgCount", "vgEmpty", "vgScan"}) needed.add(name);
       else if (is(step, Scan, Reduce) && step->name == "sum" && step->args.back()->type == I32)
         needed.add(vg::definition(step));
+      if (step->op == Parallel && contain(step->body, For)) needed.add("vgTurn");
     }
   for (auto name : needed) {
     auto own = apart();
@@ -586,8 +587,10 @@ Table<Function> Parser::expansions() const {
     // These names can repeat, because each use of an expansion renames its temporaries.
     std::erase_if(own.reserved, [](string_view word) { return word.starts_with("vg_"); });
     std::vector<Node> args;
-    for (Node p : own.signatures.at(own.shipped(name)).params)
-      args.push_back(var(arrayOf(p->name == "flags" ? BOOL : I32), text("@", p->name)));
+    for (Node p : own.signatures.at(own.shipped(name)).params) {
+      const Type element = name == "vgTurn" ? F32 : p->name == "flags" ? BOOL : I32;
+      args.push_back(var(p->type == I32 ? I32 : arrayOf(element), text("@", p->name)));
+    }
     auto body = own.standard(name, args).steps;
     found[name] = {"gpu", args, body, VOID, {}, {}, {}, {}};
     for (Node n : walk(body))

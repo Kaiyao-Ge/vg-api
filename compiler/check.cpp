@@ -71,9 +71,22 @@ Json plan(const Program& program) {
     checked(batch.loops);
     for (auto& [_, fn] : helpers(program, batch.loops)) checked(fn.body);
     for (Node test : batch.tests) tests.push_back(dump(substitute(test, sizes)));
+    Json turn;
+    if (batch.turn) {
+      auto expression = [&](Node x) { return Json(dump(substitute(x, sizes))); };
+      auto& t = *batch.turn;
+      Json::Array conditions;
+      for (Node test : t.tests) conditions.push_back(expression(test));
+      turn = Json::Object{{"array", t.array->name}, {"base", expression(t.base)}, {"step", expression(t.step)},
+                          {"rows", expression(t.rows)}, {"columns", expression(t.columns)},
+                          {"variant", t.variant}, {"conditions", conditions}};
+    }
+    Json::Array refused;
+    for (auto& [name, reason] : batch.refused) refused.push_back({{"array", name}, {"reason", reason}});
     batches.push_back({{"id", batches.size()}, {"function", batch.function}, {"loops", loops}, {"arrays", arrays},
                        {"resources", resources}, {"versions", versions}, {"checks", checks},
-                       {"fast", batch.fast ? Json(*batch.fast) : Json()}, {"tests", tests}});
+                       {"fast", batch.fast ? Json(*batch.fast) : Json()}, {"tests", tests},
+                       {"turned", turn}, {"kept", refused}});
   }
   return batches;
 }

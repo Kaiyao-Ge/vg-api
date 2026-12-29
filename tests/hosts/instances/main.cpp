@@ -1,4 +1,5 @@
 #include "vk.hpp"
+VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 int main() {
   loadVulkan();
 #ifdef __APPLE__

@@ -31,8 +31,9 @@ struct Launch {
   std::vector<Loop>& loops = plan.loops;
   std::vector<Target>& targets = images.targets;
   Loop& loop = loops.at(batch.begin);
-  const int* count = std::get_if<int>(&work);
-  const Index shape = loop.tile.width ? frames.diag.current.range : Index(count ? *count : 0);
+  const DirectRange* direct = std::get_if<DirectRange>(&work);
+  const int* count = direct ? &direct->count : nullptr;
+  const Index shape = loop.tile.width && direct ? direct->shape : Index(count ? *count : 0);
   // The multisampled attachments of a smooth draw. Only the draw uses their contents. It resolves all that it writes.
   std::vector<Ref> scratch{};
   // The targets of a draw, all of one size.
@@ -65,6 +66,9 @@ struct Launch {
     if (loop.kind == "kernel" && count && !*count)
       return;
     const auto [across, down] = loop.tile;
+    if ((across || down) && (!across || !down || !count || shape.rank != 2 || shape.least() <= 0 ||
+                             int64_t(shape.at[0]) * shape.at[1] != *count))
+      throw std::runtime_error("Invalid tiled dispatch shape: " + loop.source);
     const auto most = across ? Index(device.mostItems(1, down), device.mostItems(0, across)) : Index(frames.maxItems);
     if (loop.kind == "kernel")
       frames.fit(shape, most);
@@ -87,14 +91,32 @@ struct Launch {
       if (!binding.view.image())
         arrays.prepare(binding.view);
     schedule.submit(batch, args, bindings, [&](uint64_t dependency, auto&&) {
-      return jobs.submit(dependency, [&](vk::CommandBuffer buffer, size_t index) {
+      const auto barriers = jobs.barriers;
+      const auto job = jobs.submit(dependency, [&](vk::CommandBuffer buffer, size_t index) {
         cmd = buffer;
         slot = index;
         record();
       });
+      if (tracing()) trace(job, dependency, jobs.barriers - barriers);
+      return job;
     });
     for (const auto& ref : scratch)
       ref->access.record(AccessMode::Size, jobs.issued);
+  }
+
+  // One line per job, to check which variant ran and what it had to wait for.
+  void trace(uint64_t job, uint64_t dependency, uint64_t barriers) const {
+    constexpr const char* modes[]{"size", "read", "write", "read_write"};
+    std::cerr << "VG launch job=" << job << " batch=" << &batch - schedule.batches.data() << " function=" << function
+              << " dependency=" << dependency << " barrier=" << barriers << " arrays=";
+    for (auto separator = ""; const auto& arg : args) {
+      std::cerr << separator;
+      if (arg.view.role == ArrayRole::Diagnostic) std::cerr << "fault";
+      else std::cerr << arg.view.storage->slot;
+      std::cerr << ':' << modes[size_t(arg.access)];
+      separator = ",";
+    }
+    std::cerr << std::endl;
   }
 
   void findTargets() {

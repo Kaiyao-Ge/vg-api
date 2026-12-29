@@ -257,7 +257,7 @@ struct Access {
   Table<const Site*> samples, pixels, cubes;  // Pixels are the images sampled or read by subscript.
   Table<Nothing> lengths;
   bool ordered = false;
-  Set<> writesEach;
+  Table<std::vector<int>> writesEach;  // Overwritten array -> the axis of the loop that indexes each of its axes.
   Table<Conflict, std::pair<string_view, string_view>> conflicts;
 
   static void fields(auto& x, auto visit) {
@@ -299,6 +299,21 @@ Access inspect(Node root, const Table<Function>& functions);
 std::vector<Node> attachments(Node loop);
 std::vector<Node> colors(Node loop);
 
+// A matrix that a launch reads across its rows: array[base + o*step + i] for o < rows and i < columns. If the tests
+// hold, the launch can run a variant that reads copy[i*rows + o].
+struct Turn {
+  static constexpr string_view title = "Turn";
+  Node array, copy, base, step, rows, columns;
+  std::vector<Node> tests = {};
+  int variant = 0;
+
+  std::vector<Node> parts() const { return {array, base, step, rows, columns}; }
+  static void fields(auto& x, auto visit) {
+    visit("array", x.array), visit("copy", x.copy), visit("base", x.base), visit("step", x.step);
+    visit("rows", x.rows), visit("columns", x.columns), visit("tests", x.tests), visit("variant", x.variant);
+  }
+};
+
 struct Batch {
   static constexpr string_view title = "Batch";
   string_view function;
@@ -314,6 +329,8 @@ struct Batch {
   Table<Node, Node> lengths;      // array length -> the integer that the shader gets instead
   std::optional<int> fast;        // The variant to launch when all of its tests hold.
   std::vector<Node> tests;
+  std::optional<Turn> turn;
+  Table<string_view> refused;     // array read across its rows -> why the launch cannot use a copy
 
   // The input array if the name is an output in `versions`, otherwise the name itself.
   string_view origin(string_view name) const;
@@ -323,6 +340,7 @@ struct Batch {
     visit("function", x.function), visit("loops", x.loops), visit("resources", x.resources), visit("arrays", x.arrays);
     visit("output", x.output), visit("accesses", x.accesses), visit("versions", x.versions), visit("owners", x.owners);
     visit("sparse_keys", x.sparseKeys), visit("fast", x.fast), visit("tests", x.tests);
+    visit("turn", x.turn), visit("refused", x.refused);
   }
 };
 
@@ -362,6 +380,7 @@ struct Program {
   Table<const Site*> declarations;  // Of arrays. For top-level loops, "" is the end of the program.
   Table<Function> library;          // Library functions expanded with placeholder arguments, and their callees.
   string_view target;
+  string_view turner;  // The library function that copies a matrix with its axes exchanged.
   std::vector<string_view> sites;
   Table<std::vector<int64_t>> shapes;  // Global arrays with several axes.
   Table<string_view> formats;          // The Surface of each global image.

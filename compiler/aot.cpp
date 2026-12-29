@@ -950,8 +950,9 @@ struct Generator {
           auto length = known.find(key);
           sides.push_back({n, length ? *length : capacity(previous)});
         } else {
+          auto order = access.writesEach.get(key);
           for (int k = 0; k < int(count->args.size()); ++k) {
-            const Val side = expr(count->args[k]);
+            const Val side = expr(count->args[order.empty() ? k : order[k]]);
             sides.push_back({side, call("vg_axis", WHOLE, {get(previous), whole(k)})});
           }
         }
@@ -989,11 +990,35 @@ struct Generator {
   // Vulkan: the runtime gets the number of a shader, its arrays, its images and its push constants.
   void launchAll(string_view name) {
     for (auto& [key, length] : launches.hidden.at(name)) local(key, expr(length));
-    for (auto& [key, place] : launches.entries.at(name))
-      rt("store", NONE, {whole(place.at), whole(place.size), spill(get(key))});
+    arguments(name);
     for (size_t i = 0; i < p.plan.size(); ++i)
       if (auto& batch = p.plan[i]; batch.function == name && batch.tests.empty())
-        levels(batch, [&] { launch(int(i), batch, launches.tickets[i]); });
+        levels(batch, [&] { launch(int(i), batch); });
+  }
+
+  void arguments(string_view name) {
+    for (auto& [key, place] : launches.entries.at(name))
+      rt("store", NONE, {whole(place.at), whole(place.size), spill(get(key))});
+  }
+
+  // Returns a handle to the copy that the launch can read, or a null pointer.
+  Val turned(const Batch& batch, Val n) {
+    auto& turn = *batch.turn;
+    Val safe = b.compare('s', Greater, n, zero);
+    for (Node test : turn.tests) safe = b.op("and", safe, expr(test));
+    return b.choose(safe, [&] {
+      const Val rows = expr(turn.rows), base = expr(turn.base), step = expr(turn.step), from = expr(turn.array);
+      const Val columns = expr(turn.columns);
+      // Reserve the buffers needed even if the copy does not fit. No bindings cross the nested launch.
+      for (auto& [key, type, mode] : (batch.fast ? p.plan[*batch.fast] : batch).arrays)
+        if (!type->image()) rt("bind", NONE, {get(key), code(ACCESS, mode), zero});
+      const Val copy = rt("turned", POINTER, {from, base, step, rows, columns, n});
+      b.when(b.compare('s', NotEqual, rt("stale", WHOLE), zero), [&] {
+        b.call(function(p.turner), {ctx, from, base, step, rows, copy});
+        arguments(batch.function);  // Both functions store their arguments in the same place.
+      });
+      return copy;
+    }, [&] { return nothing; });
   }
 
   // Climb until one block remains, or descend adding the carries of each level.
@@ -1020,7 +1045,7 @@ struct Generator {
   }
 
   // Check one launch. The length may only be known on the device.
-  std::pair<Val, Vals> countOf(const Batch& batch, Node loop, Val site) {
+  std::pair<Val, Vals> countOf(const Batch& batch, Node loop, Val site, Vals& shape) {
     Node count = loop->args[1];
     auto [limits, most] = launchSize(p, batch, loop);
     auto fixed = [&](string_view name) { return call("vg_fixed", WHOLE, {get(name)}); };
@@ -1035,7 +1060,9 @@ struct Generator {
       n = count->op == Length ? fixed(count->args[0]->name) : expr(count);
       for (Node length : loop->args.skip(2)) match(count, length, n, fixed(length->args[0]->name), site);
     } else {
-      n = rt("extent", WHOLE, index(count) + Vals{site});
+      const Vals axes = index(count);
+      if (count->op == Range) shape = axes;
+      n = rt("extent", WHOLE, axes + Vals{site});
     }
     if (count->op != Range)
       for (auto& [name, whole] : limits) rt("range", NONE, {n, whole ? fixed(name) : capacity(name), zero, site});
@@ -1049,22 +1076,18 @@ struct Generator {
     else rt("range", NONE, {n, size, one, site});
   }
 
-  void launch(int number, const Batch& batch, std::optional<int> ticket) {
+  void launch(int number, const Batch& batch) {
     Val n = zero;
-    Vals command{nothing, nothing};
+    Vals command{nothing, nothing}, shape = packed({zero});
     Table<const Site*> cubes;
     for (size_t i = 0; i < batch.loops.size(); ++i) {
       Node loop = batch.loops[i];
       const Val site = origin(loop);
-      if (is(loop, Parallel, Reduce, Scan)) std::tie(n, command) = countOf(batch, loop, site);
+      if (is(loop, Parallel, Reduce, Scan)) std::tie(n, command) = countOf(batch, loop, site, shape);
       conflicts(batch.accesses[i], n, nothing);
       for (auto& [key, place] : batch.accesses[i].cubes) cubes[key] = place;
     }
     Node loop = batch.loops[0], count = loop->args[1];
-    if (ticket) {
-      const Vals place = count->op == Range ? index(count) : packed({zero});
-      rt("store", NONE, {whole(*ticket), whole(4), spill(rt("ticket", WHOLE, place))});
-    }
 
     auto submit = [&] {
       prepare(batch, n, {});
@@ -1074,19 +1097,35 @@ struct Generator {
         const Val all = b.load(global(scratch->name));  // The local name still holds the prefix of the last launch.
         local(scratch->name, rt("partials", POINTER, {expr(scratch->args[0]), all, n, whole(GROUP_SIZE)}));
       }
-      for (auto& [key, _, mode] : batch.arrays) {
-        rt("bind", NONE, {get(key), code(ACCESS, mode), whole(batch.accesses[0].writesEach.has(key))});
-        if (auto place = cubes.find(key)) rt("cube", NONE, {string((*place)->show())});
-      }
+      auto bind = [&](int shader, Val copy = {}) {
+        const auto& selected = p.plan[shader];
+        if (auto ticket = launches.tickets[shader])
+          rt("store", NONE, {whole(*ticket), whole(4), spill(rt("ticket", WHOLE, shape))});
+        for (auto& [key, _, mode] : selected.arrays) {
+          const Val array = batch.turn && shader == batch.turn->variant && key == batch.turn->copy->name ? copy : get(key);
+          rt("bind", NONE, {array, code(ACCESS, mode), whole(selected.accesses[0].writesEach.has(key))});
+          if (auto place = cubes.find(key)) rt("cube", NONE, {string((*place)->show())});
+        }
+        return whole(shader);
+      };
+      auto checked = [&] {
+        const int reader = batch.fast.value_or(number);
+        if (!batch.turn) return bind(reader);
+        const Val held = rt("mark", WHOLE);
+        const Val copy = turned(batch, n);
+        const Val shader = b.choose(b.compare('u', NotEqual, copy, nothing),
+                                    [&] { return bind(batch.turn->variant, copy); }, [&] { return bind(reader); });
+        // The binding owns its view now. A later launch in this function may need to evict the cached copy.
+        rt("release", NONE, {held, nothing});
+        return shader;
+      };
+      Val safe = truth(true);
+      if (batch.fast)
+        for (Node test : p.plan[*batch.fast].tests) safe = b.op("and", safe, expr(test));
+      const Val shader = batch.fast ? b.choose(safe, checked, [&] { return bind(number); }) : checked();
       for (Node target : drawnTargets(batch)) rt("edit", NONE, {expr(target), whole(-1)});
       for (auto& [key, _] : batch.resources) rt("bind_name", NONE, {string(key), get(resource(key))});
-      Val shader = whole(number);
-      if (batch.fast) {
-        Val safe = truth(true);
-        for (Node test : p.plan[*batch.fast].tests) safe = b.op("and", safe, expr(test));
-        shader = b.select(safe, whole(*batch.fast), shader);
-      }
-      rt("launch", NONE, Vals{shader, n} + command + Vals{string(batch.function)});
+      rt("launch", NONE, Vals{shader, n} + command + Vals{string(batch.function)} + shape);
       commit(batch);
     };
     if (loop->op == Reduce && count->args[0]->op == Partials)

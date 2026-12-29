@@ -83,6 +83,8 @@ p     vgNext_p overwrite
 
 为什么 `relax` 出现了两次？`plan[0]` 的 `checks` 包含对 `source[y,x]` 的下标检查，`fast` 的值为 `1`，指向备选的 `plan[1]`。当 `source` 的行数和列数都不小于 `p` 的对应值时，`plan[1]` 的两项 `tests` 都成立，可以省去这次下标检查。每次调用只执行两个方案中的一个。
 
+如果一个批次跨行读取矩阵，`turned` 会说明它可以改读的[副本](performance.zh-CN.md#跨行读取的矩阵)：数组、`base`、`step`、`rows`、`columns`、派发前比较的条件，以及 `variant` 给出的读取副本的批次编号。`kept` 列出同样跨行读取、但始终读取原数组的情况和原因。报告列出的是可能的方案，是否制作副本由程序在运行时决定。
+
 在 `build` 或 `run` 时加上 `--dump-plan` 可以查看文本摘要。要看实际派发次数、传输量和耗时，见[测量](performance.zh-CN.md#测量)。
 
 ## 目标
@@ -134,6 +136,8 @@ macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 | 变量 | 作用 |
 |---|---|
 | `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项，C++ 编译器还要支持 C++20 |
+| `VG_LAYOUT=off` | 循环始终读取原数组，不读取[行列互换的副本](performance.zh-CN.md#跨行读取的矩阵)。设为 `VG_LAYOUT=force` 时，只要可行就制作副本，即使程序因此变慢 |
+| `VG_TRACE=1` | 在 `vulkan` 目标上打印每次派发使用的数组和依赖的派发。如果循环可以读取这种副本，还会打印是新制作了副本、沿用了副本，还是没有使用 |
 | `VG_PROFILE=1` | 程序结束时多输出 GPU 时间和帧间隔，见[性能与存储](performance.zh-CN.md#测量) |
 
 ## 退出码

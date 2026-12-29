@@ -40,7 +40,7 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 | `streams` | 能够合并的 `map`、`filter` 和循环已经合并 | `streams`、`collectives` |
 | `logical` | 与目标无关的程序已经完成。所有目标从这里分开 | `domains`、`disjoint`、`versions`、`logical` |
 | `target` | 按目标决定存储和标量的传递方式 | `targets`、`forward`、`host`、`shapes` |
-| `plan` | 派发和绘制的顺序、并行版本、写冲突检查和绑定的版本已经确定 | `plan`、`codegen` |
+| `plan` | 派发和绘制的顺序、并行版本、写冲突检查、绑定的版本和读取矩阵副本的备选方案已经确定 | `plan`、`turns`、`codegen` |
 
 文本先列出类型、源码位置和节点，然后是程序的各个部分。节点末尾的 `@` 编号指向源码位置。以 `plan` 开头的每一行是一个批次，即一起执行的若干个循环或绘制。
 

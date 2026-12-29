@@ -40,7 +40,7 @@ Two sessions can use the same library simultaneously. The first parameter of eac
 | `streams` | Every `map`, `filter` and loop that can be fused is fused | `streams`, `collectives` |
 | `logical` | The target-independent program is complete. The targets diverge from here | `domains`, `disjoint`, `versions`, `logical` |
 | `target` | Storage and the way scalars are passed are decided for the target | `targets`, `forward`, `host`, `shapes` |
-| `plan` | The order of dispatches and draws, the array versions for parallel loops, the checks for write conflicts and the bound versions are determined | `plan`, `codegen` |
+| `plan` | The order of dispatches and draws, the array versions for parallel loops, the checks for write conflicts, the bound versions and the variants that read a copy of a matrix are determined | `plan`, `turns`, `codegen` |
 
 The text first lists the types, the source locations and the nodes, then the parts of the program. The number after `@` at the end of a node refers to a source location. Each line that starts with `plan` is a batch: one or more loops or draws that are executed together.
 

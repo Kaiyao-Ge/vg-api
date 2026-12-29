@@ -96,7 +96,10 @@ struct Readers {
 
   // Returns true if the range is certainly that of the array.
   bool whole(string_view name, Node loop, Node a) const {
-    return std::ranges::any_of(loop->args.skip(1), [&](Node n) { return covers(program, name, n, a) == true; });
+    auto order = overwrites(loop, a);
+    return order && std::ranges::any_of(loop->args.skip(1), [&](Node n) {
+      return covers(program, name, n, a, *order) == true;
+    });
   }
 
   // The parts of an expression run from left to right, and its statements before them. It reads the arrays that it
@@ -190,7 +193,7 @@ struct Readers {
 
   void launch(string_view name, Node loop, Arrays& live) const {
     for (Node a : stored(loop))
-      if (plain(loop) && overwrites(loop, a) && whole(name, loop, a)) live.erase(flow.variable(name, a->name));
+      if (plain(loop) && whole(name, loop, a)) live.erase(flow.variable(name, a->name));
     for (auto& [array, mode] : program.effects(loop))
       if (mode.starts_with("read")) live.add(flow.variable(name, array));
   }

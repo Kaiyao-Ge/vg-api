@@ -7,6 +7,7 @@
 #include "platform.hpp"
 #include <iostream>
 #include <optional>
+#include <utility>
 
 namespace {
 // Compiled code refers to a text by a pointer to its characters, which end with a zero byte for native functions.
@@ -51,6 +52,7 @@ struct vg::State {
   std::vector<ArrayBinding> arrays{};
   std::vector<Binding> names{};
   std::vector<ArrayView> levels{};
+  bool stale = false;  // The result of vg_turned needs new contents.
 
   template<typename T> T& save(T value) {
     objects.push_back(std::make_unique<Object>(std::move(value)));
@@ -124,6 +126,17 @@ void vg_edit(State* s, ArrayView* v, int extent) { s->f.detach(*v, v->count == e
 ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
   return &s->save(s->f.successor(*v, preserve));
 }
+// A copy of this rectangle of v with its axes exchanged, or a null pointer if the launch should read v. If the copy is
+// stale, the caller fills it.
+ArrayView* vg_turned(State* s, ArrayView* v, int at, int step, int rows, int columns, int lanes) {
+  // The turn has its own one-dimensional dispatch, which can exceed the device limit even if the reader fits.
+  auto [copy, stale] = int64_t(rows) * columns <= s->f.maxItems
+      ? s->f.turned(*v, {at, step, rows, columns}, lanes, s->arrays) : Turned{};
+  s->arrays.clear();
+  s->stale = stale;
+  return copy.storage ? &s->save(copy) : nullptr;
+}
+int vg_stale(State* s) { return std::exchange(s->stale, false); }
 #ifdef VG_COMPUTE
 void* vg_address(ArrayView* v, int length) {
   if (length && !v->length) return nullptr;
@@ -279,8 +292,9 @@ void vg_cube(State* s, const char* site) {
   a = s->f.cube(a, site);
 }
 void vg_bind_name(State* s, const char* name, ArrayView* v) { s->names.push_back({name, *v}); }
-void vg_launch(State* s, int kernel, int n, ArrayView* src, ArrayView* dst, const char* function) {
-  DispatchSize size = n;
+void vg_launch(State* s, int kernel, int n, ArrayView* src, ArrayView* dst, const char* function,
+               int rank, int n0, int n1, int n2) {
+  DispatchSize size = DirectRange{n, subscript(rank, n0, n1, n2)};
   if (src) size = DeviceRange{src->storage->slot, dst->storage->slot};
   s->f.launch(kernel, size, s->arrays, s->names, function);
   s->arrays.clear();

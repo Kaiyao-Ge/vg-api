@@ -20,7 +20,6 @@
 namespace vg_vk {}
 namespace vk = vg_vk;
 #include <vulkan/vulkan.hpp>
-VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
 #ifdef __APPLE__
 // A packaged application carries its driver. The SDK loader supports validation during development.

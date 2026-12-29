@@ -83,6 +83,8 @@ Follow `loops[0].site` in this batch back to the loop in `relax`. Each cell read
 
 Why does `relax` appear twice? In `plan[0]`, `checks` includes a bounds check on `source[y,x]` and `fast` is `1`. This points to `plan[1]`, an alternative that skips the check if both of its `tests` pass. Each dimension of `source` must be at least as large as the corresponding dimension of `p`. Only one of these two batches runs per call.
 
+If a batch reads a matrix across its rows, `turned` describes the [copy](performance.md#matrices-that-are-read-across-their-rows) that it can read instead: the array, `base`, `step`, `rows`, `columns`, the conditions tested before the dispatch, and in `variant` the number of the batch that reads the copy. `kept` lists the arrays that the batch also reads across their rows but always reads from the original, with the reason. The report shows what is possible. Whether a program makes copies is decided at run time.
+
 For a text summary during `build` or `run`, use `--dump-plan`. For actual dispatch counts, transfers and timings, see [Measuring](performance.md#measuring).
 
 ## Targets
@@ -134,6 +136,8 @@ For the macOS developer preview, see the [signing and distribution limits](insta
 | Variable | Effect |
 |---|---|
 | `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC, and the C++ compiler must support C++20 |
+| `VG_LAYOUT=off` | Loops always read the original arrays instead of [copies with rows and columns exchanged](performance.md#matrices-that-are-read-across-their-rows). `VG_LAYOUT=force` makes these copies whenever it is possible, even if the program becomes slower |
+| `VG_TRACE=1` | On the `vulkan` target, prints each dispatch with its arrays and the dispatch that it depends on. If the loop could read such a copy, it also prints whether a copy was made, reused or not used |
 | `VG_PROFILE=1` | At the end of the program, also prints GPU times and frame intervals, see [Performance and storage](performance.md#measuring) |
 
 ## Exit codes
