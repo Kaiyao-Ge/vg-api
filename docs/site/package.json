@@ -1,0 +1,13 @@
+{
+  "name": "vg-docs",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@astrojs/markdown-remark": "^7.3.0",
+    "@astrojs/starlight": "0.43.4",
+    "astro": "7.5.5"
+  },
+  "devDependencies": {
+    "playwright": "1.66.1"
+  }
+}

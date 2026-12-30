@@ -1,6 +1,6 @@
 # VG
 
-[English](README.md) · [快速开始](#快速开始) · [示例](examples/README.zh-CN.md) · [教程](docs/tutorial.zh-CN.md) · [VS Code](docs/editor.zh-CN.md) · [在线文档](https://kaiyao-ge.github.io/vg-api/zh-CN/)
+[English](README.md) · [快速开始](#快速开始) · [示例](examples/README.zh-CN.md) · [教程](docs/tutorial.zh-CN.md) · [VS Code](docs/editor.zh-CN.md) · [在线文档](https://kaiyao-ge.github.io/vg-api/zh/)
 
 **VG 是一门面向 CPU 和 GPU 的实验性异构并行编程语言。** 用 `cpu` 函数安排任务，在 `gpu` 函数里用同一种 `parallel for` 循环遍历矩阵元素、网格单元或片元。编译器根据各函数读写的数据生成执行计划，运行时负责存储、传输和同步。
 
@@ -144,7 +144,7 @@ parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z)
 - 安装 [VS Code 扩展 `vg-language.vsix`](docs/editor.zh-CN.md)，在受信任的工作区中把 `vg.executable` 设为编译器的绝对路径。扩展会启动 `vg lsp`，提供诊断、补全和跳转。
 - 按[安装说明](docs/install.zh-CN.md)准备好 VG，从[教程](docs/tutorial.zh-CN.md)入门，按主题了解[计算](docs/compute.zh-CN.md)和[图形](docs/graphics.zh-CN.md)，或查阅[库函数](docs/library.zh-CN.md)和[错误说明](docs/errors.zh-CN.md)。
 - 用 [`vg build`](docs/cli.zh-CN.md) 生成独立程序。在 C++ 工程里调用 VG 时，可以用 [`vg_add_module`](docs/interop.zh-CN.md) 生成 C++ 接口。VG 也能调用 C 和 C++ 函数。
-- [文档目录](docs/index.zh-CN.md)还收录了[语言规范](docs/spec.zh-CN.md)、[内部结构](docs/internals.zh-CN.md)和[开发与测试](docs/contributing.zh-CN.md)。
+- 另见[编程模型](docs/model.zh-CN.md)、[平台限制](docs/support.zh-CN.md)、[版本记录](docs/releases.zh-CN.md)、[语言规范](docs/spec.zh-CN.md)、[内部结构](docs/internals.zh-CN.md)和[开发与测试](docs/contributing.zh-CN.md)。
 
 ## 状态
 

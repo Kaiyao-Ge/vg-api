@@ -144,7 +144,7 @@ The first command checks `main.vg` and `viewer.vg` separately. In the second rep
 - Install [`vg-language.vsix` for VS Code](docs/editor.md) and set `vg.executable` to the compiler's absolute path in a trusted workspace. The extension starts `vg lsp` for diagnostics, completion and navigation.
 - Follow the [installation guide](docs/install.md) and [tutorial](docs/tutorial.md), explore [compute](docs/compute.md) and [graphics](docs/graphics.md), or look up a [library function](docs/library.md) or [diagnostic](docs/errors.md).
 - Use [`vg build`](docs/cli.md) to create a standalone program. To call VG from C++, [`vg_add_module`](docs/interop.md) generates a C++ interface. VG can also call C and C++ functions.
-- See the [documentation index](docs/index.md) for the [language specification](docs/spec.zh-CN.md) (in Chinese), [internals](docs/internals.md) and [build and test instructions](docs/contributing.md).
+- See the [programming model](docs/model.md), [platform limits](docs/support.md), [release notes](docs/releases.md), [language specification](docs/spec.md), [internals](docs/internals.md) and [build and test instructions](docs/contributing.md).
 
 ## Status
 

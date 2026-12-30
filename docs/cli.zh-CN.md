@@ -8,7 +8,7 @@
 |---|---|
 | `vg run 源文件 [选项] [-- 参数]` | 编译并运行。`--` 之后的参数交给程序 |
 | `vg build 源文件 [选项]` | 编译成独立程序，打印可执行文件的路径 |
-| `vg check 文件...\|目录 [选项]` | [分别检查各入口及其导入](#check)，默认不写文件 |
+| `vg check 路径... [选项]` | [分别检查各入口及其导入](#check)。可指定一个或多个文件或目录，默认不写文件 |
 | `vg lsp` | 启动[语言服务器](editor.zh-CN.md)，通过标准输入输出通信 |
 | `vg module 源文件 --export 函数... --out 文件夹` | 生成 C++ 程序可以调用的模块，见[与 C 和 C++ 互相调用](interop.zh-CN.md) |
 | `vg emit 源文件 --out 文件夹 [选项]` | 写出编译产物，供查看和测试。源文件写 `-` 时从标准输入读取。[会直接覆盖同名文件](#output) |
@@ -18,7 +18,7 @@
 
 | 选项 | 适用于 | 作用 |
 |---|---|---|
-| `--target vulkan\|native` | 全部 | `gpu` 函数在哪里运行。默认 `vulkan` |
+| `--target 目标` | 全部 | 选择并行循环的[运行目标](#目标)，可选 `vulkan`（默认）或 `native` |
 | `--out 文件夹` | `run`、`build`、`module`、`emit` | 输出位置。`run` 和 `build` 默认使用 VG 目录下的 `dist/<目标>/<源文件主名>/` |
 | `--native 文件` | `run`、`build`、`check` | 加入实现 `extern cpu` 函数的 C 或 C++ 源文件，可以重复。`check` 逐个检查这些文件，不链接 |
 | `--abi` | `emit` | 为源文件及其导入中的每个 `extern cpu` 声明写出 [C 原型和符号列表](interop.zh-CN.md#abi)。不能与 `--export`、`--after`、`--no-fuse` 或 `--reference` 同用 |
@@ -27,7 +27,7 @@
 | `--json` | `check` | 向标准输出写一份 JSON 报告 |
 | `--plan` | `check` | 报告中加入[静态派发计划](#explain)。自动启用 `--json` |
 | `--after 位置` | `emit` | 在 `typed`、`access`、`streams`、`logical`、`target` 或 `plan` 后停止，在输出文件夹写入 `位置.ir` |
-| `--no-fuse` | `emit` | 不合并循环和绘制 |
+| `--no-fuse` | `emit` | 不把循环识别为 `map` 运算，也不合并循环和绘制 |
 | `--reference` | `emit` | 用库中的顺序定义计算整数求和与扫描，也保留能够证明安全的下标检查 |
 
 <a id="check"></a>
@@ -107,7 +107,7 @@ $report.entries[0].plan[0].schedule
 | `vulkan` | 在显卡上计算和绘制 | 支持 Vulkan 1.3 的显卡驱动 |
 | `native` | 在 CPU 上执行，不支持图形。`gpu` 函数不能使用向量和矩阵 | 无 |
 
-独立程序的可达代码中没有派发、图像、网格和绘制时，按 `native` 构建。C++ 模块保留所选目标。两种目标的 `cpu` 函数都能使用向量和矩阵。
+独立程序的可达代码中没有派发、图像、网格和绘制时，按 `native` 构建。C++ 模块保留所选目标。两种目标的 `cpu` 函数都能使用向量和矩阵。系统要求见[平台支持与限制](support.zh-CN.md)。
 
 ## 程序的选项
 

@@ -4,7 +4,7 @@
 
 改动一行代码，可能多一次派发，拆开一个渲染通道，或让 CPU 等待显卡。前四个例子改动源码，最后一个保留[《潮汐遗迹》](../examples/graphics/tide/README.zh-CN.md)的源码，只改编译设置。
 
-在[网页版](https://kaiyao-ge.github.io/vg-api/zh-CN/md_docs_2process.html)中可以切换两个版本。把鼠标移到某一步上，或按 Tab 键选中它，就能看到对应的源码行。展开代码下方的 JSON，可以查看这段代码在 [Vulkan 计划](cli.zh-CN.md#explain)中对应的批次。在解压得到的 `vg` 文件夹或仓库根目录运行下面的命令可以查看完整计划。
+在[网页版](https://kaiyao-ge.github.io/vg-api/zh/process/)中可以切换两个版本。把鼠标移到某一步或对应源码行上，两处会一起高亮。也可以用 Tab 键选择。展开代码下方的 JSON，可以查看这段代码在 [Vulkan 计划](cli.zh-CN.md#explain)中对应的批次。在解压得到的 `vg` 文件夹或仓库根目录运行下面的命令可以查看完整计划。
 
 ```powershell
 .\vg check examples/compute/pressure.vg --target vulkan --plan

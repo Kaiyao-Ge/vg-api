@@ -205,7 +205,9 @@ cpu void main() {
 .\vg run demo.vg -- --headless --frames 30
 ```
 
-最后一帧写入当前目录的 `preview.png`。
+VG 把最后一帧写入当前目录的 `preview.png`，覆盖原来的预览图。第 30 帧中，亮环所在的位置就是波峰。
+
+![第 30 帧中围绕画面中心的蓝色圆环](../assets/tutorial-waves.png)
 
 ## 8　绘制三角形
 
@@ -239,7 +241,13 @@ cpu void main() {
 - `rasterize` 得到三角形覆盖的像素，循环对每个像素执行一次。`f.color` 是三个顶点的颜色在这个像素处的插值。
 - `f.emit` 写入像素。新图像的四个分量都是 0，`clear` 先把它填成不透明的深色。
 
-绘制也是一个 `parallel for`，着色器、绑定和管线由 VG 生成。
+绘制也是一个 `parallel for`，着色器、绑定和管线由 VG 生成。三角形静止不动，保存一帧就能看到三种颜色怎样过渡。
+
+```powershell
+.\vg run demo.vg -- --headless --frames 1
+```
+
+![三角形的顶角是橙色，左下角是蓝色，右下角是绿色](../assets/tutorial-triangle.png)
 
 ## 9　计算和绘制用同一份数据
 
@@ -299,6 +307,10 @@ cpu void main() {
 ```powershell
 .\vg run demo.vg -- --headless --frames 60
 ```
+
+![第 60 帧中从中心散开的蓝色光点](../assets/tutorial-particles.png)
+
+画面中心留了一块空白，因为最慢的光点速度也有 `0.1`。试着改用 `--frames 30`，看看中心的空白会缩小多少。
 
 ## 接下来
 

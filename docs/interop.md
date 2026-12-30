@@ -48,7 +48,7 @@ The result is `42`. The `--native scale.c` option adds the C source file. The in
 - The pointers are valid only during this call. The function must not keep the pointers and must not throw C++ exceptions.
 - Write a C++ implementation inside `extern "C"`.
 
-For the complete rules, see [section 9 of the specification](spec.zh-CN.md#s9) (in Chinese).
+For the complete rules, see [section 9 of the specification](spec.md#s9).
 
 <a id="abi"></a>
 ### Checking a native implementation

@@ -1,6 +1,6 @@
 # 库参考
 
-[English](library.md)
+[English](library.md) · [数值](#数值) · [向量和矩阵](#向量和矩阵) · [数组](#数组) · [图像](#图像) · [绘制](#绘制) · [帧和输出](#帧和输出) · [system.vg](#system) · [image.vg](#image) · [input.vg](#input)
 
 本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对于写有 `import` 的文件。例如，把 `demo.vg` 放在仓库根目录或解压得到的 `vg` 文件夹里，就可以在 `demo.vg` 中这样写。
 
@@ -9,6 +9,8 @@ import "lib/image.vg";
 ```
 
 签名中 `F` 表示 `float` 或任意一种浮点向量，`V` 表示浮点向量，`T` 表示元素或像素类型。对向量，数值函数逐分量计算，可以混用一种向量和 `float`。需要 `float` 的位置可以写整数。
+
+形参写作 `Image<float>& a` 时，传入 `&a`。[原生函数](interop.zh-CN.md)用 `in` 表示读取数组，用 `out` 表示填充数组。两种情况都直接传入数组名，例如 `readFloats(path, a)`。
 
 除非另有说明，函数在 `cpu` 和 `gpu` 代码中都能使用，但仍受[运行目标](cli.zh-CN.md#目标)限制。两种目标的 `cpu` 函数都能使用向量和矩阵。在 `gpu` 函数中使用这些类型需要 `vulkan`。
 
@@ -56,7 +58,9 @@ import "lib/image.vg";
 
 ### min, max, clamp
 
-`F min(F a, F b)`、`F max(F a, F b)`、`F clamp(F x, F low, F high)`。较小值、较大值、截断到 `low` 至 `high`。整数也可以使用。`clamp` 要求 `low` 不大于 `high`。
+`F min(F a, F b)`、`F max(F a, F b)`、`F clamp(F x, F low, F high)`。较小值、较大值、截断到 `low` 至 `high`。`clamp` 要求 `low` 不大于 `high`。
+
+`int min(int a, int b)`、`int max(int a, int b)`、`int clamp(int x, int low, int high)`。对整数做同样的运算。
 
 对整个数组写 `max(a)`，见[数组](#sum-max-dot)。
 
@@ -90,15 +94,23 @@ import "lib/image.vg";
 
 ### mat4
 
-由四列 `vec4` 构造。`m.x` 至 `m.w` 是各列。`m*v` 变换向量。乘积 `(a*b)*v` 先用 `b` 再用 `a`。
+由四列 `vec4` 构造。`m.x` 至 `m.w` 是各列。
 
 ### mat3
 
-`struct mat3 { vec3 x; vec3 y; vec3 z; }`，三个字段是各列，写作 `mat3{x, y, z}`。支持 `mat3*vec3`、`mat3*mat3` 和 `transpose`。
+`struct mat3 { vec3 x; vec3 y; vec3 z; }`，三个字段是各列，写作 `mat3{x, y, z}`。
+
+### operator*
+
+`vec3 operator*(mat3 m, vec3 v)`、`vec4 operator*(mat4 m, vec4 v)`。写作 `m*v`，用矩阵变换向量。
+
+`mat3 operator*(mat3 a, mat3 b)`、`mat4 operator*(mat4 a, mat4 b)`。乘积 `(a*b)*v` 先用 `b` 再用 `a`。
 
 ### dot
 
 `float dot(V a, V b)`。内积。两个数组的内积见[数组](#sum-max-dot)。
+
+`int dot(int a, int b)`、`float dot(float a, float b)`。对两个数，`dot(a, b)` 就是 `a*b`。
 
 ### length, distance, normalize
 
@@ -118,7 +130,9 @@ import "lib/image.vg";
 
 ### transpose, inverse
 
-`mat4 transpose(mat4 m)`、`mat4 inverse(mat4 m)`。转置和逆矩阵。求逆要求矩阵可逆。
+`mat3 transpose(mat3 m)`、`mat4 transpose(mat4 m)`。交换矩阵的行和列。
+
+`mat4 inverse(mat4 m)`。求逆矩阵，要求矩阵可逆。
 
 ### tangentFrame
 
@@ -230,7 +244,7 @@ cpu void main() {
 
 ### copy
 
-`void copy(z, &a)`。把深度图像存入同样大小的 `Image<float, f32>`，例如阴影图的一层 `&shadows[k]`。
+`void copy(Depth z, Image<float>& a)`。把深度图像存入同样大小的 `Image<float, f32>`，例如阴影图的一层 `&shadows[k]`。
 
 ### linear
 
@@ -252,7 +266,7 @@ cpu void main() {
 
 `instances(mesh, items, project, payload, destination)`。为数组 `items` 的每一项画一次网格。`project(vertex, item)` 返回位置，`payload(vertex, item)` 返回传给片元的属性值，可以是结构体，也可以是一个数或向量。
 
-在 `destination` 之前加一个实参 `view` 时，`project(vertex, item, view)` 多收到这个值。
+`instances(mesh, items, project, payload, view, destination)`。这种写法把 `view` 传给 `project(vertex, item, view)`，传给 `payload` 的实参不变。
 
 ### coverage, instance
 
@@ -347,9 +361,13 @@ cpu void main() {
 
 `Array<float> loadFloats(string path, int limit)`。读取整个文件。文件为空或超过 `limit` 个数时程序报错结束。
 
-`int floatCount(string path)`、`void readFloats(string path, a)`、`void writeFloats(string path, a)`、`void appendFloats(string path, a)`。数的个数、读满数组 `a`、写出、追加。`readFloats` 要求文件中数的个数与数组长度相同。
+`int floatCount(string path)` 返回文件里的数值个数。
 
-`void replaceFloats(string path, a)` 将数组写入同一目录下的新文件，成功关闭后以原子方式将其重命名为 `path`。调用失败时，`path` 处已有的文件保持不变。替换只影响 `path` 对应的目录项（若为符号链接，替换链接本身），其他硬链接仍指向旧文件，新文件的权限可能与旧文件不同。
+`void readFloats(string path, out Array<float> a)` 从文件读满数组，要求文件中的数值个数与数组长度相同。
+
+`void writeFloats(string path, in Array<float> a)` 把数组写到文件里。`void appendFloats(string path, in Array<float> a)` 把数组追加到文件末尾。
+
+`void replaceFloats(string path, in Array<float> a)` 将数组写入同一目录下的新文件，成功关闭后以原子方式将其重命名为 `path`。调用失败时，`path` 处已有的文件保持不变。替换只影响 `path` 对应的目录项（若为符号链接，替换链接本身），其他硬链接仍指向旧文件，新文件的权限可能与旧文件不同。
 
 文件是小端 32 位浮点数，没有文件头。读写时遇到 NaN 或无穷大都报错。
 
@@ -368,11 +386,15 @@ cpu void main() {
 
 ### pngSize, readPng, storePng
 
-`void pngSize(string path, shape)`、`void readPng(string path, int w, int h, rgba)`、`void storePng(string path, int w, int h, rgba)`。以 0 至 255 的整数数组读写 PNG。`shape` 有两项，依次为宽和高。`rgba` 每个像素四项。`storePng` 只取每个数的低 8 位，需要先限制到 0 至 255。
+`void pngSize(string path, out Array<int> shape)` 把宽和高依次写入长度为 2 的数组。
+
+`void readPng(string path, int w, int h, out Array<int> rgba)` 按红、绿、蓝、透明度的顺序为每个像素读出四个 0 至 255 的整数。
+
+`void storePng(string path, int w, int h, in Array<int> rgba)` 按同样的顺序写出像素。每个数只取低 8 位，需要先限制到 0 至 255。
 
 ### writePgm
 
-`void writePgm(string path, int w, int h, pixels)`。写出 16 位灰度图。
+`void writePgm(string path, int w, int h, in Array<int> pixels)`。写出 16 位灰度图。
 
 <a id="input"></a>
 ## input.vg

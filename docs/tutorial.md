@@ -205,7 +205,9 @@ cpu void main() {
 .\vg run demo.vg -- --headless --frames 30
 ```
 
-The last frame is written to `preview.png` in the current folder.
+VG writes the last frame to `preview.png` in the current folder, replacing any previous preview. At frame 30, the bright rings mark the peaks of the wave.
+
+![Blue rings around the center of the image at frame 30](../assets/tutorial-waves.png)
 
 ## 8. Drawing a triangle
 
@@ -239,7 +241,13 @@ cpu void main() {
 - `rasterize` gives the pixels that the triangle covers, and the loop runs once for each of them. `f.color` is the interpolated value of the three vertex colors at this pixel.
 - `f.emit` writes the pixel. All four components of a new image are 0, so `clear` first fills it with an opaque dark color.
 
-Drawing is a `parallel for` as well. VG generates the shaders, the bindings and the pipeline.
+Drawing is a `parallel for` as well. VG generates the shaders, the bindings and the pipeline. The triangle stays still, so one frame is enough to see how the colors blend.
+
+```powershell
+.\vg run demo.vg -- --headless --frames 1
+```
+
+![Triangle with an orange top, blue lower left and green lower right](../assets/tutorial-triangle.png)
 
 ## 9. Computing and drawing with the same data
 
@@ -299,6 +307,10 @@ cpu void main() {
 ```powershell
 .\vg run demo.vg -- --headless --frames 60
 ```
+
+![Blue points spreading out from the center at frame 60](../assets/tutorial-particles.png)
+
+The center is empty because even the slowest points move at a speed of at least `0.1`. Try `--frames 30` and look for a smaller gap.
 
 ## Next steps
 

@@ -4,9 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -16,28 +19,64 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: docs/site/package-lock.json
 
-      - name: Build VG
+      - name: Build the current compiler and check the Markdown
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build libpng-dev libglm-dev libvulkan-dev libx11-dev
+          sudo apt-get install -y --no-install-recommends cmake ninja-build libpng-dev
           cmake -P cmake/llvm.cmake
-          cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DVulkan_INCLUDE_DIR=OFF
           cmake --build build/cmake --target install
+          python3 -m unittest tests.test_docs
 
-      # Ubuntu 24.04 has an older version.
-      - name: Write the pages with Doxygen 1.10
+      - name: Build the release manual at its last editorial snapshot
         run: |
-          curl -sSfL https://github.com/doxygen/doxygen/releases/download/Release_1_10_0/doxygen-1.10.0.linux.bin.tar.gz |
-            tar xz -C build
-          python3 docs/site/build.py build/doxygen-1.10.0/bin/doxygen
+          snapshot=$(git log -1 --first-parent --format=%H -- docs/site/release.txt)
+          tag=$(head -1 docs/site/release.txt)
+          export VG_DOCS_REVISION="$snapshot"
+          git diff --exit-code "$tag" "$snapshot" -- compiler runtime lib
+          if [ "$snapshot" = "$(git rev-parse HEAD)" ]; then
+            python3 docs/site/build.py
+          else
+            mkdir "$RUNNER_TEMP/manual"
+            git archive "$snapshot" | tar -x -C "$RUNNER_TEMP/manual"
+            (
+              cd "$RUNNER_TEMP/manual"
+              if git -C "$GITHUB_WORKSPACE" diff --quiet "$snapshot" HEAD -- compiler runtime lib cmake CMakeLists.txt; then
+                mkdir -p build
+                cp -r "$GITHUB_WORKSPACE/build/vg" build/
+              else
+                cmake -P cmake/llvm.cmake
+                cmake -S . -B build/cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DVulkan_INCLUDE_DIR=OFF
+                cmake --build build/cmake --target install
+              fi
+              python3 docs/site/build.py
+            )
+            mkdir -p build/docs
+            cp -r "$RUNNER_TEMP/manual/build/docs/vg-api" build/docs/
+          fi
+
+      - name: Build development pages and test both editions
+        run: |
+          python3 docs/site/build.py --dev
+          node build/site/node_modules/playwright/cli.js install --with-deps chromium
+          node build/site/check.mjs
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
-          path: build/docs
+          path: build/docs/vg-api
 
   deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15

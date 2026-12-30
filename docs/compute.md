@@ -2,7 +2,7 @@
 
 [中文](compute.zh-CN.md)
 
-Use `--target native` for scalar and array computations on the CPU. Both targets support vectors and matrices in `cpu` functions. Using these types in `gpu` functions requires `vulkan`. See the [target comparison](cli.md#targets) and the [language specification](spec.zh-CN.md) (in Chinese).
+Use `--target native` for scalar and array computations on the CPU. Both targets support vectors and matrices in `cpu` functions. Using these types in `gpu` functions requires `vulkan`. See the [target comparison](cli.md#targets) and the [language specification](spec.md).
 
 ## Functions and where they run
 

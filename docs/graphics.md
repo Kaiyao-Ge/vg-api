@@ -78,7 +78,7 @@ Mesh<Vertex> triangle = { {vec3(0,1,0), vec3(0,0,1)}, {vec3(-1,-1,0), vec3(0,0,1
 Mesh<Vertex> model = load("model.bin");
 ```
 
-A vertex is an ordinary struct. Without indices, every three vertices form a triangle. CPU code can create a mesh from arrays with `mesh(vertices)` or `mesh(vertices, indices)`. A GPU loop can compute these arrays. `load` reads vertex data without a file header. [Section 11.1 of the specification](spec.zh-CN.md#s11) (in Chinese) describes the layout.
+A vertex is an ordinary struct. Without indices, every three vertices form a triangle. CPU code can create a mesh from arrays with `mesh(vertices)` or `mesh(vertices, indices)`. A GPU loop can compute these arrays. `load` reads vertex data without a file header. [Section 11.1 of the specification](spec.md#s11) describes the layout.
 
 `parallel for (auto v : mesh.vertices)` modifies the vertices one by one.
 

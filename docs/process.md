@@ -4,7 +4,7 @@
 
 A change of one line can add a GPU dispatch, split a render pass or make the CPU wait. The first four examples change the source. The last example keeps the code in [Tidal Ruins](../examples/graphics/tide/README.md) fixed and changes a compiler setting.
 
-On the [web page](https://kaiyao-ge.github.io/vg-api/md_docs_2process.html) you can switch between versions. Hover over a step or focus it with Tab to find its source line. Expand the JSON below the code to see the corresponding batches from the [Vulkan plan](cli.md#explain). To inspect a complete plan, run the following command from the unpacked `vg` folder or the repository root.
+On the [web page](https://kaiyao-ge.github.io/vg-api/process/) you can switch between versions. Hover over a step or its source line to highlight both. You can also use Tab. Expand the JSON below the code to see the corresponding batches from the [Vulkan plan](cli.md#explain). To inspect a complete plan, run the following command from the unpacked `vg` folder or the repository root.
 
 ```powershell
 .\vg check examples/compute/pressure.vg --target vulkan --plan

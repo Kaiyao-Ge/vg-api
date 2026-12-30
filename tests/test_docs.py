@@ -1,12 +1,12 @@
-"""The links and programs of the documentation and the program versions in docs/process.md. A page has the same
-headings, programs and measurements in both languages. Every public function and struct name of lib/ needs a heading in
-docs/library.md."""
+"""Check both editions against each other, the compiler and the library. Run the documented programs and compare the
+plans of the versions in docs/process.md."""
 from pathlib import Path
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.parse import unquote
 
 from . import tools
 from .cases import each
@@ -16,23 +16,27 @@ sys.path.insert(0, str(tools.HERE / "docs/site"))
 import build as site_build  # noqa: E402
 import process  # noqa: E402
 
-SITE_PAGES = [path for folder in ("docs", "examples", "tests") for path in sorted((tools.HERE / folder).rglob("*.md"))]
+DOCS = tools.HERE / "docs"
+
+
+def site_pages():
+    yield from DOCS.glob("*.md")
+    for root in (tools.EXAMPLES, tools.HERE / "tests"):
+        for folder, dirs, files in root.walk():
+            dirs[:] = [d for d in dirs if d not in ("build", "dist", "node_modules")]
+            yield from (folder / name for name in files if name.endswith(".md"))
+
+
+SITE_PAGES = sorted(site_pages())
 PAGES = [tools.HERE / "README.md", tools.HERE / "README.zh-CN.md", *SITE_PAGES]
-CHINESE = [path for path in PAGES if path.name.endswith(".zh-CN.md")]
+ENGLISH = [path for path in PAGES if not path.name.endswith(".zh-CN.md")]
 FENCED = re.compile(r"^```.*?^```$", re.S | re.M)
+PROGRAM = re.compile(r"^```(?:cpp|vg)\n(.*?)^```$(?:\s*^```text\n(.*?)^```$)?", re.S | re.M)
 
-
-def english(path):
-    return path.with_name(path.name.replace(".zh-CN", ""))
-
-
-# The programs, each with the output in the text block directly after it, if any. A page has the same programs in both
-# languages, so the Chinese ones count only without an English page.
+# Run each program once. A text block directly after it gives the expected output.
 PROGRAMS = {f"{path.relative_to(tools.HERE).as_posix().replace('/', '_')} {k}": (program[1], program[2])
-            for path in PAGES
-            if path not in CHINESE or not english(path).exists() for k, program in enumerate(
-    re.finditer(r"^```cpp\n(.*?)^```$(?:\s*^```text\n(.*?)^```$)?", path.read_text(encoding="utf8"), re.S | re.M), 1)
-    if "cpu void main()" in program[1] and "extern cpu" not in program[1]}
+            for path in ENGLISH for k, program in enumerate(PROGRAM.finditer(path.read_text(encoding="utf8")), 1)
+            if re.search(r"\bcpu\s+void\s+main\s*\(\s*\)", program[1]) and "extern cpu" not in program[1]}
 
 
 def anchors(path):
@@ -51,36 +55,47 @@ def common(path):
     return re.findall(r"^#+ ", FENCED.sub("", text), re.M), code, sorted(re.findall(r"\d+\.\d+", text))
 
 
+def types(result, parameters):
+    """Ignore parameter names, retaining the order, direction and writable borrows."""
+    return [result, *(re.sub(r"\w+$", "", arg.strip()).strip() for arg in parameters.split(",") if arg.strip())]
+
+
+def matches(declared, documented):
+    """The reference uses F for a lifted float operation and V for the vector overloads. VG infers auto types."""
+    aliases = {"F": ("float",), "V": ("vec2", "vec3", "vec4")}
+    for src, doc in zip(declared, documented):
+        if src in ("auto", "auto&"):
+            if src.endswith("&") != doc.endswith("&"):
+                return False
+        elif src not in aliases.get(doc, (doc,)):
+            return False
+    return len(declared) == len(documented)
+
+
 class DocsTest(unittest.TestCase):
     def test_site_pages(self):
-        self.assertEqual(set(SITE_PAGES), set(site_build.documents()))
-        # This link resolves inside the checkout but would fail in the uploaded artifact.
-        self.assertFalse(site_build.site_file(site_build.SITE / "zh-CN/../../../README.zh-CN.md"))
-
-    def test_site_subpages(self):
         pages = site_build.documents()
-        for language, (folder, _, _) in site_build.LANGUAGES.items():
-            with self.subTest(language=language):
-                children = []
-                for parent in site_build.SUBPAGES:
-                    text = site_build.page_text(parent, language, pages)
-                    children.extend(re.findall(r'@subpage (\w+) "', text))
-                # Each project and benchmark guide belongs under one parent, even when linked several times.
-                expected = [page.stem for source, page in pages.items() if page.parent == folder
-                            and source.parent not in (tools.HERE / "docs", tools.EXAMPLES)]
-                self.assertCountEqual(children, expected)
+        self.assertCountEqual(pages, SITE_PAGES)
+        self.assertCountEqual(pages.values(), set(pages.values()))
+        self.assertEqual(pages[DOCS / "index.md"], "")
+        for path, route in pages.items():
+            if path in ENGLISH:
+                self.assertEqual(pages[path.with_suffix(".zh-CN.md")], f"zh/{route}".rstrip("/"), path)
 
     def test_languages(self):
-        for path in CHINESE:
-            if english(path).exists():
-                with self.subTest(page=path.relative_to(tools.HERE)):
-                    self.assertEqual(common(path), common(english(path)))
+        for path in PAGES:
+            other = path.with_suffix(".zh-CN.md") if path in ENGLISH else path.with_name(path.name.replace(".zh-CN", ""))
+            with self.subTest(page=path.relative_to(tools.HERE)):
+                self.assertTrue(other.is_file(), other)
+                self.assertTrue(f"]({other.name})" in path.read_text(encoding="utf8"), f"Missing link to {other.name}")
+                if path in ENGLISH:
+                    self.assertEqual(common(path), common(other))
 
     def test_links(self):
         for path in PAGES:
             text = FENCED.sub("", path.read_text(encoding="utf8"))
             for link in re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'<img [^>]*src="([^"]+)"', text):
-                file, _, anchor = link.partition("#")
+                file, _, anchor = unquote(link).partition("#")
                 if file.startswith(site_build.REPOSITORY):
                     target = tools.HERE / file.removeprefix(site_build.REPOSITORY)
                 elif "://" in link:
@@ -92,18 +107,60 @@ class DocsTest(unittest.TestCase):
                     if anchor:
                         self.assertIn(anchor, anchors(target))
 
+    def test_cli(self):
+        driver = (tools.HERE / "compiler/vg.cpp").read_text(encoding="utf8")
+        launcher = (tools.HERE / "runtime/app/launcher.cpp").read_text(encoding="utf8")
+        commands = re.findall(r"^ +vg ([\w-]+)", driver, re.M)
+        options = dict(re.findall(r'option\("(--[\w-]+)", "([^"]+)"\)', driver))
+        self.assertCountEqual(re.findall(r"^ +(--[\w-]+)", driver, re.M), options)
+        program = re.findall(r'arg == "(--[\w-]+)"', launcher)
+        for language in site_build.LANGUAGES:
+            with self.subTest(language=language):
+                text = (DOCS / f"cli{language}.md").read_text(encoding="utf8")
+                self.assertCountEqual(re.findall(r"^\| `vg ([\w-]+)", text, re.M), commands)
+                rows = re.findall(r"^\| `(--[\w-]+)[^`]*` \| ([^|\n]+) \|", text, re.M)
+                self.assertCountEqual([flag for flag, _ in rows], [*options, *program])
+                for flag, column in rows:
+                    if flag in options:
+                        applies = re.findall(r"`(\w+)`", column)
+                        if column in ("All commands", "全部"):
+                            applies = [c for c in commands if not c.startswith("--")]
+                        self.assertCountEqual(applies, options[flag].split(), flag)
+
+    def test_diagnostics(self):
+        codes = {code for folder in ("compiler", "runtime", "lib") for path in (tools.HERE / folder).rglob("*")
+                 if path.suffix in (".cpp", ".hpp", ".h", ".c", ".mm")
+                 for code in re.findall(r"\bE\d{4}\b", path.read_text(encoding="utf8"))}
+        for language in site_build.LANGUAGES:
+            with self.subTest(language=language):
+                text = (DOCS / f"errors{language}.md").read_text(encoding="utf8")
+                self.assertCountEqual(re.findall(r"^### (E\d{4}) ", text, re.M), codes)
+
     def test_library_reference_is_complete(self):
-        titles = re.findall(r"^### (.+)$", (tools.HERE / "docs/library.md").read_text(encoding="utf8"), re.M)
-        documented = {name for title in titles for name in title.split(", ")}
-        source = "".join(path.read_text(encoding="utf8") for path in tools.LIB.glob("*.vg"))
-        declared = set(re.findall(r"^(?:extern )?[cg]pu [\w<>]+ (\w+)\(|^struct (\w+)", source, re.M))
-        self.assertFalse({a or b for a, b in declared if not a.startswith("vg")} - documented)
+        source = "\n".join(path.read_text(encoding="utf8") for path in tools.LIB.glob("*.vg"))
+        signature = r"(?:([\w<>]+) )?(\w+[+*/-]?)\(([^()`]*)\)"
+        declared = re.findall(r"^(?:extern )?[cg]pu " + signature, source, re.M)
+        for language in site_build.LANGUAGES:
+            text = (DOCS / f"library{language}.md").read_text(encoding="utf8")
+            headings = {name for title in re.findall(r"^### (.+)$", text, re.M) for name in title.split(", ")}
+            self.assertLessEqual(set(re.findall(r"^struct (\w+)", source, re.M)), headings)
+            shown = {}
+            for result, name, args in re.findall("`" + signature + "`", text):
+                shown.setdefault(name, []).append(types(result, args))
+            for result, name, args in declared:
+                if name.startswith("vg"):
+                    continue
+                with self.subTest(language=language, declaration=f"{result} {name}({args})"):
+                    self.assertIn(name, headings)
+                    expected = types(result, args)
+                    self.assertTrue(any(matches(expected, doc) for doc in shown.get(name, [])), shown.get(name))
 
     def test_versions_show_their_steps(self):
         for language in site_build.LANGUAGES:
             pages = {}
             for program, entry, versions in process.examples(language):
                 name = program.relative_to(tools.EXAMPLES).as_posix()
+                self.assertEqual(len(versions), 2, name)
                 pages[name] = []
                 for label, *made in versions:
                     with self.subTest(example=name, version=label, language=language):
@@ -137,7 +194,7 @@ class DocsTest(unittest.TestCase):
 
     @each(PROGRAMS)
     def test_program(self, entry, source, prints):
-        graphics = "present(" in source
+        graphics = re.search(r"\bpresent\s*\(", source)
         if graphics and not DEVICE:
             self.skipTest("Set VG_TEST_VULKAN to a device")
         with tempfile.TemporaryDirectory() as folder:

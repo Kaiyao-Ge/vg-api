@@ -1,0 +1,30 @@
+---
+import { base, release } from '../site.json';
+const { siteTitleHref, locale } = Astro.locals.starlightRoute;
+const chinese = locale === 'zh';
+const home = chinese ? '/zh/' : '/';
+const path = Astro.locals.starlightRoute.id === '404' ? home : Astro.url.pathname.slice(base.length);
+---
+<a href={siteTitleHref} translate="no">VG</a>
+<select aria-label={chinese ? '文档版本' : 'Documentation version'} data-home={home}>
+  <option value={'/vg-api' + path} selected={base === '/vg-api'}>{release}</option>
+  <option value={'/vg-api/dev' + path} selected={base !== '/vg-api'}>{chinese ? '开发版' : 'Development'}</option>
+</select>
+<script>
+  const editions = document.querySelector<HTMLSelectElement>('.title-wrapper select');
+  editions?.addEventListener('change', async () => {
+    // A guide can be newer than the last release, or retired in development.
+    const target = editions.value;
+    const response = await fetch(target, { method: 'HEAD' }).catch(() => null);
+    const root = editions.selectedIndex ? '/vg-api/dev' : '/vg-api';
+    location.assign(response?.status === 404 ? root + editions.dataset.home : target + location.hash);
+  });
+  window.addEventListener('pageshow', () => {
+    if (editions) editions.selectedIndex = Array.from(editions.options).findIndex(option => option.defaultSelected);
+  });
+</script>
+<style>
+  a { color: var(--sl-color-white); font: 750 1.5rem/1 var(--sl-font); text-decoration: none; letter-spacing: -.04em; }
+  select { font: inherit; font-size: .875rem; color: var(--sl-color-gray-2); background: var(--sl-color-bg-nav);
+    border: none; margin-inline-start: .75rem; cursor: pointer; }
+</style>

@@ -5,10 +5,19 @@ for (const box of document.querySelectorAll(".process")) {
     versions.forEach((version, i) => version.hidden = i !== k);
     buttons.forEach((other, i) => other.setAttribute("aria-pressed", i === k));
   }));
-  for (const step of box.querySelectorAll("li[data-line]")) {
-    const rows = step.closest(".version").querySelectorAll(`.row[data-line="${step.dataset.line}"]`);
-    const mark = on => rows.forEach(row => row.classList.toggle("marked", on));
-    for (const event of ["mouseenter", "focus"]) step.addEventListener(event, () => mark(true));
-    for (const event of ["mouseleave", "blur"]) step.addEventListener(event, () => mark(false));
+  for (const version of versions) {
+    for (const step of version.querySelectorAll("li[data-line]")) {
+      const row = version.querySelector(`.row[data-line="${step.dataset.line}"]`);
+      if (!row) continue;
+      row.tabIndex = 0;
+      for (const item of [step, row]) {
+        const mark = () => {
+          const on = [step, row].some(element => element.matches(":focus, :hover"));
+          row.classList.toggle("marked", on);
+          step.classList.toggle("marked", on);
+        };
+        for (const event of ["mouseenter", "mouseleave", "focus", "blur"]) item.addEventListener(event, mark);
+      }
+    }
   }
 }

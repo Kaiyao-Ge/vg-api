@@ -257,9 +257,8 @@ install(DIRECTORY examples docs assets DESTINATION vg COMPONENT package EXCLUDE_
 install(FILES README.md README.zh-CN.md LICENSE DESTINATION vg COMPONENT package EXCLUDE_FROM_ALL)
 install(FILES runtime/extern.c DESTINATION vg/runtime COMPONENT package EXCLUDE_FROM_ALL)
 
-# The documentation as pages with a search field, in build/docs.
-find_program(DOXYGEN doxygen)
+# Building VG or installing a package does not require the website toolchain.
 find_package(Python3 COMPONENTS Interpreter)
-if(DOXYGEN AND Python3_FOUND)
-  add_custom_target(docs COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/docs/site/build.py" "${DOXYGEN}" VERBATIM)
+if(Python3_FOUND)
+  add_custom_target(docs COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/docs/site/build.py" VERBATIM)
 endif()

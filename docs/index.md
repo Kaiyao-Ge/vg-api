@@ -2,18 +2,20 @@
 
 [中文](index.zh-CN.md) · [Get started](#get-started) · [Examples](#explore-the-examples) · [Programming](#programming) · [Reference and development](#reference-and-development)
 
-VG is an experimental language for parallel computing and graphics. A `cpu` function can launch a `gpu` loop and read its results. VG transfers the data and waits when the results are needed.
+VG is an experimental language for parallel programming across CPUs and GPUs. A `cpu` function can call `gpu` functions to update a million particles and draw them from the same array. Both steps use `parallel for` loops. VG manages data transfers and synchronization.
 
 <a id="getting-started"></a>
 ## Get started
 
-[Install VG v0.3.0](install.md) on Windows or Linux x86-64. Both packages include the VG examples and documentation. On Apple silicon with macOS 26 or later, [build the developer preview from source](install.md#macos).
+[Install VG v0.3.0](install.md) on Windows or Linux x86-64. On Apple silicon with macOS 26 or later, [build the developer preview](install.md#macos).
 
-Open a terminal in the unpacked `vg` folder or the repository root after compiling VG. On Linux and macOS, use `./vg`. This first command runs entirely on the CPU and prints `84`.
+Open a terminal in the `vg` folder from the download or the preview. If you built VG with CMake, use the repository root. On Linux and macOS, replace `.\vg` with `./vg`.
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
 ```
+
+This runs [arrays.vg](../examples/compute/arrays.vg) on the CPU and prints `84`. Omit `--target native` to try the same example on a Vulkan 1.3 device. See [platform support and limitations](support.md) to choose a target.
 
 ### Write your first loop
 
@@ -40,19 +42,21 @@ cpu void main() {
 .\vg run squares.vg --target native
 ```
 
-Omit `--target native` to run `fill` on a Vulkan 1.3 device. Both targets print the same value.
-
-[Set up VS Code](editor.md) for diagnostics, completion and navigation, or go straight to the [tutorial](tutorial.md) to update and draw particles.
+The `&` in `fill(&numbers)` lets `fill` modify the array. Explore the [programming model](model.md) to see what happens when iterations read neighboring elements. [Set up VS Code](editor.md) or start the [tutorial](tutorial.md) to build a particle animation.
 
 ## Explore the examples
 
-[Browse the examples](../examples/README.md) by topic or try a complete project.
+[Browse the examples](../examples/README.md) by topic. With Vulkan, run [a million particles](../examples/simulation/flow/main.vg) and press Esc to quit.
 
-![Sunlight and reflections in Tidal Ruins](../assets/tide.png)
+```powershell
+.\vg run examples/simulation/flow/main.vg
+```
 
 - [Byte-level GPT-2](../examples/compute/gpt/README.md) trains on a text file and generates text.
 - [Tidal Ruins](../examples/graphics/tide/README.md) shows how editing the terrain changes the lighting and reflections.
 - [Fluid simulation](../examples/simulation/fluid/README.md) records your brush strokes and replays them.
+
+![Sunlight and reflections in Tidal Ruins](../assets/tide.png)
 
 <a id="using-vg"></a>
 ## Programming
@@ -60,14 +64,16 @@ Omit `--target native` to run `fill` on a Vulkan 1.3 device. Both targets print 
 - Learn how [compute](compute.md) handles neighboring reads, reductions and filters. See how [graphics](graphics.md) turns meshes into pixels. Drawing requires Vulkan, even offscreen.
 - Use [`vg check`](cli.md#check) to check a file or directory. Look up a diagnostic in [Errors and troubleshooting](errors.md).
 - Add [`--plan`](cli.md#explain) to see the planned reads, writes and dispatches. [How programs are compiled](process.md) traces the steps back to the source.
-- See when VG can change a [matrix layout](performance.md#matrices-that-are-read-across-their-rows), [schedule a loop across CPU threads](performance.md#how-native-runs-two-dimensional-loops) or [reuse a result](performance.md#reusing-a-result-across-calls). [Measure a run](performance.md#measuring) to see how much work it did.
+- [Measure a Vulkan run](performance.md#measuring) to see the number of dispatches, bytes transferred and calls to wait for the GPU.
 
 <a id="reference"></a>
 ## Reference and development
 
-- Look up [library functions](library.md), [command-line options](cli.md) or the [language specification](spec.zh-CN.md) (in Chinese).
+- Look up [library functions](library.md), [command-line options](cli.md) or the [language specification](spec.md).
 - [Call C or C++ from VG, or use VG in a C++ project](interop.md).
 - <a id="developing-vg"></a>Explore the [compiler and runtime](internals.md) and learn to [build, test and generate the documentation](contributing.md).
 
 <a id="current-status"></a>
-The language and its rules may change. The [target comparison](cli.md#targets) lists which programs can run on the CPU alone.
+Read the [release notes](releases.md) and [roadmap](roadmap.md) to see what has shipped and what is under consideration.
+
+[GitHub](https://github.com/Kaiyao-Ge/vg-api) · [Releases](https://github.com/Kaiyao-Ge/vg-api/releases) · [Issues](https://github.com/Kaiyao-Ge/vg-api/issues)

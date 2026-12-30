@@ -8,7 +8,7 @@
 |---|---|
 | `vg run SOURCE [OPTION]... [-- ARGUMENT...]` | Compiles and runs. The arguments after `--` are passed to the program |
 | `vg build SOURCE [OPTION]...` | Compiles to a standalone program and prints the path of the executable file |
-| `vg check FILE...\|DIR [OPTION]...` | [Checks each entry and its imports](#check). By default it writes no files |
+| `vg check PATH... [OPTION]...` | [Checks each entry and its imports](#check). Give one or more files or directories. By default it writes no files |
 | `vg lsp` | Starts the [language server](editor.md) on standard input and output |
 | `vg module SOURCE --export FUNCTION... --out FOLDER` | Generates a module that a C++ program can call, see [Calling C and C++, and being called](interop.md) |
 | `vg emit SOURCE --out FOLDER [OPTION]...` | Writes compiler output for inspection. Use `-` as `SOURCE` to read standard input. [Replaces files with matching names](#output) |
@@ -18,7 +18,7 @@
 
 | Option | Applies to | Effect |
 |---|---|---|
-| `--target vulkan\|native` | All commands | Where `gpu` functions run. The default is `vulkan` |
+| `--target TARGET` | All commands | Selects the [target](#targets) for parallel loops. Use `vulkan` (default) or `native` |
 | `--out FOLDER` | `run`, `build`, `module`, `emit` | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the VG directory |
 | `--native FILE` | `run`, `build`, `check` | Adds C or C++ source implementing `extern cpu` functions. Repeat for multiple files. With `check`, checks each file without linking |
 | `--abi` | `emit` | Writes the [C prototypes and symbol list](interop.md#abi) for all `extern cpu` declarations in the source and its imports. Incompatible with `--export`, `--after`, `--no-fuse` and `--reference` |
@@ -27,7 +27,7 @@
 | `--json` | `check` | Writes a single JSON report to standard output |
 | `--plan` | `check` | Adds the [static dispatch plan](#explain) to the report. Implies `--json` |
 | `--after PLACE` | `emit` | Stops at `typed`, `access`, `streams`, `logical`, `target` or `plan` and writes `PLACE.ir` in the output folder |
-| `--no-fuse` | `emit` | Does not fuse loops or merge draws |
+| `--no-fuse` | `emit` | Disables recognition of loops as `map` operations, loop fusion and draw merging |
 | `--reference` | `emit` | Computes integer sums and scans with the sequential definitions in the library, and also keeps the bounds checks of accesses that can be proved safe |
 
 <a id="check"></a>
@@ -107,7 +107,7 @@ Use `--dump-plan` with `build` or `run` for a text summary. Set `VG_TRACE=1` whe
 | `vulkan` | Compute and draw on the GPU | A GPU driver that supports Vulkan 1.3 |
 | `native` | Run on the CPU, without support for graphics. `gpu` functions cannot use vectors and matrices | Nothing |
 
-A standalone program with no reachable dispatches, images, meshes or draws is built as `native`. C++ modules keep the selected target. On either target, `cpu` functions can use vectors and matrices.
+A standalone program with no reachable dispatches, images, meshes or draws is built as `native`. C++ modules keep the selected target. On either target, `cpu` functions can use vectors and matrices. See [platform support and limitations](support.md) for system requirements.
 
 ## Program options
 

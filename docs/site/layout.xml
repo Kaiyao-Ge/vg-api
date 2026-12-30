@@ -1,8 +1,0 @@
-<doxygenlayout version="1.0">
-  <navindex>
-    <tab type="mainpage" visible="no" title=""/>
-    <tab type="pages" visible="yes" title="" intro=""/>
-    <tab type="classes" visible="no" title=""/>
-    <tab type="filelist" visible="yes" title="" intro=""/>
-  </navindex>
-</doxygenlayout>

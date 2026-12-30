@@ -1,6 +1,6 @@
 # Library reference
 
-[中文](library.zh-CN.md)
+[中文](library.zh-CN.md) · [Numbers](#numbers) · [Vectors and matrices](#vectors-and-matrices) · [Arrays](#arrays) · [Images](#images) · [Drawing](#drawing) · [Frames and output](#frames-and-output) · [system.vg](#system) · [image.vg](#image) · [input.vg](#input)
 
 This page lists the functions that are built into the language and the functions of the standard library `lib/`. The numeric functions and the graphics functions are available automatically. [system.vg](../lib/system.vg), [image.vg](../lib/image.vg) and [input.vg](../lib/input.vg) must be imported. Paths are relative to the importing file. For example, if `demo.vg` is in the repository root or the unpacked `vg` folder, write this in `demo.vg`.
 
@@ -9,6 +9,8 @@ import "lib/image.vg";
 ```
 
 In the signatures, `F` stands for `float` or any floating-point vector, `V` for a floating-point vector and `T` for the type of an element or pixel. For vectors, the numeric functions work on each component, and you can mix one vector type with `float`. You can write an integer where a `float` is needed.
+
+For a parameter such as `Image<float>& a`, pass `&a`. For [native functions](interop.md), `in` marks an array the function reads and `out` an array it fills. Pass just the array name in either case, as in `readFloats(path, a)`.
 
 Unless stated otherwise, functions are available in both `cpu` and `gpu` code, subject to the [target limits](cli.md#targets). On either target, `cpu` functions can use vectors and matrices. In `gpu` functions those types require `vulkan`.
 
@@ -56,7 +58,9 @@ If an argument has a value that does not meet a requirement stated with "must", 
 
 ### min, max, clamp
 
-`F min(F a, F b)`, `F max(F a, F b)`, `F clamp(F x, F low, F high)`. The smaller value, the larger value, and `x` limited to the range from `low` to `high`. They also work with integers. For `clamp`, `low` must not be greater than `high`.
+`F min(F a, F b)`, `F max(F a, F b)`, `F clamp(F x, F low, F high)`. The smaller value, the larger value, and `x` limited to the range from `low` to `high`. For `clamp`, `low` must not be greater than `high`.
+
+`int min(int a, int b)`, `int max(int a, int b)`, `int clamp(int x, int low, int high)`. The same operations on integers.
 
 For a whole array, write `max(a)`, see [Arrays](#sum-max-dot).
 
@@ -90,15 +94,23 @@ Constructed from components or shorter vectors, for example `vec4(p, 1)`. A sing
 
 ### mat4
 
-Constructed from four `vec4` columns. `m.x` to `m.w` are the columns. `m*v` transforms a vector. The product `(a*b)*v` applies `b` first and then `a`.
+Constructed from four `vec4` columns. `m.x` to `m.w` are the columns.
 
 ### mat3
 
-`struct mat3 { vec3 x; vec3 y; vec3 z; }`. The three fields are the columns. Write it as `mat3{x, y, z}`. It supports `mat3*vec3`, `mat3*mat3` and `transpose`.
+`struct mat3 { vec3 x; vec3 y; vec3 z; }`. The three fields are the columns. Write it as `mat3{x, y, z}`.
+
+### operator*
+
+`vec3 operator*(mat3 m, vec3 v)`, `vec4 operator*(mat4 m, vec4 v)`. Write `m*v` to transform a vector.
+
+`mat3 operator*(mat3 a, mat3 b)`, `mat4 operator*(mat4 a, mat4 b)`. The product `(a*b)*v` applies `b` first and then `a`.
 
 ### dot
 
 `float dot(V a, V b)`. Dot product. For the dot product of two arrays, see [Arrays](#sum-max-dot).
+
+`int dot(int a, int b)`, `float dot(float a, float b)`. For two numbers, `dot(a, b)` is `a*b`.
 
 ### length, distance, normalize
 
@@ -118,7 +130,9 @@ Constructed from four `vec4` columns. `m.x` to `m.w` are the columns. `m*v` tran
 
 ### transpose, inverse
 
-`mat4 transpose(mat4 m)`, `mat4 inverse(mat4 m)`. Transpose and inverse. For the inverse, the matrix must be invertible.
+`mat3 transpose(mat3 m)`, `mat4 transpose(mat4 m)`. Swap rows and columns.
+
+`mat4 inverse(mat4 m)`. Returns the inverse. The matrix must be invertible.
 
 ### tangentFrame
 
@@ -230,7 +244,7 @@ If you sample inside a conditional branch of a fragment, specify the level. Othe
 
 ### copy
 
-`void copy(z, &a)`. Stores a depth image in an `Image<float, f32>` of the same size, for example in one layer `&shadows[k]` of a shadow map.
+`void copy(Depth z, Image<float>& a)`. Stores a depth image in an `Image<float, f32>` of the same size, for example in one layer `&shadows[k]` of a shadow map.
 
 ### linear
 
@@ -252,7 +266,7 @@ If you sample inside a conditional branch of a fragment, specify the level. Othe
 
 `instances(mesh, items, project, payload, destination)`. Draws the mesh once for each element of the array `items`. `project(vertex, item)` returns the position. `payload(vertex, item)` returns the attribute values that are passed to the fragments. They can be a struct, or a single number or vector.
 
-If you add an argument `view` before `destination`, `project(vertex, item, view)` also receives this value.
+`instances(mesh, items, project, payload, view, destination)`. This form passes `view` to `project(vertex, item, view)`. The arguments to `payload` stay the same.
 
 ### coverage, instance
 
@@ -347,9 +361,13 @@ Only for CPU code. If reading or writing fails, the program ends with `E0301`.
 
 `Array<float> loadFloats(string path, int limit)`. Reads a whole file. If the file is empty or holds more than `limit` numbers, the program ends with an error.
 
-`int floatCount(string path)`, `void readFloats(string path, a)`, `void writeFloats(string path, a)`, `void appendFloats(string path, a)`. These return the number of values, fill the array `a` from the file, write the array and append it. `readFloats` requires that the file holds exactly as many values as the array.
+`int floatCount(string path)` returns the number of values in the file.
 
-`void replaceFloats(string path, a)` writes the array to a new file in the same folder. After closing it successfully, the function atomically renames it to `path`. If the call fails, any previous file at `path` remains intact. The replacement affects only the directory entry at `path` (including a symbolic link itself), so other hard links still refer to the old file and the new file may have different permissions.
+`void readFloats(string path, out Array<float> a)` fills the array from the file. The file must hold exactly as many values as the array.
+
+`void writeFloats(string path, in Array<float> a)` writes the array to the file. `void appendFloats(string path, in Array<float> a)` adds the values to the end of the file.
+
+`void replaceFloats(string path, in Array<float> a)` writes the array to a new file in the same folder. After closing it successfully, the function atomically renames it to `path`. If the call fails, any previous file at `path` remains intact. The replacement affects only the directory entry at `path` (including a symbolic link itself), so other hard links still refer to the old file and the new file may have different permissions.
 
 The files hold little-endian 32-bit floating-point numbers without a file header. NaN or infinity is an error both when reading and when writing.
 
@@ -368,11 +386,15 @@ Only for CPU code. `readImage` and `writePng` need Vulkan. The other functions w
 
 ### pngSize, readPng, storePng
 
-`void pngSize(string path, shape)`, `void readPng(string path, int w, int h, rgba)`, `void storePng(string path, int w, int h, rgba)`. Read and write PNG files as arrays of integers from 0 to 255. `shape` has two elements, the width and then the height. `rgba` has four elements per pixel. `storePng` uses only the low 8 bits of each number, so limit the numbers to 0 to 255 first.
+`void pngSize(string path, out Array<int> shape)` fills a two-element array with the width and then the height.
+
+`void readPng(string path, int w, int h, out Array<int> rgba)` reads four integers from 0 to 255 per pixel in red, green, blue, alpha order.
+
+`void storePng(string path, int w, int h, in Array<int> rgba)` writes the same layout. It uses only the low 8 bits of each number, so limit the numbers to 0 to 255 first.
 
 ### writePgm
 
-`void writePgm(string path, int w, int h, pixels)`. Writes a 16-bit grayscale image.
+`void writePgm(string path, int w, int h, in Array<int> pixels)`. Writes a 16-bit grayscale image.
 
 <a id="input"></a>
 ## input.vg

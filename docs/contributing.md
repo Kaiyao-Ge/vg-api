@@ -57,7 +57,7 @@ python -m tests.differential --targets native --seeds 0 1
 python -m tests.differential --targets native vulkan --extended
 ```
 
-If the results differ, the original program and a reduced program are written to `build/differential/`. [Section 11.3 of the specification](spec.zh-CN.md#s11) (in Chinese) lists the tests for each language rule.
+If the results differ, the original program and a reduced program are written to `build/differential/`. [Section 11.3 of the specification](spec.md#s11) lists the tests for each language rule.
 
 ## Performance comparison
 
@@ -65,22 +65,23 @@ If the results differ, the original program and a reduced program are written to
 
 ## Generating the documentation
 
-[Doxyfile](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/Doxyfile) lists the pages from `docs/`, `examples/` and `tests/` in sidebar order. List the English path `X.md` once in `INPUT`. The builder also looks for `X.zh-CN.md` and includes each language that exists. The specification currently has only a Chinese edition. Source listings come from `lib/` and `examples/`.
+Register a page once in `SECTIONS` in [build.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/build.py), using its English path without the extension. Put the translation in `X.zh-CN.md` beside `X.md`. Link the two pages to each other and keep the examples identical. Use GitHub `blob/main/` URLs for files in `tests/` because the package omits that directory.
 
-For a nested page, add its English path under the parent in `SUBPAGES` in [build.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/build.py). Link to it in both versions of the parent with plain link text and no fragment. The builder uses the first such link to create a Doxygen subpage. In packaged documentation, link to pages under `tests/` with the repository’s GitHub `blob/main/` URL because the package omits `tests/`.
-
-[Build and install the compiler](install.md#compiling-from-source), then configure CMake with Python and [Doxygen](https://www.doxygen.nl/) 1.10 or later on your path. A native-only build is sufficient to generate the site.
+[Build and install VG](install.md#compiling-from-source). The website needs Python 3.12 or later, Node.js 24 and npm. The script installs dependencies in `build/site` on first use and when the lockfile changes. A native-only build of VG is sufficient.
 
 ```powershell
-cmake -S . -B build/cmake
-cmake --build build/cmake --target docs
+python docs/site/build.py
+python docs/site/build.py --dev
+python -m http.server 8000 --bind 127.0.0.1 --directory build/docs
 ```
 
-Open `build/docs/index.html` or `build/docs/zh-CN/index.html` offline. [The Documentation workflow](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/pages.yml) runs on pushes to `main` and on manual dispatch. It builds VG, runs `docs/site/build.py` with Doxygen 1.10 and uploads `build/docs` to [GitHub Pages](https://kaiyao-ge.github.io/vg-api/). Set the repository’s Pages source to GitHub Actions to enable deployment.
+Open `http://127.0.0.1:8000/vg-api/`. Local previews use your working tree for both editions to test links and search at the root and under `/dev/`. The Markdown also works on GitHub and in the archive.
 
-For [How programs are compiled](process.md), [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) obtains JSON from `vg check FILE --target vulkan --plan`. Four `diff` blocks compare source edits. Each original hunk must match exactly once in the linked program. The Tidal Ruins example instead compares the same source with `VG_REUSE=auto` and `VG_REUSE=off`. These static plans require neither a Vulkan launcher nor a GPU.
+[How programs are compiled](process.md) uses [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) to run `vg check FILE --target vulkan --plan`. In the four `diff` blocks each original hunk must match exactly once in the linked example. Tidal Ruins compares the same source with `VG_REUSE=auto` and `VG_REUSE=off`.
 
-`python -m tests test_docs` checks page coverage, relative links, library headings and consistency across languages. It checks the interactive plans even without a Vulkan device. It also runs self-contained VG programs from the Markdown pages. Examples that call `present` require `VG_TEST_VULKAN` and run headless for two frames.
+Run `python -m unittest tests.test_docs` to check translations, CLI options, diagnostic codes, library declarations, links, execution plans and examples. Set `VG_TEST_VULKAN` to include headless graphics examples. When tutorial output changes, run `python docs/site/tutorial.py` on a Vulkan device, inspect the images and commit them with the tutorial.
+
+The [Documentation workflow](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/pages.yml) tests the site in a browser before merge. Only `main` can deploy. Development uses the current checkout. The release manual uses the guides, examples and compiler from the last commit on the first-parent history of `main` that changed `docs/site/release.txt`. To publish a new manual, finish the documentation, then put the published tag on the first line and update the [release notes](releases.md). To update the same manual, change a revision note on line two. The workflow checks that the compiler, runtime and standard library match the tag.
 
 ## Code conventions
 

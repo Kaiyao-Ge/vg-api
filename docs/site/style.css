@@ -1,50 +1,75 @@
-/* Wider lines, larger text and calmer tables than Doxygen has. */
-body, table, div, p, dl { font: 15px/1.7 system-ui, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif; }
-div.contents { max-width: 940px; margin: 0 32px 64px; }
-div.headertitle { max-width: 940px; padding: 20px 32px 0; }
-div.header { background: none; border-bottom: none; }
-.headertitle .title { font-size: 28px; margin: 0; }
-div.contents h1, div.contents h2 { font-size: 22px; margin: 40px 0 12px; }
-div.contents h3 { font-size: 17px; margin: 28px 0 8px; }
-div.contents h4 { font-size: 15px; margin: 20px 0 6px; }
-code, div.fragment, pre.fragment, div.line { font: 13.5px/1.6 "Cascadia Mono", Consolas, "JetBrains Mono", monospace; }
-p code, li code, td code, th code { padding: 1px 5px; border-radius: 4px; background: var(--fragment-background-color); }
-div.fragment, pre.fragment { padding: 12px 16px; border-radius: 6px; margin: 12px 0; }
-table.markdownTable { margin: 12px 0; border-collapse: collapse; }
-table.markdownTable td, table.markdownTable th { padding: 6px 12px; border: 1px solid var(--separator-color); }
-th.markdownTableHeadLeft, th.markdownTableHeadRight, th.markdownTableHeadCenter, th.markdownTableHeadNone {
-  background: var(--fragment-background-color); color: inherit; font-size: 14px; text-align: left; }
-div.contents img { max-width: 100%; }
-#projectname a { display: inline-block; font-weight: 600; }
-/* The two versions of a program, see process.py. */
-.process { margin: 16px 0; box-sizing: border-box; width: max(100%, min(1240px, 100vw - 420px)); border: 1px solid var(--separator-color); border-radius: 6px; padding: 12px; }
-.process .switch button { font: inherit; padding: 4px 14px; margin: 0 8px 12px 0; border-radius: 6px; cursor: pointer;
-  border: 1px solid var(--separator-color); background: none; color: inherit; }
-.process .switch button[aria-pressed="true"] { background: var(--page-link-color, #3d578c); border-color: transparent;
-  color: var(--page-background-color, #fff); }
-.process .version[hidden] { display: none; }
-.process .columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(220px, 2fr); gap: 16px; }
-.process pre { margin: 0; overflow-x: auto; font: 12.5px/1.6 "Cascadia Mono", Consolas, "JetBrains Mono", monospace; }
-.process .row { display: block; width: max-content; min-width: 100%; }
-.process .row i { display: inline-block; width: 3em; margin-right: 1em; text-align: right; font-style: normal; opacity: 0.5; }
-.process .row.changed { background: rgba(220, 160, 30, 0.18); }
-.process .row.marked { background: rgba(60, 130, 220, 0.28); }
-.process .gap { display: block; opacity: 0.5; padding-left: 2.2em; }
-.process ol { list-style: none; margin: 0; padding: 0; font-size: 13.5px; line-height: 1.55; }
-.process li { padding: 6px 10px; margin: 0 0 6px; border-left: 3px solid var(--separator-color); }
-.process li[data-line]:hover, .process li[data-line]:focus { border-color: rgb(60, 130, 220); outline: none; }
-.process li.pass { padding: 2px 0; border: none; }
-.process em { font-style: normal; opacity: 0.75; }
-.process details { margin-top: 12px; font-size: 13.5px; }
-.process details pre { max-height: 28em; overflow: auto; background: var(--fragment-background-color); padding: 12px; }
-.process summary { cursor: pointer; }
-@media (max-width: 1000px) { .process { width: auto; } .process .columns { grid-template-columns: minmax(0, 1fr); } }
-/* On a narrow screen the title and the search field stay above the text, without the tree of pages. */
-@media (max-width: 700px) {
-  #side-nav { position: static; width: auto !important; height: auto !important; padding: 0 !important; }
-  #nav-tree, #nav-sync, #side-nav .ui-resizable-handle { display: none !important; }
-  #doc-content { margin-left: 0 !important; height: auto !important; overflow: visible; }
-  div.contents { margin: 0 16px 48px; }
-  div.headertitle { padding: 16px 16px 0; }
-  table.markdownTable { display: block; overflow-x: auto; }
+/* Keep the reader's place when moving between code, a plan and its output. */
+:root {
+  --sl-font: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --sl-font-mono: "Cascadia Mono", Consolas, "SFMono-Regular", monospace;
+  --sl-content-width: 50rem;
+  --sl-sidebar-width: 17rem;
+  --sl-color-accent-low: #103836;
+  --sl-color-accent: #36b8a8;
+  --sl-color-accent-high: #95e4d5;
+  --sl-text-h1: clamp(1.8rem, 3vw, 2.45rem);
+  --sl-text-h2: clamp(1.35rem, 2vw, 1.75rem);
+  --sl-text-h3: 1.18rem;
 }
+:root[data-theme="light"] {
+  --sl-color-accent-low: #d7f2ee;
+  --sl-color-accent: #08786e;
+  --sl-color-accent-high: #095d56;
+}
+.sl-markdown-content :is(th, td) code { word-break: normal; }
+.sl-markdown-content td:first-child code { white-space: nowrap; }
+.social-icons a .sr-only { position: static; clip-path: none; width: auto; height: auto; }
+.social-icons a { gap: .3rem; align-items: center; font-size: .87rem; }
+@media (min-width: 50rem) and (max-width: 76rem) {
+  .social-icons a .sr-only { display: none; }
+}
+@media (max-width: 48rem) {
+  /* Keep long command lines and their explanations together on small screens. */
+  .sl-markdown-content table.commands {
+    width: 100%;
+    thead { position: absolute; clip-path: inset(50%); width: 1px; overflow: hidden; }
+    :is(tbody, tr, td) { display: block; width: 100%; }
+    td { padding: .2rem 0; border: 0; }
+    td:first-child { font-weight: 600; }
+    td:first-child code { white-space: normal; }
+    td[data-label]::before { content: attr(data-label) "  "; font-weight: 600; }
+    tr { border-bottom: 1px solid var(--sl-color-gray-5); padding: .6rem 0; }
+  }
+}
+.sl-markdown-content a { text-underline-offset: .17em; }
+.sl-markdown-content table { font-size: .925rem; }
+.sl-markdown-content img { border-radius: .35rem; }
+.sl-markdown-content .demo { margin-block: 1rem; }
+.demo video { width: min(100%, 29rem); aspect-ratio: 1; object-fit: contain; background: #0b121a; border-radius: .45rem; }
+main:has(.process) { --sl-content-width: 72rem; }
+main:has(.process) p { max-width: 50rem; }
+.process { container-type: inline-size; margin-block: 1.2rem; }
+.process * { margin: 0; }
+.process .switch { display: flex; flex-wrap: wrap; gap: .375rem; margin-bottom: .8rem; }
+.process button {
+  padding: .35rem .7rem; border: 1px solid var(--sl-color-gray-5); border-radius: .4rem;
+  color: var(--sl-color-text); background: var(--sl-color-bg); font: inherit; font-size: .9rem; cursor: pointer;
+}
+.process button[aria-pressed=true] { color: var(--sl-color-accent-high); background: var(--sl-color-accent-low);
+  border-color: var(--sl-color-text-accent); }
+.process .version[hidden] { display: none; }
+.process .columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+@container (min-width: 52rem) {
+  .process .columns { grid-template-columns: minmax(0, 1fr) minmax(15rem, 30%); }
+}
+.process pre { margin: 0; padding: .7rem 0; overflow-x: auto; border-radius: .4rem; align-self: start;
+  border: 1px solid var(--sl-color-gray-5); font: .825rem/1.65 var(--sl-font-mono); }
+.process .row { display: grid; grid-template-columns: 3em minmax(0, 1fr); padding-right: .4rem;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+.process .row i { text-align: right; padding-right: .8rem; font-style: normal; color: var(--sl-color-gray-3);
+  user-select: none; }
+.process .row.changed { background: color-mix(in srgb, #d49b20 16%, transparent); }
+.process .row[tabindex] { cursor: pointer; }
+.process .marked, .process li[data-line]:is(:hover,:focus) { background: var(--sl-color-accent-low); }
+.process .gap { display: block; padding-left: 1em; }
+.process ol { list-style: none; margin: 0; padding: 0; font-size: .9rem; line-height: 1.55; }
+.process li { margin: 0 0 .4em; padding: .25em .8em; border-left: 2px solid var(--sl-color-gray-5); }
+.process li[data-line]:is(:hover,:focus) { border-color: var(--sl-color-text-accent); }
+.process li.pass { padding: 0; border: none; }
+.process details { margin-top: .9rem; }
+.process details pre { max-height: 28em; padding: .75rem; }

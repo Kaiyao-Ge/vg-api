@@ -65,22 +65,23 @@ python -m tests.differential --targets native vulkan --extended
 
 ## 生成文档
 
-[Doxyfile](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/Doxyfile) 按侧栏顺序列出 `docs/`、`examples/` 和 `tests/` 下的页面。在 `INPUT` 中只需列一次英文路径 `X.md`，生成脚本会同时查找 `X.zh-CN.md`，收录实际存在的语言版本。规范目前只有中文。源码浏览页取自 `lib/` 和 `examples/`。
+在 [build.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/build.py) 的 `SECTIONS` 中为新页面登记一次英文路径，省略扩展名。把译文放在同目录的 `X.zh-CN.md`，两种语言相互链接，共用示例代码。章节标题和正文可以翻译。引用 `tests/` 中的资料时使用仓库的 GitHub `blob/main/` 地址，安装包不包含该目录。
 
-添加子页面时，还要把它的英文路径写在 [build.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/build.py) 的 `SUBPAGES` 对应父页面下。中英文父页面都应链接到各自语言的子页面，链接文字用纯文本，地址不带锚点。生成脚本用第一个这样的链接建立 Doxygen 子页面。发布包里没有 `tests/`，所以随包文档指向该目录下的页面时要用仓库的 GitHub `blob/main/` 地址。
-
-先[构建并安装编译器](install.zh-CN.md#从源码编译)，再确保 CMake 配置时能找到 Python 和 [Doxygen](https://www.doxygen.nl/) 1.10 或更新版本。只构建了 native 启动器也能生成网站。
+先[编译并安装 VG](install.zh-CN.md#从源码编译)。生成网站需要 Python 3.12 或更新版本、Node.js 24 和 npm。构建脚本首次运行或锁文件变化时在 `build/site` 里安装依赖。只构建了 native 启动器也可以生成网站。
 
 ```powershell
-cmake -S . -B build/cmake
-cmake --build build/cmake --target docs
+python docs/site/build.py
+python docs/site/build.py --dev
+python -m http.server 8000 --bind 127.0.0.1 --directory build/docs
 ```
 
-可以离线打开 `build/docs/index.html` 或 `build/docs/zh-CN/index.html`。[Documentation 工作流](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/pages.yml)在推送到 `main` 时运行，也可手动触发。它构建 VG，用 Doxygen 1.10 运行 `docs/site/build.py`，再把 `build/docs` 发布到 [GitHub Pages](https://kaiyao-ge.github.io/vg-api/)。要启用部署，先在仓库设置中把 Pages 来源设为 GitHub Actions。
+打开 `http://127.0.0.1:8000/vg-api/`。本地预览用当前工作区生成两个版本，分别测试根路径和 `/dev/` 下的页面、搜索和链接。可直接在 GitHub 或安装包中阅读原始 Markdown。
 
-生成[编译过程](process.zh-CN.md)时，[process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) 调用 `vg check FILE --target vulkan --plan` 获取 JSON。四个 `diff` 块对照改动前后的源码，每段原文都必须在所链接的程序中恰好匹配一次。潮汐遗迹的示例使用相同的源码，对照 `VG_REUSE=auto` 和 `VG_REUSE=off`。生成这些静态计划无需 Vulkan 启动器和显卡。
+[编译过程](process.zh-CN.md)里的计划由 [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) 调用 `vg check FILE --target vulkan --plan` 生成。四个 `diff` 代码块中的原文必须在示例中恰好出现一次。潮汐遗迹的源码不变，对照 `VG_REUSE=auto` 和 `VG_REUSE=off`。
 
-`python -m tests test_docs` 检查页面是否全部收录、相对链接、库参考标题和双语一致性。没有 Vulkan 设备也会检查交互页面中的计划。测试还会运行 Markdown 中独立完整的 VG 示例。调用 `present` 的示例需要设置 `VG_TEST_VULKAN`，以离屏方式运行两帧。
+运行 `python -m unittest tests.test_docs` 核对语言版本、命令行选项、错误编号、库声明、链接、执行计划和示例。设置 `VG_TEST_VULKAN` 后还会离屏运行图形示例。若修改了教程画面，请在有 Vulkan 设备的机器上运行 `python docs/site/tutorial.py`，查看新图片并随教程一起提交。
+
+[Documentation 工作流](https://github.com/Kaiyao-Ge/vg-api/blob/main/.github/workflows/pages.yml)在合并前用浏览器测试网站。只有 `main` 可以部署。开发版使用当前源码。发行版使用 `main` 上最近一次修改 `docs/site/release.txt` 的提交，包括当时的文档、示例和编译器。更新发行版手册时，在完整文档准备好后把该文件首行改为已发布的标签，同时更新[版本记录](releases.zh-CN.md)。修订同一版手册时，改动第二行的修订说明。工作流会核对该提交的编译器、运行时和标准库是否与标签一致。
 
 ## 代码约定
 
