@@ -139,18 +139,24 @@ static std::string drawRow(Node loop, const Table<int>& reads) {
 
 static std::string shaderCode(const Program& program, const Batch& batch, Node loop, const Places& places,
                               Interface interface, const Access& access, const Layouts& abi, int index,
-                              std::map<std::string, std::string>& files) {
+                              std::map<std::string, std::string>& files, std::map<std::string, int>& kernels) {
   int first = places.images + int(std::ranges::count_if(batch.arrays, fetched));
   for (auto name : named(batch, access)) interface.images[name] = first++;
   const bool begins = loop.at == batch.loops[0].at;
   loop = substitute(loop, batch.lengths);
   if (loop->op != Coverage) {
     const bool tile = tiled(batch, !interface.images.empty());
-    files[join(index, ".comp.spv")] = computeShader(program, interface, loop, access, abi, tile);
+    // All compute pipelines in one plan have the same layout, entry point and no external specialization.
+    // SPIR-V retains the bindings, offsets, workgroup size, diagnostic sites and constants.
+    auto shader = computeShader(program, interface, loop, access, abi, tile);
+    shader.key.push_back(loop->op == Vertices ? 'v' : 'k');  // The plan distinguishes vertex and array steps.
+    auto [firstUse, added] = kernels.emplace(std::move(shader.key), index);
+    if (added) files[join(index, ".comp.spv")] = std::move(shader.bytes);
     auto row = loop->op == Vertices ? join("compute ", loop->args[1]->name)
                                     : join("kernel ", batch.function.empty() ? "<static>" : batch.function);
     if (tile) row += join(" /", TILE[0], "x", TILE[1]);
     for (auto& [name, _] : interface.images) row += join(" ", name);
+    if (!added) row += join(" =", firstUse->second);
     return row;
   }
   auto row = drawRow(loop, interface.images);
@@ -274,6 +280,7 @@ void assets(Program& program, const Launches& layout, const Options& options,
         return !std::ranges::all_of(b.arrays, plain) || !loaded(b.loops[0]).empty();
       }))
     plan.push_back(join("images ", places.samplers, " ", places.stores));
+  std::map<std::string, int> kernels;
   for (int index = 0, i = 0; auto& batch : program.plan) {
     Interface interface{places.rows[i], layout.size <= PUSH_BYTES ? PUSH : BUFFER};
     for (auto& [name, entry] : layout.entries.at(batch.function))
@@ -281,7 +288,7 @@ void assets(Program& program, const Launches& layout, const Options& options,
     if (auto ticket = layout.tickets[i]) interface.fields.push_back({"vgTicket", I32, *ticket});
     for (size_t k = 0; k < batch.loops.size(); ++k)
       plan.push_back(shaderCode(program, batch, batch.loops[k], places, interface, batch.accesses[k], abi,
-                                index++, files));
+                                index++, files, kernels));
     ++i;
   }
   for (auto& batch : program.plan) plan.push_back(batch.row());

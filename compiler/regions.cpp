@@ -19,9 +19,13 @@ Node upper(Node a, Node b) { return choose(op(Less, a, b), b, a); }
 // Only stores in a single invocation may publish. A write to a saved output
 // invalidates the result even if no store to an input executed.
 Node writer(const Program& p, string_view name, const Reuse& reuse) {
-  const auto& fn = p.functions.at(name);
   // A reused entry may dispatch zero lanes, leaving its previous command untouched.
-  if (!fn.entry() || fn.body.size() != 1 || p.reuse.has(name)) return {};
+  if (p.reuse.has(name) || p.results.has(name)) return {};
+  const auto& fn = p.functions.at(name);
+  // Stores through a borrowed parameter may also touch a second input or
+  // the retained output. A command derived from the named global alone
+  // would then describe only part of this invocation's writes.
+  if (!fn.entry() || fn.body.size() != 1 || !fn.writable.empty()) return {};
   Node loop = fn.body.front(), input;
   if (loop->op != Parallel || fixedExtent(loop->args[1], p.fixed(name)) != 1 ||
       contains(loop, Return, Merge, Barrier, Discard)) return {};
@@ -48,12 +52,11 @@ struct Work {
 };
 using Packets = Table<Work, Node>;
 
-Window neighborhood(const Program&, Node, Node, int64_t);
+Window neighborhood(const Program&, Node, const Reuse&, string_view, int64_t);
 
 // The first three words drive Vulkan dispatch. Word 3 is the exact lane count, followed by (start, width)
 // for each axis. Restore the original lane for both array indexing and diagnostics, keeping lanes per cell together.
 void remap(Node& loop, Reuse& result, const Window& box, int64_t lanes) {
-  if (box.size() == 1) result.before = box.front().before, result.after = box.front().after;
   Node packet = result.packets.front();
   Node i = loop->args[0];
   auto read = [&](int k) { return make(Load, I32, {packet, number(k)}); };
@@ -141,11 +144,12 @@ void instrument(Program& p, Node& loop, Node input, int64_t lanes, const Packets
 
 // Union all paths through the parent's outputs before adding the next offset.
 // Pointwise reads also preserve multi-axis mappings and groups of lanes per cell.
-Window compose(const Program& p, const Work& from, Node loop, const Reuse& child) {
+Window compose(const Program& p, const Work& from, Node loop, const Reuse& parent, const Reuse& child) {
   if (from.box.empty()) return {};
   int64_t before = 0, after = 0;
   for (auto input : child.inputs) {
-    auto reads = neighborhood(p, loop, var(p.arrays.at(input).first, input), from.count);
+    if (!parent.outputs.has(input)) continue;  // Other writers still invalidate the entire result.
+    auto reads = neighborhood(p, loop, child, input, from.count);
     if (reads.size() != 1 || reads.front().size != from.count) return {};
     before = std::max(before, reads.front().before);
     after = std::max(after, reads.front().after);
@@ -158,7 +162,7 @@ Window compose(const Program& p, const Work& from, Node loop, const Reuse& child
                        std::min(from.count, from.box.front().after + after)}};
 }
 
-void relay(Program& p, string_view root, string_view publisher, int64_t lanes, Packets& packets, size_t limit) {
+void relay(Program& p, string_view root, string_view publisher, Packets& packets, size_t limit) {
   std::deque<string_view> pending{root};
   while (!pending.empty()) {
     auto name = pending.front();
@@ -169,12 +173,13 @@ void relay(Program& p, string_view root, string_view publisher, int64_t lanes, P
       // Only the immediate parent may advance this edge. Other writers
       // invalidate normally, and the publisher must not also change the child.
       if (!child.packets.empty() || !child.writers.has(name) || child.writers.has(publisher) ||
-          parent.writers.has(key) || !std::ranges::all_of(child.inputs, [&](auto a) { return parent.outputs.has(a); }))
-        continue;
-      auto& loops = p.functions.at(key).body;
+          parent.writers.has(key) || !child.transient.empty() ||
+          std::ranges::none_of(child.inputs, [&](auto a) { return parent.outputs.has(a); }) ||
+          std::ranges::any_of(child.outputs, [&](auto a) { return parent.outputs.has(a); })) continue;
+      auto& loops = p.functions.at(child.function).body;
       if (loops.size() != 1 || !is(loops.front(), Parallel, Scan) ||
-          fixedExtent(loops.front()->args[1], p.fixed(key)) != from.count) continue;
-      auto box = compose(p, from, loops.front(), child);
+          fixedExtent(loops.front()->args[1], child.fixed(p)) != from.count) continue;
+      auto box = compose(p, from, loops.front(), parent, child);
       Node packet;
       for (auto& [to, job] : packets)
         if (job.box == box) packet = to;
@@ -186,16 +191,34 @@ void relay(Program& p, string_view root, string_view publisher, int64_t lanes, P
       child.packets.push_back(packet);
       child.publisher = publisher;
       child.writers[name] = 2;
-      if (!box.empty()) remap(loops.front(), child, box, lanes);
       pending.push_back(key);
     }
   }
 }
 
-void track(Program& p, string_view name, Reuse& reuse, Table<size_t>& emitted, RegionMode mode) {
+// A fresh intermediate contains no old values. Compute the affected output
+// first, then take the inverse relation to cover every read of that output.
+// If either relation is unknown both stages must run in full on any write.
+Window temporary(Program& p, const Reuse& first, const Reuse& last, Window& input) {
+  auto loop = p.functions.at(last.function).body.front();
+  auto reads = neighborhood(p, loop, last, first.transient, first.extent);
+  if (input.size() != 1 || reads.size() != 1 || input.front().size != first.extent) {
+    input.clear();
+    return {};
+  }
+  auto& a = input.front();
+  auto& b = reads.front();
+  auto sum = [&](int64_t x, int64_t y) { return std::min(first.extent, x + y); };
+  AxisWindow output{first.extent, sum(a.before, b.before), sum(a.after, b.after)};
+  a.before = sum(output.before, b.after);
+  a.after = sum(output.after, b.before);
+  return {output};
+}
+
+void track(Program& p, string_view name, Reuse& reuse, Table<size_t>& emitted, RegionMode mode, Packets& all) {
   if (!reuse.publisher.empty()) return;
-  auto& loops = p.functions.at(name).body;
-  auto fixed = p.fixed(name);
+  auto& loops = p.functions.at(reuse.function).body;
+  auto fixed = reuse.fixed(p);
   std::vector<int64_t> counts;
   for (Node loop : loops) {
     if (!is(loop, Parallel, Scan)) return;
@@ -211,17 +234,27 @@ void track(Program& p, string_view name, Reuse& reuse, Table<size_t>& emitted, R
   if (writers.empty()) return;
   Window box;
   if (inputs.size() == 1 && mode != RegionMode::Whole)
-    box = neighborhood(p, loops.front(), *inputs.begin(), counts.front());
+    box = neighborhood(p, loops.front(), reuse, (*inputs.begin())->name, counts.front());
   for (auto& [key, a] : writers)
     for (Node n : walk(p.functions.at(key).body))
       if (n->op == Store && same(n->args[0], a) && axes(n->args[1]).size() != box.size()) box.clear();
   // The stage 31 size sweep measured cheaper whole commands through 32 groups
   // for simple one-dimensional work. Keep the zero-work path in both cases.
-  const bool small = mode == RegionMode::Automatic && loops.size() == 1 && counts.front() <= 32 * GROUP_SIZE &&
+  const bool small = reuse.transient.empty() && mode == RegionMode::Automatic && loops.size() == 1 &&
+                     counts.front() <= 32 * GROUP_SIZE &&
                      box.size() == 1 && box.front().size == counts.front() && reuse.inputs.size() == 1 &&
                      reuse.outputs.size() == 1 && p.arrays.at(*reuse.outputs.begin()).first->rank == 1 &&
                      !contains(loops.front(), Call, Builtin, For, While);
   if (small) box.clear();
+  Reuse* last = nullptr;
+  Window demand;
+  if (!reuse.transient.empty()) {
+    if (!reuse.outputs.has(reuse.transient) || writers.size() != 1) return;
+    for (auto& [key, r] : p.reuse)
+      if (r.transient == reuse.transient && r.inputs.has(r.transient)) last = &r;
+    if (!last || !last->writers.has(name) || last->writers.has(writers.begin()->first)) return;
+    demand = temporary(p, reuse, *last, box);
+  }
   int64_t lanes = counts.front();
   for (auto axis : box) lanes /= axis.size;
   // Bound generated code per writer, independently of device descriptor limits.
@@ -232,7 +265,7 @@ void track(Program& p, string_view name, Reuse& reuse, Table<size_t>& emitted, R
     sizes.add(i == 0 && !box.empty() ? 0 : counts[i]);
     if (sizes.size() > budget) return;
   }
-  auto fits = [&](string_view key) { return emitted[key] + sizes.size() <= budget; };
+  auto fits = [&](string_view key) { return emitted[key] + sizes.size() + (last && demand != box) <= budget; };
   if (std::ranges::none_of(writers, [&](auto& item) { return fits(item.first); })) return;
   reuse.small = small;
   Packets packets;
@@ -247,11 +280,20 @@ void track(Program& p, string_view name, Reuse& reuse, Table<size_t>& emitted, R
     }
     reuse.packets.push_back(packet);
   }
-  if (!box.empty()) remap(loops.front(), reuse, box, lanes);
-  if (counts.size() == 1 && writers.size() == 1) {
+  if (last) {
+    Node packet = reuse.packets.front();
+    if (demand != box) {
+      packet = p.temporary("vgWork", Size{4 + 2 * int64_t(demand.size())});
+      packets[packet] = {reuse.extent, demand};
+    }
+    last->packets.push_back(packet);
+    last->publisher = writers.begin()->first;
+    last->writers[name] = 2;
+  } else if (counts.size() == 1 && writers.size() == 1) {
     auto publisher = writers.begin()->first;
-    relay(p, name, publisher, lanes, packets, budget - emitted[publisher]);
+    relay(p, name, publisher, packets, budget - emitted[publisher]);
   }
+  for (auto& [packet, work] : packets) all[packet] = work;
   for (auto& [key, a] : writers) {
     if (!fits(key)) continue;  // Keep the ordinary full invalidation for this writer.
     emitted[key] += packets.size();
@@ -322,15 +364,19 @@ struct Relation {
   }
 };
 
-Window neighborhood(const Program& p, Node loop, Node input, int64_t count) {
+Window neighborhood(const Program& p, Node loop, const Reuse& r, string_view key, int64_t count) {
   if (loop->op != Parallel || contains(loop, Barrier, Publish, Merge, Return, Assign)) return {};
   // A fixed map uses the compiler's lane variable instead of a source index.
   if (!(loop->name.empty() && loop->args[0]->op == Var) &&
       !(loop->name == "map" && same(loop->args[0], lane()))) return {};
-  auto size = p.arrays.at(input->name).second.number.value_or(0);
+  auto slot = r.slot(key);
+  auto fixed = r.fixed(p);
+  if (!fixed.has(slot)) return {};
+  auto size = fixed.at(slot).second.number.value_or(0);
+  Node input = var(fixed.at(slot).first, slot);
   if (size <= 0 || count % size) return {};
   Window box;
-  for (auto n : p.shapes.get(input->name, {size})) box.push_back({n});
+  for (auto n : p.shapes.get(key, {size})) box.push_back({n});
   auto defs = linearForms(loop);
   Node lane = loop->args[0];
   bool used = false;
@@ -373,6 +419,26 @@ Window neighborhood(const Program& p, Node loop, Node input, int64_t count) {
 
 void regions(Program& program, RegionMode mode) {
   Table<size_t> emitted;
-  for (auto& [name, reuse] : program.reuse) track(program, name, reuse, emitted, mode);
+  // Analyze every binding against the original body. Only the final mapping
+  // from command coordinates to lanes belongs to the shared computation.
+  Packets all;
+  for (auto& [name, reuse] : program.reuse) track(program, name, reuse, emitted, mode, all);
+  for (auto& [_, r] : program.reuse) {
+    if (r.packets.empty()) continue;
+    auto& work = all.at(r.packets.front());
+    std::vector<int64_t> dims;
+    int64_t lanes = work.count;
+    for (auto axis : work.box) dims.push_back(axis.size), lanes /= axis.size;
+    if (work.box.size() == 1) r.before = work.box.front().before, r.after = work.box.front().after;
+    if (bindRegion(program, r, dims, lanes))
+      remap(program.functions.at(r.function).body.front(), r, work.box, lanes);
+  }
+  // A full consumer must never read a partially reconstructed temporary,
+  // even if another binding chose an incompatible command interface.
+  for (auto& [_, r] : program.reuse)
+    if (!r.transient.empty() && r.inputs.has(r.transient) && r.packets.empty())
+      for (auto& [key, parent] : program.reuse)
+        if (parent.transient == r.transient && parent.outputs.has(r.transient))
+          for (auto& [writer, kind] : parent.writers) kind = 0;
 }
 }

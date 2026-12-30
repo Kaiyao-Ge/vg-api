@@ -103,6 +103,17 @@ void splitCollectives(Program& program, bool reference) {
   for (auto& [name, fn] : program.functions) {
     if (!fn.entry()) continue;
     auto fixed = program.fixed(name);
+    // The same scan tree works for every binding if the source has just
+    // one possible extent. A published prefix can be shorter than its room.
+    if (!reference) {
+      auto live = program.live(name);
+      for (Node param : fn.params) {
+        if (!param->type->array() || live.has(param->name)) continue;
+        auto sizes = program.capacities.find({name, param->name});
+        if (sizes && sizes->size() == 1 && sizes->begin()->value_or(0) > 0)
+          fixed[param->name] = {param->type, {*sizes->begin()}};
+      }
+    }
     std::vector<Node> body;
     for (Node loop : fn.body)
       for (Node stage : passes(loop, fixed)) body.push_back(stage);

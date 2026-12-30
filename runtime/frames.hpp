@@ -77,13 +77,24 @@ struct IdleBudget {
   }
 };
 
+namespace vg {
+struct Result;
+}
+
+// Saved handles share a logical identity. Neither the storage pool nor the
+// queue owns this marker. own() drops it on a write.
+struct ArrayVersion {
+  uint64_t id = 0;
+  std::shared_ptr<vg::Result> result{};
+};
+
 struct ArrayView {
   Ref storage;
   int count;
   size_t stride;
   ArrayRole role;
   std::shared_ptr<ArrayView> length{};
-  mutable std::shared_ptr<char> version{};  // Created only when a VG value is saved.
+  mutable std::shared_ptr<ArrayVersion> version{};
   Index shape{};  // Used when the rank is above one.
   std::shared_ptr<ArrayView> indices{};  // The corners of the triangles, if this is an indexed mesh.
   // The layers and levels of the stored image that this view covers. The number of layers comes from the shape.
@@ -149,6 +160,18 @@ struct Frames {
   std::span<std::byte> values;
   Array<int> fault{};
   mutable Diagnostics diag{};
+  mutable uint64_t lastValue = 0;
+
+  // Number only values used by a result. Subsequent element stores have
+  // nothing to invalidate after the first one drops the old version.
+  uint64_t valueId(const ArrayView& a) const {
+    if (!a.version) a.version = std::make_shared<ArrayVersion>();
+    if (!a.version->id) {
+      if (lastValue == UINT64_MAX) throw std::overflow_error("Too many array values");
+      a.version->id = ++lastValue;
+    }
+    return a.version->id;
+  }
 
   // Reports an earlier fault of the GPU. Call this before the CPU reads, prints or presents anything.
   void check() const {
@@ -212,18 +235,22 @@ struct Frames {
   // A view of a part is only valid until the next write to its image, so a part is copied immediately.
   ArrayView share(const ArrayView& src) const {
     if (src.whole) return nextImage(src, true);
-    if (!src.version) src.version = std::make_shared<char>();
+    if (!src.version) src.version = std::make_shared<ArrayVersion>();
     auto dst = src;
     if (src.length) {
       dst.length = std::make_shared<ArrayView>(
           allocate(src.length->count, 4, ArrayRole::Control, ArrayUse::Gpu));
       copyArray(*src.length, *dst.length);
+      // Packets already have private storage. Preserve a measured length
+      // without making the next publication copy that storage again.
+      if (src.length->version)
+        dst.length->version = std::make_shared<ArrayVersion>(*src.length->version);
     }
     return dst;
   }
   // Returns a value that shares the current elements but has a fixed length.
   static ArrayView fixed(const ArrayView& src, int count) {
-    if (!src.version) src.version = std::make_shared<char>();
+    if (!src.version) src.version = std::make_shared<ArrayVersion>();
     auto dst = src;
     dst.count = count;
     dst.length.reset();

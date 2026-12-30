@@ -23,6 +23,14 @@ def parse(source, **options):
     return Program(text(source, "plan", **options))
 
 
+def kernels(plan):
+    """Pairs of source and physical module number for compute steps, including repeated uses."""
+    rows = [line.split() for line in plan
+            if line.split()[0] not in ("workgroup", "arrays", "images", "mesh", "batch")]
+    return [(row[1], int(row[-1][1:]) if row[-1].startswith("=") else i)
+            for i, row in enumerate(rows) if row[0] in ("compute", "kernel")]
+
+
 def products(source, **options):
     """What a launcher runs: the plan by lines, the shaders by name, the LLVM text of the CPU functions."""
     with TemporaryDirectory() as folder:

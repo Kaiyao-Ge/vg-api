@@ -89,23 +89,23 @@ When a draw writes several images, the compiler can also omit the allocation, cl
 
 ## Reusing a result across calls
 
-In a program with `main` and no exports, the compiler looks for repeated calls to a `gpu` function that reads fixed-size global arrays and fills its outputs. A single call inside a loop can count as repeated. Each parallel loop or scan in the function must have a fixed positive iteration count. Reading an output before its first write, using images or calling external code rules out reuse.
+Two calls to the same `gpu` function can share code. Skipping the second call also depends on its destination. After `scale(x,3,&a)`, a call to `scale(x,3,&b)` still needs to produce a result for `b`.
 
-The function can take no arguments or scalar arguments such as `int` or `float`. Each argument must have the same expression structure at every call, even if unused. The compiler accepts literals and read-only global `int` values, optionally negated or cast. A global `int` can also be read directly. Any potential assignment rules it out. The native target excludes floating-point operations from reuse.
+**Complete values.** For a single one-dimensional loop over an array length that overwrites each element, an output can remember the logical versions, shapes and scalars it depends on. This works with local arrays, mixed arguments and calls from C++ hosts. Saving `saved = a` can preserve the record. Reuse requires matching outputs from one execution, full coverage and compatible active lengths. Changing an output, mixing outputs from two calls or writing just a prefix rules out a hit on that basis. Host scalars are compared by their bits and device scalars by version. The runtime neither compares elements nor keeps the old input arrays alive.
 
-A function can also take array arguments. For repeated calls, the compiler can follow short CPU wrappers and bind distinct, fixed global arrays to the parameters of an array-only procedure. It considers at most two call sites per function. Each binding keeps its own results. Local arrays, ambiguous aliases and mixed scalar and array parameters keep the general calling convention.
-
-The CPU tracks each result separately. Saving a copy preserves reuse because a later write can detach the copy. A CPU element store invalidates affected results only when it executes. The compiler rules out reuse for arrays that may be rebound, borrowed for writing by an unbound function or passed to an external function, even as an `in` argument.
+**Fixed bindings.** In programs with `main` and no exports, the compiler can also follow fixed global arrays through CPU calls and track the writers that invalidate each result. Several call sites can share one binding and one function can have many bindings. This path requires constant scalar arguments, complete outputs and known access patterns. Iterations that depend on the old output, image operations and external effects do not qualify. The `native` target is more conservative about floating-point operations.
 
 On Vulkan, an eligible single-iteration loop that writes to an input can record whether it executed a store. Storing the same value still counts. With no stores, the GPU can set the next work count to zero. If the compiler can bound the neighborhood read by each iteration, the first loop can recompute just the region enclosing the writes, expanded for the neighborhood and clipped to the loop range. Otherwise a store triggers a full update. Calling the writer twice before using the result also triggers a full update.
 
 A stable `filter` reuses the selected elements and their count together. On an update it filters the whole input to preserve order.
 
-On Vulkan a single eligible writer can supply work counts through several functions, even when their loops cannot fuse. Each step needs a single batch over the same range and must read its array inputs from the preceding step. If each of two steps reads positions `i-1` and `i`, changing `x[k]` can affect `k` through `k+2` at the second step. Pointwise steps preserve the range. The writer can produce up to eight distinct commands. Unknown offsets require a full update after a write. A gap in the write history or an overwritten command also forces a full update.
+On Vulkan a single writer can supply up to eight distinct indirect commands across functions, even when the loops cannot fuse. Compatible single-batch steps propagate changes over the same domain. Pointwise steps preserve the range. A second input can stay unchanged. Additional writes, an overwritten command or an unknown access range can require a full update.
+
+For example, two successive differences each read `i-1` and `i`. Changing an interior point `x[k]` affects two intermediate elements and three final elements. If the intermediate array is new on each call, the first step must reconstruct four elements, from `k-1` through `k+2`, to supply all reads of the second step. This currently requires a private local allocation followed immediately by two one-dimensional calls with distinguishable endpoints and no other calls to those computations. The range is clipped at the boundaries.
 
 See [Tidal Ruins](process.md#reusing-the-face-list-in-tidal-ruins) for an example where a block edit updates nearby faces and triggers a full filter.
 
-Use `vg check FILE --plan` to inspect each batch's `resources` and optional `reuse` or `reuse_rejected` field. With `--dump-plan`, look for `reuse if unchanged`. The plan shows what can be skipped. To compare timings, rebuild with the environment variable `VG_REUSE=whole` to disable partial updates or `VG_REUSE=off` to disable reuse across calls. Leave it unset to allow both whole and partial updates.
+Use `vg check FILE --plan` to inspect each batch's `resources` and optional `bindings`, `result` or `reuse_rejected` field. With `--dump-plan`, look for `reuse if unchanged`. The plan shows what can be skipped. To compare timings, rebuild with the environment variable `VG_REUSE=whole` to disable partial updates or `VG_REUSE=off` to disable reuse across calls. Leave it unset to allow both whole and partial updates.
 
 For small arrays or writes at both ends of an array, the cost of tracking writes and issuing indirect dispatches can outweigh the work saved. On Vulkan the default (`auto`) favors whole updates for simple one-dimensional computations with one input, one output and a single batch of at most 32 workgroups. This experimental cutoff comes from measurements on one GPU. To try partial updates even at these sizes, rebuild with `VG_REUSE=region`. The compiler still has to prove the update safe.
 
@@ -202,6 +202,7 @@ $env:VG_PROFILE = '1'
 | `layout_copies`, `layout_reads`, `layout_elements` | How many [copies with rows and columns exchanged](#matrices-that-are-read-across-their-rows) were made, how many dispatches read one, and the number of elements copied. These copies are not part of `copy_bytes` |
 | `peak_layout_bytes` | Peak bytes held by matrix copies. The array pool already includes these buffers |
 | `pool_bytes`, `peak_pool_bytes` | Bytes used by arrays and their peak, including matrix copies and excluding images |
+| `compute_pipelines` | Vulkan compute pipelines created. Several logical steps can share one |
 | `array_allocations`, `array_reuses` | How often storage was newly allocated and reused |
 | `image_allocations`, `image_bytes` | How often an image was created, and the GPU memory that images use |
 | `control_*`, `diagnostic_*` | Transfers of lengths and dispatch parameters, and of error states |

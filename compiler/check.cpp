@@ -100,8 +100,27 @@ Json plan(const Program& program) {
                        {"resources", resources}, {"versions", versions}, {"checks", checks},
                        {"fast", batch.fast ? Json(*batch.fast) : Json()}, {"tests", tests},
                        {"schedule", scheduling}, {"turned", turn}, {"kept", refused}};
-    if (auto reuse = program.reuse.find(batch.function)) row["reuse"] = reuse->decision(batch);
-    if (auto reason = program.reuseRejected.find(batch.function)) row["reuse_rejected"] = *reason;
+    if (auto reuse = program.reuse.find(batch.function)) {
+      row["reuse"] = reuse->decision(batch, program);
+      Json::Array bindings;
+      for (auto& [_, r] : program.reuse) {
+        if (r.function != batch.function) continue;
+        Json::Object actual;
+        for (auto& [slot, key] : r.actual) actual[std::string(slot)] = key;
+        Json::Object record{{"arguments", actual}, {"condition", r.decision(batch, program)},
+                            {"command", !r.packets.empty()}};
+        if (r.before >= 0) record["expand"] = Json::Array{int(r.before), int(r.after)};
+        if (!r.transient.empty()) record["temporary"] = r.transient;
+        bindings.emplace_back(std::move(record));
+      }
+      row["bindings"] = bindings;
+    } else if (auto key = program.results.find(batch.function)) {
+      auto names = [](const Set<>& set) { return Json::Array(set.begin(), set.end()); };
+      row["result"] = Json::Object{{"domain", key->domain}, {"inputs", names(key->inputs)},
+                                   {"shapes", names(key->shapes)}, {"scalars", names(key->scalars)},
+                                   {"outputs", names(key->outputs)}, {"requires", "same versions and full coverage"}};
+      if (auto reason = program.reuseRejected.find(batch.function)) row["binding_rejected"] = *reason;
+    } else if (auto reason = program.reuseRejected.find(batch.function)) row["reuse_rejected"] = *reason;
     batches.emplace_back(std::move(row));
   }
   return batches;

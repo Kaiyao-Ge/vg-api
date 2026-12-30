@@ -31,6 +31,9 @@ cpu void main() {
 }"""
         plan = parse(source)
         self.assertEqual(len(plan.reuse), 2)
+        self.assertEqual({r.function for r in plan.reuse.values()}, {"step"})
+        self.assertEqual([q.name for q in plan.functions["step"].params], ["src", "dst"])
+        self.assertEqual([batch.function for batch in plan.plan], ["step"])
         self.assertEqual({next(iter(r.inputs)): r.outputs for r in plan.reuse.values()}, {"x": {"y"}, "y": {"z"}})
         with patch.dict(os.environ, VG_REUSE="off"):
             self.assertFalse(parse(source).reuse)
@@ -56,12 +59,83 @@ cpu void main() {
 }"""
         plan = parse(source)
         self.assertEqual(len(plan.reuse), 2)
+        self.assertEqual({r.function for r in plan.reuse.values()}, {"extract"})
+        self.assertEqual(len(plan.functions["extract"].params), 3)
         self.assertEqual(sum(name == "ranks" for name in plan.names.values()), 1)
         for result in plan.reuse.values():
             first = result.inputs == {"x"}
             self.assertEqual(result.outputs, {"a", "left"} if first else {"b", "right"})
             self.assertEqual(result.writers, {"edit": 2} if first else {})
         self.compare(source, [1, 3, 2, 4, 1])
+
+    def test_shared_entry_and_distinct_commands(self):
+        source = STEP + """Array<int> v = {8,9,10}; Array<int> w(3);
+Array<int> p = {5,6,7}; Array<int> q(3);
+gpu void editX() { parallel for (int i : range(1)) x[0] = 20; }
+gpu void editV() { parallel for (int i : range(1)) v[1] = 40; }
+cpu void apply(Array<int> x, Array<int>& y) { step(x,&y); }
+cpu void main() {
+    apply(p,&q); apply(x,&y); step(v,&w);
+    editX(); editV(); apply(v,&w); step(p,&q); step(x,&y);
+    print(y[0]); print(y[1]); print(w[0]); print(w[1]); print(q[0]);
+}"""
+        with patch.dict(os.environ, VG_REUSE="region"):
+            plan = parse(source, fuse=False)
+            self.assertEqual([b.function for b in plan.plan].count("step"), 1)
+            by_source = {r.actual["src"]: r for r in plan.reuse.values()}
+            self.assertEqual(set(by_source), {"x", "v", "p"})
+            self.assertNotEqual(by_source["x"].packets, by_source["v"].packets)
+            self.assertFalse(by_source["p"].packets)
+            if "vulkan" in APPLICATIONS:
+                self.assertEqual(self.compute(source, dispatches=7, indirect=2, fuse=False),
+                                 ["21", "4", "9", "41", "6"])
+        self.compare(source, [21, 4, 9, 41, 6])
+
+    def test_mixed_extents_preserve_runtime_error(self):
+        source = STEP + """Array<int> a = {7,8}; Array<int> b(3);
+cpu void main() {
+    step(x,&y); print(y[1]); step(x,&y); print(y[2]);
+    step(a,&b); print(42);
+}"""
+        self.compare(source, [4, 5], "E0202")
+
+    def test_shared_checked_and_unchecked_paths(self):
+        source = STEP.replace("src[i]+1", "i==0 ? src[i] : src[i-1]") + """
+Array<int> p = {1,2,3,4}; Array<int> q(6);
+cpu void main() { step(x,&y); print(y[2]); step(p,&q); print(q[5]); }
+"""
+        for mode in ("off", "auto"):
+            with self.subTest(mode=mode), patch.dict(os.environ, VG_REUSE=mode):
+                plan = parse(source, fuse=False)
+                generic, fast = plan.plan
+                self.assertEqual(generic.fast, 1)
+                self.assertTrue(fast.tests)
+                self.assertFalse(any(n.op == "valid" for n in fast.loops[0].walk()))
+        self.compare(source, [3], "E0201")
+
+    def test_writer_with_borrowed_output(self):
+        source = STEP + """gpu void edit(int flag, Array<int>& out) {
+    parallel for (int i : range(1)) {
+        if (flag!=0) x[0] = 20;
+        out[0] = 92;
+    }
+}
+cpu void forward(Array<int>& dst) { edit(0,&dst); }
+cpu void main() { step(x,&y); print(y[0]); forward(&y); print(y[0]); step(x,&y); print(y[0]); }
+"""
+        self.assertEqual(parse(source).reuse["step"].writers, {"edit": 0})
+        self.compare(source, [3, 92, 3])
+
+    def test_one_plan_for_many_objects(self):
+        for n in (1, 2, 3, 8, 32, 128):
+            declarations = "".join(f"Array<int> v{i}(3);\n" for i in range(n))
+            calls = "".join(f"step(x,&v{i}); print(v{i}[0]);\n" for i in range(n))
+            source = STEP + declarations + "cpu void main() {" + calls + calls + "}"
+            for mode in ("off", "auto"):
+                with self.subTest(n=n, mode=mode), patch.dict(os.environ, VG_REUSE=mode):
+                    plan = parse(source, fuse=False)
+                    self.assertEqual([b.function for b in plan.plan], ["step"])
+                    self.assertEqual(len(plan.functions["step"].params), 2)
 
     def test_alternate_writer(self):
         source = STEP + """gpu void overwrite() { parallel for (int i : range(1)) y[i] = 99; }

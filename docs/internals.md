@@ -39,12 +39,16 @@ Follow `compile()` in [compiler/compile.cpp](https://github.com/Kaiyao-Ge/vg-api
 | `access` | `checkProgram` finds reachable code, infers lengths, inlines scalar expressions and inserts GPU access checks where needed | `logical`, `domains`, `access` |
 | `streams` | Lower stream operations, join compatible loops and omit unused array stores and draw attachments when safe | `streams`, `join`, `elements` |
 | `logical` | `share` prepares serial integer sums and scans, preserves shared array values and checks draws and derivatives | `logical`, `versions`, `access` |
-| `target` | `adapt` selects the target, binds eligible array arguments, checks result reuse and binds scalars and lengths. Vulkan also forwards values, splits collective operations into passes and plans partial updates | `targets`, `reuse`, `domains`, `forward`, `collectives`, `regions` |
+| `target` | `adapt` selects the target, binds eligible array arguments, checks result reuse and binds scalars and lengths. Vulkan also forwards values, splits collective operations into passes and plans partial updates | `targets`, `reuse`, `results`, `domains`, `forward`, `collectives`, `regions` |
 | `plan` | `finalize` groups draws, checks parallel writes, selects loop versions, flattens indices and records bindings, schedules and guarded variants | `plan`, `versions`, `shapes`, `schedule`, `turns` |
 
 `shareValues` and `versionLoop` solve different problems. At `logical`, assigning an array to another variable can create two handles to one value. A subsequent write may require a private copy. At `plan`, `versionLoop` decides whether iterations need separate storage for old and new values within a single parallel loop. For example, every cell in a [pressure iteration](../examples/compute/pressure.vg) reads its neighbors from the previous round.
 
-`bindResults` in `reuse.cpp` resolves repeated calls with distinct global array arguments before the existing resource binding and reuse analyses. On Vulkan, `regions.cpp` composes one-dimensional read ranges across compatible launches. The original writer can publish several indirect commands. Pointwise steps can share one. The host code generated in `aot.cpp` tracks each result separately. A second write can replace a pending command. A consumer that missed the first change must then recompute its full result.
+`reuse.cpp` follows known array bindings through CPU calls. The function keeps its parameters and each fixed binding has its own state. For simple loops that fill one-dimensional arrays, `results.cpp` can instead attach a record of input versions and scalars to each output value. `aot.cpp` queries the record after argument evaluation and entry checks. When `forward.cpp` moves a scalar to a device buffer, the dependency follows the version of the value in that buffer.
+
+On Vulkan, `regions.cpp` propagates changes forward to the affected outputs, then works backwards to find which elements of a private temporary must be reconstructed. The writer publishes a bounded set of indirect commands. Each call selects the relevant command buffer. Consumers that miss a write recompute in full.
+
+In `plan.txt` emitted by `codegen.cpp`, a trailing `=N` on a compute step refers to the pipeline of step N. The step kinds must match and their SPIR-V must be identical apart from debug names (`OpName`). Steps keep their own resource bindings, dependencies and diagnostics. The runtime service table has changed. Rebuild existing applications and C++ host modules with matching tools.
 
 `compiler/schedule.cpp` analyzes two-dimensional loops using the original coordinates saved before flattening. It selects a traversal order and builds guards for native row kernels. On Vulkan it can change how a shader maps invocations to coordinates. See the [dispatch plan](cli.md#explain) for these decisions.
 
@@ -54,7 +58,7 @@ After `plan`, `products()` builds the launch layout. `aot.cpp` emits `app.ll` fo
 
 [`vg check`](cli.md#check) follows the `vg build` compilation steps and stops after `plan`. In `compiler/check.cpp`, `check()` calls `compile()` with `Place::Plan` and includes the plan in the JSON report when [`--plan`](cli.md#explain) is set. The [language server](editor.md) (`compiler/lsp.cpp`) answers navigation and completion requests from the incremental index in `compiler/index.cpp`. It runs `check()` in the background and discards results from obsolete revisions.
 
-[compiler/ir.hpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/ir.hpp) defines the intermediate representation shared by all six steps. A `Program` begins with typed functions, arrays and source locations. Later stages add the selected `target`, decisions in `reuse` and `reuseRejected`, and the batches in `plan`. Each `Batch` can refer to a faster variant, a loop schedule or a transposed matrix copy.
+[compiler/ir.hpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/ir.hpp) defines the intermediate representation shared by all six steps. A `Program` begins with typed functions, arrays and source locations. Later stages add the selected `target`, decisions in `reuse`, `results` and `reuseRejected`, and the batches in `plan`. Each `Batch` can refer to a faster variant, a loop schedule or a transposed matrix copy.
 
 ## Design principles
 

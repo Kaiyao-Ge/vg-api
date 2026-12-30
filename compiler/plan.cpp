@@ -58,8 +58,10 @@ void finalize(Program& program, bool reference) {
       if (loop->op == Parallel) checkParallel(program, loop, access, batch.function);
       if (is(loop, Parallel, Scan)) std::tie(loop, access) = versionLoop(program, batch, loop, access, scope);
       // An indirect command is also a device read, even if the shader never loads the command itself.
-      if (auto r = program.reuse.find(batch.function); r && !r->packets.empty())
-        merge(access.uses, r->packets.at(nextPacket[batch.function]++)->name, "read");
+      if (auto slots = program.regions.find(batch.function)) {
+        auto& packets = program.reuse.at(slots->binding).packets;
+        merge(access.uses, packets.at(nextPacket[batch.function]++)->name, "read");
+      }
       if (sequential && integerSum(loop)) {
         loop = serial(program, loop);
         access = inspect(loop, program.functions);

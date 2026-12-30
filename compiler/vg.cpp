@@ -286,9 +286,13 @@ static void dumpPlan(const Program& program) {
     for (auto& [array, type, mode] : batch.arrays) std::cout << " " << array << ":" << mode;
     std::cout << "\n";
     for (auto& decision : batch.storagePlan()) std::cout << "  " << site << " " << decision << "\n";
-    if (auto reuse = program.reuse.find(batch.function))
-      std::cout << "  " << site << " " << reuse->decision(batch) << "\n";
-    if (auto reason = program.reuseRejected.find(batch.function))
+    for (auto& [_, reuse] : program.reuse)
+      if (reuse.function == batch.function)
+        std::cout << "  " << site << " " << reuse.decision(batch, program) << "\n";
+    if (auto key = program.results.find(batch.function))
+      std::cout << "  " << site << " reuse complete " << listed(key->outputs, ", ")
+                << " if input versions, scalars and lengths match\n";
+    else if (auto reason = program.reuseRejected.find(batch.function))
       std::cout << "  " << site << " cannot reuse " << batch.function << ": " << *reason << "\n";
     if (auto& s = batch.schedule)
       std::cout << "  " << site << " schedule " << s->strategy() << " candidate, axes "

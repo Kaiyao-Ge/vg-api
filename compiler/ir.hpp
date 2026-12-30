@@ -361,9 +361,13 @@ using Array = std::pair<Type, Size>;
 // An array and the function that it belongs to. A global array has no function.
 using Owner = std::pair<std::optional<string_view>, string_view>;
 
-// One result per entry. State 0 requires all work, 1 keeps the result, 2 follows the last writer's commands.
+// A statically resolved binding. State 0 requires all work, 1 keeps the result, 2 follows the last writer's commands.
 struct Reuse {
   static constexpr string_view title = "Reuse";
+  string_view function;
+  Table<string_view> actual;  // Resource parameter -> global slot. Captures retain their own names.
+  string_view transient;  // A local edge, never a global allocation or a saved result.
+  int64_t extent = 0;
   Node state;
   Set<> inputs, outputs;
   Table<int> writers;         // State to set after a write. Zero invalidates the result, two selects a GPU command.
@@ -372,12 +376,34 @@ struct Reuse {
   bool small = false;          // Automatic mode chose a full command over a proven local window.
   int64_t before = -1, after = -1;  // Cumulative 1D expansion from the original writer, if remapped.
 
-  std::string decision(const Batch& batch) const;
+  string_view slot(string_view object) const;
+  Table<Array> fixed(const Program&) const;
+  std::string decision(const Batch& batch, const Program& program) const;
 
   static void fields(auto& x, auto visit) {
+    visit("function", x.function), visit("actual", x.actual);
+    visit("transient", x.transient), visit("extent", x.extent);
     visit("state", x.state), visit("inputs", x.inputs), visit("outputs", x.outputs);
     visit("writers", x.writers), visit("packets", x.packets), visit("publisher", x.publisher);
     visit("small", x.small), visit("before", x.before), visit("after", x.after);
+  }
+};
+
+// One launch interface per function, irrespective of the number of bindings.
+struct RegionSlots {
+  string_view binding;
+  std::vector<int64_t> dimensions;
+  int64_t lanes = 0;
+};
+
+// A complete value can remember its producer without a fixed caller or a region command.
+struct ResultInputs {
+  static constexpr string_view title = "ResultInputs";
+  string_view domain;
+  Set<> inputs, shapes, scalars, outputs;
+  static void fields(auto& x, auto visit) {
+    visit("domain", x.domain), visit("inputs", x.inputs), visit("shapes", x.shapes);
+    visit("scalars", x.scalars), visit("outputs", x.outputs);
   }
 };
 
@@ -410,6 +436,8 @@ struct Program {
   Table<string_view> formats;          // The Surface of each global image.
   Table<Node> axes;                    // Hidden kernel integer -> axis at entry.
   Table<Reuse> reuse;
+  Table<ResultInputs> results;
+  Table<RegionSlots> regions;
   Table<string_view> reuseRejected;
 
   // Reserve a fresh typed name, optionally backed by an array.
@@ -437,7 +465,7 @@ struct Program {
     visit("count_only", x.countOnly), visit("names", x.names);
     visit("declarations", x.declarations), visit("library", x.library), visit("target", x.target);
     visit("sites", x.sites), visit("shapes", x.shapes), visit("formats", x.formats), visit("axes", x.axes);
-    visit("reuse", x.reuse);
+    visit("reuse", x.reuse), visit("results", x.results);
     visit("reuse_rejected", x.reuseRejected);
   }
 };

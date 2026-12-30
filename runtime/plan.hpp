@@ -2,6 +2,7 @@
 // Read plan.txt and globals.bin. Schedule reads the batch rows, and render.cpp loads the triangles of meshes.bin.
 #include "device.hpp"
 #include <bit>
+#include <charconv>
 #include <fstream>
 
 // Triangles from meshes.bin.
@@ -13,6 +14,7 @@ struct Mesh {
 
 struct Loop {
   std::string kind, source, depth;
+  size_t kernel = 0;  // Index of the loop owning the compute module and pipeline.
   std::vector<std::string> colors, reads;
   vk::Extent2D tile;  // The size of a 2D workgroup in pixels. Zero for a 1D workgroup.
   std::vector<size_t> cubes;
@@ -102,7 +104,18 @@ struct Plan {
         throw std::runtime_error("Unknown loop: " + line);
       if (!fields)
         throw std::runtime_error("Missing loop source or target: " + line);
+      op.kernel = loops.size();
       for (std::string name; fields >> name;) {
+        if (name.starts_with('=')) {
+          const auto end = name.data() + name.size();
+          size_t index = 0;
+          auto [next, error] = std::from_chars(name.data() + 1, end, index);
+          if (drawn || op.kernel != loops.size() || error != std::errc{} || next != end || index >= loops.size() ||
+              loops[index].kernel != index || loops[index].kind != op.kind)
+            throw std::runtime_error("Invalid compute module reference: " + line);
+          op.kernel = index;
+          continue;
+        }
         if (name.starts_with('@') && drawn) {
           op.instances = std::stoul(name.substr(1));
           continue;

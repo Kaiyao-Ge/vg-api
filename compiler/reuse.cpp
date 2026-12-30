@@ -28,35 +28,67 @@ void visits(const Program& p, Table<int>& calls, string_view name) {
   for (Node s : fn.body) visit(visit, s);
 }
 
-// A snapshot only reads its source. Direct CPU element stores invalidate the result where
-// they execute. Rebinding a handle or passing it for writeback can also change its length.
+using Slots = Table<string_view>;
+
+// Visit a CPU body once per distinct resource environment, irrespective of
+// how many paths reach it. Only names flow through a call. The actual
+// arguments, including snapshots and effectful expressions, stay in the IR.
 struct Conditions {
   Table<string_view> unknown;
   Table<std::vector<Node>> calls;
+  Table<std::vector<Slots>> bindings;
+  Table<Set<>> borrowed;
+  bool exhausted = false;
 
   explicit Conditions(const Program& p) {
     for (Node to : scalarOutputs(p))
       if (to->op == Global) unknown.add(to->name, "global scalar can change");
-    for (auto& [name, fn] : p.functions) {
-      if (fn.stage != "cpu") continue;
+    std::deque<std::pair<string_view, Slots>> pending;
+    pending.emplace_back("main", Slots{});
+    size_t work = 0;
+    while (!pending.empty()) {
+      auto [name, scope] = std::move(pending.front());
+      pending.pop_front();
+      auto& seen = bindings[name];
+      if (std::ranges::any_of(seen, [&](const Slots& other) { return other.rows == scope.rows; })) continue;
+      seen.push_back(scope);
+      auto& fn = p.functions.at(name);
+      if (fn.entry()) continue;
+      auto slot = [&](Node a) { return scope.get(a->name, a->name); };
       for (Node n : walk(p.steps(name))) {
-        if (n->op == Assign) {
+        // A recursive permutation of parameters can have exponentially
+        // many environments. Never use an incomplete set of writer facts.
+        if (++work > 262144) {
+          exhausted = true;
+          return;
+        }
+        if (is(n, Assign, Reshape, Clear)) {
           Node to = assignedVariable(n);
           if (to->op == Global) unknown.add(to->name, "global scalar can change");
-          if (to->type->array()) unknown.add(to->name, "array can be rebound");
+          if (to->type->array()) unknown.add(slot(to), "array can be rebound, reshaped or cleared");
         }
-        if (is(n, Reshape, Clear)) unknown.add(assignedVariable(n)->name, "array is reshaped or cleared");
+        if (n->op == Store && scope.has(n->args[0]->name))
+          unknown.add(slot(n->args[0]), "external call or writable borrow");
         auto callee = n->op == Call ? p.functions.find(n->name) : nullptr;
         if (!callee) continue;
-        // Check every call site, even after visits() has counted two calls.
-        if (callee->entry()) calls[n->name].push_back(n);
+        Slots actual;
         for (size_t i = 0; i < n->args.size(); ++i) {
           Node a = n->args[i], param = callee->params[i];
-          if ((a->type->array() && callee->external) || callee->writable.has(param->name))
+          const bool write = callee->writable.has(param->name);
+          if (param->type->resource()) {
+            auto key = slot(a);
+            bool known = a->op == Var && p.arrays.has(key) && p.declarations.has(key);
+            actual[param->name] = known ? key : string_view{};
+            if (known && write && callee->entry()) borrowed[n->name].add(key);
+            if (known && !callee->external) continue;
+          }
+          if ((a->type->array() && callee->external) || write)
             for (Node v : walk(a))
               if (v->type->array() || v->op == Global)
-                unknown.add(v->name, "external call or writable borrow");
+                unknown.add(slot(v), "external call or writable borrow");
         }
+        if (callee->entry()) calls[n->name].push_back(n);
+        if (!callee->external) pending.emplace_back(n->name, std::move(actual));
       }
     }
   }
@@ -73,7 +105,8 @@ string_view coverage(const Program& p, Nodes body, const Table<Array>& fixed, co
     if (size <= 0) return "iteration count is not fixed and positive";
     auto access = inspect(loop, p.functions);
     if (access.ordered) return "ordered effects";
-    for (auto& [key, mode] : access.uses) {
+    for (auto& [slot, mode] : access.uses) {
+      auto key = result.actual.get(slot, slot);
       if (auto reason = unknown.find(key)) return text(key, ": ", *reason);
       if (mode == "read" && p.values.has(key) && p.values.at(key)->type == I32) continue;
       auto a = p.arrays.find(key);
@@ -82,14 +115,14 @@ string_view coverage(const Program& p, Nodes body, const Table<Array>& fixed, co
         if (result.inputs.has(key) || !result.outputs.add(key)) return text("overlapping uses of ", key);
         // The stream library's stable scatter publishes a new prefix. All other outputs must fill every slot.
         if (loop->name == "compact" && contains(loop, Publish)) continue;
-        if (!fixed.has(key) || a->second.number != size ||
-            (loop->op != Scan && !overwrites(loop, var(a->first, key))))
+        if (!fixed.has(slot) || a->second.number != size ||
+            (loop->op != Scan && !overwrites(loop, var(a->first, slot))))
           return text("cannot prove a complete overwrite of ", key);
         // Only lowerStreams adds scan targets without a source declaration. Every nonempty
         // update reruns the full scan before the scatter, even after a local candidate update.
         if (loop->op == Scan && p.names.has(key) && !p.declarations.has(key)) scratch.add(key);
       } else if (writes(mode)) return text("reads and writes ", key);
-      else if (!fixed.has(key)) return text("variable length of ", key);
+      else if (!fixed.has(slot)) return text("variable length of ", key);
       else if (mode == "read" && !result.outputs.has(key)) result.inputs.add(key);
     }
   }
@@ -103,6 +136,11 @@ string_view candidate(const Program& p, string_view name, const Conditions& fact
   auto& fn = p.functions.at(name);
   for (size_t i = 0; i < fn.params.size(); ++i) {
     Node param = fn.params[i];
+    if (param->type->name == "Array") {
+      auto key = result.actual.at(param->name);
+      if (key.empty() || p.capacities.has({{}, key})) return text("dynamic binding of ", param->name);
+      continue;
+    }
     if (!among(param->type, I32, F32, BOOL)) return text("requires a constant scalar argument for ", param->name);
     auto& calls = facts.calls.at(name);
     Node first = calls.front()->args[i], value = first;
@@ -114,7 +152,7 @@ string_view candidate(const Program& p, string_view name, const Conditions& fact
   }
   for (Node s : p.entering.get(name))
     if (s->op != Fits) return "entry has additional host operations";
-  auto fixed = p.fixed(name);
+  auto fixed = result.fixed(p);
   auto check = [&](Nodes roots) -> string_view {
     for (Node n : walk(roots)) {
       if (n->op == Global || (n->op == Var && p.values.has(n->name))) {
@@ -135,137 +173,81 @@ string_view candidate(const Program& p, string_view name, const Conditions& fact
     if (helper.external) return text("external call to ", key);
     if (auto reason = check(helper.body); !reason.empty()) return reason;
   }
+  Set<> distinct;
+  for (auto& [slot, key] : result.actual)
+    if (!distinct.add(key)) return text("aliased argument ", slot);
+  for (Node loop : fn.body) {
+    auto uses = p.effects(loop);
+    for (auto& [key, _] : uses)
+      if (!result.actual.has(key) && distinct.has(key)) return text("also captures ", key);
+    if (loop->op != Parallel || loop->name == "compact" || result.actual.empty()) continue;
+    for (Node a : directArrays(loop, loop->body))
+      if (fixed.has(a->name) && fixed.at(a->name).second.number < fixedExtent(loop->args[1], fixed))
+        return text("short input ", a->name);
+    for (Node n : walk(loop->body))
+      if (n->op == Store && !same(n->args[1], loop->args[0])) return "non-pointwise store";
+  }
   return coverage(p, fn.body, fixed, facts.unknown, result);
 }
 
-// Accept small forwarding wrappers, including intervening CPU observations. Neither a local
-// binding nor a store through a borrow may become an operation on the caller's global slot.
-bool forwards(const Program& p, const Function& fn) {
-  auto nodes = walk(fn.body);
-  if (nodes.size() > 128) return false;
-  bool found = false;
-  for (Node n : nodes) {
-    if (is(n, Let, Assign, Store, Share, Reshape, Clear, While, For)) return false;
-    if (n->op != Call) continue;
-    auto callee = p.functions.find(n->name);
-    if (!callee || callee->external) {
-      if (std::ranges::any_of(n->args, [](Node a) { return a->type->resource(); })) return false;
-    } else {
-      if (callee->result != VOID || n->args.empty()) return false;
-      found = true;
-    }
-  }
-  return found;
 }
 
-// Group *all* sites before changing a signature. Only bare, distinct global slots can be
-// removed from argument evaluation. Share, local values and ambiguous calls stay untouched.
-bool bindCalls(Program& p, const Table<int>& counts, bool entries) {
-  constexpr size_t variants = 2;
-  Table<Table<int, Node>> sites;
-  auto collect = [&](auto& collect, Node n, int times) -> void {
-    if (n->op == Call && !n->args.empty() && counts.get(n->name) >= 2 && sites[n->name].size() <= variants)
-      sites[n->name][n] += times;
-    if (is(n, For, While)) times = 2;
-    for (Node a : n->args) collect(collect, a, times);
-    for (Node s : n->body) collect(collect, s, times);
-  };
-  for (auto& [name, fn] : p.functions)
-    if (fn.stage == "cpu")
-      for (Node s : fn.body) collect(collect, s, counts.get(name));
-
-  Table<string_view, Node> replacements;
-  for (auto& [name, calls] : sites) {
-    const auto fn = p.functions.at(name);
-    if (fn.entry() != entries || fn.external || fn.result != VOID || calls.size() > variants ||
-        !std::ranges::all_of(fn.params, [](Node a) { return a->type->name == "Array"; }) ||
-        !p.source.has(name) || (!entries && !forwards(p, fn))) continue;
-    auto before = p.entering.get(name);
-    if (std::ranges::any_of(before, [](Node n) { return n->op != Fits; })) continue;
-    // Check the unbound function, including nested calls. A global also captured by the
-    // callee could change while a by-value parameter still denotes its old contents.
-    auto captures = p.effects(make(Call, fn.params, name));
-    auto fixed = p.fixed(name);
-    Table<Table<Node, Node>, Node> bindings;
-    for (auto& [call, times] : calls) {
-      if (times < 2) break;
-      Set<> used;
-      Table<Node, Node> actual;
-      for (size_t i = 0; i < fn.params.size(); ++i) {
-        Node a = call->args[i];
-        if (a->op != Var || !p.arrays.has(a->name) || !p.declarations.has(a->name) ||
-            p.capacities.has({{}, a->name}) || captures.has(a->name) || !used.add(a->name)) break;
-        actual[fn.params[i]] = a;
-      }
-      if (actual.size() != fn.params.size()) break;
-      if (entries) {
-        auto body = each(fn.body, [&](Node s) { return substitute(s, actual); });
-        Reuse trial;
-        if (!coverage(p, body, fixed, {}, trial).empty()) break;
-        // A statically known extent can turn a runtime length or conflict check into a
-        // compile-time error, even for a call that never executes. Keep those calls generic.
-        bool fits = true;
-        for (Node loop : body) {
-          if (loop->op != Parallel || loop->name == "compact") continue;
-          for (Node a : directArrays(loop, loop->body))
-            if (fixed.has(a->name) && fixed.at(a->name).second.number < fixedExtent(loop->args[1], fixed))
-              fits = false;
-          for (Node n : walk(loop->body))
-            if (n->op == Store && !same(n->args[1], loop->args[0])) fits = false;
-        }
-        if (!fits) break;
-      }
-      bindings[call] = std::move(actual);
-    }
-    if (bindings.size() != calls.size()) continue;
-
-    const auto source = p.source.at(name);
-    for (auto& [call, actual] : bindings) {
-      auto key = name;
-      if (call.at != calls.begin()->first.at) {
-        do key = fresh(p.reserved, name); while (p.functions.has(key));
-        p.names[key] = p.names.get(name, name);
-      }
-      auto bind = [&](Node s) { return substitute(s, actual); };
-      auto specialize = [&](Function copy) {
-        copy.params.clear();
-        copy.writable = {};
-        copy.body = each(copy.body, bind);
-        return copy;
-      };
-      p.functions[key] = specialize(fn);
-      // bindLengths obtains its published outputs from the original stream operations.
-      p.source[key] = specialize(source);
-      if (!before.empty()) p.entering[key] = each(before, bind);
-      replacements[call] = key;
-    }
-  }
-  if (replacements.empty()) return false;
-  auto rewrite = [&](auto& rewrite, Node n) -> Node {
-    if (n->op == Call)
-      if (auto name = replacements.find(n)) return replace(n, {.args = Nodes{}, .name = *name});
-    return rebuilt(n, [&](Node a) { return rewrite(rewrite, a); });
-  };
-  for (auto* table : {&p.functions, &p.source})
-    for (auto& [_, fn] : *table)
-      if (fn.stage == "cpu") fn.body = each(fn.body, [&](Node s) { return rewrite(rewrite, s); });
-  return true;
-}
+string_view Reuse::slot(string_view object) const {
+  for (auto& [param, key] : actual)
+    if (key == object) return param;
+  return object;
 }
 
-void bindResults(Program& p) {
-  if (!p.exports.empty() || !p.functions.has("main")) return;
-  Table<int> calls;
-  visits(p, calls, "main");
-  if (calls.at("main") != 1) return;
-  // Each successful pass removes parameters from at least one wrapper. Newly exposed calls
-  // may bind another wrapper. Limit total work even on long chains.
-  constexpr int budget = 8;
-  for (int i = 0; i < budget && bindCalls(p, calls, false); ++i) {
-    calls = {};
-    visits(p, calls, "main");
+Table<Array> Reuse::fixed(const Program& p) const {
+  auto arrays = p.fixed(function);
+  auto live = p.live(function);
+  for (Node formal : p.functions.at(function).params) {
+    auto param = formal->name;
+    if (!actual.has(param) || live.has(param)) continue;
+    auto key = actual.at(param);
+    if (!transient.empty() && key == transient) arrays[param] = {formal->type, {extent}};
+    else if (auto a = p.arrays.find(key); a && !p.capacities.has({{}, key}) && !p.lengths.has({{}, key}))
+      arrays[param] = *a;
   }
-  bindCalls(p, calls, true);
+  return arrays;
+}
+
+string_view appendReuse(Program& p, Reuse result) {
+  auto name = result.function;
+  auto key = p.reuse.has(name) ? text(name, "#", p.reuse.size()) : name;
+  auto flag = fresh(p.reserved, text("vgReuse_", key));
+  result.state = make(Global, I32, {}, flag);
+  if (p.target == "vulkan") p.axes[flag] = result.state;
+  p.reuse[key] = std::move(result);
+  p.reuseRejected.erase(name);
+  return key;
+}
+
+bool bindRegion(Program& p, Reuse& r, const std::vector<int64_t>& dimensions, int64_t lanes) {
+  // The body depends on the coordinate system, not on the cumulative
+  // expansion. The chosen command supplies the actual origin and widths.
+  if (auto slots = p.regions.find(r.function)) {
+    const bool linear = dimensions.size() == 1 && slots->dimensions.size() == 1;
+    // Two full passes with equal extents can use one command slot. Do not
+    // alias them if a later binding needs two different dispatch sizes.
+    auto& layout = p.reuse.at(slots->binding).packets;
+    Table<Node, Node> commands;
+    bool compatible = layout.size() == r.packets.size();
+    for (size_t i = 0; compatible && i < layout.size(); ++i) {
+      commands.add(layout[i], r.packets[i]);
+      compatible = same(commands.at(layout[i]), r.packets[i]);
+    }
+    if (!compatible || (!linear && slots->dimensions != dimensions) || (!dimensions.empty() && slots->lanes != lanes)) {
+      r.packets.clear();
+      r.publisher = {};
+      r.before = r.after = -1;
+      for (auto& [_, kind] : r.writers) kind = 0;
+    }
+    return false;
+  }
+  for (auto& [key, candidate] : p.reuse)
+    if (&candidate == &r) p.regions[r.function] = {key, dimensions, lanes};
+  return !dimensions.empty();
 }
 
 void reuseResults(Program& p) {
@@ -279,43 +261,67 @@ void reuseResults(Program& p) {
       visits(p, calls, name);
     }
   }
+  if (!p.exports.empty() || calls.at("main") != 1) {
+    for (auto& [name, fn] : p.functions)
+      if (fn.entry() && calls.get(name) >= 2)
+        p.reuseRejected[name] = p.exports.empty() ? "recursive main" : "exported program";
+    return;
+  }
   Conditions facts(p);
   for (auto& [name, fn] : p.functions) {
     if (!fn.entry() || calls.get(name) < 2) continue;
-    Reuse result;
-    string_view reason;
-    if (!p.exports.empty()) reason = "exported program";
-    else if (calls.at("main") != 1) reason = "recursive main";
-    else reason = candidate(p, name, facts, result);
-    if (!reason.empty()) {
-      p.reuseRejected[name] = reason;
+    if (facts.exhausted || !facts.bindings.has(name)) {
+      p.reuseRejected[name] = "call analysis budget exhausted";
       continue;
     }
-    auto flag = fresh(p.reserved, text("vgReuse_", name));
-    result.state = make(Global, I32, {}, flag);
-    // Only a shader that remaps lanes needs this host value as a hidden launch argument.
-    if (p.target == "vulkan") p.axes[flag] = result.state;
-    p.reuse[name] = std::move(result);
-  }
-  if (p.reuse.empty()) return;
-  for (auto& [writer, fn] : p.functions) {
-    if (!fn.entry()) continue;
-    for (Node loop : fn.body)
-      for (auto& [key, mode] : p.effects(loop)) {
-        if (!writes(mode)) continue;
-        for (auto& [name, r] : p.reuse)
-          if (writer != name && (r.inputs.has(key) || r.outputs.has(key))) r.writers[writer] = 0;
+    std::vector<Reuse> results;
+    for (auto& actual : facts.bindings.at(name)) {
+      auto& result = results.emplace_back();
+      result.function = name;
+      result.actual = actual;
+      if (auto reason = candidate(p, name, facts, result); !reason.empty()) {
+        p.reuseRejected[name] = reason;
+        break;
       }
+    }
+    if (!p.reuseRejected.has(name))
+      for (auto& result : results) appendReuse(p, std::move(result));
+  }
+  if (!facts.exhausted) localResults(p, facts.bindings, facts.unknown);
+  if (p.reuse.empty()) return;
+
+  // An execution advances the dependencies of just this binding. A
+  // nonreusable writer invalidates all the slots it may change.
+  auto link = [&](string_view writer, string_view key) {
+    auto source = p.reuse.find(writer);
+    for (auto& [name, r] : p.reuse) {
+      if (source && !r.transient.empty() && r.transient == source->transient && r.outputs.has(r.transient))
+        continue;
+      if (writer != name && (r.inputs.has(key) || r.outputs.has(key))) r.writers[writer] = 0;
+    }
+  };
+  for (auto& [writer, r] : p.reuse)
+    for (auto key : r.outputs) link(writer, key);
+  for (auto& [writer, fn] : p.functions) {
+    if (!fn.entry() || p.reuse.has(writer)) continue;
+    if (auto borrowed = facts.borrowed.find(writer))
+      for (auto key : *borrowed) link(writer, key);
+    for (Node loop : fn.body)
+      for (auto& [key, mode] : p.effects(loop))
+        if (writes(mode) && std::ranges::none_of(fn.params, [&](Node param) { return param->name == key; }))
+          link(writer, key);
   }
 }
 
-std::string Reuse::decision(const Batch& batch) const {
+std::string Reuse::decision(const Batch& batch, const Program& program) const {
+  auto slots = program.regions.find(function);
+  const bool remapped = slots && !packets.empty() && occurs(program.reuse.at(slots->binding).state, batch.loops);
   auto result = join("reuse if unchanged: ", listed(inputs, ", "), " -> ", listed(outputs, ", "));
   if (small) result += " (small launch, skip lane remapping)";
   for (auto& [name, kind] : writers) {
-    result += join(", ", name, kind ? occurs(state, batch.loops) ? " conditional region" : " conditional full" : " full");
+    result += join(", ", name, kind ? remapped ? " conditional region" : " conditional full" : " full");
     if (kind && !publisher.empty()) result += join(" via ", publisher);
-    if (kind && before >= 0 && occurs(state, batch.loops))
+    if (kind && before >= 0 && remapped)
       result += join(" (expand left ", show(before), ", right ", show(after), ")");
   }
   return result;

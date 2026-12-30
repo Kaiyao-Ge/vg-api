@@ -14,7 +14,8 @@ static void report(const vg::Options& options, const Device& device, const Plan&
     std::cout << "program_us=" << us << " queue_submits=" << jobs.submits << " barriers=" << jobs.barriers
               << " image_allocations=" << images.allocations << " image_bytes=" << images.imageBytes
               << " readback_bytes=" << readback.bytes
-              << " max_groups_y=" << device.limits.maxComputeWorkGroupCount[1];
+              << " max_groups_y=" << device.limits.maxComputeWorkGroupCount[1]
+              << " compute_pipelines=" << pipelines.computeCount;
     if (const auto [work, whole] = jobs.frameTicks(); !work.empty()) {
       auto time = [&](const std::vector<uint64_t>& ticks, size_t percent) {
         return std::llround(double(ticks[(ticks.size() - 1) * percent / 100]) * device.limits.timestampPeriod / 1000);

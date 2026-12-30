@@ -167,6 +167,7 @@ struct Module {
   std::map<Words, uint32_t> known = {};
   std::map<string_view, uint32_t> files = {};
   Words strings = {}, names = {}, globals = {}, functions = {}, interface = {};
+  size_t namesAt = 0;
   Set<Words> marks = {};
   Table<uint32_t> calls = {}, samplers = {};
   Table<Spot> shared = {}, places = {};
@@ -899,7 +900,9 @@ struct Module {
       else if (std::ranges::none_of(walk(roots), [](Node n) { return n->op == Discard; }))
         put(result, "ExecutionMode", {main, 9});
     }
-    append(result, strings), append(result, names);
+    append(result, strings);
+    namesAt = result.size();
+    append(result, names);
     for (auto& mark : marks) {
       result.push_back(uint32_t(mark.size()) << 16 | mark[0]);
       result.insert(result.end(), mark.begin() + 1, mark.end());
@@ -1014,8 +1017,8 @@ Module shader(const Program& program, Model model, const Interface& interface, c
 }
 }
 
-std::string computeShader(const Program& program, const Interface& interface, Node loop, const Access& access,
-                          const Layouts& abi, bool tile) {
+ComputeShader computeShader(const Program& program, const Interface& interface, Node loop, const Access& access,
+                            const Layouts& abi, bool tile) {
   Module module = shader(program, COMPUTE, interface, abi, {iteration(), number(-1)});
   Node flat = unfold(loop), index = flat->args[0], source = flat->args[1], lane = builtin("gl_GlobalInvocationID");
   auto stop = [](Node i, Node n) { return when(binary(GreaterEqual, i, n), {make(Return, VOID)}); };
@@ -1041,13 +1044,16 @@ std::string computeShader(const Program& program, const Interface& interface, No
     Node bound = loop->name == "serial" ? number(1) : source;
     body = Nodes{let(index, lane), stop(index, bound), assign(iteration(), index)} + flat->body;
   }
-  return module.finish(program, loop->body, [&] {
+  auto bytes = module.finish(program, loop->body, [&] {
     module.site = loop->site;
     for (Node s : body) {
       auto bounds = loop->op == Parallel ? prefetchBounds(s, access, program.records, abi) : std::nullopt;
       module.statement(bounds ? prefetch(module, s, *bounds) : s);
     }
   });
+  auto key = bytes;
+  key.erase(4 * module.namesAt, 4 * module.names.size());
+  return {std::move(bytes), std::move(key)};
 }
 
 // A fault report stores the index of the vertex, and row -2 marks it as a vertex. Without a payload the shader exports

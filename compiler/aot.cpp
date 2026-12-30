@@ -908,6 +908,84 @@ struct Generator {
     finish();
   }
 
+  struct Binding {
+    Val flag, mode;
+    Table<Val> selected;
+  };
+
+  // The VG arguments have already been evaluated. Match their actual slots
+  // to a state address and command handles, then run the common body once.
+  Binding bindEntry(string_view name) {
+    Binding result;
+    auto region = p.regions.find(name);
+    auto layout = region ? &p.reuse.at(region->binding) : nullptr;
+    Table<Val> commands;
+    for (auto& [key, r] : p.reuse) {
+      if (r.function != name) continue;
+      auto flag = global(r.state->name);
+      if (r.actual.empty()) {
+        result.flag = flag;
+        break;
+      }
+      Val match = truth(true);
+      for (auto& [slot, object] : r.actual) {
+        if (object == r.transient) continue;
+        auto same = b.compare('u', Equal, get(slot), b.load(global(object)));
+        match = b.op("and", match, same);
+      }
+      result.selected[key] = match;
+      if (result.flag.ref.empty()) {
+        // An unmatched invocation always does the complete computation.
+        result.flag = entry.local(WHOLE);
+        b.store(zero, result.flag);
+      }
+      result.flag = b.select(match, flag, result.flag);
+      for (size_t i = 0; i < r.packets.size(); ++i) {
+        auto slot = layout->packets.at(i)->name;
+        auto& command = commands[slot];
+        if (command.ref.empty()) command = b.load(global(slot));
+        command = b.select(match, b.load(global(r.packets[i]->name)), command);
+      }
+    }
+    result.mode = b.load(result.flag);
+    if (layout) local(layout->state->name, result.mode);
+    for (auto& [slot, value] : commands) local(slot, value);
+    return result;
+  }
+
+  void advanced(string_view writer, Val mode, Val selected = {}) {
+    // A second write loses the first command. Each consumer advances independently.
+    for (auto& [_, r] : p.reuse) {
+      auto kind = r.writers.find(writer);
+      if (!kind && r.publisher != writer) continue;
+      Val flag = global(r.state->name), old = b.load(flag), next = zero;
+      if (r.publisher == writer) {
+        // Every descendant loses its pending command. A clean result
+        // stays clean until its immediate parent actually runs.
+        next = b.select(b.compare('s', Equal, old, whole(2)), zero, old);
+      } else if (*kind && !r.packets.empty()) {
+        Val ready = b.compare('s', Equal, old, one);
+        if (!r.publisher.empty()) ready = b.op("and", ready, b.compare('s', Equal, mode, whole(2)));
+        next = b.select(ready, whole(*kind), zero);
+      }
+      b.store(selected.ref.empty() ? next : b.select(selected, next, old), flag);
+    }
+  }
+
+  Val needed(string_view name, const ResultInputs& key) {
+    rt("result", NONE, {string(name)});
+    for (auto input : key.inputs) rt("input", NONE, {get(input), one});
+    for (auto shape : key.shapes) rt("input", NONE, {get(shape), zero});
+    for (auto scalar : key.scalars) {
+      Val value = get(scalar);
+      if (value.kind == I1) value = b.cast("zext", value, WHOLE);
+      rt("scalar", NONE, {spill(value), whole(4)});
+    }
+    for (auto output : key.outputs) rt("output", NONE, {get(output)});
+    rt("domain_of", NONE, {get(key.domain)});
+    return b.compare('s', NotEqual, rt("needed", WHOLE), zero);
+  }
+
   void define(string_view name, const Function& fn, const Uses& use) {
     const bool vulkan = p.target == "vulkan", marked = !fn.entry() || vulkan || p.exports.has(name);
     auto& to = function(name);
@@ -921,33 +999,23 @@ struct Generator {
     if (auto before = p.entering.find(name))
       for (Node s : *before) statement(s);
     if (fn.entry()) {
-      auto result = p.reuse.find(name);
+      const bool result = p.reuse.has(name);
+      Binding binding;
+      if (result) {
+        binding = bindEntry(name);
+        rt("selected", NONE, {string(name), binding.mode});
+      }
       auto run = [&] {
         if (vulkan) launchAll(name);
         else for (size_t i = 0; i < p.plan.size(); ++i)
           if (p.plan[i].function == name) dispatch(int(i), p.plan[i], fn);
-        // A second write loses the first command. Each consumer advances independently.
-        for (auto& [_, r] : p.reuse) {
-          if (r.publisher == name) {
-            // Every descendant loses its pending command. A clean result
-            // stays clean until its immediate parent actually runs.
-            Val flag = global(r.state->name), old = b.load(flag);
-            b.store(b.select(b.compare('s', Equal, old, whole(2)), zero, old), flag);
-          } else if (auto kind = r.writers.find(name)) {
-            Val flag = global(r.state->name);
-            Val next = zero;
-            if (*kind) {
-              Val ready = b.compare('s', Equal, b.load(flag), one);
-              if (!r.publisher.empty())
-                ready = b.op("and", ready, b.compare('s', Equal, get(result->state->name), whole(2)));
-              next = b.select(ready, whole(*kind), zero);
-            }
-            b.store(next, flag);
-          }
-        }
-        if (result) b.store(one, global(result->state->name));
+        if (binding.selected.empty()) advanced(name, binding.mode);
+        else for (auto& [key, selected] : binding.selected) advanced(key, binding.mode, selected);
+        if (result) b.store(one, binding.flag);
       };
-      if (result) b.when(b.compare('s', NotEqual, get(result->state->name), one), run);
+      if (result) b.when(b.compare('s', NotEqual, binding.mode, one), run);
+      else if (auto key = p.results.find(name))
+        b.when(needed(name, *key), [&] { run(); rt("complete", NONE); });
       else run();
     } else {
       if (name == "main" && graphics(p) && !interactive(p)) rt("next", WHOLE);
@@ -979,8 +1047,7 @@ struct Generator {
       if (!writes(mode)) continue;
       Val extent = whole(-1);
       // A packet may cover only part of the array. Keep old elements even if a snapshot requires detaching.
-      auto reuse = p.reuse.find(batch.function);
-      if ((!reuse || reuse->packets.empty()) && mode == "write" && access.writesEach.has(key) &&
+      if (!p.regions.has(batch.function) && mode == "write" && access.writesEach.has(key) &&
           is(count, Length, Literal, Range)) {
         extent = n;
         // Another parameter may read the old contents through the same handle.
@@ -1046,7 +1113,8 @@ struct Generator {
   void launchAll(string_view name) {
     for (auto& [key, length] : launches.hidden.at(name)) local(key, expr(length));
     arguments(name);
-    auto r = p.reuse.find(name);
+    auto region = p.regions.find(name);
+    auto r = region ? &p.reuse.at(region->binding) : nullptr;
     size_t next = 0;
     for (size_t i = 0; i < p.plan.size(); ++i)
       if (auto& batch = p.plan[i]; batch.function == name && batch.tests.empty())
@@ -1328,10 +1396,14 @@ struct Generator {
     const auto axes = captureAxes(launch);
     b.either(scheduleGuard(batch, axes, safe), [&] {
       const Val mark = rt("mark", WHOLE);
+      // Even step counts finish in the input buffer, without a commit.
+      rt("edit", NONE, {grid, whole(-1)});
       local(next, rt("successor", POINTER, {grid, zero}));
       rows(int(&batch - p.plan.data()), batch, fn, index(launch->args[1]), steps);
       // After an even number of writes the result is already in the caller's buffer.
       b.when(b.cast("trunc", steps, I1), [&] { commit(batch); });
+      // The batched path bypasses define(), including its writer notification.
+      advanced(invoke->name, zero);
       rt("release", NONE, {mark, nothing});
     }, [&] {
       slots = std::move(outer);

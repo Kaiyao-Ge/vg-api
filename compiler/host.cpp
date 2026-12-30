@@ -89,6 +89,7 @@ Uses arrayUses(const Program& program) {
 Node localUses(Node node, string_view function, const Uses& use) {
   if (node->op == Let && node->args[0]->type->name == "Array" && node->args[1]->op == Allocate) {
     Node to = node->args[0], value = node->args[1];
+    if (value->args.size() > size_t(to->type->rank)) return node;  // Already proved private scratch.
     Node hint = make(BuiltinVar, VOID, {}, text("ArrayUse::", use(function, to->name)));
     return replace(node, {.args = {{to, replace(value, {.args = value->args + Nodes{hint}})}}});
   }

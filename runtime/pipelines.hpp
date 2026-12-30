@@ -81,6 +81,7 @@ struct Pipelines {
   vk::DescriptorSet samplerSet;
   vk::PushConstantRange range;
   vk::UniquePipelineLayout layout;
+  size_t computeCount = 0;
   // Every job slot has its own copy of the globals. The slot can be reused when its job is complete.
   uint32_t blockBytes = 0;
   Buffer blocks;
@@ -185,12 +186,13 @@ struct Pipelines {
       auto id = std::to_string(i);
       if (report)
         std::cout << i << " " << loop.kind << " " << loop.source << '\n';
-      if (loop.kind == "compute" || loop.kind == "kernel") {
+      if ((loop.kind == "compute" || loop.kind == "kernel") && loop.kernel == i) {
         auto kernel = shader(dev, module / (id + ".comp.spv"));
         vk::ComputePipelineCreateInfo cs{
             .stage = {.stage = Shader::eCompute, .module = *kernel, .pName = "main"},
             .layout = *layout};
         loop.pipelines[{}] = std::move(dev.createComputePipelineUnique({}, cs).value);
+        ++computeCount;
       }
     }
   }

@@ -26,8 +26,11 @@ struct Interface {
   Table<int> images = {};  // Sampled image -> binding. The key of a cube is # and the index of its image in `rows`.
 };
 
-std::string computeShader(const Program& program, const Interface& interface, Node loop, const Access& access,
-                          const Layouts& abi, bool tile);
+struct ComputeShader {
+  std::string bytes, key;  // The key omits only OpName instructions.
+};
+ComputeShader computeShader(const Program& program, const Interface& interface, Node loop, const Access& access,
+                            const Layouts& abi, bool tile);
 std::string vertexShader(const Program& program, const Interface& interface, Node loop, const Layouts& abi);
 std::string fragmentShader(const Program& program, const Interface& interface, Node loop, const Layouts& abi);
 // A vertex and a fragment shader that copy each pixel of the target images to all samples of the attachments. The

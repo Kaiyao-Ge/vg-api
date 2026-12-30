@@ -258,7 +258,7 @@ struct Launch {
     const auto [across, down] = loop.tile;
     fetch(loop);
     bind(vk::PipelineBindPoint::eCompute, bindingsFor(loop));
-    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *loop.pipelines.at({}));
+    cmd.bindPipeline(vk::PipelineBindPoint::eCompute, *loops[loop.kernel].pipelines.at({}));
     if (across) {
       cmd.dispatch(1 + (shape.at[1] - 1) / across, 1 + (shape.at[0] - 1) / down, 1);
     } else if (count) {

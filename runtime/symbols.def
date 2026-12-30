@@ -1,6 +1,6 @@
 // One slot per runtime service, in the same order on every target.
 // Raise the version whenever the layout, a signature or its meaning changes.
-#define VG_ABI 20
+#define VG_ABI 21
 VG(vg_mark)
 VG(vg_release)
 VG(vg_enter)
@@ -76,6 +76,14 @@ VG(vg_launch)
 VG(vg_begin)
 VG(vg_borrow)
 VG(vg_end)
+VG(vg_selected)
+VG(vg_result)
+VG(vg_input)
+VG(vg_scalar)
+VG(vg_output)
+VG(vg_domain_of)
+VG(vg_needed)
+VG(vg_complete)
 VG_NATIVE_ONLY(vg_address)
 VG_NATIVE_ONLY(vg_rows)
 VG_NATIVE_ONLY(vg_steps)

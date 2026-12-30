@@ -4,7 +4,7 @@ import unittest
 
 from . import tools
 from .gpu import GpuTest
-from .programs import parse, products
+from .programs import kernels, parse, products
 from .reference import evaluate
 from .shaders import GROUP_SIZE, opcodes
 
@@ -28,10 +28,11 @@ class ReductionTest(unittest.TestCase):
         self.assertEqual(program.effects(first), {"a": "read", "b": "read", partial: "write"})
         self.assertEqual(program.effects(second), {partial: "read", "total": "write"})
         made = products(self.source)
-        self.assertEqual(len(made.shaders), 6)
+        self.assertEqual(set(made.shaders), {"0.comp", "1.comp", "2.comp", "4.comp", "5.comp"})
         self.assertNotIn("g.terms", made.host)
         self.assertIn("ControlBarrier", opcodes(made.shaders["0.comp"]))
-        self.assertEqual(made.plan.count("kernel stats"), 6)
+        # Both max passes use the same code with different buffers and dispatch sizes.
+        self.assertEqual(kernels(made.plan), [("stats", i) for i in (0, 1, 2, 2, 4, 5)])
 
     def test_single_group_and_observed_map(self):
         small = self.source.replace("4099", "17").replace("4098", "16")

@@ -243,6 +243,12 @@ void forwardValues(Program& program) {
       if (!deferred.has(own)) continue;
       auto& origins = kinds.at(own);
       Node packed = array(p);
+      // The bits now live in a device buffer. A host pointer is neither
+      // the scalar value nor evidence that it stayed the same.
+      if (auto result = program.results.find(name); result && result->scalars.has(p->name)) {
+        result->scalars.erase(p->name);
+        result->inputs.add(p->name);
+      }
       bindings[p] = make(Word, p->type, {packed}, origins.size() == 1 && origins.has("packet") ? "domain" : "");
       p = packed;
     }
