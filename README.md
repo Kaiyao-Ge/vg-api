@@ -1,5 +1,7 @@
 # VG
 
+https://github.com/user-attachments/assets/36bd7506-a10e-477d-9050-cb6d4ef49573
+
 [中文](README.zh-CN.md) · [Quick start](#quick-start) · [Examples](examples/README.md) · [Tutorial](docs/tutorial.md) · [VS Code](docs/editor.md) · [Online docs](https://kaiyao-ge.github.io/vg-api/)
 
 **VG is an experimental language for heterogeneous parallel programming on CPUs and GPUs.** Use `cpu` functions to coordinate work and `gpu` functions to iterate over matrix elements, grid cells or fragments with the same `parallel for` syntax. The compiler builds an execution plan from each function’s reads and writes, and the runtime manages storage, transfers and synchronization.
