@@ -36,7 +36,8 @@ PLACES = {
     "sequence": ("twice(a,&b); left(a,&c); twice(b,&b);", 1),
     "loop": ("for (int t=0; t<5; ++t) { twice(a,&b); left(a,&c); }", 5),
     "round that runs never": ("for (int t=0; t<k-3; ++t) { twice(a,&b); left(a,&c); }", 0),
-    "early exit": ("for (int t=0; t<5; ++t) { twice(a,&b); if (t == k) break; left(a,&c); }", 7),
+    # Fixed globals let twice reuse its first result. All three read-modify-writes of c are necessary.
+    "early exit": ("for (int t=0; t<5; ++t) { twice(a,&b); if (t == k) break; left(a,&c); }", 7, 4),
     "branch": ("if (k > 2) { twice(a,&b); left(a,&c); } else { twice(c,&a); }", 1),
     "one of the calls in a branch": ("twice(a,&b); if (k > 2) { left(a,&c); }", 2),
     "neighbour of a written array": ("twice(a,&b); left(b,&c);", 2),
@@ -174,10 +175,10 @@ class JoinedTest(GpuTest):
         check("joined", source, "native", {})
 
     @each(PLACES)
-    def test_place(self, _, body, launches):
+    def test_place(self, _, body, launches, global_launches=None):
         for local in (False, True):
             with self.subTest(local=local):
-                self.compare(program(body, local), launches)
+                self.compare(program(body, local), launches if local or global_launches is None else global_launches)
 
     def test_names(self):
         self.compare(NAMES, 1)

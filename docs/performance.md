@@ -93,13 +93,15 @@ In a program with `main` and no exports, the compiler looks for repeated calls t
 
 The function can take no arguments or scalar arguments such as `int` or `float`. Each argument must have the same expression structure at every call, even if unused. The compiler accepts literals and read-only global `int` values, optionally negated or cast. A global `int` can also be read directly. Any potential assignment rules it out. The native target excludes floating-point operations from reuse.
 
-The CPU tracks each result separately. Saving a copy preserves reuse because a later write can detach the copy. A CPU element store invalidates affected results only when it executes. The compiler rules out reuse for arrays that may be rebound, borrowed for writing or passed to an external function, even as an `in` argument.
+A function can also take array arguments. For repeated calls, the compiler can follow short CPU wrappers and bind distinct, fixed global arrays to the parameters of an array-only procedure. It considers at most two call sites per function. Each binding keeps its own results. Local arrays, ambiguous aliases and mixed scalar and array parameters keep the general calling convention.
+
+The CPU tracks each result separately. Saving a copy preserves reuse because a later write can detach the copy. A CPU element store invalidates affected results only when it executes. The compiler rules out reuse for arrays that may be rebound, borrowed for writing by an unbound function or passed to an external function, even as an `in` argument.
 
 On Vulkan, an eligible single-iteration loop that writes to an input can record whether it executed a store. Storing the same value still counts. With no stores, the GPU can set the next work count to zero. If the compiler can bound the neighborhood read by each iteration, the first loop can recompute just the region enclosing the writes, expanded for the neighborhood and clipped to the loop range. Otherwise a store triggers a full update. Calling the writer twice before using the result also triggers a full update.
 
 A stable `filter` reuses the selected elements and their count together. On an update it filters the whole input to preserve order.
 
-On Vulkan a single eligible writer can supply the condition for one more step when two functions each have one batch with the same iteration range and the second reads only arrays produced by the first. If nothing was written, both can skip the work. If iteration `i` of the second function reads only `a[i]` from a single one-dimensional input, it can share the partial dispatch command. If it reads at an offset, a write triggers a full update downstream. An overwritten command or a gap in the write history also requires a full update.
+On Vulkan a single eligible writer can supply work counts through several functions, even when their loops cannot fuse. Each step needs a single batch over the same range and must read its array inputs from the preceding step. If each of two steps reads positions `i-1` and `i`, changing `x[k]` can affect `k` through `k+2` at the second step. Pointwise steps preserve the range. The writer can produce up to eight distinct commands. Unknown offsets require a full update after a write. A gap in the write history or an overwritten command also forces a full update.
 
 See [Tidal Ruins](process.md#reusing-the-face-list-in-tidal-ruins) for an example where a block edit updates nearby faces and triggers a full filter.
 

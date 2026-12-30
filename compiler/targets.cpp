@@ -141,6 +141,8 @@ Program adapt(Program program, string_view target, bool reference) {
   if (target == "native") checkCompute(program);
   const auto option = std::getenv("VG_REUSE");
   const string_view reuse = option ? option : "";
+  if (!reference && reuse != "off") bindResults(program);
+  placeArrays(program);
   if (!reference && reuse != "off") reuseResults(program);
   if (target == "native") {
     // The host reads the extents of a launch and checks every subscript itself.
@@ -166,7 +168,6 @@ Program adapt(Program program, string_view target, bool reference) {
       if (fn.stage == "gpu" && contain(fn.body, Valid))
         fn.body = each(fn.body, [&](Node s) { return check(check, s); });
   }
-  placeArrays(program);
   for (auto name : counted) program.arrays[name] = program.eliminated.at(name);
   bindScalars(program);
   bindLengths(program);

@@ -39,12 +39,12 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 | `access` | `checkProgram` 查找可达代码，推断长度，内联标量表达式，在需要的地方插入 GPU 访问检查 | `logical`、`domains`、`access` |
 | `streams` | 展开流操作，合并相容的循环，在安全时去掉无人读取的数组写入和绘制附件 | `streams`、`join`、`elements` |
 | `logical` | `share` 准备整数求和与扫描的串行定义，保留共享的数组值，检查绘制和导数 | `logical`、`versions`、`access` |
-| `target` | `adapt` 选择目标，分析结果复用，按资源实参特化函数，绑定标量和长度。Vulkan 还会转发值、拆分集合操作并规划局部更新 | `targets`、`reuse`、`domains`、`forward`、`collectives`、`regions` |
+| `target` | `adapt` 选择目标，绑定符合条件的数组实参，分析结果复用，再绑定标量和长度。Vulkan 还会转发数值、拆分集合运算并规划局部更新 | `targets`、`reuse`、`domains`、`forward`、`collectives`、`regions` |
 | `plan` | `finalize` 将绘制分组，检查并行写入，决定循环的读写版本，展平下标，记录绑定、调度和带条件的备选方案 | `plan`、`versions`、`shapes`、`schedule`、`turns` |
 
 `shareValues` 和 `versionLoop` 处理两类问题。`logical` 阶段把数组赋给另一个变量后，两个句柄可以共享同一个值。后续写入时可能需要单独复制一份。到了 `plan` 阶段，`versionLoop` 才决定一次并行循环中的新旧值是否需要分开存放。例如[压力迭代](../examples/compute/pressure.vg)中，每格都要读取邻格在上一轮的压力。
 
-`reuse.cpp` 在 Vulkan 拆分扫描之前找出可复用的入口。拆分后，`regions.cpp` 可以为每次派发生成间接命令。`aot.cpp` 生成的宿主代码分别跟踪各入口的结果。若下次请求结果前连续调用两次写入函数，第二条命令会覆盖第一条，下次请求就要完整重算。
+`reuse.cpp` 中的 `bindResults` 先识别反复传入互异全局数组的调用，再交给原有的资源绑定和复用分析。Vulkan 目标的 `regions.cpp` 可以跨派发组合一维读取范围。最初的写入者能生成多条间接命令，逐项计算可以共用其中一条。`aot.cpp` 生成的宿主代码分别跟踪各项结果。第二次写入可能覆盖尚未使用的命令，错过第一次变化的消费者必须重新计算整个结果。
 
 `compiler/schedule.cpp` 用展平前保存的原始坐标分析二维循环，选择遍历方向，为 native 按行执行的内核生成检查条件。在 Vulkan 上，它可以调整着色器从调用编号到坐标的映射。可在[派发计划](cli.zh-CN.md#explain)中查看这些决定。
 

@@ -9,4 +9,11 @@ namespace vg {
 //
 // A launch of a `joined` function certainly stays within the arrays that it accesses with the index of the loop.
 void keepElements(Program& program, const Set<>& joined);
+
+// Writable parameters whose contents may be read after this call and after any call to the same function.
+struct CallDemand {
+  Set<> here, combined;
+};
+using Demands = Table<CallDemand, const Op*>;
+void resultDemand(Program& program, Demands& calls);
 }

@@ -2,7 +2,9 @@
 
 #include <set>
 
+#include "elements.hpp"
 #include "files.hpp"
+#include "flow.hpp"
 #include "lexer.hpp"
 #include "schedule.hpp"
 #include "streams.hpp"
@@ -104,6 +106,106 @@ Json plan(const Program& program) {
   }
   return batches;
 }
+
+// A record initializer declares empty slots and passes them to a call as writable parameters.
+// Keep the lowered names. In particular a later writable borrow of the record is not its initializer.
+Json demand(Program& program, const Json& batches) {
+  Demands calls;
+  struct Result {
+    string_view owner;
+    Node call;
+    std::vector<size_t> slots;
+  };
+  struct Uses {
+    size_t references = 0;
+    Json::Array loads;
+  };
+  std::vector<Result> results;
+  std::map<Owner, Uses> uses;
+  Table<Set<>> children;
+  for (auto& [owner, fn] : program.functions) {
+    if (fn.stage != "cpu") continue;
+    std::vector<std::pair<Node, string_view>> loops;
+    auto visit = [&](auto& visit, Node s) -> void {
+      if (is(s, For, While)) {
+        bool counted = s->op == For;
+        if (counted) visit(visit, s->args[0]);  // Runs once, outside the repeated region.
+        loops.emplace_back(s, "test");
+        visit(visit, s->args[counted]);
+        loops.back().second = "body";
+        for (Node n : s->body) visit(visit, n);
+        loops.back().second = "step";
+        if (counted) visit(visit, s->args[2]);
+        loops.pop_back();
+        return;
+      }
+      if (s->op == Let && s->args[1]->op == Slot && s->args[0]->type->array()) uses[{owner, s->args[0]->name}];
+      if (s->op == Var && s->type->array())
+        if (auto it = uses.find({owner, s->name}); it != uses.end()) ++it->second.references;
+      if (s->op == Load && s->args[0]->op == Var)
+        if (auto it = uses.find({owner, s->args[0]->name}); it != uses.end()) {
+          Json::Array headers;
+          for (auto [loop, part] : loops) {
+            bool counted = loop->op == For;
+            Json::Object header{{"op", name(loop->op)}, {"part", part}, {"test", dump(loop->args[counted])}};
+            if (counted) header["init"] = dump(loop->args[0]), header["step"] = dump(loop->args[2]);
+            headers.push_back(std::move(header));
+          }
+          it->second.loads.push_back({{"site", site(s->site)}, {"index", dump(s->args[1])}, {"loops", headers}});
+        }
+      for (Node n : s->body) visit(visit, n);
+      for (Node n : s->args) visit(visit, n);
+      if (s->op != Call) return;
+      children[owner].add(s->name);
+      if (uses.empty()) return;
+      auto callee = program.functions.find(s->name);
+      if (!callee || callee->stage != "cpu" || callee->external) return;
+      std::vector<size_t> slots;
+      for (size_t i = 0; i < callee->params.size(); ++i) {
+        Node a = s->args[i];
+        if (a->op != Var || !callee->writable.has(callee->params[i]->name)) continue;
+        auto it = uses.find({owner, a->name});
+        if (it != uses.end() && it->second.references == 2) slots.push_back(i);  // The declaration and this call.
+      }
+      if (slots.empty()) return;
+      calls[s.at];
+      results.push_back({owner, s, std::move(slots)});
+    };
+    for (Node s : fn.body) visit(visit, s);
+  }
+  Json::Array rows;
+  if (calls.empty()) return rows;
+  resultDemand(program, calls);
+  Table<Json::Array> checked;
+  for (auto& [owner, call, slots] : results) {
+    auto& use = calls.at(call.at);
+    auto& fn = program.functions.at(call->name);
+    Json::Array reads, other;
+    for (size_t i : slots) {
+      Node actual = call->args[i], param = fn.params[i];
+      if (!use.here.has(param->name)) {
+        if (use.combined.has(param->name)) other.push_back(param->name);
+        continue;
+      }
+      // Only describe indices if every other occurrence of this slot is a direct load.
+      // Copies, reassignments and calls (including unknown consumers) keep the whole-array summary.
+      auto& [occurrences, loads] = uses.at({owner, actual->name});
+      Json::Object read{{"array", actual->name}, {"parameter", param->name}};
+      if (occurrences == loads.size() + 2 && !loads.empty()) read["loads"] = loads;
+      reads.push_back(std::move(read));
+    }
+    if (!checked.has(call->name)) {
+      auto& ids = checked[call->name];
+      auto reachable = reach(children, std::vector{call->name});
+      for (auto& batch : batches.array())
+        if (!batch["checks"].array().empty() && std::ranges::find(reachable, batch["function"].str()) != reachable.end())
+          ids.push_back(batch["id"]);
+    }
+    rows.push_back({{"site", site(call->site)}, {"function", call->name}, {"mayRead", reads},
+                    {"otherReaders", other}, {"checkedBatches", checked.at(call->name)}, {"policy", "combined"}});
+  }
+  return rows;
+}
 }
 
 std::vector<fs::path> discover(const fs::path& folder, const Overlay& overlay) {
@@ -138,7 +240,10 @@ Check check(Options options, bool withPlan, const std::function<void(string_view
     auto program = compile(sourceText(result.source, options), Place::Plan, options);
     if (checkNative) checkNative(declarations);
     result.target = program.target;
-    if (withPlan) result.plan = plan(program);
+    if (withPlan) {
+      result.plan = plan(program);
+      result.demand = demand(program, result.plan);
+    }
   } catch (const Error& error) {
     result.error = error;
   } catch (const fs::filesystem_error& error) {
@@ -169,6 +274,7 @@ Json report(const std::vector<Check>& results, const Options& options) {
     Json::Object item{{"source", utf8(result.source)}, {"target", result.target.empty() ? Json() : Json(result.target)},
                       {"files", files}, {"diagnostics", diagnostics}};
     if (!result.plan.null()) item["plan"] = result.plan;
+    if (!result.demand.null()) item["demand"] = result.demand;
     entries.push_back(std::move(item));
   }
   return {{"version", 1}, {"ok", ok}, {"requestedTarget", options.target},

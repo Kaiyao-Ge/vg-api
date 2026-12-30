@@ -80,10 +80,11 @@ struct Joiner {
     auto a = known(n->args[0]), b = known(n->args[1]);
     if (!a || !b) return {};
     int64_t value;
-    if (n->op == Add && !__builtin_add_overflow(*a, *b, &value)) return value;
-    if (n->op == Sub && !__builtin_sub_overflow(*a, *b, &value)) return value;
-    if (n->op == Mul && !__builtin_mul_overflow(*a, *b, &value)) return value;
-    return {};
+    if (n->op == Add ? __builtin_add_overflow(*a, *b, &value)
+        : n->op == Sub ? __builtin_sub_overflow(*a, *b, &value)
+                       : __builtin_mul_overflow(*a, *b, &value)) return {};
+    if (n->type == I32 && (value < INT32_MIN || value > INT32_MAX)) return {};
+    return value;
   }
 
   // Returns true if no axis of this range is negative and an int holds the number of elements. A launch then accepts it,

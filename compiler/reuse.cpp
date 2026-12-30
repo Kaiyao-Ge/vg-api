@@ -1,6 +1,7 @@
 #include "reuse.hpp"
 
 #include "access.hpp"
+#include "streams.hpp"
 
 namespace vg {
 int64_t fixedExtent(Node count, const Table<Array>& fixed) {
@@ -61,6 +62,43 @@ struct Conditions {
   }
 };
 
+string_view coverage(const Program& p, Nodes body, const Table<Array>& fixed, const Table<string_view>& unknown,
+                     Reuse& result) {
+  // A later loop may read an earlier output of this entry. A read before its first write would instead
+  // depend on the result of the previous call, so that array cannot be an output of a reusable entry.
+  Set<> scratch;
+  for (Node loop : body) {
+    if (!is(loop, Parallel, Scan)) return "requires a parallel loop or scan";
+    const auto size = fixedExtent(loop->args[1], fixed);
+    if (size <= 0) return "iteration count is not fixed and positive";
+    auto access = inspect(loop, p.functions);
+    if (access.ordered) return "ordered effects";
+    for (auto& [key, mode] : access.uses) {
+      if (auto reason = unknown.find(key)) return text(key, ": ", *reason);
+      if (mode == "read" && p.values.has(key) && p.values.at(key)->type == I32) continue;
+      auto a = p.arrays.find(key);
+      if (!a || p.countOnly.has(key) || !a->second.number) return text("no fixed storage for ", key);
+      if (mode == "write") {
+        if (result.inputs.has(key) || !result.outputs.add(key)) return text("overlapping uses of ", key);
+        // The stream library's stable scatter publishes a new prefix. All other outputs must fill every slot.
+        if (loop->name == "compact" && contains(loop, Publish)) continue;
+        if (!fixed.has(key) || a->second.number != size ||
+            (loop->op != Scan && !overwrites(loop, var(a->first, key))))
+          return text("cannot prove a complete overwrite of ", key);
+        // Only lowerStreams adds scan targets without a source declaration. Every nonempty
+        // update reruns the full scan before the scatter, even after a local candidate update.
+        if (loop->op == Scan && p.names.has(key) && !p.declarations.has(key)) scratch.add(key);
+      } else if (writes(mode)) return text("reads and writes ", key);
+      else if (!fixed.has(key)) return text("variable length of ", key);
+      else if (mode == "read" && !result.outputs.has(key)) result.inputs.add(key);
+    }
+  }
+  for (auto key : scratch) result.outputs.erase(key);
+  if (result.inputs.empty()) return "no array input";
+  if (result.outputs.empty()) return "no array output";
+  return {};
+}
+
 string_view candidate(const Program& p, string_view name, const Conditions& facts, Reuse& result) {
   auto& fn = p.functions.at(name);
   for (size_t i = 0; i < fn.params.size(); ++i) {
@@ -97,35 +135,137 @@ string_view candidate(const Program& p, string_view name, const Conditions& fact
     if (helper.external) return text("external call to ", key);
     if (auto reason = check(helper.body); !reason.empty()) return reason;
   }
-  // A later loop may read an earlier output of this entry. A read before its first write would instead
-  // depend on the result of the previous call, so that array cannot be an output of a reusable entry.
-  for (Node loop : fn.body) {
-    if (!is(loop, Parallel, Scan)) return "requires a parallel loop or scan";
-    const auto size = fixedExtent(loop->args[1], fixed);
-    if (size <= 0) return "iteration count is not fixed and positive";
-    auto access = inspect(loop, p.functions);
-    if (access.ordered) return "ordered effects";
-    for (auto& [key, mode] : access.uses) {
-      if (auto reason = facts.unknown.find(key)) return text(key, ": ", *reason);
-      if (mode == "read" && p.values.has(key) && p.values.at(key)->type == I32) continue;
-      auto a = p.arrays.find(key);
-      if (!a || p.countOnly.has(key) || !a->second.number) return text("no fixed storage for ", key);
-      if (mode == "write") {
-        if (result.inputs.has(key) || !result.outputs.add(key)) return text("overlapping uses of ", key);
-        // The stream library's stable scatter publishes a new prefix. All other outputs must fill every slot.
-        if (loop->name == "compact" && contains(loop, Publish)) continue;
-        if (!fixed.has(key) || a->second.number != size ||
-            (loop->op != Scan && !overwrites(loop, var(a->first, key))))
-          return text("cannot prove a complete overwrite of ", key);
-      } else if (writes(mode)) return text("reads and writes ", key);
-      else if (!fixed.has(key)) return text("variable length of ", key);
-      else if (mode == "read" && !result.outputs.has(key)) result.inputs.add(key);
+  return coverage(p, fn.body, fixed, facts.unknown, result);
+}
+
+// Accept small forwarding wrappers, including intervening CPU observations. Neither a local
+// binding nor a store through a borrow may become an operation on the caller's global slot.
+bool forwards(const Program& p, const Function& fn) {
+  auto nodes = walk(fn.body);
+  if (nodes.size() > 128) return false;
+  bool found = false;
+  for (Node n : nodes) {
+    if (is(n, Let, Assign, Store, Share, Reshape, Clear, While, For)) return false;
+    if (n->op != Call) continue;
+    auto callee = p.functions.find(n->name);
+    if (!callee || callee->external) {
+      if (std::ranges::any_of(n->args, [](Node a) { return a->type->resource(); })) return false;
+    } else {
+      if (callee->result != VOID || n->args.empty()) return false;
+      found = true;
     }
   }
-  if (result.inputs.empty()) return "no array input";
-  if (result.outputs.empty()) return "no array output";
-  return {};
+  return found;
 }
+
+// Group *all* sites before changing a signature. Only bare, distinct global slots can be
+// removed from argument evaluation. Share, local values and ambiguous calls stay untouched.
+bool bindCalls(Program& p, const Table<int>& counts, bool entries) {
+  constexpr size_t variants = 2;
+  Table<Table<int, Node>> sites;
+  auto collect = [&](auto& collect, Node n, int times) -> void {
+    if (n->op == Call && !n->args.empty() && counts.get(n->name) >= 2 && sites[n->name].size() <= variants)
+      sites[n->name][n] += times;
+    if (is(n, For, While)) times = 2;
+    for (Node a : n->args) collect(collect, a, times);
+    for (Node s : n->body) collect(collect, s, times);
+  };
+  for (auto& [name, fn] : p.functions)
+    if (fn.stage == "cpu")
+      for (Node s : fn.body) collect(collect, s, counts.get(name));
+
+  Table<string_view, Node> replacements;
+  for (auto& [name, calls] : sites) {
+    const auto fn = p.functions.at(name);
+    if (fn.entry() != entries || fn.external || fn.result != VOID || calls.size() > variants ||
+        !std::ranges::all_of(fn.params, [](Node a) { return a->type->name == "Array"; }) ||
+        !p.source.has(name) || (!entries && !forwards(p, fn))) continue;
+    auto before = p.entering.get(name);
+    if (std::ranges::any_of(before, [](Node n) { return n->op != Fits; })) continue;
+    // Check the unbound function, including nested calls. A global also captured by the
+    // callee could change while a by-value parameter still denotes its old contents.
+    auto captures = p.effects(make(Call, fn.params, name));
+    auto fixed = p.fixed(name);
+    Table<Table<Node, Node>, Node> bindings;
+    for (auto& [call, times] : calls) {
+      if (times < 2) break;
+      Set<> used;
+      Table<Node, Node> actual;
+      for (size_t i = 0; i < fn.params.size(); ++i) {
+        Node a = call->args[i];
+        if (a->op != Var || !p.arrays.has(a->name) || !p.declarations.has(a->name) ||
+            p.capacities.has({{}, a->name}) || captures.has(a->name) || !used.add(a->name)) break;
+        actual[fn.params[i]] = a;
+      }
+      if (actual.size() != fn.params.size()) break;
+      if (entries) {
+        auto body = each(fn.body, [&](Node s) { return substitute(s, actual); });
+        Reuse trial;
+        if (!coverage(p, body, fixed, {}, trial).empty()) break;
+        // A statically known extent can turn a runtime length or conflict check into a
+        // compile-time error, even for a call that never executes. Keep those calls generic.
+        bool fits = true;
+        for (Node loop : body) {
+          if (loop->op != Parallel || loop->name == "compact") continue;
+          for (Node a : directArrays(loop, loop->body))
+            if (fixed.has(a->name) && fixed.at(a->name).second.number < fixedExtent(loop->args[1], fixed))
+              fits = false;
+          for (Node n : walk(loop->body))
+            if (n->op == Store && !same(n->args[1], loop->args[0])) fits = false;
+        }
+        if (!fits) break;
+      }
+      bindings[call] = std::move(actual);
+    }
+    if (bindings.size() != calls.size()) continue;
+
+    const auto source = p.source.at(name);
+    for (auto& [call, actual] : bindings) {
+      auto key = name;
+      if (call.at != calls.begin()->first.at) {
+        do key = fresh(p.reserved, name); while (p.functions.has(key));
+        p.names[key] = p.names.get(name, name);
+      }
+      auto bind = [&](Node s) { return substitute(s, actual); };
+      auto specialize = [&](Function copy) {
+        copy.params.clear();
+        copy.writable = {};
+        copy.body = each(copy.body, bind);
+        return copy;
+      };
+      p.functions[key] = specialize(fn);
+      // bindLengths obtains its published outputs from the original stream operations.
+      p.source[key] = specialize(source);
+      if (!before.empty()) p.entering[key] = each(before, bind);
+      replacements[call] = key;
+    }
+  }
+  if (replacements.empty()) return false;
+  auto rewrite = [&](auto& rewrite, Node n) -> Node {
+    if (n->op == Call)
+      if (auto name = replacements.find(n)) return replace(n, {.args = Nodes{}, .name = *name});
+    return rebuilt(n, [&](Node a) { return rewrite(rewrite, a); });
+  };
+  for (auto* table : {&p.functions, &p.source})
+    for (auto& [_, fn] : *table)
+      if (fn.stage == "cpu") fn.body = each(fn.body, [&](Node s) { return rewrite(rewrite, s); });
+  return true;
+}
+}
+
+void bindResults(Program& p) {
+  if (!p.exports.empty() || !p.functions.has("main")) return;
+  Table<int> calls;
+  visits(p, calls, "main");
+  if (calls.at("main") != 1) return;
+  // Each successful pass removes parameters from at least one wrapper. Newly exposed calls
+  // may bind another wrapper. Limit total work even on long chains.
+  constexpr int budget = 8;
+  for (int i = 0; i < budget && bindCalls(p, calls, false); ++i) {
+    calls = {};
+    visits(p, calls, "main");
+  }
+  bindCalls(p, calls, true);
 }
 
 void reuseResults(Program& p) {
@@ -175,6 +315,8 @@ std::string Reuse::decision(const Batch& batch) const {
   for (auto& [name, kind] : writers) {
     result += join(", ", name, kind ? occurs(state, batch.loops) ? " conditional region" : " conditional full" : " full");
     if (kind && !publisher.empty()) result += join(" via ", publisher);
+    if (kind && before >= 0 && occurs(state, batch.loops))
+      result += join(" (expand left ", show(before), ", right ", show(after), ")");
   }
   return result;
 }

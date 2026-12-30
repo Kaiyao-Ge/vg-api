@@ -929,8 +929,8 @@ struct Generator {
         // A second write loses the first command. Each consumer advances independently.
         for (auto& [_, r] : p.reuse) {
           if (r.publisher == name) {
-            // The new command overwrote an unconsumed decision. A clean child
-            // stays clean until its parent actually runs.
+            // Every descendant loses its pending command. A clean result
+            // stays clean until its immediate parent actually runs.
             Val flag = global(r.state->name), old = b.load(flag);
             b.store(b.select(b.compare('s', Equal, old, whole(2)), zero, old), flag);
           } else if (auto kind = r.writers.find(name)) {

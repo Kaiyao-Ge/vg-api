@@ -11,7 +11,7 @@ struct Check {
   std::vector<std::filesystem::path> files;
   std::optional<Error> error;
   std::string target;
-  Json plan;
+  Json plan, demand;
 };
 
 Check check(Options options, bool plan = false, const std::function<void(string_view)>& checkNative = {});

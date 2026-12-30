@@ -31,7 +31,11 @@ cpu void main() {
 class PlanTest(unittest.TestCase):
     def test_nested_loop_proves_only_its_own_range(self):
         self.assertFalse(parse(INNER, target="vulkan").sites)
-        for old, new in (("j<x.length()", "j<n"), ("j<x.length()", "j<out.length()"),
+        # The sole call proves out.length() <= x.length(). A longer output still needs a check.
+        shorter = INNER.replace("j<x.length()", "j<out.length()")
+        self.assertFalse(parse(shorter, target="vulkan").sites)
+        self.assertTrue(parse(shorter.replace("b(1)", "b(6)"), target="vulkan").sites)
+        for old, new in (("j<x.length()", "j<n"),
                          ("++j", "--j"), ("j=0", "j=-1"), ("x[j]", "x[j+1]"),
                          ("s += x[j]*x[j];", "{ j=-1; s += x[j]; }")):
             with self.subTest(new=new):

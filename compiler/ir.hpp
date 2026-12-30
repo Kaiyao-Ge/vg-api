@@ -370,13 +370,14 @@ struct Reuse {
   std::vector<Node> packets;  // One per launch after splitting scans. Equal full extents can share a command.
   string_view publisher = {};  // Original single writer for a command relayed through another result.
   bool small = false;          // Automatic mode chose a full command over a proven local window.
+  int64_t before = -1, after = -1;  // Cumulative 1D expansion from the original writer, if remapped.
 
   std::string decision(const Batch& batch) const;
 
   static void fields(auto& x, auto visit) {
     visit("state", x.state), visit("inputs", x.inputs), visit("outputs", x.outputs);
     visit("writers", x.writers), visit("packets", x.packets), visit("publisher", x.publisher);
-    visit("small", x.small);
+    visit("small", x.small), visit("before", x.before), visit("after", x.after);
   }
 };
 

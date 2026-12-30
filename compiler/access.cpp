@@ -461,6 +461,18 @@ void residuals(std::vector<Form>& found, const Form& goal, const std::vector<con
   }
 }
 
+// The host forms two sums of products. Bound even their intermediate results for every signed int operand.
+bool fitsComparison(const Form& form) {
+  int64_t room = INT64_MAX;
+  for (auto& [t, k] : form) {
+    int64_t bound;
+    if (k == INT64_MIN || __builtin_mul_overflow(std::abs(k), t ? int64_t(INT32_MAX) + 1 : 1, &bound) || bound > room)
+      return false;
+    room -= bound;
+  }
+  return true;
+}
+
 // Let the host test form >= 0 in 64 bits, without subtraction.
 Node comparison(const Form& form) {
   auto number = [](int64_t k) { return literal(I64, show(k)); };
@@ -518,15 +530,37 @@ struct AccessCheck {
   }
 
   // 0 <= i < n as two forms that must not be negative.
-  std::pair<Maybe, Maybe> inside(Node i, Node n) const {
-    auto low = linear(i);
+  std::pair<Maybe, Maybe> inside(Node i, Node n, const Facts& facts) const {
+    // A comparison may constrain the wrapped value as a whole, for example both bounds of clamp(k+1, 0, n-1).
+    // Use that same value for both goals instead of splitting it back into mathematical terms.
+    auto compared = [&](const Limit& f) { return coefficient(f.form, i) != 0; };
+    auto low = std::ranges::any_of(facts, compared) ? linear.term(i) : linear(i);
     return {low, combine<Node>(combine(linear(n), low, -1), ONE, -1)};
   }
 
+  // A linear form is exact modulo 2^32. Proving that a subscript lies in [0, length) proves it did not wrap.
+  // For a premise (a comparison or loop bound), establish that separately or keep the wrapped value as one term.
+  Maybe ordered(Node x) const {
+    auto form = linear(x);
+    if (!form) return {};
+    int64_t low = 0, high = 0;
+    for (auto& [term, k] : *form) {
+      int64_t a = INT32_MIN, b = INT32_MAX;
+      if (!term) a = b = 1;
+      else if (is(term, Length, Axis)) a = 0;
+      else if (index && has(axes(index), term)) a = 0, b = size.value_or(INT32_MAX) - 1;
+      if (k < 0) std::swap(a, b);
+      if (__builtin_mul_overflow(a, k, &a) || __builtin_mul_overflow(b, k, &b) ||
+          __builtin_add_overflow(low, a, &low) || __builtin_add_overflow(high, b, &high))
+        return linear.term(x);
+    }
+    return low >= INT32_MIN && high <= INT32_MAX ? form : linear.term(x);
+  }
+
   Facts assume(Facts facts, Node i, Node n, int64_t start = 0) const {
-    auto [low, high] = inside(i, n);
+    auto low = linear(i);
     learn(facts, combine<Node>(low, Form{{Node{}, start}}, -1));
-    learn(facts, high);
+    learn(facts, combine<Node>(combine(ordered(n), low, -1), ONE, -1));
     return facts;
   }
 
@@ -542,7 +576,7 @@ struct AccessCheck {
       auto other = negated(test->op);
       if (!other) return;
       Code op = holds ? test->op : *other;
-      auto a = linear(test->args[0]), b = linear(test->args[1]);
+      auto a = ordered(test->args[0]), b = ordered(test->args[1]);
       if (among(op, Greater, GreaterEqual)) std::swap(a, b);
       auto gap = combine(b, a, -1);
       if (among(op, Less, Greater)) gap = combine<Node>(gap, ONE, -1);
@@ -589,6 +623,25 @@ struct AccessCheck {
     return !t || has(fn.params, t) || (is(t, Length, Axis) && !live.has(t->args[0]->name));
   }
 
+  // A parameter's one possible capacity is its length only if no launch can change that length. It says nothing
+  // about individual axes. Use the fact for this comparison, without turning a runtime fault into a static error.
+  bool established(const Form& form) const {
+    int64_t rest = 0;
+    for (auto& [term, k] : form) {
+      if (!term) {
+        rest += k;
+        continue;
+      }
+      if (term->op != Length || !term->args[0]->type->array() || !has(fn.params, term->args[0])) return false;
+      auto sizes = program.capacities.find({name, term->args[0]->name});
+      if (!sizes || sizes->size() != 1) return false;
+      auto size = *sizes->begin();
+      if (!size || *size < 0 || *size > INT32_MAX) return false;
+      rest += k * *size;
+    }
+    return rest >= 0;
+  }
+
   // Returns the host comparisons that together prove this access valid. An empty list means that it is already proved.
   // Returns std::nullopt if the access needs its own check.
   std::optional<std::vector<Node>> required(Node subscript, Node size, const Facts& facts) {
@@ -607,12 +660,20 @@ struct AccessCheck {
       if (std::ranges::any_of(left, [](auto& f) { return constant(f) && coefficient(f, Node{}) >= 0; })) return true;
       if (!index) return false;
       std::erase_if(left, [&](auto& f) {
-        return constant(f) || !std::ranges::all_of(f, [&](auto& x) { return hosted(x.first); });
+        return constant(f) || !fitsComparison(f) || !std::ranges::all_of(f, [&](auto& x) { return hosted(x.first); });
       });
       if (left.empty()) return false;
+      if (std::ranges::any_of(left, [&](auto& f) { return established(f); })) return true;
       const Form* best = &left[0];
+      // Prefer comparing lengths directly over a stronger condition such as S + 2 >= 2 * D.
+      auto simple = [](auto& x) { return !x.first || (x.first->op == Length && std::abs(x.second) == 1); };
       for (auto& f : left)
-        if (sameVariableTerms(f, left[0]) && coefficient(f, Node{}) > coefficient(*best, Node{})) best = &f;
+        if (std::ranges::all_of(f, simple)) {
+          best = &f;
+          break;
+        }
+      for (auto& f : left)
+        if (sameVariableTerms(f, *best) && coefficient(f, Node{}) > coefficient(*best, Node{})) best = &f;
       needed.add(comparison(*best));
       return true;
     };
@@ -620,7 +681,7 @@ struct AccessCheck {
     visits = 0;
     for (size_t k = 0; k < std::min(at.size(), sides.size()); ++k)
       if (!choices(at[k], facts, [&](Node value, const Facts& known) {
-            auto [low, high] = inside(value, sides[k]);
+            auto [low, high] = inside(value, sides[k], known);
             return prove(low, known) && prove(high, known);
           }))
         return {};

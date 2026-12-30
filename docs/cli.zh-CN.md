@@ -83,6 +83,8 @@ p     vgNext_p overwrite
 
 为什么 `relax` 出现了两次？`plan[0]` 的 `checks` 包含对 `source[y,x]` 的下标检查，`fast` 的值为 `1`，指向备选的 `plan[1]`。当 `source` 的行数和列数都不小于 `p` 的对应值时，`plan[1]` 的两项 `tests` 都成立，可以省去这次下标检查。每次调用只执行两个方案中的一个。
 
+当返回的记录内含数组时，`entry.demand` 会列出能分析的 CPU 调用。在 [GPT 示例](../examples/compute/gpt/main.vg)中，`nextByte` 读一行 logits，`validate` 读概率。`mayRead` 列出该调用可能用到的字段，`otherReaders` 列出只有其他调用需要的字段。直接读取时还可能列出下标和所在循环。`checkedBatches` 列出调用可达且含检查的批次，包含有条件才选择的方案。`combined` 表示仍保留合并后的需求。不能据此推断实际走了哪条分支，或未读取的行已被省去。
+
 如果一个批次跨行读取矩阵，`turned` 会说明它可以改读的[副本](performance.zh-CN.md#跨行读取的矩阵)：数组、`base`、`step`、`rows`、`columns`、派发前比较的条件，以及 `variant` 给出的读取副本的批次编号。`kept` 列出同样跨行读取、但始终读取原数组的情况和原因。报告列出的是可能的方案，是否制作副本由程序在运行时决定。
 
 加上 `--target native`，可以查看编译器准备怎样在 CPU 上分配同一个循环的工作。

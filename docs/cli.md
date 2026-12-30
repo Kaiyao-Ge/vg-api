@@ -83,6 +83,8 @@ Follow `loops[0].site` in this batch back to the loop in `relax`. Each cell read
 
 Why does `relax` appear twice? In `plan[0]`, `checks` includes a bounds check on `source[y,x]` and `fast` is `1`. This points to `plan[1]`, an alternative that skips the check if both of its `tests` pass. Each dimension of `source` must be at least as large as the corresponding dimension of `p`. Only one of these two batches runs per call.
 
+For record results containing arrays, `entry.demand` describes eligible CPU calls. In the [GPT example](../examples/compute/gpt/main.vg), `nextByte` reads a row of logits and `validate` reads probabilities. Inspect `mayRead` for the fields used at this call and `otherReaders` for fields needed elsewhere. Direct reads may include the subscript and surrounding loops. `checkedBatches` lists reachable batches containing checks, including guarded alternatives. A `combined` policy keeps the shared computation. The report does not imply that a particular branch ran or that unused rows were skipped.
+
 If a batch reads a matrix across its rows, `turned` describes the [copy](performance.md#matrices-that-are-read-across-their-rows) that it can read instead: the array, `base`, `step`, `rows`, `columns`, the conditions tested before the dispatch, and in `variant` the number of the batch that reads the copy. `kept` lists the arrays that the batch also reads across their rows but always reads from the original, with the reason. The report shows what is possible. Whether a program makes copies is decided at run time.
 
 To see how VG might divide the work on the CPU, inspect the same loop with `--target native`.

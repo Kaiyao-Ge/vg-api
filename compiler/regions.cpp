@@ -38,14 +38,23 @@ Node writer(const Program& p, string_view name, const Reuse& reuse) {
 
 struct AxisWindow {
   int64_t size, before = 0, after = 0;
+  bool operator==(const AxisWindow&) const = default;
 };
 using Window = std::vector<AxisWindow>;
+
+struct Work {
+  int64_t count;
+  Window box;  // Empty for a full launch, otherwise relative to the original stores.
+};
+using Packets = Table<Work, Node>;
 
 Window neighborhood(const Program&, Node, Node, int64_t);
 
 // The first three words drive Vulkan dispatch. Word 3 is the exact lane count, followed by (start, width)
 // for each axis. Restore the original lane for both array indexing and diagnostics, keeping lanes per cell together.
-void remap(Node& loop, Node state, Node packet, const Window& box, int64_t lanes) {
+void remap(Node& loop, Reuse& result, const Window& box, int64_t lanes) {
+  if (box.size() == 1) result.before = box.front().before, result.after = box.front().after;
+  Node packet = result.packets.front();
   Node i = loop->args[0];
   auto read = [&](int k) { return make(Load, I32, {packet, number(k)}); };
   std::vector<Node> body{make(If, {op(GreaterEqual, i, read(3))}, {}, {make(Return, VOID)})};
@@ -68,12 +77,12 @@ void remap(Node& loop, Node state, Node packet, const Window& box, int64_t lanes
   // A clipped box with full volume starts at zero on every axis.
   if (box.size() > 1) body.push_back(make(If, {op(Less, read(3), number(lanes))}, {}, update));
   else body += update;
-  Node guard = make(If, {op(Equal, state, number(2))}, {}, body);
+  Node guard = make(If, {op(Equal, result.state, number(2))}, {}, body);
   loop = replace(loop, {.body = Nodes{guard} + loop->body});
 }
 
-void instrument(Program& p, Node& loop, Node input, const Window& box, int64_t lanes,
-                const Table<int64_t, Node>& packets) {
+void instrument(Program& p, Node& loop, Node input, int64_t lanes, const Packets& packets) {
+  const auto& box = packets.begin()->second.box;
   auto local = [&] { return p.temporary("vgBound", {}, I32); };
   Node touched = local();
   std::vector<Node> body{make(Let, {touched, number(0)})}, lo, hi;
@@ -107,21 +116,20 @@ void instrument(Program& p, Node& loop, Node input, const Window& box, int64_t l
     return make(Block, VOID, {}, {}, steps);
   };
   for (Node s : loop->body) body.push_back(visit(visit, s));
-  Node partial = number(lanes), packet = packets.begin()->first;
-  for (int k = 0; k < int(box.size()); ++k) {
-    auto [size, before, after] = box[k];
-    Node start = upper(number(0), op(Sub, lo[k], number(before)));
-    Node end = lower(number(size), op(Add, hi[k], number(after + 1)));
-    Node width = local();
-    body.push_back(make(Let, {width, upper(number(0), op(Sub, end, start))}));
-    body.push_back(make(Store, {packet, number(4 + 2*k), start}));
-    body.push_back(make(Store, {packet, number(5 + 2*k), width}));
-    partial = op(Mul, partial, width);
-  }
-  // No store means no work at any stage. After a store only the first launch can use the box.
-  // A later scan or compaction can change the entire suffix, even for a single edited cell.
-  for (auto& [to, count] : packets) {
-    Node n = local(), work = same(to, packet) && !box.empty() ? partial : number(count);
+  // Capture addresses once. All local launches use the same coordinates,
+  // but a more distant consumer may need a wider neighborhood.
+  for (auto& [to, job] : packets) {
+    Node n = local(), work = number(job.box.empty() ? job.count : lanes);
+    for (int k = 0; k < int(job.box.size()); ++k) {
+      auto [size, before, after] = job.box[k];
+      Node start = upper(number(0), op(Sub, lo[k], number(before)));
+      Node end = lower(number(size), op(Add, hi[k], number(after + 1)));
+      Node width = local();
+      body.push_back(make(Let, {width, upper(number(0), op(Sub, end, start))}));
+      body.push_back(make(Store, {to, number(4 + 2*k), start}));
+      body.push_back(make(Store, {to, number(5 + 2*k), width}));
+      work = op(Mul, work, width);
+    }
     body.push_back(make(Let, {n, choose(op(Equal, touched, number(1)), work, number(0))}));
     body.push_back(make(Publish, {to, n}));
   }
@@ -131,37 +139,56 @@ void instrument(Program& p, Node& loop, Node input, const Window& box, int64_t l
   loop = replace(loop, {.body = body});
 }
 
-// Only a pointwise consumer can use its parent's exact lane mapping.
-// Other consumers share one full-domain command gated by the same stores.
-void relay(Program& p, string_view name, const Reuse& parent, string_view publisher,
-           const Window& box, int64_t lanes, Table<int64_t, Node>& packets, bool canAllocate) {
-  auto [packet, count] = *packets.begin();
-  Node full = box.empty() ? packet : Node{};
-  for (auto& [key, child] : p.reuse) {
-    if (!child.writers.has(name) || !child.packets.empty() || child.writers.has(publisher) ||
-        parent.writers.has(key) || !std::ranges::all_of(child.inputs, [&](auto a) { return parent.outputs.has(a); }))
-      continue;
-    auto& loops = p.functions.at(key).body;
-    if (loops.size() != 1 || !is(loops.front(), Parallel, Scan) ||
-        fixedExtent(loops.front()->args[1], p.fixed(key)) != count) continue;
-    Window reads;
-    if (!box.empty() && child.inputs.size() == 1) {
-      auto input = *child.inputs.begin();
-      reads = neighborhood(p, loops.front(), var(p.arrays.at(input).first, input), count);
-    }
-    if (reads.size() == 1 && reads[0].size == count && !reads[0].before && !reads[0].after) {
-      remap(loops.front(), child.state, packet, box, lanes);
-      child.packets.push_back(packet);
-    } else {
-      if (!full) {
-        if (!canAllocate) continue;
-        full = p.temporary("vgWork", Size{4});
-        packets[full] = count;
+// Union all paths through the parent's outputs before adding the next offset.
+// Pointwise reads also preserve multi-axis mappings and groups of lanes per cell.
+Window compose(const Program& p, const Work& from, Node loop, const Reuse& child) {
+  if (from.box.empty()) return {};
+  int64_t before = 0, after = 0;
+  for (auto input : child.inputs) {
+    auto reads = neighborhood(p, loop, var(p.arrays.at(input).first, input), from.count);
+    if (reads.size() != 1 || reads.front().size != from.count) return {};
+    before = std::max(before, reads.front().before);
+    after = std::max(after, reads.front().after);
+  }
+  if (!before && !after) return from.box;
+  if (from.box.size() != 1 || from.box.front().size != from.count) return {};
+  // Each radius is bounded by the launch size. Saturate after every step,
+  // keeping the writer's signed 32-bit endpoint arithmetic in range too.
+  return {{from.count, std::min(from.count, from.box.front().before + before),
+                       std::min(from.count, from.box.front().after + after)}};
+}
+
+void relay(Program& p, string_view root, string_view publisher, int64_t lanes, Packets& packets, size_t limit) {
+  std::deque<string_view> pending{root};
+  while (!pending.empty()) {
+    auto name = pending.front();
+    pending.pop_front();
+    auto& parent = p.reuse.at(name);
+    auto& from = packets.at(parent.packets.front());
+    for (auto& [key, child] : p.reuse) {
+      // Only the immediate parent may advance this edge. Other writers
+      // invalidate normally, and the publisher must not also change the child.
+      if (!child.packets.empty() || !child.writers.has(name) || child.writers.has(publisher) ||
+          parent.writers.has(key) || !std::ranges::all_of(child.inputs, [&](auto a) { return parent.outputs.has(a); }))
+        continue;
+      auto& loops = p.functions.at(key).body;
+      if (loops.size() != 1 || !is(loops.front(), Parallel, Scan) ||
+          fixedExtent(loops.front()->args[1], p.fixed(key)) != from.count) continue;
+      auto box = compose(p, from, loops.front(), child);
+      Node packet;
+      for (auto& [to, job] : packets)
+        if (job.box == box) packet = to;
+      if (!packet) {
+        if (packets.size() >= limit) continue;
+        packet = p.temporary("vgWork", Size{4 + 2 * int64_t(box.size())});
+        packets[packet] = {from.count, box};
       }
-      child.packets.push_back(full);
+      child.packets.push_back(packet);
+      child.publisher = publisher;
+      child.writers[name] = 2;
+      if (!box.empty()) remap(loops.front(), child, box, lanes);
+      pending.push_back(key);
     }
-    child.publisher = publisher;
-    child.writers[name] = 2;
   }
 }
 
@@ -208,27 +235,27 @@ void track(Program& p, string_view name, Reuse& reuse, Table<size_t>& emitted, R
   auto fits = [&](string_view key) { return emitted[key] + sizes.size() <= budget; };
   if (std::ranges::none_of(writers, [&](auto& item) { return fits(item.first); })) return;
   reuse.small = small;
-  Table<int64_t, Node> packets;
+  Packets packets;
   Table<Node, int64_t> full;
   for (auto size : counts) {
     const bool local = packets.empty() && !box.empty();
     Node packet = full.get(size);
     if (!packet) {
       packet = p.temporary("vgWork", Size{local ? 4 + 2 * int64_t(box.size()) : 4});
-      packets[packet] = size;
+      packets[packet] = {size, local ? box : Window{}};
       if (!local) full[size] = packet;
     }
     reuse.packets.push_back(packet);
   }
-  if (!box.empty()) remap(loops.front(), reuse.state, reuse.packets.front(), box, lanes);
+  if (!box.empty()) remap(loops.front(), reuse, box, lanes);
   if (counts.size() == 1 && writers.size() == 1) {
     auto publisher = writers.begin()->first;
-    relay(p, name, reuse, publisher, box, lanes, packets, emitted[publisher] + packets.size() < budget);
+    relay(p, name, publisher, lanes, packets, budget - emitted[publisher]);
   }
   for (auto& [key, a] : writers) {
     if (!fits(key)) continue;  // Keep the ordinary full invalidation for this writer.
     emitted[key] += packets.size();
-    instrument(p, p.functions.at(key).body.front(), a, box, lanes, packets);
+    instrument(p, p.functions.at(key).body.front(), a, lanes, packets);
     reuse.writers[key] = 2;
   }
 }

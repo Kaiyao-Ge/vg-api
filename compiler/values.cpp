@@ -1,5 +1,6 @@
 #include "values.hpp"
 
+#include "access.hpp"
 #include "borrows.hpp"
 #include "layout.hpp"
 #include "streams.hpp"
@@ -19,13 +20,45 @@ void certain(Node node, std::vector<Node>& found) {
 struct Formula {
   Node value;
   std::vector<Node> all, always;
+  bool locals = false;  // A local definition was expanded here or in a callee.
 };
 
 struct Inliner {
   static constexpr size_t most = 256;  // Nodes of one formula. They can double with every function that calls another.
-  Table<Function>& functions;
+  // Build formulas from the original bodies. Earlier rewrites may already have removed calls to named calculations.
+  const Table<Function> functions;
   const Records& state;
   Table<Formula> formulas = {};
+
+  // A straight-line integer calculation may give names to intermediate results. Consume each definition exactly
+  // once. Checking the use counts before substitution also bounds the size of the expanded expression.
+  Node expression(const Function& fn, bool& locals) {
+    if (fn.body.empty() || fn.body.back()->op != Return || fn.body.back()->args.empty()) return {};
+    Node result = rewrite(fn.body.back()->args[0], fn.stage, &locals);
+    if (fn.body.size() == 1) return result;
+    locals = true;
+    if (fn.stage != "gpu" || fn.result != I32 || !fn.writable.empty() || fn.body.size() > most) return {};
+    Table<Node, Node> values;
+    Table<int, Node> uses;
+    size_t size = 0;
+    auto append = [&](Node expr) {
+      for (Node n : walk(expr)) {
+        if (++size > most || n->type != I32 || !is(n, Literal, Var, Neg, Add, Sub, Mul)) return false;
+        if (n->op == Var) ++uses[n];
+      }
+      return true;
+    };
+    for (Node s : Nodes(fn.body).drop(1)) {
+      if (s->op != Let) return {};
+      Node local = s->args[0], value = rewrite(s->args[1], fn.stage);
+      if (values.has(local) || has(fn.params, local) || !append(value)) return {};
+      values[local] = substitute(value, values);
+    }
+    if (!append(result)) return {};
+    for (auto& [local, _] : values)
+      if (uses.get(local) != 1) return {};
+    return substitute(result, values);
+  }
 
   // The body of a function, with the formulas that it calls already inlined. `value` is empty if the body is more than
   // arithmetic on the parameters.
@@ -33,27 +66,35 @@ struct Inliner {
     if (auto known = formulas.find(name)) return *known;
     auto& result = formulas[name];
     auto& fn = functions.at(name);
-    if (fn.body.size() != 1 || fn.body[0]->op != Return || fn.body[0]->args.empty()) return result;
-    Node value = rewrite(fn.body[0]->args[0], fn.stage);
+    bool locals = false;
+    Node value = expression(fn, locals);
+    if (!value) return result;
     auto all = walk(value);
     // The callee has its own copy of an array or of a record with arrays, so these are not inlined.
     auto plain = [&](Node n) { return isFormula(n) && !n->type->resource() && !state.has(n->type->name); };
     if (all.size() > most || !std::ranges::all_of(all, plain)) return result;
-    result = {value, all, {}};
+    result = {value, all, {}, locals};
     certain(value, result.always);
     return result;
   }
 
-  Node rewrite(Node node, string_view stage) {
+  Node rewrite(Node node, string_view stage, bool* locals = nullptr) {
     if (node->args.empty() && node->body.empty()) return node;
-    node = rebuilt(node, [&](Node n) { return rewrite(n, stage); });
+    node = rebuilt(node, [&](Node n) { return rewrite(n, stage, locals); });
     if (node->op != Call || !functions.has(node->name)) return node;
     auto& found = formula(node->name);
     // A call among the arguments of CPU code can change the other arguments.
     if (!found.value ||
         (stage == "cpu" && std::ranges::any_of(walk(node->args), [](Node n) { return is(n, Call, Sequence); })))
       return node;
-    auto& params = functions.at(node->name).params;
+    auto& fn = functions.at(node->name);
+    // Local definitions may put arguments in a different order. Keep calls, loads and other effectful operands at
+    // the original call site.
+    auto safe = [](Node n) {
+      return is(n, Literal, Var, Neg, Add, Sub, Mul) || (is(n, Length, Axis) && n->args.size() == 1);
+    };
+    if (found.locals && !std::ranges::all_of(walk(node->args), safe)) return node;
+    auto& params = fn.params;
     Table<Node, Node> values;
     for (size_t i = 0; i < params.size(); ++i) {
       // The parameter must occur exactly once, and not in an arm that a condition can skip.
@@ -68,7 +109,20 @@ struct Inliner {
       auto args = each(n->args, [&](Node a) { return fill(fill, a); });
       return replace(n, {.args = args, .site = node->site});
     };
-    return fill(fill, found.value);
+    Node result = fill(fill, found.value);
+    if (found.locals) {
+      // A constant or a function of a single lane could now cause a static error in an uncalled loop. A bare
+      // alias of that lane would move a subscript error to dispatch. Leave these calls at their original sites.
+      Node lane;
+      for (Node n : walk(result))
+        if (n->op == Var) {
+          lane = n;
+          break;
+        }
+      if (affine(result, lane)) return node;
+      if (locals) *locals = true;
+    }
+    return result;
   }
 };
 

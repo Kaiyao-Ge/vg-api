@@ -121,7 +121,7 @@ cpu void main() {
                 self.check(source, [0,0,0,0,5,5,10], 4)
 
     @patch.dict(os.environ, VG_REUSE="region")
-    def test_relay_neighbor_needs_full_count(self):
+    def test_relay_neighbor_expands_window(self):
         # Slot 201 observes a change at 199 via 200, outside the first window.
         source = CHAIN.replace("2*sums[i]", "i==0 ? sums[i] : sums[i-1]+sums[i]") + """
 cpu void main() {
@@ -133,7 +133,8 @@ cpu void main() {
         parent, = plan.reuse["refresh"].packets
         child, = plan.reuse["scale"].packets
         self.assertEqual(plan.arrays[parent.name][1], 6)
-        self.assertEqual(plan.arrays[child.name][1], 4)
+        self.assertEqual(plan.arrays[child.name][1], 6)
+        self.assertEqual((plan.reuse["scale"].before, plan.reuse["scale"].after), (0, 2))
         self.check(source, [0,0,0,5,0,5], 4)
 
     @patch.dict(os.environ, VG_REUSE="region")

@@ -81,6 +81,7 @@ struct Readers {
   };
   Table<Summary> summaries = {};
   bool record = false;  // Extend `exits`.
+  Demands* calls = nullptr;
 
   // Where control goes at a break, a continue and a return.
   struct Targets {
@@ -136,6 +137,10 @@ struct Readers {
           if (callee.writable.has(p->name) && (!a || live.has(*a))) after.add(own);
         }
         exits[node->name].add(after);
+        if (calls)
+          if (auto demand = calls->find(node.at))
+            for (auto& v : after)
+              if (v.function) demand->here.add(*v.name);
       }
       // A call in an expression does not always run.
       for (auto& v : overwrites)
@@ -386,6 +391,17 @@ struct Readers {
     program.functions = functions;
   }
 };
+}
+
+void resultDemand(Program& program, Demands& calls) {
+  const Set<> joined;
+  Readers readers{program, joined};
+  readers.calls = &calls;
+  readers.follows();
+  for (auto& [call, demand] : calls)
+    if (auto live = readers.exits.find(call->name))
+      for (auto& v : *live)
+        if (v.function) demand.combined.add(*v.name);
 }
 
 void keepElements(Program& program, const Set<>& joined) {
