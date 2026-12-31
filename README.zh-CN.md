@@ -133,11 +133,13 @@ parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z)
 | 示例 | 编译器能做什么 |
 |---|---|
 | [压力求解器](docs/process.zh-CN.md#流体的压力迭代) | 读 `p`，写 `vgNext_p`。循环会写满每个格子，因此可以用 `overwrite` 省去事先复制旧值的步骤。 |
-| [GPT-2](docs/performance.zh-CN.md#跨行读取的矩阵) | 为 `linear` 提供 `turned` 备选方案。运行时可以转置权重，让相邻的 GPU 线程读取相邻元素。 |
+| [两个循环](docs/process.zh-CN.md#倒序读取中间数组) | 第二个循环按相同下标读取 `scratch[j]` 时，把两个循环合并成一次 `map`，省去中间数组的存储。 |
 | [灯笼](docs/process.zh-CN.md#筛选可见的灯笼) | 把 `map` 合并到 `filter` 中。`compact` 循环写出可见灯笼和它们的数量，GPU 直接用这个数量绘制。 |
-| [潮汐遗迹](docs/process.zh-CN.md#复用潮汐遗迹的面表) | 只移动相机时，`extract` 复用外露面列表。改动方块后，更新附近的候选面，再重新筛选整张表。 |
+| [大厅](docs/process.zh-CN.md#大厅的绘制) | 把目标相同的三次连续绘制放在一个渲染通道中。绘制之间插入计算循环读取深度，就会拆开这个通道。 |
 
 [编译过程](docs/process.zh-CN.md)把执行计划和源码逐项对照。[`native` 循环调度](docs/performance.zh-CN.md#native-怎样执行二维循环)还可以把不同的行分给多个 CPU 线程。关于性能，可以查看[与 CUDA 和 C++ Vulkan 的历史对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.zh-CN.md)及当时的测试条件，也可以[测量自己的构建版本](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.zh-CN.md)。
+
+在 `main` 分支上，如果经常用相同输入调用函数，可以给接收结果的变量加上 [`steady`](docs/performance.zh-CN.md#steady)。执行计划会列出依赖和无法沿用的原因。运行时设置 `VG_TRACE=1` 可以看到各个结果沿用了多少次。请[从源码编译](docs/install.zh-CN.md#从源码编译)体验这项功能。下载版 v0.3.0 尚不支持。
 
 ## 使用 VG
 

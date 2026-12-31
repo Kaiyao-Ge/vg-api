@@ -154,7 +154,7 @@ cpu void main() {
 
 需要把相机矩阵或其他数值传给 `project` 时，写成 `instances(mesh, items, project, payload, view, destination)`。
 
-在[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)中，[faces.vg](../examples/graphics/tide/faces.vg) 从每个格子的六个候选面中筛出外露面，把编号存入 `surfaceIds`。[view.vg](../examples/graphics/tide/view.vg) 中的 `mainFaces` 为每个编号画一个四边形。只移动相机时，VG 可以[复用这份列表和它的长度](process.zh-CN.md#复用潮汐遗迹的面表)，再绘制新的视图。
+在[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)中，[faces.vg](../examples/graphics/tide/faces.vg) 从每个格子的六个候选面中筛出外露面，把编号存入 `surfaceIds`。[view.vg](../examples/graphics/tide/view.vg) 中的 `mainFaces` 为每个编号画一个四边形。GPU 直接用 `surfaceIds` 的长度作为实例数。
 
 `surfaces` 中另有一张存放面编号的图像 `tag`。因为后续没有读取，VG 可以在主视图和镜像视图中都[省去这个绘制附件](performance.zh-CN.md#之后不再读取的数组)，同时保留片元表达式中的检查。图像池另行管理存储，在图像用完后回收空间。
 

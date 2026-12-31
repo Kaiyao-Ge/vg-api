@@ -47,7 +47,7 @@ jobs:
           echo 'cpu void main() { print(cross(vec3(1,2,3), vec3(0,1,0)).z); }' > build/vectors.vg
           ./vg run build/vectors.vg | grep -x 1
           python3 -m tests test_aot test_targets test_app test_gpt test_reference test_diagnostics test_differential test_shapes test_text
-          VG_TEST_TARGETS=native python3 -m tests test_lengths
+          VG_TEST_TARGETS=native python3 -m tests test_lengths test_steady test_return_storage
 
       - name: Install Vulkan and build its launcher
         run: |
@@ -97,6 +97,7 @@ jobs:
             test_app.ApplicationTest.test_raw_programs_load_their_own_native_functions \
             test_app.ApplicationTest.test_cpp_calls_vg_calls_native_and_failure_does_not_publish_vulkan
           VG_TEST_VULKAN=llvmpipe python3 -m tests \
+            test_steady test_steady_mesh test_return_storage test_gpt.GptTest.test_projection_layouts_vulkan \
             test_composition test_indexed_updates test_ports test_record_returns \
             test_storage.StorageTest test_storage.BindingGpuTest test_values test_versions \
             test_overloads test_disjoint test_build \

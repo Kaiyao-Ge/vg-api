@@ -228,11 +228,12 @@ class HostArrayTest(unittest.TestCase):
             for storage in ("mapped", "device", "auto") if backend == "vulkan" else ("mapped",):
                 with self.subTest(backend=backend, storage=storage):
                     p = subprocess.run([tools.host("arrays", backend), DEVICE or "", storage],
-                                       text=True, capture_output=True)
+                                       text=True, capture_output=True, env=dict(os.environ, VG_TRACE="1"))
                     self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                     self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
                     lines = [line for line in host_output(p).splitlines() if ": " in line and "Vulkan" not in line]
-                    self.assertEqual(len(lines), 32, p.stdout)
+                    self.assertEqual(len(lines), 36, p.stdout)
+                    self.assertRegex(p.stderr, r"vg_steady name=answer requests=7 hits=1 misses=6")
                     self.assertFalse([line for line in lines if len(set(line.split(": ")[1:])) > 1])
 
 

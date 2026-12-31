@@ -1,5 +1,4 @@
-// Transpose a checked rectangle so adjacent Vulkan lanes can read adjacent rows at the same column.
-// The runtime can reuse this copy until the source changes. dst[i*rows+o] holds src[at+o*step+i].
+// Transpose rows of a flat array. dst[i*rows+o] holds src[at+o*step+i].
 gpu void vgTurn(auto src, int at, int step, int rows, auto& dst) {
     parallel for (int k : range(dst.length())) dst[k] = src[at + k%rows*step + k/rows];
 }

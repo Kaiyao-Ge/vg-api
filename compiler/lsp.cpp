@@ -141,6 +141,7 @@ struct Entry {
   size_t updates = 0, checks = 0;
   bool dirty = true, checked = false, active = false, standalone = false, indexed = false;
   std::optional<Error> problem;
+  std::vector<Diagnostic> warnings;
 
   bool uses(const fs::path& path) const {
     return path == options.source || std::ranges::find(files, path) != files.end();
@@ -440,16 +441,18 @@ struct Server {
     for (auto& [path, doc] : open) reports[path];
     for (auto& e : entries) {
       if (!e.active) continue;
-      auto report = [&](const Error& problem) {
+      auto report = [&](const Diagnostic& problem, int severity = 1) {
         auto path = problem.path.empty() ? e.options.source : fromUtf8(problem.path);
-        auto message = problem.message.empty() ? problem.what() : problem.message;
-        reports[path].push_back({{"range", range(path, problem)}, {"severity", 1}, {"code", problem.code},
-                                 {"source", "VG (" + e.label(root) + ")"}, {"message", message},
+        reports[path].push_back({{"range", range(path, problem)}, {"severity", severity}, {"code", problem.code},
+                                 {"source", "VG (" + e.label(root) + ")"}, {"message", problem.message},
                                  {"data", e.settings()}});
       };
       if (!e.checked) {
         for (auto& problem : e.index.diagnostics) report(problem);
-      } else if (e.problem) report(*e.problem);
+      } else {
+        if (e.problem) report(*e.problem);
+        for (auto& warning : e.warnings) report(warning, 2);
+      }
     }
     for (auto& [path, old] : published)
       if (!reports.contains(path) || old != uri(path))
@@ -471,6 +474,7 @@ struct Server {
     e.files.clear();
     e.checked = e.dirty = false;
     e.problem.reset();
+    e.warnings.clear();
     try {
       auto source = sourceText(options.source, options);
       e.index.update(source, options, incremental);
@@ -522,6 +526,7 @@ struct Server {
       e.dirty = false;
       e.checked = false;
       e.problem.reset();
+      e.warnings.clear();
     }
     if (automatic && !usesOpenFile() && !e.dirty) {
       if (e.active) e.index = SemanticIndex(), e.indexed = false;
@@ -832,6 +837,7 @@ struct Server {
           e.checked = true;
           ++e.checks;
           e.problem = std::move(result.error);
+          e.warnings = std::move(result.warnings);
         }
         done.reset();
         lock.unlock();

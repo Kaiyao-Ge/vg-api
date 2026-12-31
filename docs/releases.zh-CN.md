@@ -11,7 +11,7 @@
 **请一起重新编译程序、模块和调用模块的 C++ 宿主。** 运行时 ABI 从 17 升至 20。
 
 - 可以训练[字节级 GPT-2](../examples/compute/gpt/README.zh-CN.md)、从存档续训，或编辑[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)中的体素场景。
-- 编译器可以在部分显卡上选用矩阵转置副本，把符合条件的循环分给多个 CPU 线程，并复用未发生变化的结果。适用条件和开销见[性能与存储](performance.zh-CN.md)。
+- 编译器可以在部分显卡上选用矩阵转置副本，把符合条件的循环分给多个 CPU 线程，并复用未发生变化的结果。适用条件和开销见 [v0.3.0 的性能与存储说明](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/performance.zh-CN.md)。
 - Windows 和 Linux 安装包包含编译器与示例。Apple 芯片的开发预览版需要[从源码编译](install.zh-CN.md#macos)。
 
 ## v0.2.0

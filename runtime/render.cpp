@@ -65,8 +65,8 @@ void execute(Device& device, const std::filesystem::path& module, const vg::Opti
   device.allocated = 0;
   GpuQueue jobs(device.dev, device.queue, device.family, device.profile);
   Plan plan(module);
-  auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local, size_t budget) {
-    return device.buffer(size, usage, local, budget);
+  auto buffer = [&](size_t size, vk::BufferUsageFlags usage, bool local) {
+    return device.buffer(size, usage, local);
   };
   ArrayStore arrays(device.dev, jobs, plan.schedule, buffer, device.limits.maxStorageBufferRange, options.storage,
                     device.deviceOnlyTypes != 0);

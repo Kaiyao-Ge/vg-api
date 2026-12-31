@@ -36,8 +36,6 @@ struct Launches {
   Table<Table<Node>> hidden = {};
   Table<Table<Entry>> entries = {};
   Table<Table<int>> parts = {};  // Base and local element count for bindings that may be prefixes.
-  struct ChangeWindow { int at, before, after; };
-  Table<ChangeWindow> changes = {};
   std::vector<std::optional<int>> tickets = {};
   int size = 0;
 

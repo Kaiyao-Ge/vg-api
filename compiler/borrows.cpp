@@ -190,7 +190,11 @@ struct Binding {
 
   std::vector<Node> variables(Node x) {
     if (!holds(x)) return {x};
-    if (!slots.has(x)) slots[x] = fields(x->type, x->name, x->name);
+    if (!slots.has(x)) {
+      auto result = parser.steady.find(x->name);
+      auto& parts = slots[x] = fields(x->type, x->name, result ? result->name : x->name);
+      if (result) result->targets = parts;
+    }
     return slots.at(x);
   }
 
@@ -338,9 +342,30 @@ struct Binding {
 
   std::vector<Node> block(Nodes body) {
     std::vector<Node> result;
-    auto binds = [&](Node a) { return is(a, Let, Assign) && holds(a->args[0]); };
+    auto producer = [&](Node s) -> const Site* {
+      if (!is(s, Let, Assign) || parser.steadyCalls.empty()) return nullptr;
+      Node target = s->args[0], value = s->args[1];
+      if (!is(target, Var, Global)) return nullptr;
+      // Ordering may have saved earlier arguments in a sequence surrounding the original call.
+      while (is(value, Sequence, Cast)) value = value->args[0];
+      if (value->op != Call) return nullptr;
+      auto call = parser.steadyCalls.find(value->site);
+      return call && call->id == target->name ? value->site : nullptr;
+    };
+    auto binds = [&](Node a) { return is(a, Let, Assign) && (holds(a->args[0]) || producer(a)); };
     for (Node s : body) {
-      if (binds(s)) {
+      if (auto site = producer(s)) {
+        Node target = s->args[0], value = s->args[1];
+        auto to = variables(target);
+        // The result outlives this assignment. Only its evaluation and publication belong inside the block.
+        if (s->op == Let)
+          for (Node slot : to) result.push_back(make(Let, {slot, make(Slot, slot->type)}, {}, {}, s->site));
+        std::vector<Node> statements;
+        if (!holds(target)) statements.push_back(rewrite(replace(s, {.op = Assign})));
+        else if (s->op == Let && value->op == Call) statements.push_back(rewrite(value, to));
+        else statements = assign(to, value);
+        result.push_back(make(Block, Nodes(), target->name, statements, site));
+      } else if (is(s, Let, Assign) && holds(s->args[0])) {
         auto to = parts(path(s->args[0], result), result);
         auto statements = s->op == Let ? initialize(to, s->args[1]) : assign(to, s->args[1]);
         if (s->op == Assign && to.front()->op == ObjectField)
@@ -371,9 +396,11 @@ struct Binding {
   }
 };
 
-// The arguments that this statement or call changes.
+}
+
 std::vector<Node> writtenBy(Node x, const Table<Function>& functions) {
-  if (is(x, Store, Merge, Map, Scan, Filter, Assign, Clear)) return {x->args[0]};
+  if (is(x, Store, Merge, Map, Scan, Reduce, Assign, Clear) || (x->op == Filter && x->type == VOID))
+    return {x->args[0]};
   if (x->op == Vertices && updates(x)) return {x->args[1]};
   std::vector<Node> result;
   if (x->op == Coverage) {
@@ -387,14 +414,13 @@ std::vector<Node> writtenBy(Node x, const Table<Function>& functions) {
   }
   return result;
 }
-}
 
 void bindValues(Parser& parser) {
   Binding binding{parser};
   Set<Node> stateParams;
   auto& state = parser.state;
   for (auto& [name, fn] : parser.functions) {
-    if (state.empty() || fn.external ||
+    if ((state.empty() && parser.steadyCalls.empty()) || fn.external ||
         (fn.stage != "cpu" && std::ranges::none_of(fn.params, [&](Node p) { return binding.holds(p); }))) continue;
     const bool returns = state.has(fn.result->name);
     binding.outputs = returns ? binding.fields(fn.result, "vgResult") : std::vector<Node>();
@@ -408,7 +434,8 @@ void bindValues(Parser& parser) {
       }
     for (Node x : binding.outputs) writable.add(x->name);
     auto body = binding.block(fn.body);
-    fn = {fn.stage, params + binding.outputs, body, returns ? VOID : fn.result, {}, writable, fn.provided, fn.owner};
+    fn = {fn.stage, params + binding.outputs, body, returns ? VOID : fn.result, {}, writable, fn.provided, fn.owner,
+          fn.output};
   }
   for (auto& [name, fn] : parser.functions) {
     Set<> readonly;

@@ -14,7 +14,7 @@
 | [reference.py](reference.py)、[reference.c](reference.c)、[reference.cu](reference.cu) | 三份参考：PyTorch、llm.c 的 C 版和 CUDA 版的驱动 |
 | [repro](repro) | 移植中遇到的限制，每项一个最小程序。同名的 `.ok.vg` 是能通过的写法。`attempts.txt` 按次序记录编译和运行 |
 | [experiments](experiments) | 对数组布局、循环次序、分行 softmax、按键累加、旧值保留和两个模型交替运行的单项测量 |
-| [maintenance](maintenance) | 两次改模型的补丁（增加一层、输出权重独立），以及把库改快的两个补丁 |
+| [maintenance](maintenance) | 增加一层、输出权重独立和两次历史矩阵布局实验的补丁 |
 | [measure](measure) | 带时钟的测量程序 |
 
 ## 数值
@@ -59,13 +59,13 @@ python -B tests/ports/gpt/repro/run.py
 ```powershell
 $env:GPT_EXERCISE = 'layers'    # 或 untied
 python -B tests/ports/gpt/prepare.py
-python -B tests/ports/gpt/exercise.py layers library
+python -B tests/ports/gpt/exercise.py $env:GPT_EXERCISE library
 python -B tests/ports/gpt/verify.py torch
 python -B tests/ports/gpt/verify.py vulkan/library
 Remove-Item Env:GPT_EXERCISE
 ```
 
-`exercise.py products library` 生成先转置权重再相乘的版本，名称是 `vulkan/products` 和 `native/products`。`exercise.py optimized library` 在此之外还改写注意力，名称中的 `products` 换成 `optimized`。
+当前示例在权重变化后一次准备所有层的投影矩阵。`untied` 补丁让输出投影使用独立的权重。`products` 和 `optimized` 在四份模型文件的临时副本中复现早期实验，每次前向矩阵乘法前单独转置当前层的权重。`optimized` 还改写了注意力计算。生成的程序名为 `vulkan/products`、`native/products`、`vulkan/optimized` 和 `native/optimized`。
 
 ## 速度与代码量
 

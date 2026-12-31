@@ -100,8 +100,9 @@ resource   = array | "Mesh" "<" recordName ">"
            | ( "Image" | "Images" ) "<" pixel ">" | "Depth" ;
 element    = numeric | "mat4" | recordName ;
 type       = valueType | resource ;
-global     = valueType id [ "=" initializer ] ";"
-           | "const" valueType id "=" initializer ";"
+global     = "const" valueType id "=" initializer ";"
+           | [ "steady" ] globalVar ;
+globalVar  = valueType id [ "=" initializer ] ";"
            | array id [ "(" exprs ")" | "=" initializer ] ";"
            | imageType id "(" [ sizeName "," ] expr ")" ";"
            | sized id "(" exprs ")" ";" ;
@@ -121,8 +122,9 @@ statement  = local ";" | update ";" | call ";" | "return" [ initializer ] ";"
            | "while" "(" expr ")" body | ("break" | "continue") ";"
            | "for" "(" local ";" expr ";" update ")" body
            | parallel | "discard" ";" | id "." ( "emit" | "over" | "add" ) "(" [expr] ")" ";" ;
-local      = (type | "bool") id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
-           | sized id "(" exprs ")" | "string" id "=" expr ;
+local      = [ "steady" ] localVar | "string" id "=" expr ;
+localVar   = (type | "bool") id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
+           | sized id "(" exprs ")" ;
 update     = part "=" initializer | lvalue ("=" | "+=" | "-=" | "*=" | "/=" | "%=") initializer
            | ("++" | "--") lvalue ;
 parallel   = "parallel" "for" "(" ( "int" id { "," "int" id } ":" "range" "(" exprs ")"
@@ -409,6 +411,25 @@ For a pixel on a face, let `s=2*(x+0.5)/n-1` and `t=2*(y+0.5)/n-1`, where `x` is
 
 The value `m` must consist of six square images. VG checks this before starting the loop or draw, even if execution never reaches `cube`, and reports `E0202` on failure. A single loop can use `cube(m,dir)`, `sample(m[i],uv)` and `m[i][y,x]` together.
 
+<a id="steady"></a>
+### 5.5 Reusing a return value with `steady`
+
+A global or CPU local variable can have the modifier `steady`. The ordinary rules for its type, scope, initialization and capacity still apply. Supported results include numeric values, local booleans, arrays, images, depth buffers and records of supported values. Strings, meshes and collections of composite records are excluded. Using the modifier on a constant, field, parameter, return type or GPU local produces `E0101`. Assigning the value to another variable leaves the other variable's declaration unchanged.
+
+For a direct call `x = f(...)` in CPU code, including initialization, VG may keep the value already in `x` and skip the entire call. The destination must be the whole marked variable. Assigning a field or passing `&x` does not request reuse. The return value must be the function's only external result. A function may update private temporaries. Writable parameters, global writes, printing, presentation, time queries, external calls and unknown effects prevent reuse.
+
+VG issues one `W0101` warning at the declared variable's name if any of these conditions holds. Compilation continues.
+
+- No direct call assigns its return value to the whole variable.
+- Every such call has effects that prevent reuse or that VG cannot classify.
+- Only a local variable's initializer qualifies. Each execution of the declaration starts with an empty history.
+
+One eligible assignment after initialization rules out this warning, even if other calls must run.
+
+Argument evaluation and checks still run in order, including `g()` in `x = f(g())`. Each live destination remembers only the last result. Reuse requires the same function, argument values, globals the function or its callees may read, and the result still in the destination. Numeric comparisons use the bits of each component. Resources must match in logical version and selected view. If VG cannot establish a match, it runs the call. Earlier queued errors must still be reported.
+
+Leaving scope or recovering a session clears the history. A C++ `span` counts as a fresh input on each entry. A session-owned array can match while its version remains unchanged. See the [worked example](performance.md#steady).
+
 <a id="s6"></a>
 ## 6 Parallel access and dependencies
 
@@ -666,7 +687,7 @@ The runtime can detect errors at different times. By each boundary below it must
 
 Completed external effects stand. No new effects may become visible past the failure boundary. The runtime need not wait immediately after each kernel. It can check early, batch checks together or initiate a check when its bounded record space fills up. Device work may already have written other elements before the error was detected. The program cannot rely on those contents. Failure provides no global rollback.
 
-### 10.2 Error codes and source locations
+### 10.2 Diagnostic codes and source locations
 
 | Code | Meaning | Where to look first |
 |---|---|---|
@@ -678,8 +699,9 @@ Completed external effects stand. No new effects may become visible past the fai
 | `E0203` | Parallel write conflict or illegal aliasing in a filter | Failing write and conflicting element |
 | `E0301` | Native function failure, null string pointer or invalid UTF-8 returned | Function name, reason or status code and VG call site |
 | `E0302` | Overlapping ranges of one object in an external call with at least one writer | Function name, conflicting borrows and VG call site |
+| `W0101` | Warning. [`steady`](#steady) cannot reuse a result | Variable name at the declaration and calls that assign to it |
 
-Error codes are independent of the exact English wording. The parser, analysis checks that carry codes, dynamic subscript and range checks and confirmed parallel conflicts use these codes. File system, toolchain, device and window errors, some host bindings and some graphics conditions still use implementation-specific messages. A nonzero exit alone cannot establish that the expected language error occurred.
+Diagnostic codes are independent of the exact English wording. The parser, analysis checks that carry codes, dynamic subscript and range checks and confirmed parallel conflicts use these codes. File system, toolchain, device and window errors, some host bindings and some graphics conditions still use implementation-specific messages. A nonzero exit alone cannot establish that the expected language error occurred.
 
 For an index error during execution, the diagnostic should include the original VG location, source line, actual index and live length. Lines and columns start at 1. Columns count source characters. A Chinese character counts as one column and tabs expand only for display. File paths are relative to the program directory, as in `../part.vg`. Standard library paths take the form `vg/lib/graphics.vg`. Only files on another drive use absolute paths. Compute iterations, vertex indices and pixel coordinates start at 0. Frame numbers start at 1 and are omitted outside a frame. Diagnostics include actual call sites where needed. Here is a failed access in a computation.
 
@@ -762,6 +784,7 @@ The first command tests `native` by default. Set `VG_TEST_VULKAN` to a substring
 | Floating-point fields, file records, recovery and input replay | Fluid simulation and independent numerical reference (`tests/test_fluid.py`) |
 | Types, calls, elementwise fusion and intermediate results | Compilation and execution (`tests/test_demo.py`) and function composition (`tests/test_composition.py`) |
 | Argument snapshots, evaluation order and dynamic dispatch | Value semantics (`tests/test_values.py`) |
+| Return storage, `steady` calls, input and result changes | Array returns (`tests/test_return_storage.py`), reuse (`tests/test_steady.py`) and differential tests (`tests/test_differential.py`) |
 | Object lifetimes, storage replacement and contiguous access | Lifetimes (`tests/test_lifetime.py`), storage (`tests/test_storage.py`) and transfers (`tests/test_movement.py`) |
 | Guarded subscripts, aliasing and parallel conflicts | Access analysis (`tests/test_access.py`) and independent interpreter tests (`tests/test_reference.py`) |
 | CPU records with arrays, construction and return values | Record returns and borrowing (`tests/test_record_returns.py`) and [micrograd](../examples/compute/micrograd/engine.vg) |

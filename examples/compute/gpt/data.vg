@@ -54,31 +54,37 @@ cpu void batch(Config c, Text text, int k, Array<int>& tokens, Array<int>& targe
 }
 
 // Always start at batch zero. Short validation sets wrap around until we have averaged 16 batches.
-cpu float validate(Config c, Array<float> w, Text text) {
+cpu float validate(Config c, Array<float> w, Columns t, Text text) {
     Array<int> tokens(c.B*c.T);
     Array<int> targets(c.B*c.T);
     float total = 0;
     for (int k=0; k<16; ++k) {
         batch(c,text,k,&tokens,&targets);
-        Activations a = forward(c,w,tokens);
+        Activations a = forward(c,w,t,tokens);
         total += loss(&a,targets);
     }
     return total/16;
 }
 
+cpu float validate(Config c, Array<float> w, Text text) { return validate(c,w,prepare(c,w),text); }
+
 // Causal attention hides the unused tail. Read logits at the last real byte of the most recent T bytes.
-cpu int nextByte(Config c, Array<float> w, Array<int> text, int length, Array<float>& row) {
+cpu int nextByte(Config c, Array<float> w, Columns t, Array<int> text, int length, Array<float>& row) {
     Config one = Config{1,c.T,c.C,c.H,c.L,c.V};
     int first = max(length-c.T,0);
     Array<int> tokens(c.T);
     for (int i=first; i<length; ++i) tokens[i-first] = text[i];
-    Activations a = forward(one,w,tokens);
+    Activations a = forward(one,w,t,tokens);
     int best = 0;
     for (int v=0; v<c.V; ++v) {
         row[v] = a.logits[length-first-1,v];
         if (row[v]>row[best]) best = v;
     }
     return best;
+}
+
+cpu int nextByte(Config c, Array<float> w, Array<int> text, int length, Array<float>& row) {
+    return nextByte(c,w,prepare(c,w),text,length,&row);
 }
 
 cpu Array<float> loadWeights(Config c, string path) {

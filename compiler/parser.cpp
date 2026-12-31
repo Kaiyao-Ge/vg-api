@@ -137,8 +137,8 @@ string_view Parser::identifier() {
 
 string_view Parser::line(int at) const { return text(tokens[at].file->name, ":", tokens[at].line); }
 
-void Parser::declare(int at, string_view kind, Type type, string_view record) {
-  if (recording()) bindings->declarations.push_back({at, kind, type, record});
+void Parser::declare(int at, string_view kind, Type type, string_view record, bool marked) {
+  if (recording()) bindings->declarations.push_back({at, kind, type, record, 0, 0, marked});
 }
 
 void Parser::refer(int at, string_view record, int target) const {
@@ -155,6 +155,7 @@ void Parser::closeScope(int start) {
 
 Type Parser::kind(string_view stage, bool formats) {
   format = {};
+  if (token() == "steady") fail("steady requires a global or CPU local variable");
   if (stage == "cpu" && accept("string")) return STRING;
   if (accept("Depth")) return DEPTH;
   auto container = among(token(), "Array", "Mesh", "Image", "Images") ? take() : "";
@@ -222,8 +223,17 @@ string_view Parser::declaration(bool function) {
 }
 
 // Reports an error if a variable with this name is already visible.
-void Parser::fresh(string_view name, Type kind) {
-  declare(pos - 1, "variable", kind);
+void Parser::fresh(string_view name, Type kind, bool marked) {
+  declare(pos - 1, "variable", kind, {}, marked);
+  if (marked) {
+    auto supported = [&](auto& self, Type type) -> bool {
+      if (auto fields = state.find(type->name))
+        for (auto& [_, field] : *fields)
+          if (!self(self, field)) return false;
+      return type != STRING && type->name != "Mesh" && !type->objects();
+    };
+    if (!supported(supported, kind)) fail(join("Unsupported steady type ", kind), pos - 1);
+  }
   auto known = vars.find(name);
   if (!known) return;
   auto global = scope().find(name);
@@ -484,6 +494,10 @@ Parser::Initializers Parser::parseDeclarations(const std::vector<std::string>& w
   Initializers init;
   while (!token().empty() && token() != "parallel") {
     vars = scope();
+    const bool marked = accept("steady");
+    if (marked && (among(token(), "struct", "Mesh", "const", "cpu", "gpu", "extern", "string", "void") ||
+                   state.has(token())))
+      fail("steady requires a supported global variable or a CPU local", pos - 1);
     if (accept("struct")) {
       record();
     } else if (accept("Mesh")) {
@@ -491,8 +505,9 @@ Parser::Initializers Parser::parseDeclarations(const std::vector<std::string>& w
     } else if (among(token(), "Array", "Image", "Images", "Depth")) {
       auto kind = this->kind("", true);
       auto name = declaration();
-      declare(pos - 1, "variable", kind);
+      declare(pos - 1, "variable", kind, {}, marked);
       declarations[name] = site(pos - 1);
+      if (marked) steady[name] = {name, declarations.at(name), true, {}};
       if (accept("=")) {
         auto values = elements(kind);
         if (std::ranges::any_of(walk(values), [](Node n) { return n->op == Call; }))
@@ -527,7 +542,8 @@ Parser::Initializers Parser::parseDeclarations(const std::vector<std::string>& w
     } else if (!among(token(), "cpu", "gpu", "extern")) {
       auto kind = this->kind();
       auto name = declaration();
-      declare(pos - 1, "variable", kind);
+      declare(pos - 1, "variable", kind, {}, marked);
+      if (marked) steady[name] = {name, site(pos - 1), true, {}};
       values[name] = accept("=") ? staticValue(kind, name) : filled(kind, records);
       take(";");
     } else {
@@ -549,6 +565,7 @@ Parser::Initializers Parser::parseDeclarations(const std::vector<std::string>& w
 
   for (auto& [name, array] : arrays) globals[name] = var(array.first, name);
   for (auto& [name, value] : values) globals[name] = make(Global, value->type, {}, name);
+  for (auto& [name, result] : steady) result.targets = {globals.at(name)};
   constant = false;
   return init;
 }
@@ -593,7 +610,24 @@ void Parser::parseBody(string_view name) {
 Program Parser::bind(bool fuse) {
   checkRecursion(*this);
   checkBorrows(*this);
-  inlineCalls(functions, reserved, state);
+  // Capture whole-result calls before inlining can erase them or argument ordering can introduce temporaries.
+  if (!steady.empty()) {
+    for (auto& [_, fn] : functions) {
+      if (fn.stage != "cpu") continue;
+      for (Node s : walk(fn.body)) {
+        if (!is(s, Let, Assign)) continue;
+        Node target = s->args[0], value = s->args[1];
+        if (!is(target, Var, Global) || !steady.has(target->name)) continue;
+        if (value->op == Cast && !value->site) value = value->args[0];  // Implicit int-to-float conversion.
+        if (value->op != Call || !value->site) continue;
+        if (auto origin = origins.find(value->name)) names[value->name] = title(origin->first);
+        int outputs = state.has(value->type->name) ? int(leaves(value->type)) : 0;
+        steadyCalls[value->site] = {target->name, value->name, {}, {}, outputs,
+                                    {value->args.begin(), value->args.end()}, s->op == Let};
+      }
+    }
+  }
+  inlineCalls(functions, reserved, state, steadyCalls);
   // Fix the order of evaluation before bindValues splits CPU records into their fields.
   orderValues(functions, reserved, state);
   bindValues(*this);
@@ -609,6 +643,7 @@ Program Parser::program(bool fuse, const Table<Function>& library) const {
   result.meshes = meshes, result.merge = fuse, result.exports = exports, result.files = files, result.shapes = shapes;
   result.formats = formats, result.names = names, result.declarations = declarations, result.reserved = reserved;
   result.library = library, result.startup = startup;
+  result.steady = steady, result.steadyCalls = steadyCalls;
   return result;
 }
 
@@ -622,7 +657,6 @@ Table<Function> Parser::expansions() const {
         for (string_view name : {"vgCompact", "vgCount", "vgEmpty", "vgScan"}) needed.add(name);
       else if (is(step, Scan, Reduce) && step->name == "sum" && step->args.back()->type == I32)
         needed.add(vg::definition(step));
-      if (step->op == Parallel && contain(step->body, For)) needed.add("vgTurn");
     }
   for (auto name : needed) {
     auto own = apart();
@@ -631,7 +665,7 @@ Table<Function> Parser::expansions() const {
     std::erase_if(own.reserved, [](string_view word) { return word.starts_with("vg_"); });
     std::vector<Node> args;
     for (Node p : own.signatures.at(own.shipped(name)).params) {
-      const Type element = name == "vgTurn" ? F32 : p->name == "flags" ? BOOL : I32;
+      const Type element = p->name == "flags" ? BOOL : I32;
       args.push_back(var(p->type == I32 ? I32 : arrayOf(element), text("@", p->name)));
     }
     auto body = own.standard(name, args).steps;
@@ -797,12 +831,14 @@ void Parser::resultEntry(string_view name, const std::vector<Node>& params, Type
   functions[entry] = {"gpu", all, body, VOID, {}, outputs, {}, {}};
   functions[name] = {"cpu", params, {alloc, make(Call, all, entry), make(Return, {value})}, result, {}, writable,
                      {}, {}};
+  if (result->array()) functions[name].output = to->name;
 }
 
 std::vector<Node> Parser::gpuBody(string_view name, Node output, bool scalar) {
   std::vector<Node> body;
   depth = 1;  // Each step has the nesting depth of a statement.
   while (!token().empty() && (name.empty() || !accept("}"))) {
+    if (token() == "steady" && isName(ahead())) fail("steady requires a global or CPU local variable");
     if (token() == "parallel") {
       std::vector<Node> before;
       Node loop = parallel(before);
@@ -1541,6 +1577,8 @@ Called Parser::assignment() {
   }
   checkWritable(name);
   Node base = variable(name, true), target = fields(base);
+  if (stage == "cpu" && is(target, Var, Global))
+    if (auto result = steady.find(target->name); result && !result->assignment) result->assignment = site(start);
   if (stage == "cpu" && target->type->resource() && accept("="))
     return {make(Assign, {target, initializer(target->type)}, {}, {}, target->site)};
   if (stage == "gpu" && (target->type->resource() || base->op == Global)) needsLaunch();
@@ -1665,30 +1703,44 @@ Node Parser::statementBody() {
       if (auto other = region(); !other.empty()) body.push_back(make(Else, Nodes(), {}, other));
     return make(loop ? While : If, {test}, {}, body);
   }
+  const bool marked = token() == "steady" && isName(ahead()) && accept("steady");
+  if (marked && stage != "cpu") fail("steady requires a global or CPU local variable", pos - 1);
   if (among(token(), "parallel", "Array")) needsLaunch();
+  auto variable = [&](string_view name, Type kind, int at) {
+    if (!marked) {
+      if (!expanding.empty()) return temporary(join("vg_", name), {}, kind);
+      return make(kind->name == "Mesh" ? MeshRef : Var, kind, {}, name);
+    }
+    Node slot = local(name, {}, kind, name);  // Separate declarations may share the same source spelling.
+    steady[slot->name] = {name, site(at), false, {slot}};
+    return slot;
+  };
   Node step;
   if (among(token(), "Array", "Image", "Images", "Depth", "Mesh")) {
     if (stage != "cpu") fail("Local storage requires CPU scope");
     auto kind = this->kind("cpu", true);
+    int at = pos;
     auto name = identifier();
-    fresh(name, kind);
+    fresh(name, kind, marked);
     if (meshes.has(name)) fail(join("Duplicate variable ", name, ", see ", places.at(name)));
     Node value;
     if (format.empty() && accept("=")) value = initializer(kind);
     else if (kind->name == "Mesh") fail("Local Mesh requires an initial value");
     else if (token() == "=") fail(join(name, " takes the format of its value, leave out ", format));
     else value = allocation(kind, name);
-    step = make(Let, {vars[name] = make(kind->name == "Mesh" ? MeshRef : Var, kind, {}, name), value});
+    step = make(Let, {vars[name] = variable(name, kind, at), value});
   } else if (numeric(token()) || among(token(), "mat4", "string", "bool") ||
              (records.has(token()) && isName(ahead()))) {
     auto kind = accept("bool") ? BOOL : this->kind(stage);
+    int at = pos;
     auto name = identifier();
-    fresh(name, kind);
+    fresh(name, kind, marked);
     take("=");
     Node value = initializer(kind);
-    vars[name] = expanding.empty() ? var(kind, name) : temporary(join("vg_", name), {}, kind);
+    vars[name] = variable(name, kind, at);
     step = make(Let, {vars[name], value});
   } else {
+    if (marked) fail("Expected a variable declaration after steady", pos - 1);
     step = assignment().value;
     if (!step) fail("GPU regions must be called directly from a GPU entry");
   }

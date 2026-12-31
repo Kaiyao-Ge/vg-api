@@ -16,7 +16,7 @@ The programs in this folder compare the example [examples/compute/gpt](../../../
 | [reference.py](reference.py), [reference.c](reference.c), [reference.cu](reference.cu) | The three references: PyTorch, and the drivers for the C and the CUDA version of llm.c |
 | [repro](repro) | The restrictions met during the port, one small program each. The file with the same name and `.ok.vg` is a form that works. `attempts.txt` records the builds and runs in order |
 | [experiments](experiments) | Single measurements: array layouts, the order of loops, softmax over rows, sums by key, keeping old values, two models that take turns |
-| [maintenance](maintenance) | The patches for two changes of the model (one more layer, output weights of their own), and two that make the library faster |
+| [maintenance](maintenance) | Patches for an extra layer, separate output weights and two historical matrix layout experiments |
 | [measure](measure) | The programs with a clock |
 
 ## Numbers
@@ -61,13 +61,13 @@ python -B tests/ports/gpt/repro/run.py
 ```powershell
 $env:GPT_EXERCISE = 'layers'    # or untied
 python -B tests/ports/gpt/prepare.py
-python -B tests/ports/gpt/exercise.py layers library
+python -B tests/ports/gpt/exercise.py $env:GPT_EXERCISE library
 python -B tests/ports/gpt/verify.py torch
 python -B tests/ports/gpt/verify.py vulkan/library
 Remove-Item Env:GPT_EXERCISE
 ```
 
-`exercise.py products library` builds a version that transposes the weights before each product. Its names are `vulkan/products` and `native/products`. `exercise.py optimized library` also rewrites the attention, with `optimized` in place of `products` in the names.
+The current example prepares the projections for all layers together whenever the weights change. The `untied` patch prepares the output projection from its own weights. The `products` and `optimized` patches reproduce earlier experiments in a temporary copy of all four model files. Both transpose each layer’s weights before each forward product. `optimized` also rewrites attention. The resulting programs are named `vulkan/products`, `native/products`, `vulkan/optimized` and `native/optimized`.
 
 ## Speed and amount of code
 

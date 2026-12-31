@@ -507,6 +507,45 @@ def generate_calls(seed):
     return re.sub("|".join(parts), lambda m: parts[m[0]], CALLS)
 
 
+def generate_steady(seed):
+    """Repeat a request, then perturb its row, arguments, captured state or destination."""
+    r = random.Random(seed)
+    n = r.choice((3, 7, 17, 129))
+    operation = r.choice(("x+k", "2*x-k", "x*k", "x*x+k"))
+    edits = ["m[row,col]+=5;", "m[1-row,col]+=2;", "row=1-row;", "k+=3;", "bias+=7;", "out[col]=-1;"]
+    r.shuffle(edits)
+    calls = [f"    trial({r.randrange(2)},{r.randrange(n)},{r.randint(1,5)},0);" for _ in range(4)]
+    if seed % 3 == 2:
+        calls[-1] = "    trial(0,0,2,1);"  # The row has switched to 1 when the last argument is evaluated.
+    body = "\n    ".join(edit + " out=wrap(m[row],k); print(out[col]);" for edit in edits)
+    trials = "\n".join(calls)
+    declaration = f"steady Array<int> out({n});"
+    return f"""
+int bias = 1;
+{declaration if seed % 2 else ""}
+gpu int adjust(int x, int k) {{ return {operation}+bias; }}
+gpu Array<int> compute(Array<int> a, int k) {{ return map(a,adjust,k); }}
+cpu Array<int> wrap(Array<int> a, int k) {{ return compute(a,k); }}
+cpu void trial(int row, int col, int k, int fail) {{
+    Array<int,2> m(2,{n});
+    m[0,col]=3; m[1,col]=9;
+    {"" if seed % 2 else declaration}
+    for (int j=0; j<3; ++j) {{
+        out=wrap(m[row],k);
+        print(out[col]);
+    }}
+    Array<int> saved=out;
+    {body}
+    print(saved[col]);
+    if (fail>0) out=wrap(m[row+1],k);
+    print(42);
+}}
+cpu void main() {{
+{trials}
+}}
+"""
+
+
 def variants(target, extended):
     yield {}
     yield {"fuse": False}
@@ -522,7 +561,7 @@ gpu void launch() { parallel for (int i : range(1)) launches[i] = 1; }
 cpu void main() { launch();""")
 
 
-def observe(source, target, options):
+def observe(source, target, options, *, diagnostic=False):
     device = os.environ.get("VG_TEST_VULKAN", "RTX") if target == "vulkan" else ""
     with tempfile.TemporaryDirectory() as tmp:
         log = io.StringIO()
@@ -539,6 +578,9 @@ def observe(source, target, options):
             if not found:
                 raise RuntimeError(text)
             code = found[1]
+            if diagnostic:
+                # Exclude timing summaries and the command containing a temporary path.
+                code = re.split(r"(?m)^(?:VG |Command )", text[found.start(1):], 1)[0].rstrip()
         if re.search(r"VUID-|SYNC-HAZARD|Validation Error", text):
             raise RuntimeError(text)
         if code is None and ("dispatches=" if target == "vulkan" else "VG native") not in text:
@@ -582,20 +624,32 @@ def shrink(source, fails):
 
 
 def check(name, source, target, options):
-    expected = evaluate(source)
-    reason = mismatch(expected, observe(source, target, options))
+    def compare(candidate):
+        # Generated declarations start on their own lines. Preserve coordinates for the diagnostic comparison.
+        plain = re.sub(r"(?m)^([ \t]*)steady\b", r"\1      ", candidate)
+        expected = evaluate(plain)
+        actual = observe(candidate, target, options, diagnostic=plain != candidate)
+        if plain != candidate:
+            control = observe(plain, target, options, diagnostic=True)
+            if actual != control:
+                return 0, f"steady changed {control} to {actual}"
+            values, error = actual
+            actual = values, error and error[:5]
+        return len(expected[0]), mismatch(expected, actual)
+
+    count, reason = compare(source)
     if reason:
         def fails(candidate):
-            return bool(mismatch(evaluate(candidate), observe(candidate, target, options)))
+            return "    trial(" in candidate and bool(compare(candidate)[1])
         dest = tools.HERE / "build" / "differential" / name
         dest.mkdir(parents=True, exist_ok=True)
         (dest / "original.vg").write_text(source, encoding="utf8")
         (dest / "reduced.vg").write_text(shrink(source, fails), encoding="utf8")
         raise AssertionError(f"{name} {target} {options}: {reason}. See {dest}")
-    return len(expected[0])
+    return count
 
 
-def cases(seeds, shapes=(), values=(), transfers=(), calls=()):
+def cases(seeds, shapes=(), values=(), transfers=(), calls=(), steady=()):
     for seed in seeds:
         yield "seed" + str(seed), generate(seed)
     for seed in shapes:
@@ -606,6 +660,8 @@ def cases(seeds, shapes=(), values=(), transfers=(), calls=()):
         yield "transfers" + str(seed), generate_transfers(seed)
     for seed in calls:
         yield "calls" + str(seed), generate_calls(seed)
+    for seed in steady:
+        yield "steady" + str(seed), generate_steady(seed)
     from .test_access import HEAT, STEP
     from .test_composition import RETURNS
     from .test_domains import SUM, ZIP
@@ -642,10 +698,11 @@ def main():
     cli.add_argument("--values", nargs="+", type=int, default=[], help="seeds of programs that copy and filter arrays")
     cli.add_argument("--transfers", nargs="+", type=int, default=[], help="seeds of CPU loops between launches")
     cli.add_argument("--calls", nargs="+", type=int, default=[], help="seeds of GPU calls that follow each other")
+    cli.add_argument("--steady", nargs="+", type=int, default=list(range(4)), help="seeds of repeated function returns")
     cli.add_argument("--extended", action="store_true", help="also test Vulkan auto/reference and device modes")
     args = cli.parse_args()
     runs = observations = 0
-    for name, source in cases(args.seeds, args.shapes, args.values, args.transfers, args.calls):
+    for name, source in cases(args.seeds, args.shapes, args.values, args.transfers, args.calls, args.steady):
         for target in args.targets:
             for options in variants(target, args.extended):
                 observations += check(name, source, target, options)

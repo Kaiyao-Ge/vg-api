@@ -120,7 +120,6 @@ cpu void main() {
         plan = parse(NEIGHBORS).plan
         checked = plan[0]
         fast = plan[checked.fast]
-        self.assertFalse(checked.turn)
         self.assertTrue(any(n.op == "valid" for n in checked.loops[0].walk()))
         self.assertFalse(any(n.op == "valid" for n in fast.loops[0].walk()))
         # Only the fast variant gives the quotient to the second source axis.
@@ -135,7 +134,6 @@ cpu void main() {
         both = [value - 1 + 10*(i//3) + i%3 for i, value in enumerate(expected)]
         self.assertEqual(observe(shared, "native", {}), (both + [32], None))
         if DEVICE:
-            got, stats = self.run_program(NEIGHBORS)
+            got, _ = self.run_program(NEIGHBORS)
             self.assertEqual(got, expected + [32])
-            self.assertFalse(stats.get("layout_copies", 0))
             self.assertEqual(self.run_program(shared)[0], both + [32])

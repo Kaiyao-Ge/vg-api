@@ -104,7 +104,7 @@ The server recognizes direct C definitions and calls on known module receivers s
 
 ## Diagnostics and troubleshooting
 
-VG groups rapid edits and answers queries from the index. Open buffers take precedence over disk contents until you close them. While code is incomplete, some definitions or suggestions can be unavailable. Saving or pausing for about a second starts a full static check in the background. Its first error per entry replaces provisional diagnostics for that entry. The server discards superseded results. It never builds or runs a program.
+VG groups rapid edits and answers queries from the index. Open buffers take precedence over disk contents until you close them. While code is incomplete, some definitions or suggestions can be unavailable. Saving or pausing for about a second starts a full static check in the background. The warnings and first error (if any) for each entry replace its provisional diagnostics. When `steady` cannot take effect, the server reports `W0101` at the declared variable's name with LSP `severity` 2. The server discards superseded results. It never builds or runs a program.
 
 To compare with [vg check](cli.md#check), save all files and use the same entry, target and exports. For the viewer example, run the following in PowerShell from the VG repository root or the unpacked `vg` folder (use `./vg` on Linux and macOS). The second command includes the [dispatch plan](cli.md#explain) in JSON.
 

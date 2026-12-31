@@ -6,9 +6,11 @@ The downloads are for Windows and Linux (including WSL) on x86-64 processors. On
 
 ## Download
 
+Use the examples shipped with your compiler. The `main` branch of Tidal Ruins uses `steady`, which requires a [source build](#compiling-from-source) newer than v0.3.0.
+
 Open **Assets** on the [v0.3.0 release page](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
 
-Both archives include [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md) and the [other VG examples](../examples/README.md). The compiler supports automatic matrix layout selection, loop scheduling and result reuse. The [tests and benchmarks](contributing.md#running-the-tests) require a source checkout.
+Both archives include [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md) and the [other VG examples](../examples/README.md). The [tests and benchmarks](contributing.md#running-the-tests) require a source checkout.
 
 | File | System | Also required |
 |---|---|---|

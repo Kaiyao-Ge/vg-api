@@ -79,6 +79,7 @@ Look for `host_reads` in the summary. It goes from 0 to 2 because the CPU now re
 |---|---|
 | After `Array<int> b = a;`, changing `a` leaves `b` unchanged. | Share storage until a write requires a separate copy. |
 | Each iteration observes the [snapshot rules](spec.md#s6). | Keep two versions for neighbor reads, or update in place when each iteration only accesses its own element. |
-| A later read sees the result of the earlier computation. | [Fuse loops](performance.md#which-steps-are-fused) or [reuse a result](performance.md#reusing-a-result-across-calls) when safe. |
+| A later read sees the result of the earlier computation. | [Fuse loops](performance.md#which-steps-are-fused) and keep intermediate values local to each iteration when safe. |
+| In `x = f(g())`, the argument `g()` and its checks run even when `x` is [`steady`](spec.md#steady). | [Reuse the last result](performance.md#steady) if `f` has no other effects and the inputs and destination still match. |
 
 Run `.\vg check shift.vg --plan`. In the [dispatch plan](cli.md#explain), `versions` shows that the loop reads `a` and writes `vgNext_a`. The policy is `overwrite`. Iteration 0 can carry the old first element into the result, so there is no need to copy the entire array first. [Measure a Vulkan run](performance.md#measuring) to see the actual transfers and wait calls.

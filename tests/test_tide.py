@@ -1,8 +1,10 @@
 """Exercise real picking, stroke history, fragment collisions, waves and replay."""
 from pathlib import Path
+import os
 import struct
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from . import tools
 from .gpu import APPLICATIONS, GpuTest
@@ -136,19 +138,24 @@ class TideTest(GpuTest):
             tape = root / "frames.f32"
             png = root / "shot.png"
 
-            def capture(*args):
-                result = run(exe, "vulkan", "--headless", "--preview", png, *args, timeout=60)
+            def capture(*args, hits=None):
+                with patch.dict(os.environ, VG_PROFILE="1"):
+                    result = run(exe, "vulkan", "--headless", "--preview", png, *args, timeout=60)
                 log = result.stdout + result.stderr
                 self.assertEqual(result.returncode, 0, log)
                 self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
                 self.assertIn("control_download_bytes=0", log)
                 self.assertRegex(log, r"\bindirect_draws=[1-9]")
+                if hits is not None:
+                    for name in ("surfaceIds", "light"):
+                        self.assertIn(f"vg_steady name={name} requests=2 hits={hits} misses={2-hits}", log)
                 pixels = png.read_bytes()
                 png.unlink()
                 self.assertEqual(struct.unpack_from(">II", pixels, 16), (192, 108))
                 return pixels
 
-            art = capture("--shot", "2", "--size", "192x108", "--frames", "2", "--record", tape)
+            art = capture("--shot", "2", "--size", "192x108", "--frames", "2", "--record", tape, hits=1)
+            capture("--bench", "4", "--size", "192x108", "--frames", "2", hits=0)
             self.assertTrue(art == capture("--replay", tape))
             self.assertTrue(art != capture("--replay", tape, "--view", "1"))
             self.assertEqual(tape.stat().st_size, 2*22*4)

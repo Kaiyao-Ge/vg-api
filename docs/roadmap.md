@@ -9,8 +9,8 @@ These are questions for future work. They have no release dates or commitments. 
 | Area | What to investigate |
 |---|---|
 | Parallel loops | Which additional array access patterns can run in place while preserving [snapshot semantics](model.md) and reporting write conflicts? |
-| Repeated work | After several edits in [Tidal Ruins](process.md#reusing-the-face-list-in-tidal-ruins), when is it cheaper to track the affected cells than to recompute the whole grid? |
-| Performance across devices | How well do the [matrix layout and CPU scheduling decisions](performance.md) hold up on other processors and input sizes? |
+| Repeated work | In [Tidal Ruins](../examples/graphics/tide/README.md), how much time and memory could the program save by keeping the face list between edits? |
+| Performance across devices | How well do [CPU loop schedules](performance.md#how-native-runs-two-dimensional-loops) work on other processors and input sizes? |
 | Diagnostics | Can a [dispatch plan](cli.md#explain) make it easier to find the source operation responsible for a wait or a temporary array? |
 | Distribution | What does it take to run a signed build of the [macOS preview](install.md#macos) on another Mac? |
 

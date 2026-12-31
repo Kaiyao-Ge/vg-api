@@ -13,7 +13,7 @@ Use `--target native` for scalar and array computations on the CPU. Both targets
 | `gpu` function that returns a value and contains no `parallel for` and no whole-array operation | An element function. A GPU loop calls it for each element, and the CPU can also call it directly |
 | `extern cpu` function | Implemented in C or C++. See [Calling C and C++, and being called](interop.md) |
 
-A call can require several dispatches. VG can also [fuse work across calls](performance.md#which-steps-are-fused) or [reuse a previous result](performance.md#reusing-a-result-across-calls) when the inputs are unchanged.
+A call can require several dispatches. VG can also [fuse work across calls](performance.md#which-steps-are-fused) into one dispatch.
 
 Functions with the same name can have different parameter types. A `gpu` function that involves only `float` also accepts vectors and is then applied to each component. A return type or parameter type written as `auto` is determined by the argument types of each call. `operator+`, `operator-`, `operator*` and `operator/` define operations for your own structs:
 
@@ -119,7 +119,7 @@ cpu void main() {
 1
 ```
 
-For a larger example, open [layers.vg](../examples/compute/gpt/layers.vg) in [GPT-2](../examples/compute/gpt/README.md). In `linear` each iteration computes one output channel at one position. The inner loop walks a row of weights. See how VG can [change the matrix layout](performance.md#matrices-that-are-read-across-their-rows) for that access pattern.
+For a larger example, open [layers.vg](../examples/compute/gpt/layers.vg) in [GPT-2](../examples/compute/gpt/README.md). Each iteration of `linear` computes one output channel at one position. The inner loop sums over input channels. The original weights store those inputs together. The transposed copy puts adjacent output channels together instead.
 
 ## Whole-array operations
 

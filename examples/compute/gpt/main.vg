@@ -16,15 +16,17 @@ cpu void train(string name, Weights start, int steps, string path, string out) {
     Array<int> tokens(c.B*c.T);
     Array<int> targets(c.B*c.T);
     print("The loss on the validation text in nat per byte, first after "+intString(p.updates)+" updates");
-    print(validate(c,p.w,rest));
+    Columns t = prepare(c,p.w);
+    print(validate(c,p.w,t,rest));
     while (p.updates<steps) {
         batch(c,text,p.updates,&tokens,&targets);
-        Activations a = forward(c,p.w,tokens);
+        Activations a = forward(c,p.w,t,tokens);
         backward(c,&p,a,tokens,targets);
         update(&p);
+        t = prepare(c,p.w);
         if (p.updates%100==0 || p.updates==steps) {
             print("after "+intString(p.updates));
-            print(validate(c,p.w,rest));
+            print(validate(c,p.w,t,rest));
         }
     }
     save(out,c,p);
@@ -34,9 +36,10 @@ cpu void generate(Config c, Array<float> w, string prompt, int count) {
     if (prompt.length()==0) fail("The prompt is empty");
     Array<int> text(prompt.length()+count);
     Array<float> row(c.V);
+    Columns t = prepare(c,w);
     for (int i=0; i<prompt.length(); ++i) text[i] = prompt[i];
     for (int i=prompt.length(); i<text.length(); ++i) {
-        text[i] = nextByte(c,w,text,i,&row);
+        text[i] = nextByte(c,w,t,text,i,&row);
         print(text[i]);
     }
 }

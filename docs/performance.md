@@ -9,8 +9,7 @@ To measure your own build, see [Performance comparison](https://github.com/Kaiya
 - It fuses consecutive loops, `map` operations and reductions, which saves dispatches and intermediate arrays. See [Which steps are fused](#which-steps-are-fused).
 - It leaves out bounds checks that it can prove unnecessary. If a loop calls a small function that only defines local variables and returns a value, the compiler puts the function into the loop, and proves its indices with the range and the conditions of the loop. The remaining checks of a loop can often be replaced by one comparison before the dispatch.
 - It does not copy an array when the array is assigned or passed. When an array is modified while another variable still shares its contents, or while the loop still reads the old values, the array moves to new storage, and the old contents are copied first if they are needed. In all other cases the array is updated in place.
-- On the `vulkan` target, a loop that reads a matrix across its rows can read a copy with rows and columns exchanged. See [Matrices that are read across their rows](#matrices-that-are-read-across-their-rows).
-- It can [reuse results across calls](#reusing-a-result-across-calls) and [schedule two-dimensional loops on the CPU](#how-native-runs-two-dimensional-loops).
+- It can [schedule two-dimensional loops on the CPU](#how-native-runs-two-dimensional-loops).
 - It uses indirect dispatches and indirect draws. Later GPU work can then directly use the lengths and scalars that the GPU has computed, and the CPU usually does not have to wait. For the exceptions, see [Which operations wait for the GPU](compute.md#which-operations-wait-for-the-gpu).
 - It merges adjacent draws that have the same target, and arranges synchronization according to the actual reads and writes.
 
@@ -87,67 +86,6 @@ The earlier write can also be left out if a later loop fills the whole array bef
 
 When a draw writes several images, the compiler can also omit the allocation, clear and writes of an extra local image that no caller reads. It still evaluates the fragment result, including checks in the unused field. If removing the image could hide a size mismatch, the compiler keeps it.
 
-## Reusing a result across calls
-
-Two calls to the same `gpu` function can share code. Skipping the second call also depends on its destination. After `scale(x,3,&a)`, a call to `scale(x,3,&b)` still needs to produce a result for `b`.
-
-**Complete values.** For a single one-dimensional loop over an array length that overwrites each element, an output can remember the logical versions, shapes and scalars it depends on. This works with local arrays, mixed arguments and calls from C++ hosts. Saving `saved = a` can preserve the record. Reuse requires matching outputs from one execution, full coverage and compatible active lengths. Changing an output, mixing outputs from two calls or writing just a prefix rules out a hit on that basis. Host scalars are compared by their bits and device scalars by version. The runtime neither compares elements nor keeps the old input arrays alive.
-
-**Selected arrays.** In `scale(x[i],3,&y[i])`, full coverage means the whole row. Editing row j can leave results for the other rows valid. Each root array can keep up to 256 row or layer records on demand. Eviction can cause recomputation. An unknown write range invalidates all potentially affected results. Look for `projection` on array arguments in `vg check FILE --plan` and use `VG_TRACE=1` to see saves, writebacks and invalidations.
-
-**Changes within a row.** For eligible one-dimensional loops, an array can report its previous version and an interval that may have changed. If `y[i]` reads `x[i]` and `x[i-1]`, editing `x[300]` affects only `y[300]` and `y[301]`. Each output checks which version it last used. A replaced output, a missed version, an unknown interval or a change in shape or scalar arguments can require a full loop. This direct path requires one input and one output of equal length. The edited interval must be known on the CPU. A single GPU store at a host-supplied index can qualify even if the kernel decides whether to write. The runtime conservatively includes that index either way. With `VG_TRACE=1`, `vg_change` reports the first index and element count.
-
-**Fixed bindings.** In programs with `main` and no exports, the compiler can also follow fixed global arrays through CPU calls and track the writers that invalidate each result. Several call sites can share one binding and one function can have many bindings. This path requires constant scalar arguments, complete outputs and known access patterns. Iterations that depend on the old output, image operations and external effects do not qualify. The `native` target is more conservative about floating-point operations.
-
-On Vulkan, an eligible single-iteration loop that writes to an input can record whether it executed a store. Storing the same value still counts. With no stores, the GPU can set the next work count to zero. If the compiler can bound the neighborhood read by each iteration, the first loop can recompute just the region enclosing the writes, expanded for the neighborhood and clipped to the loop range. Otherwise a store triggers a full update. Calling the writer twice before using the result also triggers a full update.
-
-A stable `filter` reuses the selected elements and their count together. On an update it filters the whole input to preserve order.
-
-On Vulkan a single writer can supply up to eight distinct indirect commands across functions, even when the loops cannot fuse. Compatible single-batch steps propagate changes over the same domain. Pointwise steps preserve the range. A second input can stay unchanged. Additional writes, an overwritten command or an unknown access range can require a full update.
-
-For example, two successive differences each read `i-1` and `i`. Changing an interior point `x[k]` affects two intermediate elements and three final elements. If the intermediate array is new on each call, the first step must reconstruct four elements, from `k-1` through `k+2`, to supply all reads of the second step. This currently requires a private local allocation followed immediately by two one-dimensional calls with distinguishable endpoints and no other calls to those computations. The range is clipped at the boundaries.
-
-See [Tidal Ruins](process.md#reusing-the-face-list-in-tidal-ruins) for an example where a block edit updates nearby faces and triggers a full filter.
-
-Use `vg check FILE --plan` to inspect each batch's `resources` and optional `bindings`, `result` or `reuse_rejected` field. With `--dump-plan`, look for `reuse if unchanged`. The plan shows what can be skipped. To compare timings, rebuild with the environment variable `VG_REUSE=whole` to disable partial updates or `VG_REUSE=off` to disable reuse across calls. Leave it unset to allow both whole and partial updates.
-
-For small arrays or writes at both ends of an array, the cost of tracking writes and issuing indirect dispatches can outweigh the work saved. For indirect dispatches on Vulkan, the default (`auto`) favors whole updates for simple one-dimensional computations with one input, one output and a single batch of at most 32 workgroups. This experimental cutoff comes from measurements on one GPU. To try partial updates even at these sizes, rebuild with `VG_REUSE=region`. The compiler still has to prove the update safe.
-
-## Matrices that are read across their rows
-
-```cpp
-parallel for (int n, int o : range(N,O)) {
-    float s = 0;
-    for (int i=0; i<I; ++i) s += x[n,i]*w[o,i];
-    y[n,o] = s;
-}
-```
-
-Each iteration follows one row of `w`, but the iterations that run next to each other read different rows. At the same moment, the GPU therefore reads elements that are `I` apart. In a copy with rows and columns exchanged, these elements are adjacent. The compiler generates a second version of such a loop that reads the copy, and the runtime chooses between the two before each dispatch. The program does not change, and neither do the results, the order of the additions or the error messages.
-
-The compiler looks for reads of the form `w[base+o*step+i]` or `w[o,i]`, where `o` is the last of at least two loop variables of the `parallel for` and `i` counts up from 0 in an inner loop. A row of an array with three or more dimensions also has this form. The second version exists if all of these conditions are met:
-
-- The elements are `float`, and the loop does not write the array.
-- The CPU knows `base`, `step` and the number of columns before the dispatch, and the length of the array does not come from the GPU.
-- Every iteration of the `parallel for` reads its complete row. This excludes loops with `break`, `continue` or `return`, reads that depend on a condition, and an inner loop that is itself inside another loop.
-- The read is written in the loop itself, not in a function that the loop calls.
-- All these reads in one loop use the same part of the same array. Other reads, for example of a bias that follows the weights in the same array, stay as they are.
-
-By default, the runtime considers a copy only if Vulkan reports a device-only memory type, the rectangle is in bounds, and `step` is at least 32. Since the last change to the array, the estimated number of elements read from that rectangle must reach both 2²² and 32 times the number of elements in the copy. Each eligible dispatch, including the one about to run, counts once as the number of parallel iterations times the row length, even when the loop reads the same row twice.
-
-A separate dispatch makes the copy. Loops that read the same rectangle share it until the array changes. If that happens soon after the copy is made, the cost can outweigh the savings. One example on an RTX 5070 with two reads per version ran 9% slower. The thresholds come from measurements on this GPU and may work differently on other devices.
-
-The runtime tracks up to 64 rectangles per array. When the table is full, a new rectangle can replace an entry that has no copy. The buffers held by all copies together are limited to 256 MiB, including unused capacity in reused buffers and any padding required by the device. The runtime reserves the original loop's array buffers first. If the copy cannot fit or would exceed the device's dispatch limit, the loop reads the original.
-
-Inspect the [plan](cli.md#explain) for the `linear` layer of [GPT-2](../examples/compute/gpt/layers.vg). The `turned` entry names the weight array `w` and a variant that can read a transposed copy.
-
-```powershell
-$report = .\vg check examples/compute/gpt/main.vg --plan | ConvertFrom-Json
-$report.entries[0].plan | Where-Object { $_.function -eq 'linear' } | Select-Object -ExpandProperty turned
-```
-
-At the end of a run, `layout_copies` shows how many copies were made. For a timing comparison, run the program again with `VG_LAYOUT=off` to read only the originals.
-
 ## How native runs two-dimensional loops
 
 For some two-dimensional `parallel for` loops, the compiler can prove that each iteration writes a distinct output and reads the right version of every input. It checks any remaining assumptions about dimensions, indices and row strides before starting the loop. If the proof fails or a check fails, VG runs the original loop with its usual diagnostics.
@@ -157,6 +95,50 @@ On this path the compiler can compute four adjacent results together, keeping th
 Set the environment variable `VG_TRACE=1` before running with `--target native`. A `vg_rows` line on standard error reports one scheduled loop. A `vg_steps` line reports several updates that used the same row assignments and synchronized between steps. In both cases `threads` includes the caller. The original loop emits neither line.
 
 For a timing comparison, unset `VG_TRACE` and run the same program twice in separate processes, first with `VG_THREADS=1` and then with `VG_THREADS` unset. The first run keeps the compiler's loop optimizations and uses only the calling thread for these loops. The runtime recognizes only `1` as a thread limit.
+
+<a id="steady"></a>
+## Reusing the last result
+
+When the same call runs repeatedly with the same inputs, mark the destination [`steady`](spec.md#steady). Keep it outside the loop that needs the result. To return several values together, put them in a record. Save this example as `pick.vg`.
+
+```vg
+gpu bool above(int x, int k) { return x > k; }
+gpu Array<int> pick(Array<int> a, int k) { return filter(a, above, k); }
+
+cpu void main() {
+    Array<int> data = {2, 8, 5};
+    steady Array<int> high = pick(data, 4);
+    high = pick(data, 4);
+    print(high.length());
+    data[0] = 7;
+    high = pick(data, 4);
+    print(high.length());
+}
+```
+
+The program prints `2` and `3`. The initialization runs the filter. The second call can reuse the result. Changing `data[0]` makes the third call run again. Each destination remembers just one call, so a sequence of inputs A, B, A requires three computations.
+
+Remove both assignments to `high` after its declaration and VG will issue `W0101` at compile time. Each execution of the local declaration initializes `high` from scratch, so there is no previous result to reuse. The program still runs.
+
+```powershell
+.\vg check pick.vg --plan
+$env:VG_TRACE = '1'
+.\vg run pick.vg --target native
+Remove-Item Env:VG_TRACE
+```
+
+In this run the summary is `vg_steady name=high requests=3 hits=1 misses=2 first=1 inputs=1`. Both targets print a line per result to standard error when `VG_TRACE` or `VG_PROFILE` is set. Each request counts as either a hit or a miss. A hit skips the producer, including its dispatches. The miss counts give the reasons.
+
+| Counter | Why the call ran |
+|---|---|
+| `first` | No previous result is available |
+| `producer` | A different function supplied the previous result |
+| `inputs` | An argument, selected view or global dependency changed |
+| `output` | The destination no longer holds the previous result |
+| `mode` | The host floating-point mode changed or could not be checked |
+| `rejected` | The compiler could not establish that reuse was safe. See `reason` and `count` |
+
+A possible GPU write can invalidate a version even if no invocation ends up writing. A scalar passed directly from one GPU call to another can also arrive in a fresh device buffer. VG compares its version without reading it back, so equal numbers can still cause a miss. Compare a run with the modifier removed to measure the cost of the checks and the work saved. The separate `array_reuses` counter measures reuse of storage.
 
 ## Writing faster programs
 
@@ -203,9 +185,7 @@ $env:VG_PROFILE = '1'
 | `barriers`, `queue_submits` | Number of barriers and submissions |
 | `host_reads`, `host_waits` | Number of array elements that the CPU read, and number of wait calls. The GPU may already be finished at the time of a wait call, so `host_waits` can be greater than the number of times the CPU actually stopped |
 | `upload_bytes`, `download_bytes`, `copy_bytes` | Bytes uploaded, read back, and copied within GPU memory |
-| `layout_copies`, `layout_reads`, `layout_elements` | How many [copies with rows and columns exchanged](#matrices-that-are-read-across-their-rows) were made, how many dispatches read one, and the number of elements copied. These copies are not part of `copy_bytes` |
-| `peak_layout_bytes` | Peak bytes held by matrix copies. The array pool already includes these buffers |
-| `pool_bytes`, `peak_pool_bytes` | Bytes used by arrays and their peak, including matrix copies and excluding images |
+| `pool_bytes`, `peak_pool_bytes` | Current and peak bytes in the array pool, excluding images |
 | `compute_pipelines` | Vulkan compute pipelines created. Several logical steps can share one |
 | `array_allocations`, `array_reuses` | How often storage was newly allocated and reused |
 | `image_allocations`, `image_bytes` | How often an image was created, and the GPU memory that images use |
@@ -215,7 +195,7 @@ The per-frame statistics exclude the first quarter of frames. Overlapping GPU in
 
 ## Comparison with hand-written programs
 
-These [historical measurements](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.md) used an RTX 5070 on December 26, 2026 with validation layers off. They predate automatic matrix layout selection, loop scheduling and result reuse. To test the current compiler, [run the benchmarks](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md). The ratio is the VG time divided by the hand-written time. A ratio below 1 means that VG takes less time. The hand-written versions were written for this project.
+These [historical measurements](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.md) used an RTX 5070 on December 26, 2026 with validation layers off. They predate the current loop scheduler. To test the current compiler, [run the benchmarks](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md). The ratio is the VG time divided by the hand-written time. A ratio below 1 means that VG takes less time. The hand-written versions were written for this project.
 
 ### Graphics programs
 

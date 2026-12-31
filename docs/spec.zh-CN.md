@@ -100,8 +100,9 @@ resource   = array | "Mesh" "<" recordName ">"
            | ( "Image" | "Images" ) "<" pixel ">" | "Depth" ;
 element    = numeric | "mat4" | recordName ;
 type       = valueType | resource ;
-global     = valueType id [ "=" initializer ] ";"
-           | "const" valueType id "=" initializer ";"
+global     = "const" valueType id "=" initializer ";"
+           | [ "steady" ] globalVar ;
+globalVar  = valueType id [ "=" initializer ] ";"
            | array id [ "(" exprs ")" | "=" initializer ] ";"
            | imageType id "(" [ sizeName "," ] expr ")" ";"
            | sized id "(" exprs ")" ";" ;
@@ -121,8 +122,9 @@ statement  = local ";" | update ";" | call ";" | "return" [ initializer ] ";"
            | "while" "(" expr ")" body | ("break" | "continue") ";"
            | "for" "(" local ";" expr ";" update ")" body
            | parallel | "discard" ";" | id "." ( "emit" | "over" | "add" ) "(" [expr] ")" ";" ;
-local      = (type | "bool") id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
-           | sized id "(" exprs ")" | "string" id "=" expr ;
+local      = [ "steady" ] localVar | "string" id "=" expr ;
+localVar   = (type | "bool") id ( "=" initializer | "(" [ sizeName "," ] exprs ")" )
+           | sized id "(" exprs ")" ;
 update     = part "=" initializer | lvalue ("=" | "+=" | "-=" | "*=" | "/=" | "%=") initializer
            | ("++" | "--") lvalue ;
 parallel   = "parallel" "for" "(" ( "int" id { "," "int" id } ":" "range" "(" exprs ")"
@@ -408,6 +410,25 @@ cpu void smaller(Image<vec4>& a) {
 
 `m` 必须是六张正方形图像，否则为 `E0202`。启动循环或绘制前就会检查，与是否执行到 `cube` 无关。`cube(m,dir)`、`sample(m[i],uv)` 和 `m[i][y,x]` 可以写在同一个循环里。
 
+<a id="steady"></a>
+### 5.5　用 `steady` 沿用返回值
+
+可以在全局变量或 CPU 局部变量的类型前加 `steady`。类型、作用域、初始化和容量仍遵守原有规则。支持数值、局部布尔值、数组、图像、深度图，以及由这些类型组成的记录。字符串、网格和组合记录集合不支持。给常量、字段、形参、返回类型或 GPU 局部变量加此标记会报 `E0101`。把值赋给另一个变量不会把标记传过去。
+
+在 CPU 代码里，直接调用 `x = f(...)` 时，VG 可以保留 `x` 中的值，跳过整次调用。声明时的初始化也算。目标必须是标记过的整个变量。给字段赋值或传入 `&x` 都不会请求沿用。函数对外只能产生一个返回值，可以修改内部临时量。有可写形参、写全局变量、打印、呈现、查询时间、调用外部函数或效果不明时，仍会执行调用。
+
+遇到以下任一情况，VG 在声明处的变量名上给出一条 `W0101` 警告，照常编译。
+
+- 没有把一次函数调用的返回值直接赋给整个变量。
+- 每次这样的调用都必须执行，例如函数会修改全局变量，或 VG 无法确定它有没有副作用。
+- 只有局部变量的初始化符合条件。每次执行声明时都没有上次结果可用。
+
+初始化后只要有一次赋值符合条件，即使其他调用必须执行，也不会给出这条警告。
+
+实参仍按原顺序求值和检查，包括 `x = f(g())` 中的 `g()`。每个仍在作用域内的目标只记住上一次结果。只有函数、实参、函数及其间接调用可能读取的全局值都相同，且目标仍保存上次的结果，才可沿用。数值按分量逐位比较。资源的逻辑版本和选中的视图都要相同。无法确认时执行调用。之前已入队的工作若有错误，仍须报告。
+
+退出作用域或恢复会话会清除记录。C++ 每次传入的 `span` 都算新输入。会话持有的数组只要版本不变就可以匹配。参见[完整示例](performance.zh-CN.md#steady)。
+
 <a id="s6"></a>
 ## 6　并行访问与依赖
 
@@ -665,7 +686,7 @@ C 返回值是状态码。零表示成功，成功时必须填写声明的结果
 
 已完成的外部效果保留。禁止越过失败边界发布新效果。没有要求每个内核都立即等待。可以提前检查、合批检查或在有限记录空间用尽时主动检查。设备内部在错误发现前可能已经写过其他元素。程序不能依赖这些内容。失败不提供全局回滚。
 
-### 10.2　错误分类与定位
+### 10.2　诊断编号与定位
 
 | 编号 | 含义 | 先检查什么 |
 |---|---|---|
@@ -677,8 +698,9 @@ C 返回值是状态码。零表示成功，成功时必须填写声明的结果
 | `E0203` | 并行写冲突或非法筛选别名 | 出错的写入位置和冲突元素 |
 | `E0301` | 原生函数失败、返回空字符串指针或无效 UTF-8 | 函数名、原因或状态码、VG 调用位置 |
 | `E0302` | 同一外部调用借用的范围重叠且存在写者 | 函数名、借用冲突与 VG 调用位置 |
+| `W0101` | 警告。[`steady`](#steady) 无法沿用结果 | 声明处的变量名，以及给它赋值的函数调用 |
 
-错误编号独立于英文消息的具体措辞。解析器、已标注的分析检查、动态下标、范围和已证实的并行冲突使用上述编号。文件系统、工具链、设备或窗口错误、部分宿主绑定和图形条件仍使用具体实现的错误消息。不要将任何非零退出都当作预期的语言错误。
+诊断编号独立于英文消息的具体措辞。解析器、已标注的分析检查、动态下标、范围和已证实的并行冲突使用上述编号。文件系统、工具链、设备或窗口错误、部分宿主绑定和图形条件仍使用具体实现的错误消息。不要将任何非零退出都当作预期的语言错误。
 
 对实际执行的下标错误，诊断应提供原始 VG 位置、源行、被访问的下标和有效长度。行、列从 1 开始，列按源文本字符计，一个汉字算一列，制表符仅在排版时展开。文件写成相对于程序所在文件夹的路径，例如 `../part.vg`，标准库的文件写作 `vg/lib/graphics.vg`，只有另一个盘上的文件写绝对路径。计算迭代、顶点和像素坐标从 0 开始。帧号从 1 开始，无帧上下文时省略。必要时显示实际调用位置。以下为一次计算访问失败。
 
@@ -759,6 +781,7 @@ python -m tests.differential --targets native vulkan --extended
 | 浮点场、文件记录、恢复与输入回放 | 流体与独立数值参考（`tests/test_fluid.py`） |
 | 类型、调用、逐元素融合与中间结果 | 编译和执行测试（`tests/test_demo.py`）、函数组合（`tests/test_composition.py`） |
 | 参数快照、求值顺序与动态派发 | 值语义（`tests/test_values.py`） |
+| 返回值存储、`steady` 调用、输入和目标的变化 | 数组返回（`tests/test_return_storage.py`）、沿用结果（`tests/test_steady.py`）和差分测试（`tests/test_differential.py`） |
 | 对象生命周期、存储替换与连续访问 | 生命周期（`tests/test_lifetime.py`）、存储（`tests/test_storage.py`）、传输（`tests/test_movement.py`） |
 | 受保护下标、别名与并行冲突 | 访问分析（`tests/test_access.py`）、独立解释器测试（`tests/test_reference.py`） |
 | 含数组的 CPU 记录、构造和返回值 | 记录返回与借用（`tests/test_record_returns.py`）、[micrograd](../examples/compute/micrograd/engine.vg) |

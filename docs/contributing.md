@@ -77,7 +77,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory build/docs
 
 Open `http://127.0.0.1:8000/vg-api/`. Local previews use your working tree for both editions to test links and search at the root and under `/dev/`. The Markdown also works on GitHub and in the archive.
 
-[How programs are compiled](process.md) uses [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) to run `vg check FILE --target vulkan --plan`. In the four `diff` blocks each original hunk must match exactly once in the linked example. Tidal Ruins compares the same source with `VG_REUSE=auto` and `VG_REUSE=off`.
+[How programs are compiled](process.md) uses [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) to run `vg check FILE --target vulkan --plan`. Each of the five `diff` blocks compares two versions of the first linked VG file in that section. Each original hunk must match exactly once in that file.
 
 Run `python -m unittest tests.test_docs` to check translations, CLI options, diagnostic codes, library declarations, links, execution plans and examples. Set `VG_TEST_VULKAN` to include headless graphics examples. When tutorial output changes, run `python docs/site/tutorial.py` on a Vulkan device, inspect the images and commit them with the tutorial.
 

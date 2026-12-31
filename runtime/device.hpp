@@ -154,11 +154,10 @@ struct Device {
     throw std::runtime_error("No compatible Vulkan memory type");
   }
 
-  Buffer buffer(size_t size, vk::BufferUsageFlags usage, bool local = false, size_t budget = SIZE_MAX) {
+  Buffer buffer(size_t size, vk::BufferUsageFlags usage, bool local = false) {
     auto b = dev.createBufferUnique({.size = size, .usage = usage});
     auto flags = local ? Mem::eDeviceLocal : Mem::eHostVisible | Mem::eHostCoherent;
     auto req = dev.getBufferMemoryRequirements(*b);
-    if (req.size > budget) return {};  // A layout copy must fit including the device's padding.
     // The CPU reads what the GPU only copies to. Reading memory without a cache takes several times longer.
     const auto cached = flags | Mem::eHostCached;
     if (usage == vk::BufferUsageFlagBits::eTransferDst && memoryType(req.memoryTypeBits, cached))

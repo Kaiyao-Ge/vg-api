@@ -2,6 +2,7 @@
 // their half-texel borders separate when sampling between adjacent heights.
 Image<vec4> indirectField(2048,64);
 Image<vec4> broadField(2048,64);
+struct Lighting { Depth shadow; Image<vec4> indirect; Image<vec4> broad; };
 gpu vec4 probe(Image<vec4> field, vec3 p) {
     vec3 at = clamp(p*0.5,vec3(0.5),vec3(63.5,31.5,63.5));
     float layer = floor(at.y-0.5);
@@ -51,7 +52,7 @@ gpu void spreadLight(Image<vec4> prev, Image<vec4>& next, int axisIndex) {
         next[j,x] = vec4(0.01*sum,1);
     }
 }
-cpu void updateLighting(Depth map) {
+cpu Lighting propagateLight(Depth map) {
     Image<vec4> seeds(2048,64);
     seedLight(map,&seeds);
     Image<vec4> prev = seeds;
@@ -60,10 +61,11 @@ cpu void updateLighting(Depth map) {
         diffuseLight(seeds,prev,&next);
         prev = next;
     }
-    indirectField = prev;
     Image<vec4> a(2048,64);
     Image<vec4> b(2048,64);
+    Image<vec4> broad(2048,64);
     spreadLight(prev,&a,0);
     spreadLight(a,&b,1);
-    spreadLight(b,&broadField,2);
+    spreadLight(b,&broad,2);
+    return {map,prev,broad};
 }

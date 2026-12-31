@@ -1,10 +1,10 @@
 """Build a changed copy of a version: exercise.py CHANGE manual|library [--copy|--diff]
 
 CHANGE is one of the two maintenance exercises, layers (a third layer) and untied (output weights of their own), or for the
-library with the same results products (transposed weights) or optimized (also a faster attention). The copy is in
+library the historical products (transpose per product) or optimized (also rewrite attention). The copy is in
 build/stage27/exercise. The change is a patch in maintenance/. --copy only copies, to write a patch. --diff writes the
 patch from the changed copy.
-Check an exercise with GPT_EXERCISE=layers verify.py vulkan/manual, and the faster layers with verify.py vulkan/optimized.
+Check an exercise with GPT_EXERCISE=layers verify.py vulkan/manual, and the attention variant with verify.py vulkan/optimized.
 """
 from pathlib import Path
 import re

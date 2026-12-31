@@ -5,8 +5,6 @@
 #include "domains.hpp"
 #include "forward.hpp"
 #include "layout.hpp"
-#include "regions.hpp"
-#include "reuse.hpp"
 #include "streams.hpp"
 
 namespace vg {
@@ -137,12 +135,7 @@ Program adapt(Program program, string_view target, bool reference) {
   std::vector<string_view> counted(program.countOnly.begin(), program.countOnly.end());
   std::ranges::sort(counted);
   if (target == "native") checkCompute(program);
-  const auto reuse = reuseSetting();
   placeArrays(program);
-  if (!reference && reuse != "off") {
-    reuseResults(program);
-    resultInputs(program);
-  }
   if (target == "native") {
     // The host reads the extents of a launch and checks every subscript itself.
     auto unchecked = [&](auto& unchecked, Node n) -> Node {
@@ -173,9 +166,6 @@ Program adapt(Program program, string_view target, bool reference) {
   if (target == "vulkan") {
     forwardValues(program);
     splitCollectives(program, reference);
-    if (!program.reuse.empty())
-      regions(program, reuse == "whole" ? RegionMode::Whole :
-                       reuse == "region" ? RegionMode::Local : RegionMode::Automatic);
   }
   // Number checks after rewriting, including generated gather and range kernels.
   program.sites = {};

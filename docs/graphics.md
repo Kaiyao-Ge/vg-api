@@ -154,7 +154,7 @@ cpu void main() {
 
 To pass a camera matrix or other values to `project`, write `instances(mesh, items, project, payload, view, destination)`.
 
-In [Tidal Ruins](../examples/graphics/tide/README.md), [faces.vg](../examples/graphics/tide/faces.vg) filters six candidates per cell into `surfaceIds`. In [view.vg](../examples/graphics/tide/view.vg), `mainFaces` draws one quad per ID. Moving the camera alone lets VG [reuse the list and its length](process.md#reusing-the-face-list-in-tidal-ruins) while drawing a new view.
+In [Tidal Ruins](../examples/graphics/tide/README.md), [faces.vg](../examples/graphics/tide/faces.vg) filters six candidates per cell into `surfaceIds`. In [view.vg](../examples/graphics/tide/view.vg), `mainFaces` draws one quad per ID. The GPU uses the length of `surfaceIds` as the instance count.
 
 In `surfaces`, no one reads the extra face ID image `tag`. VG can [omit that attachment](performance.md#arrays-that-are-not-read-afterwards) in both the main and reflected views. The fragment expression still runs its checks. The image pool separately recycles storage when images go out of use.
 

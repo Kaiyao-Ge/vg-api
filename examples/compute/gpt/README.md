@@ -67,6 +67,8 @@ For a quick CPU test, `smoke` takes exactly two lines of five bytes each, both e
 
 One flat array groups the weights by layer type. A layer function receives the starting offset `at` and the layer number `l`. The byte embedding and the output projection share weights, so both backward passes add to the same gradient before AdamW updates the array. Most activations use `[layer, row, channel]`, where a row is one position in a sequence. Attention scores and probabilities use `[layer × batch × head, query position, key position]`.
 
+For repeated forward passes, `Columns t = prepare(c,w)` transposes the four groups of projection matrices and the output embedding. Each group packs all layers together, with adjacent output channels next to each other. Pass `t` to `forward(c,w,t,tokens)`, `validate` or `nextByte` while the weights stay fixed. Training refreshes `t` after every update. Generation prepares it once for the whole continuation. Checkpoints and the backward pass use the original array.
+
 VG has no automatic differentiation. Each layer pairs a forward function with a hand-written backward function, for example `linear` and `linearBack`. To add a layer type, implement both functions and update `Layout`, `Activations`, the initial weights and the calls in `forward` and `backward` in [gpt.vg](gpt.vg).
 
 [tests/ports/gpt](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md) compares the numbers and the speed with PyTorch and llm.c.

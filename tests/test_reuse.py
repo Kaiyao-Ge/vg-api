@@ -1,10 +1,8 @@
-"""Repeated computations keep their own results and invalidate on writes to either side."""
+"""Repeated calls observe current inputs, preserve snapshots and report failures in order."""
 import json
-import os
 from pathlib import Path
 import subprocess
 import tempfile
-from unittest.mock import patch
 
 from . import tools
 from .differential import observe
@@ -30,13 +28,11 @@ cpu void show() { print(out.length()); for (int i=0; i<out.length(); ++i) print(
 """
 
 
-class ReuseTest(GpuTest):
+class RepeatedCallTest(GpuTest):
     def compare(self, source, expected, error=None):
         for target in APPLICATIONS:
             with self.subTest(target=target):
                 self.assertEqual(observe(source, target, {}), (expected, error))
-                with patch.dict(os.environ, VG_REUSE="off"):
-                    self.assertEqual(observe(source, target, {}), (expected, error))
 
     def test_interleaved(self):
         source = SUMS + """cpu void main() {
@@ -47,14 +43,8 @@ class ReuseTest(GpuTest):
         initial, changed = [1, 3, 5, 7], [1, 10, 12, 9]
         expected = initial*3 + [1, 10, 12, 7] + changed*3
         self.compare(source, expected)
-        for target in ("native", "vulkan"):
-            plan = parse(source, target=target)
-            self.assertEqual(set(plan.reuse), {"first", "second"})
-            self.assertEqual(plan.reuse["first"].writers["overwrite"], 0)
-            self.assertNotIn("overwrite", plan.reuse["second"].writers)
-        self.assertFalse(parse(source, reference=True).reuse)
         if "vulkan" in APPLICATIONS:
-            self.assertEqual(self.compute(source, dispatches=9, indirect=2), list(map(str, expected)))
+            self.assertEqual(self.compute(source, dispatches=10, indirect=0), list(map(str, expected)))
 
     def test_prefix_and_empty(self):
         source = FILTER + """cpu void main() {
@@ -63,10 +53,6 @@ class ReuseTest(GpuTest):
     reset(-1); selectPositives(); show(); edit(3,7); selectPositives(); show();
 }"""
         self.compare(source, [3, 3, 1, 2, 3] + [3, 2, 8, 3]*2 + [0, 1, 7])
-        plan = parse(source)
-        commands = plan.reuse["selectPositives"].packets
-        self.assertEqual(len(commands), len(plan.functions["selectPositives"].body))
-        self.assertTrue(commands)
 
     def test_cpu_and_snapshot(self):
         for edit, expected in (("x[0] = 8;", [8, 10, 5, 7]), ("a[0] = 8;", [1, 3, 5, 7]),
@@ -75,16 +61,15 @@ class ReuseTest(GpuTest):
             source = SUMS + """cpu void main() {
     first(); Array<int> old = a; """ + edit + " first(); show(old); show(a); }"
             with self.subTest(edit=edit):
-                self.assertIn("first", parse(source).reuse)
                 self.compare(source, [1, 3, 5, 7] + expected)
 
     def test_cpu_store_not_taken(self):
         source = SUMS + """cpu void main() {
     first(); print(a[0]); if (a[0] < 0) x[0] = 7; first(); print(a[0]);
 }"""
-        self.assertIn("first", parse(source).reuse)
+        self.compare(source, [1, 1])
         if "vulkan" in APPLICATIONS:
-            self.assertEqual(self.compute(source, dispatches=1), ["1", "1"])
+            self.assertEqual(self.compute(source, dispatches=2), ["1", "1"])
 
     def test_snapshot_includes_length(self):
         source = FILTER + """cpu void main() {
@@ -92,7 +77,6 @@ class ReuseTest(GpuTest):
     edit(0,-1); selectPositives(); show();
     print(saved.length()); for (int i=0; i<saved.length(); ++i) print(saved[i]);
 }"""
-        self.assertIn("selectPositives", parse(source).reuse)
         self.compare(source, [2, 2, 3, 3, 1, 2, 3])
 
     def test_scalar_arguments(self):
@@ -101,19 +85,15 @@ gpu void scale(int by, int unused) { parallel for (int i : range(2)) a[i] = x[i]
 cpu void main() {
     scale(2,1); print(a[0]); scale(2,1); print(a[0]); scale(2,1); print(a[1]);
 }"""
-        self.assertIn("scale", parse(source).reuse)
         self.compare(source, [4, 4, 6])
         global_arg = "int factor=2;\n" + source.replace("scale(2,1)", "scale(factor,1)")
-        self.assertIn("scale", parse(global_arg).reuse)
+        self.compare(global_arg, [4, 4, 6])
         varying = global_arg.replace("print(a[0]);", "print(a[0]); factor=4;", 1)
-        self.assertNotIn("scale", parse(varying).reuse)
         self.compare(varying, [4, 8, 12])
         changed = source.replace("scale(2,1); print(a[1])", "scale(3,1); print(a[1])")
-        self.assertIn("argument by", parse(changed).reuse_rejected["scale"])
         self.compare(changed, [4, 4, 9])
         loop = source[:source.index("cpu void main")] + """
 cpu void main() { for (int k=0; k<3; ++k) { scale(k,1); print(a[0]); } }"""
-        self.assertNotIn("scale", parse(loop).reuse)
         self.compare(loop, [0, 2, 4])
 
     def test_captured_scalar(self):
@@ -121,39 +101,29 @@ cpu void main() { for (int k=0; k<3; ++k) { scale(k,1); print(a[0]); } }"""
 gpu int add(int n) { return n+value; }
 gpu void calc() { parallel for (int i : range(1)) a[i] = add(x[i]); }
 cpu void main() { calc(); print(a[0]); value = 4; calc(); print(a[0]); }"""
-        self.assertFalse(parse(source).reuse)
         self.compare(source, [3, 6])
         fixed = source.replace("value = 4;", "")
-        self.assertIn("calc", parse(fixed).reuse)
         self.compare(fixed, [3, 3])
         changed = source.replace("value = 4;", "change();").replace(
             "cpu void main()", "cpu void change() { value=4; } cpu void main()")
-        self.assertIn("global scalar", parse(changed).reuse_rejected["calc"])
         self.compare(changed, [3, 6])
 
     def test_fault_after_change(self):
         source = SUMS + """Array<int> table = {0,1,2,3,4};
 gpu void lookup() { parallel for (int i : range(4)) a[i] = table[x[i]]; }
 cpu void main() { lookup(); print(a[1]); lookup(); print(42); edit(1,5); lookup(); print(91); }"""
-        self.assertIn("lookup", parse(source).reuse)
         self.compare(source, [2, 42], "E0201")
 
-    def test_exported_and_partial(self):
-        exported = SUMS + "cpu void step() { first(); first(); }"
-        self.assertFalse(parse(exported, exports=["step"]).reuse)
+    def test_partial_write(self):
         source = SUMS + """gpu void prefix() { parallel for (int i : range(3)) a[i] = x[i]; }
-cpu void main() { prefix(); print(a[0]); prefix(); print(a[3]); }"""
-        self.assertFalse(parse(source).reuse)
+cpu void main() { a[3] = 42; prefix(); print(a[0]); prefix(); print(a[3]); }"""
+        self.compare(source, [1, 42])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "partial.vg"
             path.write_text(source, encoding="utf8")
             data = subprocess.check_output([tools.VG, "check", path, "--plan", "--json"], encoding="utf8")
             batch = next(b for b in json.loads(data)["entries"][0]["plan"] if b["function"] == "prefix")
-            self.assertIn("complete overwrite of a", batch["reuse_rejected"])
             self.assertEqual(batch["loops"][0]["site"]["line"], SUMS.count("\n") + 1)
-            shown = subprocess.check_output([tools.VG, "build", path, "--target", "native", "--dump-plan",
-                                             "--out", Path(tmp) / "out"], encoding="utf8")
-            self.assertIn("cannot reuse prefix: " + batch["reuse_rejected"], shown)
 
     def test_single_writer_chain(self):
         source = """Array<int> x(1); Array<int> y(1); Array<int> a(1);
@@ -166,7 +136,6 @@ cpu void main() {
     edit(0); before(); print(x[0]); calc(); print(y[0]);
 }"""
         program = parse(source)
-        self.assertEqual(program.reuse["calc"].writers["before"], 2)
         self.assertFalse(program.fault)
         self.assertFalse(any(batch.owners for batch in program.plan))
         self.compare(source, [1, 2, 5, 6, 5, 6])
@@ -175,9 +144,6 @@ cpu void main() {
         source = SUMS + """cpu void change(Array<int>& x) { x[0] = 8; }
 cpu void forward(Array<int>& q) { change(&q); }
 cpu void main() { Array<int> z(4); first(); print(a[0]); forward(&z); first(); print(a[0]); }"""
-        self.assertIn("first", parse(source).reuse)
         self.compare(source, [1, 1])
         borrowed = source.replace("forward(&z)", "forward(&x)")
-        self.assertFalse(parse(borrowed).reuse)
-        self.assertIn("writable borrow", parse(borrowed).reuse_rejected["first"])
         self.compare(borrowed, [1, 8])

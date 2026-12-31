@@ -43,6 +43,7 @@ struct Bindings {
     Type type;
     string_view record = {};
     int start = 0, end = 0;
+    bool steady = false;
   };
   struct Reference {
     int at;
@@ -88,6 +89,8 @@ struct Parser {
   Table<std::vector<int64_t>> shapes;
   Table<string_view> formats;
   Table<const Site*> declarations;
+  Table<Steady> steady;
+  Table<SteadyCall, const Site*> steadyCalls;
   Table<string_view> places;      // The line of each global name.
   Table<string_view> names;       // What messages call a temporary, or a function that needed another name here.
   Table<Node> values;
@@ -115,7 +118,7 @@ struct Parser {
   Bindings* bindings = nullptr;
 
   bool recording() const { return bindings && !trial && expanding.empty() && callers.empty() && !entry; }
-  void declare(int at, string_view kind, Type type, string_view record = {});
+  void declare(int at, string_view kind, Type type, string_view record = {}, bool marked = false);
   void refer(int at, string_view record = {}, int target = 0) const;
   void closeScope(int start);
 
@@ -141,7 +144,7 @@ struct Parser {
   // Declarations.
   Type kind(string_view stage = "", bool formats = false);
   string_view declaration(bool function = false);
-  void fresh(string_view name, Type kind);
+  void fresh(string_view name, Type kind, bool marked = false);
   Table<Node>& scope() { return library() ? shared : globals; }
   string_view separate(string_view name);
   string_view overload(string_view name, string_view stage, Nodes params, bool single);

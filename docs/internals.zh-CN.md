@@ -39,18 +39,20 @@ LLVM 按宿主目标机的数据布局生成位置无关代码，链接器将临
 | `access` | `checkProgram` 查找可达代码，推断长度，内联标量表达式，在需要的地方插入 GPU 访问检查 | `logical`、`domains`、`access` |
 | `streams` | 展开流操作，合并相容的循环，在安全时去掉无人读取的数组写入和绘制附件 | `streams`、`join`、`elements` |
 | `logical` | `share` 准备整数求和与扫描的串行定义，保留共享的数组值，检查绘制和导数 | `logical`、`versions`、`access` |
-| `target` | `adapt` 选择目标，绑定符合条件的数组实参，分析结果复用，再绑定标量和长度。Vulkan 还会转发数值、拆分集合运算并规划局部更新 | `targets`、`reuse`、`results`、`domains`、`forward`、`collectives`、`regions` |
-| `plan` | `finalize` 将绘制分组，检查并行写入，决定循环的读写版本，展平下标，记录绑定、调度和带条件的备选方案 | `plan`、`versions`、`shapes`、`schedule`、`turns` |
+| `target` | `adapt` 选择目标，按数组实参生成专用的 GPU 辅助函数，绑定标量和长度。Vulkan 还会转发数值，把集合运算拆成多次派发 | `targets`、`domains`、`forward`、`collectives` |
+| `plan` | `finalize` 将绘制分组，检查并行写入，决定循环的读写版本，展平下标，记录绑定、调度和带条件的备选方案 | `plan`、`versions`、`shapes`、`schedule` |
 
-`borrows.cpp` 按声明顺序把组合记录分解为普通字段。CPU 上的数组前缀保留为 `Slice`，`flow.cpp` 跟踪哪些形参会收到它，包括条件表达式和转借。`versions.cpp` 先保留可写实参的坐标，在最后一个实参求值后才解析位置。计算核用局部形状检查下标。Vulkan 用父缓冲做绑定，在展平下标后加元素偏移，native 把起点移到选中位置。`runtime/frames.hpp` 按根数组、剩余维数和起点区分结果，写入使相交的记录失效。
+`borrows.cpp` 按声明顺序把组合记录分解为普通字段。CPU 上的数组前缀保留为 `Slice`，`flow.cpp` 跟踪哪些形参会收到它，包括条件表达式和转借。`versions.cpp` 先保留可写实参的坐标，在最后一个实参求值后才解析位置。计算核用局部形状检查下标。Vulkan 用父缓冲做绑定，在展平下标后加元素偏移，native 把起点移到选中位置。
 
-CPU 上的组合记录数组按字段存成列。`ObjectField` 选中一行的一列。保存集合时共享表，第一次修改共享表时复制列，数组内容按原有值语义继续共享。已观察过的数组或选区可以保留前一个版本及相对本地起点的改动范围。`vg_needed` 在缩小循环前核对调用上次使用的版本。查询不消耗这条记录。
+CPU 上的组合记录数组按字段存成列。`ObjectField` 选中一行的一列。保存集合时共享表，第一次修改共享表时复制列，数组内容按原有值语义继续共享。
 
 `shareValues` 和 `versionLoop` 处理两类问题。`logical` 阶段把数组赋给另一个变量后，两个句柄可以共享同一个值。后续写入时可能需要单独复制一份。到了 `plan` 阶段，`versionLoop` 才决定一次并行循环中的新旧值是否需要分开存放。例如[压力迭代](../examples/compute/pressure.vg)中，每格都要读取邻格在上一轮的压力。
 
-`reuse.cpp` 沿 CPU 调用传递已知的数组绑定。函数保留原来的形参，每组固定绑定各有一个状态。`results.cpp` 对能写满一维数组的简单计算另有一种选择，输出值可以携带输入版本和标量记录。`aot.cpp` 在实参求值和入口检查之后查询记录。`forward.cpp` 把标量改为设备缓冲时，其依赖也改为缓冲中的值版本。
+GPU 函数返回数组时，CPU 包装函数可以用目标的存储接收结果。实参和间接读取的全局量若与目标指向同一个值，必须保留它们的旧值。即使每次都执行调用，也可以复用合适的存储。
 
-在 Vulkan 上，`regions.cpp` 先沿读取关系推导变化会影响哪些输出，再为需要重建的私有临时值反推读取范围。写入函数一次生成有界数量的间接命令，调用时选择实际的命令缓冲。消费者错过一次写入就全量更新。
+遇到 [`steady`](spec.zh-CN.md#steady) 时，解析器在内联前记录赋值目标和调用位置。`borrows.cpp` 把调用和拆出的各字段赋值放在同一个块里。绑定后，`steady.cpp` 沿调用关系查找依赖的全局值和妨碍沿用的操作。`aot.cpp` 在实参检查之后生成比较代码，调用成功后才记录新结果。`runtime/steady.hpp` 用标量的位模式、资源的逻辑版本和视图坐标核对调用前的输入和上一次交付的结果。比较时无需额外保留数组，也无需从设备读回长度。
+
+在 Vulkan 上，`forward.cpp` 可以把筛选得到的元素个数直接传给后续派发。如果循环用筛选后数组的长度作为范围，存放长度的缓冲中已经有间接派发命令。其他由设备算出的循环范围可能需要单独派发一次，检查并写出元素个数。
 
 `codegen.cpp` 生成的 `plan.txt` 中，计算步骤末尾的 `=N` 表示沿用编号 N 的计算管线。共享条件是步骤类型相同，去掉调试名 `OpName` 后的 SPIR-V 一致。每步仍有自己的资源绑定、依赖和诊断。运行时服务表已变更，原有应用和 C++ 宿主模块需要用配套的工具链重新构建。
 
@@ -62,7 +64,7 @@ CPU 上的组合记录数组按字段存成列。`ObjectField` 选中一行的�
 
 [`vg check`](cli.zh-CN.md#check) 复用 `vg build` 的编译流程，完成 `plan` 后就停下。`compiler/check.cpp` 中的 `check()` 以 `Place::Plan` 为终点调用 `compile()`，指定 [`--plan`](cli.zh-CN.md#explain) 时把计划写入 JSON 报告。[语言服务器](editor.zh-CN.md)（`compiler/lsp.cpp`）用 `compiler/index.cpp` 中的增量索引响应跳转和补全请求，在后台运行 `check()`，丢弃已经过时的检查结果。
 
-[compiler/ir.hpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/ir.hpp) 定义六个阶段共用的中间表示。`Program` 最初保存带类型的函数、数组和源码位置。后续阶段逐步写入目标 `target`、复用决定 `reuse`、`results` 和 `reuseRejected`，以及 `plan` 中的批次。每个 `Batch` 还可以记录快速版本、循环调度或转置矩阵副本。
+[compiler/ir.hpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/ir.hpp) 定义六个阶段共用的中间表示。`Program` 最初保存带类型的函数、数组和源码位置。后续阶段写入目标 `target` 和 `plan` 中的批次。每个 `Batch` 描述循环和资源访问，也可以记录快速版本或循环调度。
 
 ## 设计原则
 
@@ -76,7 +78,7 @@ CPU 上的组合记录数组按字段存成列。`ObjectField` 选中一行的�
 | 文件 | 内容 |
 |---|---|
 | `device`、`queue`、`frames` | Vulkan 设备、提交、时间线信号、每帧的资源 |
-| `arrays` | 数组的分配、复用、版本和 CPU 访问 |
+| `arrays` | 数组分配、缓冲池、写时复制和 CPU 访问 |
 | `images`、`pipelines`、`launch`、`render` | 图像、管线、派发和绘制 |
 | `plan.hpp`、`schedule.hpp` | 读取 Vulkan 批次描述，按每次调用的实际资源推导提交之间的依赖 |
 | `compute.cpp`、`rows.hpp` | 管理 native 的宿主缓冲池，给工作线程分配连续的行，在相邻两步之间同步 |

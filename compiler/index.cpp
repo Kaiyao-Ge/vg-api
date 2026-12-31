@@ -221,7 +221,8 @@ struct View {
     auto name = tokens()[d.at].text;
     auto id = !owner.empty() ? join(owner, ":", d.at - offset) :
               d.record.empty() ? show(name) : join(d.record, ".", name);
-    auto detail = d.type ? join(d.kind == "constant" ? "const " : "", spelling(d.type), " ", name) : join("struct ", name);
+    auto prefix = d.steady ? "steady " : d.kind == "constant" ? "const " : "";
+    auto detail = d.type ? join(prefix, spelling(d.type), " ", name) : join("struct ", name);
     scope.names.push_back({d.at - offset, end - offset, id, show(name), detail, show(d.kind)});
   }
   void refer(Scope& scope, int at, int offset, string_view record, int target) {

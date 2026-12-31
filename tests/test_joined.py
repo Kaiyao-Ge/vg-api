@@ -1,10 +1,8 @@
 """Loops of GPU functions that follow each other share a launch, if no iteration needs what another one writes."""
-import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from . import tools
 from .cases import each
@@ -36,8 +34,8 @@ PLACES = {
     "sequence": ("twice(a,&b); left(a,&c); twice(b,&b);", 1),
     "loop": ("for (int t=0; t<5; ++t) { twice(a,&b); left(a,&c); }", 5),
     "round that runs never": ("for (int t=0; t<k-3; ++t) { twice(a,&b); left(a,&c); }", 0),
-    # Both bindings let twice reuse its first result. All three read-modify-writes of c are necessary.
-    "early exit": ("for (int t=0; t<5; ++t) { twice(a,&b); if (t == k) break; left(a,&c); }", 4),
+    # The break separates the two calls. At k == 3, twice runs four times and left runs three times.
+    "early exit": ("for (int t=0; t<5; ++t) { twice(a,&b); if (t == k) break; left(a,&c); }", 7),
     "branch": ("if (k > 2) { twice(a,&b); left(a,&c); } else { twice(c,&a); }", 1),
     "one of the calls in a branch": ("twice(a,&b); if (k > 2) { left(a,&c); }", 2),
     "neighbour of a written array": ("twice(a,&b); left(b,&c);", 2),
@@ -184,12 +182,8 @@ class JoinedTest(GpuTest):
         self.compare(NAMES, 1)
 
     def test_helper_variables(self):
-        # The fused loop overwrites all of c, and a and b are unchanged on its second iteration.
-        self.compare(HELPER, 3)
-        with patch.dict(os.environ, VG_REUSE="off"):
-            values, stats = self.run_program(HELPER)
-            self.assertEqual(values, evaluate(HELPER)[0])
-            self.assertEqual(stats["dispatches"], 4)
+        # Each iteration launches its fused pair, including the second one with unchanged inputs.
+        self.compare(HELPER, 4)
 
     def test_inner_jumps(self):
         """A jump inside an inner loop or to the next iteration does not leave the joined loop."""

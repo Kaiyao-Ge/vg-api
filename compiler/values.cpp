@@ -2,13 +2,17 @@
 
 #include "access.hpp"
 #include "borrows.hpp"
+#include "instructions.hpp"
 #include "layout.hpp"
 #include "streams.hpp"
 
 namespace vg {
 namespace {
-bool isFormula(Node node) {
-  return is(node, Literal, Var, Member, Select, Builtin) || computes(node->op);
+// Substitution can reorder operands and moves the formula's diagnostic site.
+// CPU builtins include input operations and checked string indexing.
+bool isFormula(Node node, string_view stage) {
+  if (node->op == Builtin) return stage != "cpu" || instruction(node);
+  return is(node, Literal, Var, Member, Select) || computes(node->op);
 }
 
 // Collects the nodes that are always evaluated, whichever arms the conditions choose.
@@ -28,6 +32,7 @@ struct Inliner {
   // Build formulas from the original bodies. Earlier rewrites may already have removed calls to named calculations.
   const Table<Function> functions;
   const Records& state;
+  const Table<SteadyCall, const Site*>& steadyCalls;
   Table<Formula> formulas = {};
 
   // A straight-line integer calculation may give names to intermediate results. Consume each definition exactly
@@ -71,7 +76,7 @@ struct Inliner {
     if (!value) return result;
     auto all = walk(value);
     // The callee has its own copy of an array or of a record with arrays, so these are not inlined.
-    auto plain = [&](Node n) { return isFormula(n) && !n->type->resource() && !state.has(n->type->name); };
+    auto plain = [&](Node n) { return isFormula(n, fn.stage) && !n->type->resource() && !state.has(n->type->name); };
     if (all.size() > most || !std::ranges::all_of(all, plain)) return result;
     result = {value, all, {}, locals};
     certain(value, result.always);
@@ -81,12 +86,11 @@ struct Inliner {
   Node rewrite(Node node, string_view stage, bool* locals = nullptr) {
     if (node->args.empty() && node->body.empty()) return node;
     node = rebuilt(node, [&](Node n) { return rewrite(n, stage, locals); });
-    if (node->op != Call || !functions.has(node->name)) return node;
+    if (node->op != Call || !functions.has(node->name) || steadyCalls.has(node->site)) return node;
     auto& found = formula(node->name);
-    // A call among the arguments of CPU code can change the other arguments.
     if (!found.value ||
-        (stage == "cpu" && std::ranges::any_of(walk(node->args), [](Node n) {
-          return is(n, Call, Sequence) || isPart(n);
+        (stage == "cpu" && !std::ranges::all_of(walk(node->args), [](Node n) {
+          return is(n, Global, Length, Axis) || isFormula(n, "cpu");
         })))
       return node;
     auto& fn = functions.at(node->name);
@@ -279,8 +283,9 @@ struct Order {
 };
 }
 
-void inlineCalls(Table<Function>& functions, Names& reserved, const Records& state) {
-  Inliner inliner{functions, state};
+void inlineCalls(Table<Function>& functions, Names& reserved, const Records& state,
+                 const Table<SteadyCall, const Site*>& steadyCalls) {
+  Inliner inliner{functions, state, steadyCalls};
   for (auto& [_, fn] : functions) fn.body = each(fn.body, [&](Node s) { return inliner.rewrite(s, fn.stage); });
   Reader reader{functions, reserved, state};
   for (auto& [_, fn] : functions)

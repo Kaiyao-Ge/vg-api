@@ -33,7 +33,7 @@ try {
       assert.equal(await movie.getAttribute('preload'), 'none');
       assert.equal(await movie.evaluate(el => el.autoplay), false);
       for (const [term, expected] of [
-        ['rasterize', 'library/#rasterize'], ['VG_REUSE', 'performance/'],
+        ['rasterize', 'library/#rasterize'], ['VG_PROFILE', 'performance/'],
         ['E0203', 'errors/#e0203'], [lang ? '安装' : 'Installation', 'install/'],
         [lang ? '并行' : 'Tutorial', lang ? 'compute/' : 'tutorial/'], ['sin', 'library/#sin-cos-tan'],
         ['--target', 'cli/'], ['parallel', 'compute/'],

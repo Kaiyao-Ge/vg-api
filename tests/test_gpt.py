@@ -8,6 +8,7 @@ import unittest
 
 from . import tools
 from .cases import each
+from .differential import observe
 from .test_app import APPLICATIONS, build, run
 
 GPT = tools.example("gpt")
@@ -15,6 +16,42 @@ SMOKE = b"ababa\nbabab\n"
 
 
 class GptTest(unittest.TestCase):
+    @each(APPLICATIONS)
+    def test_projection_layouts(self, target):
+        """Check both layers, an offset in the weight vector, and the transpose after a weight update."""
+        source = f'import "{(GPT/"layers.vg").as_posix()}";' + """
+cpu void main() {
+    Array<float,3> x(2,1,3); Array<float,3> y(2,1,2); Array<float,2> logits(1,4);
+    Array<float> w(17);
+    for (int j=0; j<w.length(); ++j) w[j]=j;
+    for (int l=0; l<2; ++l) for (int i=0; i<3; ++i) x[l,0,i]=1+3*l+i;
+    for (int step=0; step<2; ++step) {
+        Array<float> t=columns(w,1,3,4);
+        for (int l=0; l<2; ++l) {
+            linear(x,w,1,l,&y);
+            for (int o=0; o<2; ++o) print(int(y[l,0,o]));
+            linear(x,w,1,l,t,&y);
+            for (int o=0; o<2; ++o) print(int(y[l,0,o]));
+        }
+        head(x,t,0,1,4,&logits);
+        for (int v=0; v<4; ++v) print(int(logits[0,v]));
+        w[9]=1;
+    }
+}
+"""
+        expected = []
+        weights = list(range(17))
+
+        def dot(l, v):
+            return sum((1+3*l+i) * weights[1+3*v+i] for i in range(3))
+
+        for _ in range(2):
+            for l in range(2):
+                expected.extend([dot(l, v)+weights[13+v] for v in (2*l, 2*l+1)]*2)
+            expected.extend(dot(0, v) for v in range(4))
+            weights[9] = 1
+        self.assertEqual(observe(source, target, {}), (expected, None))
+
     def execute(self, exe, target, *args, error=None):
         result = run(exe, target, *args, timeout=60)
         self.assertNotRegex(result.stdout + result.stderr, "VUID-|SYNC-HAZARD|Validation Error")

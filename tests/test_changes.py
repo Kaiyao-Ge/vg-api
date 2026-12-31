@@ -1,14 +1,6 @@
-"""A change belongs to the input value, independent of how many consumers observed it."""
-from contextlib import redirect_stdout
-import io
-import os
-from pathlib import Path
-import re
-import tempfile
-from unittest.mock import patch
-
-from . import tools
-from .gpu import APPLICATIONS, DEVICE, STORAGE, GpuTest
+"""Array writes affect their current readers while snapshots retain the previous values."""
+from .differential import observe
+from .gpu import APPLICATIONS, GpuTest
 
 
 DIFF = """
@@ -23,19 +15,14 @@ cpu void chain(Array<int> x, Array<int>& mid, Array<int>& y) {
 
 
 class ArrayChangesTest(GpuTest):
-    def compare(self, source, expected, changes):
-        for target in APPLICATIONS:
-            for mode in ("off", "whole", "region"):
-                with self.subTest(target=target, mode=mode), tempfile.TemporaryDirectory() as tmp, \
-                        patch.dict(os.environ, VG_TRACE="1", VG_REUSE=mode), redirect_stdout(io.StringIO()) as output:
-                    tools.render(source, Path(tmp), DEVICE or "", target=target, storage=STORAGE, fuse=False)
-                    log = output.getvalue()
-                    self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
-                    self.assertEqual([int(v) for v in re.findall(r"(?m)^-?\d+$", log)], expected)
-                    ran = [(int(a), int(b)) for a,b in re.findall(r"vg_change .*?first=(\d+) count=(\d+)", log)]
-                    self.assertEqual(ran, changes if mode == "region" else [], log[:2500])
-                    if target == "vulkan":
-                        self.assertRegex(log, r"\bcontrol_downloads=0\b")
+    def compare(self, source, expected):
+        if "native" in APPLICATIONS:
+            self.assertEqual(observe(source, "native", {"fuse": False}), (expected, None))
+        if "vulkan" in APPLICATIONS:
+            values, stats = self.run_program(source, fuse=False)
+            self.assertEqual(values, expected)
+            self.assertEqual(stats["control_downloads"], 0)
+            self.assertEqual(stats["indirect"], 0)
 
     def test_changes_follow_an_object_field_and_not_its_snapshot(self):
         source = DIFF + """
@@ -59,7 +46,7 @@ cpu void main() {
     print(rows[k].y[2]);
 }
 """
-        self.compare(source, [9,-18,9,0,-4], [(300,2),(300,3)])
+        self.compare(source, [9,-18,9,0,-4])
 
     def test_relative_range_across_calls_and_siblings(self):
         source = DIFF + """
@@ -78,7 +65,7 @@ cpu void main() {
         rows[0][-1], rows[1][300], rows[2][0] = 71,9,72
         for _ in range(2):
             rows = [[0]+[b-a for a,b in zip(row,row[1:])] for row in rows]
-        self.compare(source, sum(rows,[]), [(300,2),(300,3)])
+        self.compare(source, sum(rows,[]))
 
     def test_readers_snapshots_and_missed_versions(self):
         source = DIFF + """
@@ -98,9 +85,9 @@ cpu void main() {
     diff(old,&saved); print(saved[1]);
 }
 """
-        self.compare(source, [-8,-8,1,1,1,17,17,34,34,3,-1,36,1], [(0,2),(0,2),(3,2),(6,1)])
+        self.compare(source, [-8,-8,1,1,1,17,17,34,34,3,-1,36,1])
 
-    def test_expansion_to_left_and_output_replacement(self):
+    def test_right_neighbor_and_output_replacement(self):
         source = """
 gpu void nextItem(Array<int> x, Array<int>& y) {
     parallel for (int i:range(y.length())) y[i] = i+1<x.length() ? x[i+1] : 17;
@@ -111,7 +98,7 @@ cpu void main() {
     y[4]=123; x[1]=21; nextItem(x,&y); print(y[0]); print(y[4]);
 }
 """
-        self.compare(source, [31,21,17], [(2,2)])
+        self.compare(source, [31,21,17])
 
     def test_bounded_cpu_window_with_forwarded_row(self):
         source = DIFF + """
@@ -128,7 +115,7 @@ cpu void main() {
         values = [i if 127 <= i < 257 else 0 for i in range(513)]
         for _ in range(2):
             values = [0]+[b-a for a,b in zip(values,values[1:])]
-        self.compare(source, values, [(127,131),(127,132)])
+        self.compare(source, values)
 
     def test_bound_write_and_unknown_index(self):
         source = DIFF + """
@@ -151,7 +138,7 @@ cpu void main() {
     print(old[1,80]); print(x[0,80]);
 }
 """
-        self.compare(source, [12,9,-18,21,12,0], [(80,2),(80,3)]*2)
+        self.compare(source, [12,9,-18,21,12,0])
 
     def test_diagnostics_keep_original_coordinates(self):
         source = """
@@ -166,7 +153,7 @@ cpu void main() {
 }
 """
         for edit in ("x[512]=5; f(x,4,&y);", "x[3]=2; f(x,3,&y);", "x[512]=5; x[2]=1; f(x,4,&y);"):
-            with self.subTest(edit=edit), patch.dict(os.environ, VG_REUSE="region"):
+            with self.subTest(edit=edit):
                 before,error = self.report(source.replace("EDIT", edit))
                 self.assertEqual(before, (0,))
                 self.assertIn("E0201", error)

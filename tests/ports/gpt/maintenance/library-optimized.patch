@@ -1,55 +1,159 @@
+diff --git a/data.vg b/data.vg
+index f5a84f6..8ae8c65 100644
+--- a/data.vg
++++ b/data.vg
+@@ -56,3 +56,3 @@ cpu void batch(Config c, Text text, int k, Array<int>& tokens, Array<int>& targe
+ // Always start at batch zero. Short validation sets wrap around until we have averaged 16 batches.
+-cpu float validate(Config c, Array<float> w, Columns t, Text text) {
++cpu float validate(Config c, Array<float> w, Text text) {
+     Array<int> tokens(c.B*c.T);
+@@ -62,3 +62,3 @@ cpu float validate(Config c, Array<float> w, Columns t, Text text) {
+         batch(c,text,k,&tokens,&targets);
+-        Activations a = forward(c,w,t,tokens);
++        Activations a = forward(c,w,tokens);
+         total += loss(&a,targets);
+@@ -68,6 +68,4 @@ cpu float validate(Config c, Array<float> w, Columns t, Text text) {
+
+-cpu float validate(Config c, Array<float> w, Text text) { return validate(c,w,prepare(c,w),text); }
+-
+ // Causal attention hides the unused tail. Read logits at the last real byte of the most recent T bytes.
+-cpu int nextByte(Config c, Array<float> w, Columns t, Array<int> text, int length, Array<float>& row) {
++cpu int nextByte(Config c, Array<float> w, Array<int> text, int length, Array<float>& row) {
+     Config one = Config{1,c.T,c.C,c.H,c.L,c.V};
+@@ -76,3 +74,3 @@ cpu int nextByte(Config c, Array<float> w, Columns t, Array<int> text, int lengt
+     for (int i=first; i<length; ++i) tokens[i-first] = text[i];
+-    Activations a = forward(one,w,t,tokens);
++    Activations a = forward(one,w,tokens);
+     int best = 0;
+@@ -85,6 +83,2 @@ cpu int nextByte(Config c, Array<float> w, Columns t, Array<int> text, int lengt
+
+-cpu int nextByte(Config c, Array<float> w, Array<int> text, int length, Array<float>& row) {
+-    return nextByte(c,w,prepare(c,w),text,length,&row);
+-}
+-
+ cpu Array<float> loadWeights(Config c, string path) {
+diff --git a/gpt.vg b/gpt.vg
+index 077bbc8..5ee7da9 100644
+--- a/gpt.vg
++++ b/gpt.vg
+@@ -23,14 +23,2 @@ cpu Layout layout(Config c) {
+
+-// Pack all layers of a projection together. Refresh these five arrays only when w changes.
+-struct Columns {
+-    Array<float> qkv; Array<float> attproj; Array<float> fc; Array<float> fcproj; Array<float> head;
+-};
+-
+-cpu Columns prepare(Config c, Array<float> w) {
+-    Layout at = layout(c);
+-    int rows = c.L*c.C;
+-    return Columns{columns(w,at.qkv,c.C,3*rows), columns(w,at.attproj,c.C,rows),
+-                   columns(w,at.fc,c.C,4*rows), columns(w,at.fcproj,4*c.C,rows), columns(w,at.embedding,c.C,c.V)};
+-}
+-
+ // The results of all layers. N = B*T.
+@@ -77,3 +65,3 @@ cpu Activations activations(Config c) {
+
+-cpu Activations forward(Config c, Array<float> w, Columns t, Array<int> tokens) {
++cpu Activations forward(Config c, Array<float> w, Array<int> tokens) {
+     Layout at = layout(c);
+@@ -83,10 +71,10 @@ cpu Activations forward(Config c, Array<float> w, Columns t, Array<int> tokens)
+         norm(a.x,l,w,at.ln1,l,&a.ln1,&a.ln1mean,&a.ln1rstd);
+-        linear(a.ln1,w,at.qkv,l,t.qkv,&a.qkv);
++        linear(a.ln1,w,at.qkv,l,&a.qkv);
+         attention(a.qkv,l,c.H,&a.preatt,&a.att,&a.atty);
+-        linear(a.atty,w,at.attproj,l,t.attproj,&a.attproj);
++        linear(a.atty,w,at.attproj,l,&a.attproj);
+         add(a.x,a.attproj,l,&a.residual2,l);
+         norm(a.residual2,l,w,at.ln2,l,&a.ln2,&a.ln2mean,&a.ln2rstd);
+-        linear(a.ln2,w,at.fc,l,t.fc,&a.fch);
++        linear(a.ln2,w,at.fc,l,&a.fch);
+         gelu(a.fch,l,&a.fchgelu);
+-        linear(a.fchgelu,w,at.fcproj,l,t.fcproj,&a.fcproj);
++        linear(a.fchgelu,w,at.fcproj,l,&a.fcproj);
+         add(a.residual2,a.fcproj,l,&a.x,l+1);
+@@ -94,3 +82,3 @@ cpu Activations forward(Config c, Array<float> w, Columns t, Array<int> tokens)
+     norm(a.x,c.L,w,at.lnf,0,&a.lnf,&a.lnfmean,&a.lnfrstd);
+-    head(a.lnf,t.head,0,1,c.V,&a.logits);
++    head(a.lnf,w,at.embedding,&a.logits);
+     softmax(a.logits,&a.probs);
+@@ -99,6 +87,2 @@ cpu Activations forward(Config c, Array<float> w, Columns t, Array<int> tokens)
+
+-cpu Activations forward(Config c, Array<float> w, Array<int> tokens) {
+-    return forward(c,w,prepare(c,w),tokens);
+-}
+-
+ cpu float loss(Activations& a, Array<int> targets) { return crossEntropy(a.probs,targets,&a.losses); }
 diff --git a/layers.vg b/layers.vg
-index 38cf62f..02bbd8b 100644
+index cd21b7a..def9ebe 100644
 --- a/layers.vg
 +++ b/layers.vg
-@@ -79,9 +79,13 @@ gpu void normBack(Array<float,3> dy, Array<float,3> x, int from, Array<float> w,
- 
+@@ -79,21 +79,13 @@ gpu void normBack(Array<float,3> dy, Array<float,3> x, int from, Array<float> w,
+
+-// The forward pass reads adjacent output channels together. Keep the original weights for the backward pass.
+-gpu void transpose(Array<float> w, int at, int inputs, int outputs, Array<float>& t) {
+-    vgTurn(w,at,inputs,outputs,&t);
 +// The matrix [O,I] at the position "at" of w, with inputs and outputs exchanged.
 +// Neighbouring iterations of a product compute neighbouring outputs, so their weights should be neighbours too.
 +gpu void transpose(Array<float> w, int at, Array<float,2>& t) {
 +    parallel for (int i, int o : range(t.length(0),t.length(1))) t[i,o] = w[at+o*t.length(0)+i];
-+}
-+
- // Weights: the matrices [L,O,I] for I inputs and O outputs, then the offsets [L,O].
--gpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float,3>& y) {
+ }
+
+-cpu Array<float> columns(Array<float> w, int at, int inputs, int outputs) {
+-    Array<float> t(inputs*outputs);
+-    transpose(w,at,inputs,outputs,&t);
+-    return t;
+-}
+-
+-// Weights: [L,O,I] then the offsets [L,O]. Matrix m may instead be the transpose [I,L,O].
+-gpu void linear(Array<float,3> x, Array<float> w, int at, int l,
+-                Array<float> m, int first, int row, int channel, Array<float,3>& y) {
++// Weights: the matrices [L,O,I] for I inputs and O outputs, then the offsets [L,O].
 +gpu void multiply(Array<float,3> x, Array<float,2> t, Array<float> w, int offsets, int l, Array<float,3>& y) {
      parallel for (int n, int o : range(y.length(1),y.length(2))) {
 -        int O = y.length(2);
 -        int I = x.length(2);
 -        float s = w[at+(y.length(0)*I+l)*O+o];
--        for (int i=0; i<I; ++i) s += x[l,n,i]*w[at+(l*O+o)*I+i];
+-        for (int i=0; i<I; ++i) s += x[l,n,i]*m[first+(l*O+o)*row+i*channel];
 +        float s = w[offsets+o];
 +        for (int i=0; i<x.length(2); ++i) s += x[l,n,i]*t[i,o];
          y[l,n,o] = s;
-@@ -89,2 +93,9 @@ gpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float,3>&
+@@ -101,9 +93,8 @@ gpu void linear(Array<float,3> x, Array<float> w, int at, int l,
  }
+-
+-gpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float,3>& y) {
+-    linear(x,w,at,l,w,at,x.length(2),1,&y);
+-}
+-
+-gpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float> t, Array<float,3>& y) {
+-    linear(x,w,at,l,t,0,1,y.length(0)*y.length(2),&y);
 +cpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float,3>& y) {
 +    int O = y.length(2);
 +    int I = x.length(2);
 +    Array<float,2> t(I,O);
 +    transpose(w,at+l*O*I,&t);
 +    multiply(x,t,w,at+(y.length(0)*I+l)*O,l,&y);
-+}
- 
-@@ -112,7 +123,6 @@ gpu void linearBack(Array<float,3> dy, Array<float,3> x, Array<float> w, int at,
+ }
+@@ -132,7 +123,6 @@ gpu void linearBack(Array<float,3> dy, Array<float,3> x, Array<float> w, int at,
  // The output layer has the weights [V,C] and no offsets. They may be the weights of the embedding.
--gpu void head(Array<float,3> x, Array<float> w, int at, Array<float,2>& y) {
+-gpu void head(Array<float,3> x, Array<float> w, int at, int row, int channel, Array<float,2>& y) {
 +gpu void multiply(Array<float,3> x, Array<float,2> t, Array<float,2>& y) {
      parallel for (int n, int v : range(y.length(0),y.length(1))) {
 -        int C = x.length(2);
          float s = 0;
--        for (int i=0; i<C; ++i) s += x[0,n,i]*w[at+v*C+i];
+-        for (int i=0; i<C; ++i) s += x[0,n,i]*w[at+v*row+i*channel];
 +        for (int i=0; i<x.length(2); ++i) s += x[0,n,i]*t[i,v];
          y[n,v] = s;
-@@ -120,2 +130,7 @@ gpu void head(Array<float,3> x, Array<float> w, int at, Array<float,2>& y) {
+@@ -140,5 +130,6 @@ gpu void head(Array<float,3> x, Array<float> w, int at, int row, int channel, Ar
  }
+-
+-gpu void head(Array<float,3> x, Array<float> w, int at, Array<float,2>& y) {
+-    head(x,w,at,x.length(2),1,&y);
 +cpu void head(Array<float,3> x, Array<float> w, int at, Array<float,2>& y) {
 +    Array<float,2> t(x.length(2),y.length(1));
 +    transpose(w,at,&t);
 +    multiply(x,t,&y);
-+}
- 
-@@ -138,33 +153,50 @@ gpu void headBack(Array<float,2> dy, Array<float,3> x, Array<float> w, int at, A
+ }
+@@ -162,33 +153,50 @@ gpu void headBack(Array<float,2> dy, Array<float,3> x, Array<float> w, int at, A
  // Row t of head h of sequence b in layer l is scores[(l*B+b)*H+h,t] and weights[(l*B+b)*H+h,t].
 -gpu void attention(Array<float,3> qkv, int l, int H,
 -                   Array<float,3>& scores, Array<float,3>& weights, Array<float,3>& y) {
@@ -129,8 +233,8 @@ index 38cf62f..02bbd8b 100644
 +        for (int j=0; j<=t; ++j) s += weights[g,t,j]*qkv[l,n-t+j,2*C+i];
 +        y[l,n,i] = s;
      }
-@@ -172,44 +204,28 @@ gpu void attention(Array<float,3> qkv, int l, int H,
- 
+@@ -196,44 +204,28 @@ gpu void attention(Array<float,3> qkv, int l, int H,
+
 -gpu void attentionBack(Array<float,3> dy, Array<float,3> qkv, Array<float,3> weights, int l, int H,
 -                       Array<float,3>& dweights, Array<float,3>& dscores, Array<float,3>& dqkv) {
 +// A query collects from all earlier positions, a key and a value from all later ones.
@@ -197,8 +301,8 @@ index 38cf62f..02bbd8b 100644
 +        for (int t=j; t<T; ++t) s += weights[g,t,j]*dy[l,n-j+t,i];
 +        dqkv[l,n,2*C+i] += s;
      }
-@@ -217,2 +233,25 @@ gpu void attentionBack(Array<float,3> dy, Array<float,3> qkv, Array<float,3> wei
- 
+@@ -241,2 +233,25 @@ gpu void attentionBack(Array<float,3> dy, Array<float,3> qkv, Array<float,3> wei
+
 +cpu void attention(Array<float,3> qkv, int l, int H,
 +                   Array<float,3>& scores, Array<float,3>& weights, Array<float,3>& y) {
 +    int T = weights.length(1);
@@ -223,3 +327,32 @@ index 38cf62f..02bbd8b 100644
 +}
 +
  gpu float tanh(float x) {
+diff --git a/main.vg b/main.vg
+index 2bf798f..704079b 100644
+--- a/main.vg
++++ b/main.vg
+@@ -18,13 +18,11 @@ cpu void train(string name, Weights start, int steps, string path, string out) {
+     print("The loss on the validation text in nat per byte, first after "+intString(p.updates)+" updates");
+-    Columns t = prepare(c,p.w);
+-    print(validate(c,p.w,t,rest));
++    print(validate(c,p.w,rest));
+     while (p.updates<steps) {
+         batch(c,text,p.updates,&tokens,&targets);
+-        Activations a = forward(c,p.w,t,tokens);
++        Activations a = forward(c,p.w,tokens);
+         backward(c,&p,a,tokens,targets);
+         update(&p);
+-        t = prepare(c,p.w);
+         if (p.updates%100==0 || p.updates==steps) {
+             print("after "+intString(p.updates));
+-            print(validate(c,p.w,t,rest));
++            print(validate(c,p.w,rest));
+         }
+@@ -38,6 +36,5 @@ cpu void generate(Config c, Array<float> w, string prompt, int count) {
+     Array<float> row(c.V);
+-    Columns t = prepare(c,w);
+     for (int i=0; i<prompt.length(); ++i) text[i] = prompt[i];
+     for (int i=prompt.length(); i<text.length(); ++i) {
+-        text[i] = nextByte(c,w,t,text,i,&row);
++        text[i] = nextByte(c,w,text,i,&row);
+         print(text[i]);

@@ -77,15 +77,35 @@ gpu void normBack(Array<float,3> dy, Array<float,3> x, int from, Array<float> w,
     }
 }
 
-// Weights: the matrices [L,O,I] for I inputs and O outputs, then the offsets [L,O].
-gpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float,3>& y) {
+// The forward pass reads adjacent output channels together. Keep the original weights for the backward pass.
+gpu void transpose(Array<float> w, int at, int inputs, int outputs, Array<float>& t) {
+    vgTurn(w,at,inputs,outputs,&t);
+}
+
+cpu Array<float> columns(Array<float> w, int at, int inputs, int outputs) {
+    Array<float> t(inputs*outputs);
+    transpose(w,at,inputs,outputs,&t);
+    return t;
+}
+
+// Weights: [L,O,I] then the offsets [L,O]. Matrix m may instead be the transpose [I,L,O].
+gpu void linear(Array<float,3> x, Array<float> w, int at, int l,
+                Array<float> m, int first, int row, int channel, Array<float,3>& y) {
     parallel for (int n, int o : range(y.length(1),y.length(2))) {
         int O = y.length(2);
         int I = x.length(2);
         float s = w[at+(y.length(0)*I+l)*O+o];
-        for (int i=0; i<I; ++i) s += x[l,n,i]*w[at+(l*O+o)*I+i];
+        for (int i=0; i<I; ++i) s += x[l,n,i]*m[first+(l*O+o)*row+i*channel];
         y[l,n,o] = s;
     }
+}
+
+gpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float,3>& y) {
+    linear(x,w,at,l,w,at,x.length(2),1,&y);
+}
+
+gpu void linear(Array<float,3> x, Array<float> w, int at, int l, Array<float> t, Array<float,3>& y) {
+    linear(x,w,at,l,t,0,1,y.length(0)*y.length(2),&y);
 }
 
 gpu void linearBack(Array<float,3> dy, Array<float,3> x, Array<float> w, int at, int l,
@@ -110,13 +130,17 @@ gpu void linearBack(Array<float,3> dy, Array<float,3> x, Array<float> w, int at,
 }
 
 // The output layer has the weights [V,C] and no offsets. They may be the weights of the embedding.
-gpu void head(Array<float,3> x, Array<float> w, int at, Array<float,2>& y) {
+gpu void head(Array<float,3> x, Array<float> w, int at, int row, int channel, Array<float,2>& y) {
     parallel for (int n, int v : range(y.length(0),y.length(1))) {
         int C = x.length(2);
         float s = 0;
-        for (int i=0; i<C; ++i) s += x[0,n,i]*w[at+v*C+i];
+        for (int i=0; i<C; ++i) s += x[0,n,i]*w[at+v*row+i*channel];
         y[n,v] = s;
     }
+}
+
+gpu void head(Array<float,3> x, Array<float> w, int at, Array<float,2>& y) {
+    head(x,w,at,x.length(2),1,&y);
 }
 
 gpu void headBack(Array<float,2> dy, Array<float,3> x, Array<float> w, int at, Array<float,3>& dx, Array<float>& g) {

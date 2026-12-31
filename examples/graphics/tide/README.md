@@ -57,10 +57,12 @@ The recording stores camera poses, command rays, view choices and simulation ste
 4. [water.vg](water.vg) tracks 4096 fragments and sums impacts into a damped 512×512 wave field. [air.vg](air.vg) redraws above-water geometry at half width and height with reversed winding. Wave slopes and small procedural ripples distort that reflection on a flat plane. The water shader runs only above the pool. It mixes reflection with depth-dependent transmission and approximates caustics procedurally.
 5. The fog pass samples sun depth 72 times per half-resolution ray and upsamples by distance. Reflected paths start at the water plane. [particles.vg](particles.vg) draws debris and sunlit dust. [post.vg](post.vg) adds six bloom levels, tone maps once and smooths high-contrast edges. Voxel mode skips the mirror, fog, dust and post-processing.
 
-## Inspecting the face list
+## Inspecting reuse
 
 ```powershell
 .\vg check examples/graphics/tide/main.vg --plan --json
 ```
 
-Look for `extract` in the Vulkan plan. The main loop requests the face list every frame. With reuse enabled, an unchanged world keeps the previous list and count. If a click misses, `commit` writes no cells and the GPU can issue zero work for `extract`. A successful edit changes visibility only in and around the edited cells. The first loop can therefore update a box of candidates (`conditional region`). The filter still scans and compacts the whole list after a write (`conditional full`) because removing one face can shift all later entries. Resetting the world requires a full rebuild.
+Look for `steady` in the plan. Moving the camera leaves both results intact. The ordered face list (`surfaceIds`) depends on `world`. Lighting (`light`) also depends on the mesh, face list and sun projection. Changing a glowing block from amber to cyan changes its contribution to the light field even if all faces stay in place.
+
+Launching `commit` invalidates the world version even when the click misses. VG rebuilds the whole face list and recomputes lighting when the view needs it. Set `VG_PROFILE=1` to see requests, hits and misses for each result.

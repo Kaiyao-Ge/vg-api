@@ -137,6 +137,10 @@ static Arguments parse(const std::vector<std::string>& words) {
 static std::string compileNative(string_view declarations, const std::vector<fs::path>& sources,
                                  const Program* program = nullptr);
 
+static void warn(const Diagnostic& d) {
+  say(std::cerr, join(d.path, ":", d.line, ":", d.column, "  warning ", d.code, "  ", d.message));
+}
+
 static int checkFiles(const Arguments& arguments) {
   std::vector<Check> results;
   std::set<fs::path> seen;
@@ -175,6 +179,7 @@ static int checkFiles(const Arguments& arguments) {
   for (auto& result : results) {
     if (result.error) failed = true;
     if (arguments.json) continue;
+    for (auto& warning : result.warnings) warn(warning);
     if (result.error) say(std::cerr, join(utf8(result.source), "\n", result.error->what()));
     else say(std::cout, join(utf8(result.source), " (", result.target, ") OK"));
   }
@@ -286,14 +291,6 @@ static void dumpPlan(const Program& program) {
     for (auto& [array, type, mode] : batch.arrays) std::cout << " " << array << ":" << mode;
     std::cout << "\n";
     for (auto& decision : batch.storagePlan()) std::cout << "  " << site << " " << decision << "\n";
-    for (auto& [_, reuse] : program.reuse)
-      if (reuse.function == batch.function)
-        std::cout << "  " << site << " " << reuse.decision(batch, program) << "\n";
-    if (auto key = program.results.find(batch.function))
-      std::cout << "  " << site << " reuse complete " << listed(key->outputs, ", ")
-                << " if input versions, scalars and lengths match\n";
-    else if (auto reason = program.reuseRejected.find(batch.function))
-      std::cout << "  " << site << " cannot reuse " << batch.function << ": " << *reason << "\n";
     if (auto& s = batch.schedule)
       std::cout << "  " << site << " schedule " << s->strategy() << " candidate, axes "
                 << (s->swap ? "swapped" : "in source order") << ", guards=" << s->tests.size() << "\n";
@@ -338,11 +335,17 @@ static std::map<std::string, std::string> compiled(Program& program, const Optio
   return files;
 }
 
+static Program compileForCommand(string_view input, Place end, const Options& options) {
+  auto program = compile(input, end, options);
+  for (auto& [id, warning] : program.warnings) warn(warning);
+  return program;
+}
+
 static fs::path build(const Arguments& arguments) {
   auto options = arguments.options;
   std::string declarations;
   if (!arguments.native.empty()) options.nativeHeader = &declarations;
-  auto program = compile(contents(arguments.source), Place::Plan, options);
+  auto program = compileForCommand(contents(arguments.source), Place::Plan, options);
   if (arguments.dumpPlan) dumpPlan(program);
   for (auto& [name, f] : program.functions)
     if (f.external && f.provided.empty() && arguments.native.empty())
@@ -373,9 +376,9 @@ static void emit(const Arguments& arguments) {
   if (arguments.abi) {
     files = nativeFiles(input, arguments.options);
   } else if (const auto& after = arguments.after; !after.empty()) {
-    files[after + ".ir"] = write(compile(input, *placeNamed(after), arguments.options));
+    files[after + ".ir"] = write(compileForCommand(input, *placeNamed(after), arguments.options));
   } else {
-    auto program = compile(input, Place::Plan, arguments.options);
+    auto program = compileForCommand(input, Place::Plan, arguments.options);
     files = compiled(program, arguments.options);
     if (program.exports.size()) {
       auto escaped = [](const fs::path& path) {

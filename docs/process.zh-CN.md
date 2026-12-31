@@ -2,7 +2,7 @@
 
 [English](process.md)
 
-改动一行代码，可能多一次派发，拆开一个渲染通道，或让 CPU 等待显卡。前四个例子改动源码，最后一个保留[《潮汐遗迹》](../examples/graphics/tide/README.zh-CN.md)的源码，只改编译设置。
+改动一行代码，可能多一次派发，拆开一个渲染通道，或让 CPU 等待显卡。下面每个例子都对比同一个源文件的两种写法。
 
 在[网页版](https://kaiyao-ge.github.io/vg-api/zh/process/)中可以切换两个版本。把鼠标移到某一步或对应源码行上，两处会一起高亮。也可以用 Tab 键选择。展开代码下方的 JSON，可以查看这段代码在 [Vulkan 计划](cli.zh-CN.md#explain)中对应的批次。在解压得到的 `vg` 文件夹或仓库根目录运行下面的命令可以查看完整计划。
 
@@ -12,7 +12,7 @@
 
 一次**派发**让显卡执行一批计算。一个**渲染通道**把画到同一组图像的绘制放在一起。**屏障**让后续操作能看到前面的写入。JSON 中的 `vgNext_p` 存放数组 `p` 的新值，`vg_dw` 对应局部变量 `dw`，`vgFault` 记录运行时检查发现的错误。
 
-计划列出可能执行的工作，表中给出[运行统计](performance.zh-CN.md#测量)。前四个例子在 Windows 上用版本 `7ffbf74` 和 RTX 5070 测量，目标为 Vulkan，存储采用默认设置。图形程序使用 `--headless --frames 10 --device RTX`。如果显卡已经完成工作，`host_waits` 统计的等待调用也可能立即返回。
+计划列出可能执行的工作，前四张表给出[运行统计](performance.zh-CN.md#测量)。前四个例子在 Windows 上用版本 `7ffbf74` 和 RTX 5070 测量，目标为 Vulkan，存储采用默认设置。图形程序使用 `--headless --frames 10 --device RTX`。如果显卡已经完成工作，`host_waits` 统计的等待调用也可能立即返回。
 
 ## 流体的压力迭代
 
@@ -160,53 +160,28 @@
 
 两个版本的 `learn` 计划相同。编译器保留三个独立的求和，每个各用两次派发。加上两次标量更新，每步共派发八次。
 
-## 复用潮汐遗迹的面表
+## 倒序读取中间数组
 
-[faces.vg](../examples/graphics/tide/faces.vg) 先标记每个方块的外露面，再按原顺序筛选出这些面。即使只有镜头在移动，[主循环](../examples/graphics/tide/main.vg)也每帧调用 `extract()`。显卡每次要做多少工作？
+[loops.vg](../examples/compute/loops.vg) 的第一个循环把 65 个数各乘以二，第二个循环再给每个结果加一。如果第二个循环倒过来读，会发生什么变化？
 
-```cpp
-gpu void extract() {
-    parallel for (int i : range(candidates.length())) {
-        int cell = i/6;
-        candidates[i] = exposed(cell%128,cell/128%64,cell/8192,i%6) ? i : -1;
-    }
-    surfaceIds = filter(candidates,validFace);
-}
+```diff
+ gpu void run() {
+     parallel for (int i : range(a.length())) {
+         float x = a[i];
+         scratch[i] = twice(x);
+     }
+     parallel for (int j : range(scratch.length())) {
+-        b[j] = scratch[j] + 1;
++        b[j] = scratch[64 - j] + 1;
+     }
+ }
 ```
 
-| `--bench 2`，320×180，121 帧 | `VG_REUSE=auto` | `VG_REUSE=off` |
+| `run` 的 Vulkan 计划 | 读取相同下标 | 倒序读取 |
 |---|---:|---:|
-| `extract` 的计划批次 | 9 | 9 |
-| 程序派发总数 | 2740 | 3802 |
-| 绘制次数 | 850 | 850 |
-| 渲染通道数 | 850 | 850 |
+| 计划派发次数 | 1 | 2 |
+| 计划中的数组 | `a`、`b` | `a`、`scratch`、`b` |
 
-对 `examples/graphics/tide/main.vg` 运行 `vg check` 时加上 `--plan`，找到 `function` 为 `extract` 的批次。默认设置下，这些批次的 [`reuse` 字段](performance.zh-CN.md#再次调用时复用结果)可以解释首次建表之后的三种情况。
+读取 `scratch[j]` 时，第 0 次迭代自己就能算出 `twice(a[0]) + 1`。VG 把[两个循环合并](performance.zh-CN.md#哪些步骤会合并)成一次 `map`。JSON 中的源码位置指向第二个循环，`arrays` 中已经没有 `scratch`。
 
-- 只移动镜头时，CPU 可以省去全部九次派发。
-- 点击落空时，显卡可以把工作量设为零，无需先把结果传回 CPU。这样的间接派发仍可能计入 `dispatches`。这次实验没有点空。
-- `commit` 改动方块时，`conditional region` 允许第一个循环只重算受影响的邻域。改动一个方块就可能使后面所有面的位置发生变化，因此后续八个标为 `conditional full` 的批次仍要筛选整张候选表。
-
-只有三帧需要更新面表。第 0 帧首次建表，第 60 帧拆除方块，第 120 帧撤销。其余 118 帧中，CPU 每帧都能省去 `extract` 的九次派发，合计正好是两组相差的 `(121 - 3) × 9 = 1062` 次。仅凭派发次数无法推算 GPU 实际执行了多少次着色器，也无法推算耗时。交换运行顺序再测一次，派发次数和末帧图像都没变，两版总耗时的快慢却对调了。这两轮测量无法说明整段程序能稳定提速。
-
-这次测量使用版本 `7ffbf74`，在 Windows 上用 RTX 5070 运行 Vulkan 目标，采用默认存储策略。两份末帧 PNG 逐字节相同，其他帧没有比对。用自己的编译器复测时，执行以下命令，分别按两种设置重新编译运行，再比较两个文件的哈希。
-
-```powershell
-& {
-    $reuse = $env:VG_REUSE
-    $profileSetting = $env:VG_PROFILE
-    try {
-        $env:VG_PROFILE = '1'
-        foreach ($mode in 'auto','off') {
-            $env:VG_REUSE = $mode
-            .\vg run examples/graphics/tide/main.vg --out "build/tide-$mode" -- `
-                --headless --size 320x180 --bench 2 --frames 121 --preview "build/tide-$mode.png"
-            if ($LASTEXITCODE) { throw "VG_REUSE=$mode failed" }
-        }
-        Get-FileHash build/tide-auto.png,build/tide-off.png
-    } finally {
-        $env:VG_REUSE = $reuse
-        $env:VG_PROFILE = $profileSetting
-    }
-}
-```
+读取 `scratch[64 - j]` 时，第 0 次迭代要用第 64 次迭代算出的值。第一次派发写出 `scratch`，第二次派发再读取它。程序只给 `a[64]` 赋了值 64，因此倒序读取会把 129 从 `b[64]` 移到 `b[0]`，打印的 `b[64]` 就变成了 1。

@@ -55,7 +55,7 @@ For a module called from C++, name the source file before `--export` and list th
 
 Only `check --native FILE` invokes an external compiler. For each entry that passes the VG checks, VG generates a temporary header, checks the supplied C or C++ files against it, then removes the header. The compiler writes its diagnostics to standard error. With `--json`, VG reports the failing file and compiler error without interpreting the compiler's output. The `files` list tracks VG sources.
 
-In JSON reports (`version` 1), `ok` covers all `entries` for the `requestedTarget` and `exports`. Each entry lists its `source`, the `files` read or requested, the selected `target` (null on failure) and `diagnostics`. A diagnostic gives a `code`, `message`, absolute `path`, `line`, `column` and exclusive `endColumn`. Lines and Unicode code points count from 1. With no source token, the range is empty. Command usage errors still go to standard error.
+In JSON reports (`version` 1), `ok` covers all `entries` for the `requestedTarget` and `exports`. Each entry lists its `source`, the `files` read or requested, the selected `target` (null on failure) and `diagnostics`. A diagnostic gives a `severity` (`error` or `warning`), `code`, `message`, absolute `path`, `line`, `column` and exclusive `endColumn`. Warnings alone leave `ok` set to `true`. Lines and Unicode code points count from 1. With no source token, the range is empty. Command usage errors still go to standard error.
 
 <a id="explain"></a>
 ## Explain a dispatch plan
@@ -85,7 +85,7 @@ Why does `relax` appear twice? In `plan[0]`, `checks` includes a bounds check on
 
 For record results containing arrays, `entry.demand` describes eligible CPU calls. In the [GPT example](../examples/compute/gpt/main.vg), `nextByte` reads a row of logits and `validate` reads probabilities. Inspect `mayRead` for the fields used at this call and `otherReaders` for fields needed elsewhere. Direct reads may include the subscript and surrounding loops. `checkedBatches` lists reachable batches containing checks, including guarded alternatives. A `combined` policy keeps the shared computation. The report does not imply that a particular branch ran or that unused rows were skipped.
 
-If a batch reads a matrix across its rows, `turned` describes the [copy](performance.md#matrices-that-are-read-across-their-rows) that it can read instead: the array, `base`, `step`, `rows`, `columns`, the conditions tested before the dispatch, and in `variant` the number of the batch that reads the copy. `kept` lists the arrays that the batch also reads across their rows but always reads from the original, with the reason. The report shows what is possible. Whether a program makes copies is decided at run time.
+An entry in `arrays` has a `projection` when that parameter can receive a [subarray](spec.md#s5). For example, passing one row of a matrix gives `rank` 1. The argument supplies the starting offset. Bounds checks use the row length and a full overwrite covers just that row.
 
 To see how VG might divide the work on the CPU, inspect the same loop with `--target native`.
 
@@ -98,11 +98,11 @@ The `interior` strategy handles the edges separately. With `swapped` false, the 
 
 On Vulkan, `shader` means VG swapped the axes in that shader variant. Follow `fast` if present. On either target, `original` comes with a `reason` for keeping the original loop. A null `schedule` means this batch has no separate scheduling decision.
 
-One computation may serve several sets of arguments. `bindings[]` lists each known set of `arguments`, its reuse condition and whether it has an indirect command. `reuse` summarizes the first binding. `conditional region` permits partial updates. `conditional full` runs the whole range if a write occurs. `via` identifies the upstream writer. `expand` gives the number of elements added to the left and right of the original write range. `temporary` identifies a value local to the call.
-
-A batch with `result` tests a record attached to the output value. `inputs` depend on content versions and shapes. `shapes` depend only on shape and the source of the active length. `scalars` compare bit for bit. All `outputs` must come from the same complete computation. `binding_rejected` explains why a fixed binding was unavailable. `reuse_rejected` means neither path was available. See `loops[].site` for source locations.
-
 Use `--dump-plan` with `build` or `run` for a text summary. Set `VG_TRACE=1` when running to see the dimensions and thread count of each actual native row dispatch. For dispatch counts, transfers and timings, see [Measuring](performance.md#measuring).
+
+Entries with [`steady`](spec.md#steady) declarations also include `entries[i].steady`. Each item identifies a variable by `id`, source `name`, declaration `site` and `global` flag. Its `calls` list gives each call's `site`, `producer`, `arguments`, global dependencies (`globals`) and `reason`. An empty reason means the call is eligible for a runtime check. See the [example and runtime counters](performance.md#steady).
+
+If no call qualifies or only a local initializer qualifies, the declaration carries a `warning`. Even without `--plan`, `vg check` reports the same message as `W0101`. The `build`, `run`, `module` and `emit` commands print the warning to standard error and continue. The exception is `emit --abi`, which reads declarations only.
 
 ## Targets
 
@@ -157,17 +157,14 @@ For the macOS developer preview, see the [signing and distribution limits](insta
 
 ## Environment variables
 
-`CC`, `CXX` and `VG_REUSE` affect compilation. Set them before building the VG program. The remaining variables apply when running the program, including an existing executable.
+Set `CC` and `CXX` before building the VG program. The remaining variables apply at run time, including when starting an existing executable.
 
 Setting `VG_TRACE` or `VG_PROFILE` to any value, including `0`, enables it. To turn both off before the next run, use `Remove-Item Env:VG_TRACE, Env:VG_PROFILE -ErrorAction SilentlyContinue` in PowerShell or `unset VG_TRACE VG_PROFILE` in a POSIX shell.
 
 | Variable | Effect |
 |---|---|
 | `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC, and the C++ compiler must support C++20 |
-| `VG_REUSE` | Read at compile time. `off` disables [reuse across calls](performance.md#reusing-a-result-across-calls). `whole` allows only whole results to be reused. The default (`auto`) allows partial updates on both targets. Vulkan may use indirect dispatches. `region` prefers partial updates when proven safe. Rebuild after changing it |
-| `VG_LAYOUT=off` | Loops always read the original arrays instead of [copies with rows and columns exchanged](performance.md#matrices-that-are-read-across-their-rows). `VG_LAYOUT=force` lowers the thresholds for testing. The copy still has to fit in memory |
-| `VG_LAYOUT_BYTES` | For Vulkan tests, cap the total storage for transposed copies in bytes. This can lower the default 256 MiB budget. Use `0` to allow no copies |
-| `VG_TRACE=1` | On `vulkan`, prints each dispatch, its arrays and dependencies, and whether a layout copy was made, reused or skipped. On `native`, scheduled loops report rows, columns and thread count, plus the cost per point for a single dispatch (`vg_rows`) or the number of steps for a shared team (`vg_steps`). `vg_binding` and `vg_result` report execution, reuse or selection of an indirect command. An indirect command may carry zero work. `vg_slice` reports prefix saves, writebacks, invalidations and evictions. `vg_change` reports the first index and number of elements in a shortened direct dispatch |
+| `VG_TRACE=1` | On `vulkan`, prints each dispatch, its arrays and dependencies. On `native`, scheduled loops report rows, columns and thread count, plus the cost per point for a single dispatch (`vg_rows`) or the number of steps for a shared team (`vg_steps`). On both targets, `vg_slice` reports saves and writebacks of selected subarrays |
 | `VG_THREADS=1` | Runs scheduled `native` loops on the calling thread. Loop transformations and vectorization still apply. Only the exact value `1` has an effect. Otherwise VG chooses up to six threads, including the caller |
 | `VG_PROFILE=1` | On `vulkan`, requests GPU times and frame intervals where timestamps are supported. On `native`, prints `peak_pool_bytes` and `program_us` to standard error. See [Performance and storage](performance.md#measuring) |
 

@@ -28,3 +28,13 @@ gpu int weigh(Array<int> a, int n) {
 }
 cpu int heavy(Array<int> a, int n) { return weigh(a, n); }
 cpu void both(Array<int> a, Array<int>& b, Array<int>& c) { b = a; pick(a, &c); }
+steady int answer;
+cpu int fetch(Array<int> a, int k) { return a[k]; }
+cpu void lookup(Array<int> a, int k, Array<int>& b) {
+    b[0] = -1;
+    answer = fetch(a,k);
+    b[0] = answer;
+}
+gpu int plus(int x, int y) { return x+y; }
+gpu Array<int> pairSum(Array<int> a, Array<int> b) { return map(a,b,plus); }
+cpu void addTo(Array<int> a, Array<int> b, Array<int>& dst) { dst = pairSum(a,b); }

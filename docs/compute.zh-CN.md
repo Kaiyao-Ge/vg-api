@@ -13,7 +13,7 @@
 | `gpu` 函数，返回一个值，其中没有 `parallel for` 和整组运算 | 元素函数。GPU 循环对每个元素调用它，CPU 也可以直接调用 |
 | `extern cpu` 函数 | 用 C 或 C++ 实现，见[与 C 和 C++ 互相调用](interop.zh-CN.md) |
 
-一次调用可能需要多次派发。VG 也能[跨调用合并计算](performance.zh-CN.md#哪些步骤会合并)，或在输入没变时[复用上一次的结果](performance.zh-CN.md#再次调用时复用结果)。
+一次调用可能需要多次派发。VG 也能把[多次调用的计算](performance.zh-CN.md#哪些步骤会合并)合并成一次派发。
 
 同名函数可以有不同的形参类型。只涉及 `float` 的 `gpu` 函数也接受向量，逐分量计算。返回类型或形参类型写 `auto` 时，按每次调用的实参类型确定。`operator+`、`operator-`、`operator*`、`operator/` 为自己的结构体定义运算：
 
@@ -119,7 +119,7 @@ cpu void main() {
 1
 ```
 
-更大的例子可以看 [GPT-2](../examples/compute/gpt/README.zh-CN.md) 的 [layers.vg](../examples/compute/gpt/layers.vg)。`linear` 每次迭代计算一个位置的一个输出通道，内层循环读取一行权重。看看 VG 怎样根据这种读取方式[调整矩阵布局](performance.zh-CN.md#跨行读取的矩阵)。
+更大的例子可以看 [GPT-2](../examples/compute/gpt/README.zh-CN.md) 的 [layers.vg](../examples/compute/gpt/layers.vg)。`linear` 每次迭代计算一个位置的一个输出通道，内层循环沿输入通道累加。原权重按输入通道连续存放，转置副本按输出通道连续存放。
 
 ## 整组运算
 

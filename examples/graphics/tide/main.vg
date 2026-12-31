@@ -138,6 +138,12 @@ cpu void main() {
     int repeat = 0;
     float debt = 0;
     resetScene();
+    tileMesh = quad();
+    rockMesh = cube();
+    seedDust();
+    vec3 center = vec3(64,32,64);
+    sunClip = ortho(center+120*normalize(sunDir),center,vec2(96),0,240);
+    steady Lighting light = {sunlightMap,indirectField,broadField};
     for (int frame=0; frame<frames && nextFrame(); ++frame) {
         int steps = frame==0 ? 0 : 1;
         int marks = 0;
@@ -232,12 +238,8 @@ cpu void main() {
             commit(action.op,action.wide,tick);
             if (action.op==0) releaseStones(tick);
         }
-        // Request the list even on a miss. The GPU knows whether commit wrote any cells.
-        extract();
-        if (frame==0 || action.op!=idle) {
-            updateShore();
-            if (frame>=first) shadowCurrent = 0;
-        }
+        surfaceIds = extract();
+        if (frame==0 || action.op!=idle) updateShore();
         for (int k=0; k<steps; ++k) {
             ++tick;
             fall(tick);
@@ -245,6 +247,13 @@ cpu void main() {
         }
         // Skipped frames still affect the journal, falling stones and waves used by the first draw.
         if (frame<first) continue;
+        // Saving includes the lit view even when the current view shows only geometry.
+        if (save || (mode!=1 && mode!=2)) {
+            light = buildLighting();
+            sunlightMap = light.shadow;
+            indirectField = light.indirect;
+            broadField = light.broad;
+        }
         // The click referred to the previous picture. Highlight the first
         // visible block in this picture, including any just-placed block.
         if (marks!=0) pointAt(pose.eye,pixelRay(pose,pointerX,pointerY,w,h));

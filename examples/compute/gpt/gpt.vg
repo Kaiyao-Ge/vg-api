@@ -21,6 +21,18 @@ cpu Layout layout(Config c) {
     return Layout{0,ln1,qkv,attproj,ln2,fc,fcproj,lnf,lnf+2*c.C};
 }
 
+// Pack all layers of a projection together. Refresh these five arrays only when w changes.
+struct Columns {
+    Array<float> qkv; Array<float> attproj; Array<float> fc; Array<float> fcproj; Array<float> head;
+};
+
+cpu Columns prepare(Config c, Array<float> w) {
+    Layout at = layout(c);
+    int rows = c.L*c.C;
+    return Columns{columns(w,at.qkv,c.C,3*rows), columns(w,at.attproj,c.C,rows),
+                   columns(w,at.fc,c.C,4*rows), columns(w,at.fcproj,4*c.C,rows), columns(w,at.embedding,c.C,c.V)};
+}
+
 // The results of all layers. N = B*T.
 struct Activations {
     Array<float,3> x;          // [L+1,N,C], the input of each layer, then the output of the last one
@@ -63,26 +75,30 @@ cpu Activations activations(Config c) {
                        fch,fch,rows,lnf,lnfstat,lnfstat,logits,logits,losses};
 }
 
-cpu Activations forward(Config c, Array<float> w, Array<int> tokens) {
+cpu Activations forward(Config c, Array<float> w, Columns t, Array<int> tokens) {
     Layout at = layout(c);
     Activations a = activations(c);
     embed(tokens,w,at.embedding,c.V,c.T,&a.x);
     for (int l=0; l<c.L; ++l) {
         norm(a.x,l,w,at.ln1,l,&a.ln1,&a.ln1mean,&a.ln1rstd);
-        linear(a.ln1,w,at.qkv,l,&a.qkv);
+        linear(a.ln1,w,at.qkv,l,t.qkv,&a.qkv);
         attention(a.qkv,l,c.H,&a.preatt,&a.att,&a.atty);
-        linear(a.atty,w,at.attproj,l,&a.attproj);
+        linear(a.atty,w,at.attproj,l,t.attproj,&a.attproj);
         add(a.x,a.attproj,l,&a.residual2,l);
         norm(a.residual2,l,w,at.ln2,l,&a.ln2,&a.ln2mean,&a.ln2rstd);
-        linear(a.ln2,w,at.fc,l,&a.fch);
+        linear(a.ln2,w,at.fc,l,t.fc,&a.fch);
         gelu(a.fch,l,&a.fchgelu);
-        linear(a.fchgelu,w,at.fcproj,l,&a.fcproj);
+        linear(a.fchgelu,w,at.fcproj,l,t.fcproj,&a.fcproj);
         add(a.residual2,a.fcproj,l,&a.x,l+1);
     }
     norm(a.x,c.L,w,at.lnf,0,&a.lnf,&a.lnfmean,&a.lnfrstd);
-    head(a.lnf,w,at.embedding,&a.logits);
+    head(a.lnf,t.head,0,1,c.V,&a.logits);
     softmax(a.logits,&a.probs);
     return a;
+}
+
+cpu Activations forward(Config c, Array<float> w, Array<int> tokens) {
+    return forward(c,w,prepare(c,w),tokens);
 }
 
 cpu float loss(Activations& a, Array<int> targets) { return crossEntropy(a.probs,targets,&a.losses); }

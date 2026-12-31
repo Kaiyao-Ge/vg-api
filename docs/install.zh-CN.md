@@ -6,9 +6,11 @@
 
 ## 下载
 
+请用压缩包内配套的示例。下载版 v0.3.0 不支持 `main` 分支《潮汐遗迹》用到的 `steady`，运行最新版示例请[从源码编译](#从源码编译)。
+
 从 [v0.3.0 发布页](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
 
-两个压缩包都包含 [GPT-2](../examples/compute/gpt/README.zh-CN.md)、[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)和[其他 VG 示例](../examples/README.zh-CN.md)。编译器支持自动矩阵布局选择、循环调度和结果复用。[测试和基准程序](contributing.zh-CN.md#运行测试)需要源码仓库。
+两个压缩包都包含 [GPT-2](../examples/compute/gpt/README.zh-CN.md)、[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)和[其他 VG 示例](../examples/README.zh-CN.md)。[测试和基准程序](contributing.zh-CN.md#运行测试)需要源码仓库。
 
 | 文件 | 系统 | 还需要 |
 |---|---|---|

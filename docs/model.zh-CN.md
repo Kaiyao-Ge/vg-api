@@ -79,6 +79,7 @@ cpu void main() {
 |---|---|
 | 执行 `Array<int> b = a;` 后，修改 `a` 不影响 `b`。 | 先共用存储，等写入需要单独一份时再复制。 |
 | 每次迭代都遵守[快照规则](spec.zh-CN.md#s6)。 | 读取邻居时保留新旧两个版本，每次迭代只读写自己的元素时可以原地更新。 |
-| 后续读取能看到上一步计算的结果。 | 在安全的情况下[合并循环](performance.zh-CN.md#哪些步骤会合并)或[复用结果](performance.zh-CN.md#再次调用时复用结果)。 |
+| 后续读取能看到上一步计算的结果。 | 在安全的情况下[合并循环](performance.zh-CN.md#哪些步骤会合并)，把中间值保存在每次迭代的局部变量中。 |
+| 执行 `x = f(g())` 时，即使 `x` 标有 [`steady`](spec.zh-CN.md#steady)，也要执行 `g()` 和相应的检查。 | 如果 `f` 没有其他对外影响，且输入和目标仍与上次相同，可以[沿用上一次结果](performance.zh-CN.md#steady)。 |
 
 运行 `.\vg check shift.vg --plan`。从[派发计划](cli.zh-CN.md#explain)的 `versions` 可以看到，循环读 `a`、写 `vgNext_a`，策略是 `overwrite`。迭代 0 可以把第一个元素的旧值写入结果，不必提前复制整个数组。在 Vulkan 上[测量一次运行](performance.zh-CN.md#测量)，可以看到实际传输量和等待 GPU 的调用次数。

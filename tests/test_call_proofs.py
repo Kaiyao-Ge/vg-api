@@ -42,7 +42,6 @@ class CallProofTest(unittest.TestCase):
         for body in ("return r*width+k;", "int start=r*width; int next=start+k; return next;"):
             source = LINEAR.replace("BODY", body)
             self.assertIn("rows0.four", products(source, target="native").host)
-            self.assertTrue(any(batch.turn for batch in parse(source).plan))
             self.assertEqual(observe(source, "native", {}), ([7, 15], None))
             self.assertEqual(observe(source.replace("w(20)", "w(19)"), "native", {}), ([7], "E0201"))
 

@@ -85,6 +85,12 @@ Look at the reason in the message, for example that a file does not exist.
 
 Make a copy first and pass the copy.
 
+## Warnings
+
+### W0101 A `steady` variable cannot reuse its result
+
+Compilation continues. Remove `steady` if every call must run. To reuse a result across loop iterations, declare the variable outside the loop and assign the function result directly to it inside the loop. See [the conditions for reuse](spec.md#steady).
+
 ## Other problems
 
 | Symptom | What to do |

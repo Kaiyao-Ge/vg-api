@@ -44,7 +44,7 @@ VERSIONS = {
 }
 LIBRARY = [("layers.vg", MANUAL[:1]+[("adamw|update|Weights", O), ("", M)]), ("gpt.vg", MANUAL), ("data.vg", [("", D)]), ("main.vg", [("", D)])]
 VERSIONS["VG library"] = [*((EXAMPLE/n, r) for n, r in LIBRARY), *((p, [("", T)]) for p in (HERE/"library/check.vg", HERE/"measure/library.vg"))]
-VERSIONS["VG optimized"] = [((WORK/"exercise/optimized/library" if n == "layers.vg" else EXAMPLE)/n, r) for n, r in LIBRARY]
+VERSIONS["VG optimized"] = [(WORK/"exercise/optimized/library"/n, r) for n, r in LIBRARY]
 
 
 def units(path):

@@ -11,7 +11,7 @@ Check the compiler you are using with `vg --version`. Download archives and edit
 **Rebuild programs, modules and their C++ hosts together.** The runtime ABI changed from 17 to 20.
 
 - Train and resume a [byte-level GPT-2](../examples/compute/gpt/README.md) or edit a voxel scene in [Tidal Ruins](../examples/graphics/tide/README.md).
-- The compiler can select a transposed matrix copy on some GPUs, distribute eligible loops across CPU threads and reuse unchanged results. See [performance and storage](performance.md) for the conditions and costs.
+- The compiler can select a transposed matrix copy on some GPUs, distribute eligible loops across CPU threads and reuse unchanged results. See [performance and storage in v0.3.0](https://github.com/Kaiyao-Ge/vg-api/blob/v0.3.0/docs/performance.md) for the conditions and costs.
 - The Windows and Linux downloads include the compiler and examples. The Apple silicon preview requires a [source build](install.md#macos).
 
 ## v0.2.0

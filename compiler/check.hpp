@@ -10,8 +10,9 @@ struct Check {
   std::filesystem::path source;
   std::vector<std::filesystem::path> files;
   std::optional<Error> error;
+  std::vector<Diagnostic> warnings;
   std::string target;
-  Json plan, demand;
+  Json plan, demand, steady;
 };
 
 Check check(Options options, bool plan = false, const std::function<void(string_view)>& checkNative = {});

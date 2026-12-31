@@ -89,13 +89,17 @@ struct Location {
   int line = 1, column = 1, endColumn = 1;
 };
 
-// An error in the user's program or files. The command line reports every other exception as a compiler error, except
-// std::filesystem::filesystem_error.
-struct Error : std::runtime_error, Location {
-  using runtime_error::runtime_error;
-  Error(string_view code, string_view message, const Site* site);
-  std::string code, message, function, lineText, inside;
+// Own the source details so a check can return them after the compilation ends.
+struct Diagnostic : Location {
+  Diagnostic() = default;
+  Diagnostic(string_view code, string_view message, const Site* site);
+  std::string code, message, function, inside;
   std::vector<std::string> expanded;
+};
+// Only errors interrupt compilation. Warnings are ordinary diagnostics.
+struct Error : std::runtime_error, Diagnostic {
+  explicit Error(const std::string& reason) : std::runtime_error(reason), Diagnostic({}, reason, nullptr) {}
+  Error(string_view code, string_view message, const Site* site);
 };
 std::string diagnostic(string_view code, string_view message, const Site* site);
 [[noreturn]] void fail(string_view code, string_view message, const Site* site);
@@ -225,12 +229,13 @@ struct Function {
   Set<> writable;
   string_view provided;  // The name of an external function declared in lib/, which VG itself defines.
   string_view owner;     // The GPU entry whose arrays this helper reads.
+  string_view output = {};  // Private storage filled by a GPU function returning an array.
 
   bool entry() const { return stage == "gpu" && result == VOID; }
   static void fields(auto& x, auto visit) {
     visit("stage", x.stage), visit("params", x.params), visit("body", x.body), visit("result", x.result);
     visit("external", x.external), visit("writable", x.writable), visit("provided", x.provided);
-    visit("owner", x.owner);
+    visit("owner", x.owner), visit("output", x.output);
   }
 };
 
@@ -303,21 +308,6 @@ Access inspect(Node root, const Table<Function>& functions);
 std::vector<Node> attachments(Node loop);
 std::vector<Node> colors(Node loop);
 
-// A matrix that a launch reads across its rows: array[base + o*step + i] for o < rows and i < columns. If the tests
-// hold, the launch can run a variant that reads copy[i*rows + o].
-struct Turn {
-  static constexpr string_view title = "Turn";
-  Node array, copy, base, step, rows, columns;
-  std::vector<Node> tests = {};
-  int variant = 0;
-
-  std::vector<Node> parts() const { return {array, base, step, rows, columns}; }
-  static void fields(auto& x, auto visit) {
-    visit("array", x.array), visit("copy", x.copy), visit("base", x.base), visit("step", x.step);
-    visit("rows", x.rows), visit("columns", x.columns), visit("tests", x.tests), visit("variant", x.variant);
-  }
-};
-
 struct Batch {
   static constexpr string_view title = "Batch";
   string_view function;
@@ -333,8 +323,6 @@ struct Batch {
   Table<Node, Node> lengths;      // array length -> the integer that the shader gets instead
   std::optional<int> fast;        // The variant to launch when all of its tests hold.
   std::vector<Node> tests;
-  std::optional<Turn> turn;
-  Table<string_view> refused;     // array read across its rows -> why the launch cannot use a copy
   std::shared_ptr<const struct Schedule> schedule = {};
   string_view scheduleReason = {};
   bool swapped = false;  // Vulkan launch axes.
@@ -347,7 +335,6 @@ struct Batch {
     visit("function", x.function), visit("loops", x.loops), visit("resources", x.resources), visit("arrays", x.arrays);
     visit("output", x.output), visit("accesses", x.accesses), visit("versions", x.versions), visit("owners", x.owners);
     visit("sparse_keys", x.sparseKeys), visit("fast", x.fast), visit("tests", x.tests);
-    visit("turn", x.turn), visit("refused", x.refused);
   }
 };
 
@@ -364,50 +351,20 @@ using Array = std::pair<Type, Size>;
 // An array and the function that it belongs to. A global array has no function.
 using Owner = std::pair<std::optional<string_view>, string_view>;
 
-// A statically resolved binding. State 0 requires all work, 1 keeps the result, 2 follows the last writer's commands.
-struct Reuse {
-  static constexpr string_view title = "Reuse";
-  string_view function;
-  Table<string_view> actual;  // Resource parameter -> global slot. Captures retain their own names.
-  string_view transient;  // A local edge, never a global allocation or a saved result.
-  int64_t extent = 0;
-  Node state;
-  Set<> inputs, outputs;
-  Table<int> writers;         // State to set after a write. Zero invalidates the result, two selects a GPU command.
-  std::vector<Node> packets;  // One per launch after splitting scans. Equal full extents can share a command.
-  string_view publisher = {};  // Original single writer for a command relayed through another result.
-  bool small = false;          // Automatic mode chose a full command over a proven local window.
-  int64_t before = -1, after = -1;  // Cumulative 1D expansion from the original writer, if remapped.
-
-  string_view slot(string_view object) const;
-  Table<Array> fixed(const Program&) const;
-  std::string decision(const Batch& batch, const Program& program) const;
-
-  static void fields(auto& x, auto visit) {
-    visit("function", x.function), visit("actual", x.actual);
-    visit("transient", x.transient), visit("extent", x.extent);
-    visit("state", x.state), visit("inputs", x.inputs), visit("outputs", x.outputs);
-    visit("writers", x.writers), visit("packets", x.packets), visit("publisher", x.publisher);
-    visit("small", x.small), visit("before", x.before), visit("after", x.after);
-  }
+struct Steady {
+  string_view name;
+  const Site* site = nullptr;
+  bool global = false;
+  std::vector<Node> targets;  // The variables holding the result after splitting records.
+  const Site* assignment = nullptr;  // Example to point to if no assignment is a direct call.
 };
 
-// One launch interface per function, irrespective of the number of bindings.
-struct RegionSlots {
-  string_view binding;
-  std::vector<int64_t> dimensions;
-  int64_t lanes = 0;
-};
-
-// A complete value can remember its producer without a fixed caller or a region command.
-struct ResultInputs {
-  static constexpr string_view title = "ResultInputs";
-  string_view domain;
-  Set<> inputs, shapes, scalars, outputs;
-  static void fields(auto& x, auto visit) {
-    visit("domain", x.domain), visit("inputs", x.inputs), visit("shapes", x.shapes);
-    visit("scalars", x.scalars), visit("outputs", x.outputs);
-  }
+struct SteadyCall {
+  string_view id, producer, reason;
+  std::vector<Node> globals;
+  int outputs = 0;  // Trailing parameters introduced for a split record return.
+  std::vector<Node> arguments;  // Source operands, before evaluation and record splitting.
+  bool initializer = false;
 };
 
 struct Program {
@@ -433,15 +390,13 @@ struct Program {
   Table<const Site*> declarations;  // Of arrays. For top-level loops, "" is the end of the program.
   Table<Function> library;          // Library functions expanded with placeholder arguments, and their callees.
   string_view target;
-  string_view turner;  // The library function that copies a matrix with its axes exchanged.
   std::vector<string_view> sites;
   Table<std::vector<int64_t>> shapes;  // Global arrays with several axes.
   Table<string_view> formats;          // The Surface of each global image.
   Table<Node> axes;                    // Hidden kernel integer -> axis at entry.
-  Table<Reuse> reuse;
-  Table<ResultInputs> results;
-  Table<RegionSlots> regions;
-  Table<string_view> reuseRejected;
+  Table<Steady> steady;                 // Unique declaration ID -> result.
+  Table<SteadyCall, const Site*> steadyCalls;
+  Table<Diagnostic> warnings;           // At most one per declaration.
 
   // Reserve a fresh typed name, optionally backed by an array.
   Node temporary(string_view name, std::optional<Size> capacity, Type kind = INTEGERS);
@@ -468,8 +423,6 @@ struct Program {
     visit("count_only", x.countOnly), visit("names", x.names);
     visit("declarations", x.declarations), visit("library", x.library), visit("target", x.target);
     visit("sites", x.sites), visit("shapes", x.shapes), visit("formats", x.formats), visit("axes", x.axes);
-    visit("reuse", x.reuse), visit("results", x.results);
-    visit("reuse_rejected", x.reuseRejected);
   }
 };
 // The scalars and arrays that reductions and scalar launches write.

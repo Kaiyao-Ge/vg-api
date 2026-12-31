@@ -6,7 +6,6 @@
 #include "files.hpp"
 #include "flow.hpp"
 #include "lexer.hpp"
-#include "regions.hpp"
 #include "schedule.hpp"
 #include "streams.hpp"
 
@@ -43,8 +42,31 @@ Json site(const Site* at) {
           {"function", at->function}};
 }
 
+Json steady(const Program& program) {
+  Json::Array declarations;
+  for (auto& [id, result] : program.steady) {
+    Json::Array calls;
+    for (auto& [at, call] : program.steadyCalls) {
+      if (call.id != id) continue;
+      Json::Array globals, arguments;
+      for (Node global : call.globals) globals.push_back(global->name);
+      for (Node arg : call.arguments) {
+        if (is(arg, Var, Global, MeshRef)) arguments.push_back(program.names.get(arg->name, arg->name));
+        else if (arg->op == Literal) arguments.push_back(arg->name);
+        else arguments.push_back(dump(arg));
+      }
+      calls.push_back({{"site", site(at)}, {"producer", program.names.get(call.producer, call.producer)},
+                       {"arguments", arguments}, {"globals", globals}, {"reason", call.reason}});
+    }
+    Json::Object item{{"id", id}, {"name", result.name}, {"global", result.global}, {"site", site(result.site)},
+                      {"calls", calls}};
+    if (auto warning = program.warnings.find(id)) item["warning"] = warning->message;
+    declarations.push_back(std::move(item));
+  }
+  return declarations;
+}
+
 Json plan(const Program& program) {
-  const auto windows = changeWindows(program);
   const auto projected = follow(program.source, program.exports).projected;
   Table<Node, Node> sizes;
   for (auto& [name, length] : program.axes) sizes[make(Global, I32, {}, name)] = length;
@@ -92,46 +114,10 @@ Json plan(const Program& program) {
     } else if (!batch.scheduleReason.empty()) {
       scheduling = Json::Object{{"strategy", "original"}, {"reason", batch.scheduleReason}};
     }
-    Json turn;
-    if (batch.turn) {
-      auto expression = [&](Node x) { return Json(dump(substitute(x, sizes))); };
-      auto& t = *batch.turn;
-      Json::Array conditions;
-      for (Node test : t.tests) conditions.push_back(expression(test));
-      turn = Json::Object{{"array", t.array->name}, {"base", expression(t.base)}, {"step", expression(t.step)},
-                          {"rows", expression(t.rows)}, {"columns", expression(t.columns)},
-                          {"variant", t.variant}, {"conditions", conditions}};
-    }
-    Json::Array refused;
-    for (auto& [name, reason] : batch.refused) refused.push_back({{"array", name}, {"reason", reason}});
-    Json::Object row{{"id", batches.size()}, {"function", batch.function}, {"loops", loops}, {"arrays", arrays},
+    batches.push_back({{"id", batches.size()}, {"function", batch.function}, {"loops", loops}, {"arrays", arrays},
                        {"resources", resources}, {"versions", versions}, {"checks", checks},
                        {"fast", batch.fast ? Json(*batch.fast) : Json()}, {"tests", tests},
-                       {"schedule", scheduling}, {"turned", turn}, {"kept", refused}};
-    if (auto reuse = program.reuse.find(batch.function)) {
-      row["reuse"] = reuse->decision(batch, program);
-      Json::Array bindings;
-      for (auto& [_, r] : program.reuse) {
-        if (r.function != batch.function) continue;
-        Json::Object actual;
-        for (auto& [slot, key] : r.actual) actual[std::string(slot)] = key;
-        Json::Object record{{"arguments", actual}, {"condition", r.decision(batch, program)},
-                            {"command", !r.packets.empty()}};
-        if (r.before >= 0) record["expand"] = Json::Array{int(r.before), int(r.after)};
-        if (!r.transient.empty()) record["temporary"] = r.transient;
-        bindings.emplace_back(std::move(record));
-      }
-      row["bindings"] = bindings;
-    } else if (auto key = program.results.find(batch.function)) {
-      auto names = [](const Set<>& set) { return Json::Array(set.begin(), set.end()); };
-      Json::Object result{{"domain", key->domain}, {"inputs", names(key->inputs)},
-                          {"shapes", names(key->shapes)}, {"scalars", names(key->scalars)},
-                          {"outputs", names(key->outputs)}, {"requires", "same versions and full coverage"}};
-      if (auto halo = windows.find(batch.function)) result["expand"] = Json::Array{halo->first, halo->second};
-      row["result"] = std::move(result);
-      if (auto reason = program.reuseRejected.find(batch.function)) row["binding_rejected"] = *reason;
-    } else if (auto reason = program.reuseRejected.find(batch.function)) row["reuse_rejected"] = *reason;
-    batches.emplace_back(std::move(row));
+                       {"schedule", scheduling}});
   }
   return batches;
 }
@@ -267,11 +253,13 @@ Check check(Options options, bool withPlan, const std::function<void(string_view
     std::string declarations;
     if (checkNative) options.nativeHeader = &declarations;
     auto program = compile(sourceText(result.source, options), Place::Plan, options);
+    for (auto& [id, warning] : program.warnings) result.warnings.push_back(warning);
     if (checkNative) checkNative(declarations);
     result.target = program.target;
     if (withPlan) {
       result.plan = plan(program);
       result.demand = demand(program, result.plan);
+      if (!program.steady.empty()) result.steady = steady(program);
     }
   } catch (const Error& error) {
     result.error = error;
@@ -292,18 +280,19 @@ Json report(const std::vector<Check>& results, const Options& options) {
   for (auto& result : results) {
     Json::Array files, diagnostics;
     for (auto& path : result.files) files.push_back(utf8(path));
-    if (result.error) {
-      ok = false;
-      auto& error = *result.error;
-      diagnostics.push_back({{"code", error.code}, {"message", error.message}, {"path", error.path},
-                             {"line", error.line}, {"column", error.column}, {"endColumn", error.endColumn},
-                             {"function", error.function}, {"inside", error.inside},
-                             {"expanded", Json::Array(error.expanded.begin(), error.expanded.end())}});
-    }
+    auto add = [&](const Diagnostic& d, string_view severity) {
+      diagnostics.push_back({{"severity", severity}, {"code", d.code}, {"message", d.message}, {"path", d.path},
+                             {"line", d.line}, {"column", d.column}, {"endColumn", d.endColumn},
+                             {"function", d.function}, {"inside", d.inside},
+                             {"expanded", Json::Array(d.expanded.begin(), d.expanded.end())}});
+    };
+    if (result.error) ok = false, add(*result.error, "error");
+    for (auto& warning : result.warnings) add(warning, "warning");
     Json::Object item{{"source", utf8(result.source)}, {"target", result.target.empty() ? Json() : Json(result.target)},
                       {"files", files}, {"diagnostics", diagnostics}};
     if (!result.plan.null()) item["plan"] = result.plan;
     if (!result.demand.null()) item["demand"] = result.demand;
+    if (!result.steady.null()) item["steady"] = result.steady;
     entries.push_back(std::move(item));
   }
   return {{"version", 1}, {"ok", ok}, {"requestedTarget", options.target},

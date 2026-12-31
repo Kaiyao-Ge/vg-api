@@ -20,6 +20,8 @@ void checkRecursion(const Parser& parser);
 // A call borrows its writable arguments while its body runs.
 // Coordinates that are not literals are compared before the call.
 void checkBorrows(const Parser& parser);
+// The arguments that this statement or call changes.
+std::vector<Node> writtenBy(Node x, const Table<Function>& functions);
 // CPU state records never become device layouts. Give each field its own slot.
 void bindValues(Parser& parser);
 }

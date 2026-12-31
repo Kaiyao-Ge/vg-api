@@ -55,7 +55,7 @@ VG 递归查找目录中含 `cpu` 主函数或顶层并行循环的 `.vg` 文件
 
 只有显式指定 `check --native 文件` 才会调用外部编译器。每个入口通过 VG 检查后，VG 生成临时头文件，供编译器检查指定的 C 或 C++ 源文件，随后删除临时头。原生编译器的诊断写到标准错误。`--json` 报告出错的文件和编译器失败信息，不解析编译器输出。`files` 只记录 VG 源文件。
 
-JSON 报告的 `version` 为 1。`ok` 表示在指定的 `requestedTarget` 和 `exports` 下，所有 `entries` 是否通过。每个入口列出 `source`、尝试读取的 `files`、选定的 `target`（失败时为 null）和 `diagnostics`。诊断包含 `code`、`message`、绝对路径 `path`、行号 `line`、起始列 `column` 和不含在范围内的结束列 `endColumn`。行列从 1 开始，列按 Unicode 码点计数。没有对应的源码记号时，范围为空。命令用法错误仍写到标准错误。
+JSON 报告的 `version` 为 1。`ok` 表示在指定的 `requestedTarget` 和 `exports` 下，所有 `entries` 是否通过。每个入口列出 `source`、尝试读取的 `files`、选定的 `target`（失败时为 null）和 `diagnostics`。每条诊断包含 `severity`（`error` 或 `warning`）、`code`、`message`、绝对路径 `path`、行号 `line`、起始列 `column` 和不含在范围内的结束列 `endColumn`。只有警告时 `ok` 仍为 `true`。行列从 1 开始，列按 Unicode 码点计数。没有对应的源码记号时，范围为空。命令用法错误仍写到标准错误。
 
 <a id="explain"></a>
 ## 解读派发计划（explain）
@@ -85,7 +85,7 @@ p     vgNext_p overwrite
 
 当返回的记录内含数组时，`entry.demand` 会列出能分析的 CPU 调用。在 [GPT 示例](../examples/compute/gpt/main.vg)中，`nextByte` 读一行 logits，`validate` 读概率。`mayRead` 列出该调用可能用到的字段，`otherReaders` 列出只有其他调用需要的字段。直接读取时还可能列出下标和所在循环。`checkedBatches` 列出调用可达且含检查的批次，包含有条件才选择的方案。`combined` 表示仍保留合并后的需求。不能据此推断实际走了哪条分支，或未读取的行已被省去。
 
-如果一个批次跨行读取矩阵，`turned` 会说明它可以改读的[副本](performance.zh-CN.md#跨行读取的矩阵)：数组、`base`、`step`、`rows`、`columns`、派发前比较的条件，以及 `variant` 给出的读取副本的批次编号。`kept` 列出同样跨行读取、但始终读取原数组的情况和原因。报告列出的是可能的方案，是否制作副本由程序在运行时决定。
+如果形参可以接收[子数组](spec.zh-CN.md#s5)，`arrays` 的对应项中会有 `projection`。例如，传入矩阵的一行时，`rank` 为 1，实参提供起始偏移。检查下标时用这一行的长度，完整覆盖也只指写满这一行。
 
 加上 `--target native`，可以查看编译器准备怎样在 CPU 上分配同一个循环的工作。
 
@@ -98,11 +98,11 @@ $report.entries[0].plan[0].schedule
 
 在 Vulkan 上，`shader` 表示这一版着色器交换了两个轴。有 `fast` 时也要查看它指向的批次。两种目标下，`original` 都表示保留原循环，原因见 `reason`。`schedule` 为 `null` 表示这个批次没有单独的调度决定。
 
-同一计算可以服务多组实参。`bindings[]` 列出每组已知的 `arguments`、复用条件和是否有间接命令。`reuse` 概述第一组。`conditional region` 允许局部更新，`conditional full` 表示只要有写入就全量更新。`via` 指出生成命令的上游函数。`expand` 是相对原始写入范围向左、向右扩展的元素数，`temporary` 标出调用内的临时值。
-
-如果批次有 `result`，复用取决于输出值携带的记录。`inputs` 比较内容版本和形状，`shapes` 只比较形状与有效长度来源，`scalars` 逐位比较，`outputs` 必须来自同一次完整计算。`binding_rejected` 只解释为何不能采用固定绑定。`reuse_rejected` 则表示没有可用的复用路径。源码位置见 `loops[].site`。
-
 在 `build` 或 `run` 时加上 `--dump-plan` 可以查看文本摘要。运行时设置 `VG_TRACE=1` 可以看到 native 每次实际按行执行时的行数、列数和线程数。要看派发次数、传输量和耗时，见[测量](performance.zh-CN.md#测量)。
+
+入口含 [`steady`](spec.zh-CN.md#steady) 声明时，报告还会列出 `entries[i].steady`。每项包含变量的 `id`、源码名称 `name`、声明位置 `site` 和全局标记 `global`。`calls` 逐次列出调用位置 `site`、函数 `producer`、实参 `arguments`、依赖的全局值 `globals` 和无法沿用的原因 `reason`。原因为空表示可以在运行时检查。参见[示例和运行统计](performance.zh-CN.md#steady)。
+
+没有任何调用符合条件，或只有局部变量的初始化符合条件时，声明项带有 `warning`。不加 `--plan` 时，`vg check` 也会用同样的文字给出 `W0101` 警告。`vg build`、`vg run`、`vg module` 和 `vg emit` 把警告写到标准错误，继续执行。`vg emit --abi` 只读取声明，不做这项检查。
 
 ## 目标
 
@@ -157,17 +157,14 @@ macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 
 ## 环境变量
 
-`CC`、`CXX` 和 `VG_REUSE` 在编译 VG 程序前设置。其他变量在运行时生效，直接启动已编译的可执行文件时也可以设置。
+在编译 VG 程序前设置 `CC` 和 `CXX`。其他变量在运行时生效，直接启动已编译的可执行文件时也可以设置。
 
 只要设置了 `VG_TRACE` 或 `VG_PROFILE`，即使值为 `0` 也会启用。要在下次运行前关闭这两项，在 PowerShell 里执行 `Remove-Item Env:VG_TRACE, Env:VG_PROFILE -ErrorAction SilentlyContinue`，在 POSIX shell 里执行 `unset VG_TRACE VG_PROFILE`。
 
 | 变量 | 作用 |
 |---|---|
 | `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项，C++ 编译器还要支持 C++20 |
-| `VG_REUSE` | 编译时读取。`off` 关闭[跨调用复用](performance.zh-CN.md#再次调用时复用结果)，`whole` 只允许整项复用。两个目标的默认设置 `auto` 都允许局部更新。Vulkan 还可以使用间接派发。`region` 在能证明安全时优先局部更新。更改后须重新构建 |
-| `VG_LAYOUT=off` | 循环始终读取原数组，不读取[行列互换的副本](performance.zh-CN.md#跨行读取的矩阵)。测试时可设为 `VG_LAYOUT=force` 降低制作副本的门槛，副本仍须满足内存限制 |
-| `VG_LAYOUT_BYTES` | 供 Vulkan 测试使用，按字节限制转置副本的总存储量，只能调低默认的 256 MiB 上限。设为 `0` 时不留副本空间 |
-| `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组、依赖的派发，以及行列互换的副本是新建、沿用还是未使用。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数。`vg_binding` 和 `vg_result` 显示实际执行、复用或选择间接命令。间接命令的实际工作量可能为零。`vg_slice` 记录选中部分的保存、写回、失效和淘汰。`vg_change` 显示缩小后的直接派发的起始下标和元素数 |
+| `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组和依赖的派发。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数。两个目标都用 `vg_slice` 记录子数组的保存和写回 |
 | `VG_THREADS=1` | `native` 只用调用线程执行参与调度的循环。循环变换和向量化仍然生效。只有值恰为 `1` 时才生效。未设置或设为其他值时自动选择，最多 6 个线程，含调用线程 |
 | `VG_PROFILE=1` | `vulkan` 在设备支持时间戳时输出 GPU 时间和帧间隔。`native` 把 `peak_pool_bytes` 和 `program_us` 写到标准错误。见[性能与存储](performance.zh-CN.md#测量) |
 

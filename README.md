@@ -135,11 +135,13 @@ The first command checks `main.vg` and `viewer.vg` separately. In the second rep
 | Example | What the compiler can do |
 |---|---|
 | [Pressure solver](docs/process.md#pressure-iteration-in-a-fluid-solver) | Read `p` and write `vgNext_p`. The loop fills every cell, so `overwrite` avoids copying the old values first. |
-| [GPT-2](docs/performance.md#matrices-that-are-read-across-their-rows) | Offer a `turned` variant of `linear`. At run time, VG can transpose the weights so neighboring GPU threads read adjacent elements. |
+| [Two loops](docs/process.md#reading-an-intermediate-array-in-reverse) | Fuse both loops into one `map` when the second reads `scratch[j]` at the same index. The intermediate array needs no storage. |
 | [Lanterns](docs/process.md#selecting-the-visible-lanterns) | Fuse `map` into `filter`. The `compact` loop writes the visible lanterns and their count, which the GPU uses for drawing. |
-| [Tidal Ruins](docs/process.md#reusing-the-face-list-in-tidal-ruins) | Reuse the face list in `extract` when only the camera moves. After a block edit, update nearby candidates and filter the full list again. |
+| [Hall](docs/process.md#drawing-the-hall) | Group three consecutive draws with the same target into one render pass. Reading depth in a compute loop between draws splits the pass. |
 
 [How programs are compiled](docs/process.md) connects plan entries to source lines. The [native scheduler](docs/performance.md#how-native-runs-two-dimensional-loops) can split rows across CPU threads. See the [historical CUDA and C++ Vulkan comparisons](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.md) for the tested builds and hardware, or [benchmark your own build](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md).
+
+On `main`, mark a result [`steady`](docs/performance.md#steady) to reuse it when the inputs stay the same. The plan lists the dependencies and any reason the call must run. Set `VG_TRACE=1` to see how often the program reused each result. [Build from source](docs/install.md#compiling-from-source) to try this feature. The v0.3.0 download predates it.
 
 ## Working with VG
 

@@ -89,6 +89,38 @@ int main(int, char** argv) try {
         expect("spans after an error", {x[0], x[1], y[0], y[1]}, {7,8,7,8});
         refuse("short filter result in a persistent array", [&] { m.pick(some, z); });
         expect("sum after an error", {m.total(z)}, {5});
+        Ints input{1}, output{0};
+        m.lookup(input, 0, output);
+        input[0] = 2;  // Same address, new host value.
+        m.lookup(input, 0, output);
+        expect("mutated span", output, {2});
+        auto data = m.array(input);
+        m.lookup(data, 0, output);
+        m.lookup(data, 0, output);
+        m.put(data, 3);
+        m.lookup(data, 0, output);
+        expect("modified resident input", output, {3});
+        try {
+            m.lookup(data, 1, output);
+            throw std::runtime_error("missing bounds error");
+        } catch (const std::exception& e) {
+            if (std::string(e.what()).find("E0201") == std::string::npos) throw;
+        }
+        expect("failed call kept the span", output, {3});
+        output[0] = 0;
+        m.lookup(data, 0, output);
+        expect("same session after recovery", output, {3});
+        // The GPU can reject mismatched lengths before it has a chance to
+        // overwrite the destination. Its pending host writes must still exist.
+        auto dst = m.array(Ints{5,6});
+        m.put(dst, 42);
+        try {
+            m.addTo(Ints{1,2}, Ints{3}, dst);
+            throw std::runtime_error("missing length error");
+        } catch (const std::exception& e) {
+            if (std::string(e.what()).find("E0202") == std::string::npos) throw;
+        }
+        if (m.values(dst) != Ints{42,6}) throw std::runtime_error("failed launch lost pending writes");
     });
 } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";

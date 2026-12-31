@@ -65,6 +65,8 @@ $out = .\vg run examples/compute/gpt/main.vg -- generate main gpt.f32 "ROMEO:" 1
 
 所有权重按层的种类连续存放在同一个一维数组中。层函数接收这一种层的起始位置 `at` 和层号 `l`。字节嵌入和输出投影共享权重，两处反向传播的梯度累加后，再由 AdamW 更新权重。多数激活值按 `[层, 行, 通道]` 存放，一行对应某个序列的一个位置。注意力分数和概率按 `[层 × 批内序列 × 头, 查询位置, 键位置]` 存放。
 
+多次运行前向时，先用 `Columns t = prepare(c,w)` 转置四组投影矩阵和输出层共用的字节嵌入。每组一次处理所有层，让相邻输出通道在内存中连续。权重不变时，可以把同一个 `t` 传给 `forward(c,w,t,tokens)`、`validate` 或 `nextByte`。训练每次更新权重后重新准备，续写整段文本只需准备一次。存档和反向传播仍用原数组。
+
 VG 没有自动求导，每层都有前向函数和手写的反向函数，例如 `linear` 与 `linearBack`。增加一种层时，两个函数都要写，再在 [gpt.vg](gpt.vg) 中补上权重位置（`Layout`）、激活值（`Activations`）、初始权重，以及 `forward` 和 `backward` 中的调用。
 
 与 PyTorch 和 llm.c 的数值、速度对照见 [tests/ports/gpt](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.zh-CN.md)。

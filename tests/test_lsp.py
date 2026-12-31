@@ -213,6 +213,28 @@ class LspTest(unittest.TestCase):
             c.send("workspace/didChangeConfiguration", settings={"vg": entries[0]})
             self.assertEqual(c.diagnostics(plate, 1), [])
 
+    def test_steady_warnings_in_an_import_clear_after_edit(self):
+        from .test_check import NEVER
+        self.main.write_text('import "shared.vg"; cpu void main(){ step(); }')
+        shared = self.root / "shared.vg"
+        source = NEVER.replace("main()", "step()")
+        shared.write_text(source)
+        with Client(self.root, entry=self.main.name) as c:
+            c.open(shared)
+            c.send("textDocument/didSave", textDocument=dict(uri=shared.as_uri()))
+            self.assertEqual(c.diagnostics(shared, 1), [])
+            warnings = c.diagnostics(shared, 1)
+            self.assertCountEqual([d["range"] for d in warnings],
+                                  [dict(start=point(line, col), end=point(line, col + 1))
+                                   for line, col in ((1, 11), (2, 11), (9, 19))])
+            for d in warnings:
+                self.assertEqual((d["severity"], d["code"]), (2, "W0101"))
+                self.assertTrue(d["message"])
+            c.change(shared, 2, source.replace("steady ", ""))
+            c.send("textDocument/didSave", textDocument=dict(uri=shared.as_uri()))
+            self.assertEqual(c.diagnostics(shared, 2), [])
+            self.assertEqual(c.diagnostics(shared, 2), [])
+
     def test_burst_and_cancellation(self):
         with Client(self.root, entry="main.vg") as c:
             c.open(self.main, "cpu void main() {}")

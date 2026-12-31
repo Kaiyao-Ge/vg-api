@@ -20,7 +20,7 @@
 .\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
 ```
 
-**潮汐遗迹**　按 V 查看体素的外露面。[编译过程](../docs/process.zh-CN.md#复用潮汐遗迹的面表)解释了 VG 怎样在多帧之间复用这份面表。
+**潮汐遗迹**　按 V 查看体素的外露面。[faces.vg](graphics/tide/faces.vg) 筛出这些面，[view.vg](graphics/tide/view.vg) 为每个面画一个四边形。
 
 ```powershell
 .\vg run examples/graphics/tide/main.vg

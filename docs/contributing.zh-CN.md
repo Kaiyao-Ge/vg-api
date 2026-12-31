@@ -77,7 +77,7 @@ python -m http.server 8000 --bind 127.0.0.1 --directory build/docs
 
 打开 `http://127.0.0.1:8000/vg-api/`。本地预览用当前工作区生成两个版本，分别测试根路径和 `/dev/` 下的页面、搜索和链接。可直接在 GitHub 或安装包中阅读原始 Markdown。
 
-[编译过程](process.zh-CN.md)里的计划由 [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) 调用 `vg check FILE --target vulkan --plan` 生成。四个 `diff` 代码块中的原文必须在示例中恰好出现一次。潮汐遗迹的源码不变，对照 `VG_REUSE=auto` 和 `VG_REUSE=off`。
+[编译过程](process.zh-CN.md)里的计划由 [process.py](https://github.com/Kaiyao-Ge/vg-api/blob/main/docs/site/process.py) 调用 `vg check FILE --target vulkan --plan` 生成。五个 `diff` 代码块各自对比本节链接的第一个 VG 文件的两种写法。每段改动的原文必须在该文件中恰好出现一次。
 
 运行 `python -m unittest tests.test_docs` 核对语言版本、命令行选项、错误编号、库声明、链接、执行计划和示例。设置 `VG_TEST_VULKAN` 后还会离屏运行图形示例。若修改了教程画面，请在有 Vulkan 设备的机器上运行 `python docs/site/tutorial.py`，查看新图片并随教程一起提交。
 

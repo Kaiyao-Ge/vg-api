@@ -2,7 +2,7 @@
 
 [中文](process.zh-CN.md)
 
-A change of one line can add a GPU dispatch, split a render pass or make the CPU wait. The first four examples change the source. The last example keeps the code in [Tidal Ruins](../examples/graphics/tide/README.md) fixed and changes a compiler setting.
+A change of one line can add a GPU dispatch, split a render pass or make the CPU wait. Each example compares two versions of the same source file.
 
 On the [web page](https://kaiyao-ge.github.io/vg-api/process/) you can switch between versions. Hover over a step or its source line to highlight both. You can also use Tab. Expand the JSON below the code to see the corresponding batches from the [Vulkan plan](cli.md#explain). To inspect a complete plan, run the following command from the unpacked `vg` folder or the repository root.
 
@@ -12,7 +12,7 @@ On the [web page](https://kaiyao-ge.github.io/vg-api/process/) you can switch be
 
 A **dispatch** launches a computation on the GPU. A **render pass** groups draws into the same set of images. A **barrier** makes earlier writes visible to later work. In the JSON, `vgNext_p` holds new values of `p`, `vg_dw` represents the local variable `dw` and `vgFault` records errors found at run time.
 
-The plan lists possible work. The tables report [run-time statistics](performance.md#measuring). We ran the first four examples at revision `7ffbf74` on Windows with an RTX 5070, the Vulkan target and default storage. For the graphics examples we used `--headless --frames 10 --device RTX`. A call counted by `host_waits` can return immediately if the GPU has already finished.
+The plan lists possible work. The first four tables report [run-time statistics](performance.md#measuring) measured at revision `7ffbf74` on Windows with an RTX 5070, the Vulkan target and default storage. For the graphics examples we used `--headless --frames 10 --device RTX`. A call counted by `host_waits` can return immediately if the GPU has already finished.
 
 ## Pressure iteration in a fluid solver
 
@@ -160,53 +160,28 @@ The runtime submits a group after 32 queued jobs, or sooner if the CPU needs a r
 
 The plan for `learn` is the same in both versions. The compiler keeps the three sums separate, each with two dispatches. Two scalar updates bring the total to eight per step.
 
-## Reusing the face list in Tidal Ruins
+## Reading an intermediate array in reverse
 
-[faces.vg](../examples/graphics/tide/faces.vg) marks the exposed faces of each block, then filters the candidates in order. The [main loop](../examples/graphics/tide/main.vg) calls `extract()` every frame, even if only the camera moved. What runs on the GPU?
+In [loops.vg](../examples/compute/loops.vg), the first loop doubles 65 numbers and the second adds one to each result. What happens if the second loop reads the numbers in reverse order?
 
-```cpp
-gpu void extract() {
-    parallel for (int i : range(candidates.length())) {
-        int cell = i/6;
-        candidates[i] = exposed(cell%128,cell/128%64,cell/8192,i%6) ? i : -1;
-    }
-    surfaceIds = filter(candidates,validFace);
-}
+```diff
+ gpu void run() {
+     parallel for (int i : range(a.length())) {
+         float x = a[i];
+         scratch[i] = twice(x);
+     }
+     parallel for (int j : range(scratch.length())) {
+-        b[j] = scratch[j] + 1;
++        b[j] = scratch[64 - j] + 1;
+     }
+ }
 ```
 
-| `--bench 2`, 121 frames at 320×180 | `VG_REUSE=auto` | `VG_REUSE=off` |
+| Vulkan plan for `run` | Same index | Reverse order |
 |---|---:|---:|
-| Planned batches in `extract` | 9 | 9 |
-| Dispatches for the whole program | 2740 | 3802 |
-| Draws | 850 | 850 |
-| Render passes | 850 | 850 |
+| Planned dispatches | 1 | 2 |
+| Arrays in the plan | `a`, `b` | `a`, `scratch`, `b` |
 
-Check `examples/graphics/tide/main.vg` with `--plan` and look for the batches whose `function` is `extract`. With the default setting, their [`reuse` fields](performance.md#reusing-a-result-across-calls) explain three cases after the initial build.
+With `scratch[j]`, iteration 0 computes `twice(a[0]) + 1` on its own. VG [fuses the loops](performance.md#which-steps-are-fused) into one `map`. In the JSON, its source location points to the second loop and `scratch` is absent from `arrays`.
 
-- When only the camera moves, the CPU can skip all nine dispatches.
-- When an edit misses, the GPU can set the work count to zero without reporting the miss to the CPU. An indirect dispatch can still count toward `dispatches`. This run had no misses.
-- When `commit` changes a block, `conditional region` lets the first loop revisit just the affected neighborhood. A single change can shift every later face in the list, so the eight `conditional full` batches filter the entire candidate array.
-
-The face list changes on three frames. Frame 0 builds it, frame 60 removes blocks and frame 120 undoes the edit. On each of the other 118 frames the CPU can skip all nine dispatches in `extract`, accounting for the difference of `(121 - 3) × 9 = 1062`. The count alone tells us neither how many invocations ran on the GPU nor how long they took. Reversing the run order gave the same counts and final images, but reversed which version finished faster. These runs show no consistent speedup for the whole program.
-
-We measured revision `7ffbf74` on Windows with an RTX 5070, Vulkan and default storage. The final PNG files were byte-for-byte identical. We compared only the last frame. To repeat the comparison with your compiler, rebuild for each setting and compare the two hashes.
-
-```powershell
-& {
-    $reuse = $env:VG_REUSE
-    $profileSetting = $env:VG_PROFILE
-    try {
-        $env:VG_PROFILE = '1'
-        foreach ($mode in 'auto','off') {
-            $env:VG_REUSE = $mode
-            .\vg run examples/graphics/tide/main.vg --out "build/tide-$mode" -- `
-                --headless --size 320x180 --bench 2 --frames 121 --preview "build/tide-$mode.png"
-            if ($LASTEXITCODE) { throw "VG_REUSE=$mode failed" }
-        }
-        Get-FileHash build/tide-auto.png,build/tide-off.png
-    } finally {
-        $env:VG_REUSE = $reuse
-        $env:VG_PROFILE = $profileSetting
-    }
-}
-```
+With `scratch[64 - j]`, iteration 0 needs the value that iteration 64 produced. The first dispatch writes `scratch` and the second reads it. The program sets only `a[64]` to 64, so reversing the order moves the value 129 from `b[64]` to `b[0]`. The printed value of `b[64]` becomes 1.

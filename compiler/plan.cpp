@@ -5,7 +5,6 @@
 #include "schedule.hpp"
 #include "shapes.hpp"
 #include "streams.hpp"
-#include "turns.hpp"
 #include "versions.hpp"
 
 namespace vg {
@@ -42,7 +41,6 @@ void finalize(Program& program, bool reference) {
   }
   std::vector<Table<Type>> scopes;
   std::vector<Node> coordinates;
-  Table<size_t> nextPacket;
   for (auto& batch : batches) {
     auto& original = coordinates.emplace_back();
     // Capture values by copy, but resolve array identities at the call site.
@@ -57,11 +55,6 @@ void finalize(Program& program, bool reference) {
       auto access = inspect(loop, program.functions);
       if (loop->op == Parallel) checkParallel(program, loop, access, batch.function);
       if (is(loop, Parallel, Scan)) std::tie(loop, access) = versionLoop(program, batch, loop, access, scope);
-      // An indirect command is also a device read, even if the shader never loads the command itself.
-      if (auto slots = program.regions.find(batch.function)) {
-        auto& packets = program.reuse.at(slots->binding).packets;
-        merge(access.uses, packets.at(nextPacket[batch.function]++)->name, "read");
-      }
       if (sequential && integerSum(loop)) {
         loop = serial(program, loop);
         access = inspect(loop, program.functions);
@@ -128,45 +121,11 @@ void finalize(Program& program, bool reference) {
     }
     batches.push_back(fast);
   }
-  if (program.library.has("vgTurn") && program.target == "vulkan" && !sequential) {
-    const size_t all = batches.size();
-    for (size_t i = 0; i < all; ++i)
-      if (batches[i].tests.empty()) turn(program, batches, i, batches[i].fast.value_or(int(i)));
-    // A turned read may have been the last use of its source or the last check that needed a fault ticket.
-    // Keep the binding order and the proofs about stores, which the rewrite leaves alone.
-    for (size_t i = all; i < batches.size(); ++i) {
-      auto& variant = batches[i];
-      auto& access = variant.accesses[0];
-      auto actual = inspect(variant.loops[0], program.functions);
-      actual.writesEach = access.writesEach;
-      actual.conflicts = access.conflicts;
-      access = std::move(actual);
-      auto live = program.live(variant.function);
-      for (auto& [name, type, _] : std::exchange(variant.arrays, {})) {
-        auto mode = access.uses.get(name);
-        if (mode.empty() || (mode == "size" && !live.has(name) && passLength(program, variant, name, type))) continue;
-        variant.arrays.emplace_back(name, type, mode);
-      }
-    }
-    if (batches.size() > all) {
-      Program own;
-      own.target = program.target;
-      program.turner = fresh(program.reserved, "vgTurn");
-      // It gets the source location of the first loop that can use it.
-      auto user = std::ranges::find_if(batches, [](auto& b) { return b.turn.has_value(); });
-      own.functions[program.turner] = program.functions[program.turner] =
-          expanded(program, "vgTurn", user->loops[0]->site);
-      finalize(own, sequential);
-      batches.insert(batches.end(), own.plan.begin(), own.plan.end());
-    }
-  }
   if (!reference && program.target == "vulkan")
     for (size_t i = 0; i < coordinates.size(); ++i) {
       auto& batch = batches[i];
       if (coordinates[i]->op != Parallel) continue;
-      if (batch.turn) batch.scheduleReason = "layout copy variant";
-      else
-        orderShader(batches[batch.fast.value_or(int(i))], coordinates[i], program.functions.at(batch.function).params);
+      orderShader(batches[batch.fast.value_or(int(i))], coordinates[i], program.functions.at(batch.function).params);
     }
   program.plan = batches;
 }

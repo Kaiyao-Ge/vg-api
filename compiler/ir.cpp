@@ -86,16 +86,17 @@ std::string diagnostic(string_view code, string_view message, const Site* site) 
   std::ranges::replace(result, '\0', ' ');  // A NUL would end the message early.
   return result;
 }
-Error::Error(string_view id, string_view reason, const Site* site)
-    : std::runtime_error(diagnostic(id, reason, site)), code(id), message(reason) {
+Diagnostic::Diagnostic(string_view id, string_view reason, const Site* site) : code(id), message(reason) {
   if (!site) return;
   path = site->path;
   function = site->function;
-  lineText = site->text;
   inside = site->inside;
   for (auto label : site->expanded) expanded.emplace_back(label);
   line = site->line, column = site->column, endColumn = column + site->width;
 }
+
+Error::Error(string_view id, string_view reason, const Site* site)
+    : std::runtime_error(diagnostic(id, reason, site)), Diagnostic(id, reason, site) {}
 
 void fail(string_view code, string_view message, const Site* site) { throw Error(code, message, site); }
 
@@ -397,9 +398,6 @@ std::vector<std::string> Batch::storagePlan() const {
   for (auto& access : accesses)
     for (auto& [pair, _] : access.conflicts)
       result.push_back(join("check writers ", pair.first, " / ", pair.second, " (possible conflict at dispatch)"));
-  if (turn) result.push_back(join("read ", turn->array->name, " from a copy with rows and columns exchanged in kernel=",
-                                  turn->variant, " if the runtime expects a gain"));
-  for (auto& [name, reason] : refused) result.push_back(join("read ", name, " across its rows (", reason, ")"));
   return result;
 }
 

@@ -34,6 +34,7 @@ Program compile(string_view input, Place end, const Options& options) {
   parser.parse(options.exports);
   if (options.nativeHeader) *options.nativeHeader = header(parser);
   auto program = parser.bind(options.fuse);
+  checkSteady(program);
   if (end >= Place::Access) checkProgram(program, options.reference);
   if (end >= Place::Streams) lowerStreams(program), keepElements(program, joinLoops(program));
   if (end >= Place::Logical) share(program);

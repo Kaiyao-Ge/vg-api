@@ -1041,9 +1041,6 @@ ComputeShader computeShader(const Program& program, const Interface& interface, 
     auto inner = Nodes{let(index, element(vertices, i))} + loop->body;
     if (mode == "read_write") inner.push_back(store(vertices, i, index));
     body = {let(i, lane), assign(iteration(), i), when(binary(Less, i, make(Length, I32, {vertices})), inner)};
-  } else if (module.shared.has("vgFirst")) {
-    body = Nodes{stop(lane, builtin("vgCount")), let(index, binary(Add, lane, builtin("vgFirst"))),
-                 stop(index, source), assign(iteration(), index)} + flat->body;
   } else if (tile) {
     module.group[0] = TILE[0], module.group[1] = TILE[1];
     Node y = loop->args[0]->args[0], x = loop->args[0]->args[1], height = source->args[0], width = source->args[1];

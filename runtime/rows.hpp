@@ -154,6 +154,17 @@ private:
   }
 
 public:
+  // Host arithmetic can depend on rounding, exception masks and denormal handling.
+  // Sticky exception flags are results of earlier operations, not control bits.
+  static std::optional<uint64_t> controls() {
+    if (!parallel) return {};
+#if defined(_M_X64) || defined(__x86_64__)
+    return mode() & ~0x3fu;
+#else
+    return mode();
+#endif
+  }
+
   int run(int rows, int cols, int cost, void* context, Kernel kernel) noexcept {
     return dispatch(rows, cols, cost, context, kernel, nullptr);
   }

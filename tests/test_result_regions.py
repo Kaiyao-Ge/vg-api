@@ -1,11 +1,4 @@
 """One implementation can have different inputs, live outputs and missing intermediate values."""
-import json
-import os
-from pathlib import Path
-import subprocess
-import tempfile
-from unittest.mock import patch
-
 from . import tools
 from .differential import observe
 from .gpu import APPLICATIONS, GpuTest
@@ -26,21 +19,11 @@ cpu void show() { for (int i=0;i<7;++i) print(b[i]); }
 """
 
 
-def plan_for(source, name):
-    with tempfile.TemporaryDirectory() as tmp:
-        file = Path(tmp) / "main.vg"
-        file.write_text(source, encoding="utf8")
-        data = subprocess.check_output([tools.VG, "check", file, "--target", "vulkan", "--plan", "--json"])
-        return next(b for b in json.loads(data)["entries"][0]["plan"] if b["function"] == name)
-
-
-@patch.dict(os.environ, VG_REUSE="region")
 class ResultRegionsTest(GpuTest):
-    def compare(self, source, values):
+    def compare(self, source, values, error=None):
         for target in APPLICATIONS:
-            for mode in ("region", "off"):
-                with self.subTest(target=target, mode=mode), patch.dict(os.environ, VG_REUSE=mode):
-                    self.assertEqual(observe(source, target, {"fuse": False}), (values, None))
+            with self.subTest(target=target):
+                self.assertEqual(observe(source, target, {"fuse": False}), (values, error))
 
     def test_fresh_and_retained(self):
         code = PAIR + """cpu void main() {
@@ -61,11 +44,7 @@ class ResultRegionsTest(GpuTest):
                         "diff(x,&d);", "diff(x,&keep);").replace("diff(d,&y);", "diff(keep,&y);")
                 plan = parse(source, fuse=False)
                 self.assertEqual(sum(batch.function == "diff" for batch in plan.plan), 1)
-                bindings = [r for r in plan.reuse.values() if r.function == "diff"]
-                self.assertEqual([(r.before,r.after) for r in bindings], [(0,1) if retained else (1,2), (0,2)])
-                self.assertFalse(any(r.transient in plan.arrays for r in bindings))
                 self.compare(source, expected)
-        self.assertEqual([r["expand"] for r in plan_for(code, "diff")["bindings"]], [[1,2],[0,2]])
 
     def test_private_storage_does_not_need_a_full_clear(self):
         if "vulkan" not in APPLICATIONS:
@@ -88,21 +67,18 @@ cpu void main() {
     edit(3,9); curvature(other,&out); print(out[3]); curvature(a,&b); print(b[3]);
     other[3]=1; curvature(other,&out); print(out[3]); curvature(a,&b); print(b[3]);
 }"""
-        self.assertEqual(len(parse(code, fuse=False).reuse), 4)
         self.compare(code, [1,2,2,4,-9,4])
 
     def test_observed_local_is_complete(self):
         code = PAIR.replace("diff(d,&y);", "print(d[1]); diff(d,&y);") + """cpu void main() {
     curvature(a,&b); edit(4,9); curvature(a,&b); print(b[4]);
 }"""
-        self.assertFalse(any(r.transient for r in parse(code, fuse=False).reuse.values()))
         self.compare(code, [1,1,0])
 
     def test_float_temporary(self):
         code = PAIR[:PAIR.index("cpu void show")].replace("Array<int>", "Array<float>").replace(
             "={0,1,3,6,10,15,21}", "(7)").replace("int v)", "float v)").replace("? 0 :", "? 0.0 :")
         code += "cpu void main() { curvature(a,&b); edit(3,9.0); curvature(a,&b); print(int(b[3])); }"
-        self.assertEqual([(r.before,r.after) for r in parse(code, fuse=False).reuse.values()], [(1,2),(0,2)])
         self.compare(code, [9])
 
     def test_other_input_stays_independent(self):
@@ -115,7 +91,6 @@ cpu void main() {
     edit(3); stage(); add(); print(y[3]);
     b[1]=9; edit(4); stage(); add(); print(y[1]); print(y[4]);
 }"""
-        self.assertEqual(parse(code, fuse=False).reuse["add"].publisher, "edit")
         self.compare(code, [1,6,10,6])
 
     def test_join_does_not_consume_a_siblings_change(self):
@@ -153,7 +128,6 @@ gpu void step(Array<int> src, int k, Array<int>& dst) {
 }
 cpu void main() { for(int i=0;i<3;++i) { z[0]=i; totals(); step(x,total,&y); print(y[1]); } }"""
         self.compare(code, [15, 16, 17])
-        self.assertIn("k", plan_for(code, "step")["result"]["inputs"])
 
     def test_repeated_writer(self):
         code = """Array<int,2> x(64,64);
@@ -179,14 +153,5 @@ cpu void main() { step(); print(y[1]); for(int i=0;i<2;++i) relax(&x); step(); p
     linear(x,w,0,1,&y); print(int(y[0,0,0])); print(int(y[1,0,0]));
     linear(x,w,0,0,&y); print(int(y[1,0,0]));
 }"""
-        plan = parse(code, fuse=False)
-        self.assertNotIn("linear", plan.reuse)
-        self.assertNotIn("linear", plan.results)
         self.compare(code, [11,-7,11,25,25])
-        self.compare_failure(code.replace("linear(x,w,0,1", "linear(x,w,0,2"))
-
-    def compare_failure(self, source):
-        for target in APPLICATIONS:
-            for mode in ("off", "region"):
-                with patch.dict(os.environ, VG_REUSE=mode):
-                    self.assertEqual(observe(source, target, {"fuse": False}), ([11,-7], "E0201"))
+        self.compare(code.replace("linear(x,w,0,1", "linear(x,w,0,2"), [11,-7], "E0201")

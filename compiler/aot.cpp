@@ -89,11 +89,17 @@ struct Generator {
   Table<Val> slots = {}, lengths = {};
   Table<std::array<Val, 3>> slices = {};  // The elements, live length and capacity of each array of a kernel.
   Val ctx = {}, state = {}, data = {}, runtime = {}, imports = {}, mark = {}, lane = {};
+  string_view output = {};
+  bool publishesLength = false;
   Table<Val> globals = {}, bound = {};
   Builder entry = {}, b = {};
   const Region *breaks = nullptr, *continues = nullptr;
   Vals marks = {};
   std::pair<Val, Region*> returning = {};
+  // A marked assignment may expand to several statements for a record.
+  const Site* request = nullptr;
+  Val history = {};
+  Region* hit = nullptr;
 
   void prepareTypes() {
     types.rows = {{I32, WHOLE}, {F32, REAL}, {BOOL, I1}, {VOID, NONE}, {STRING, POINTER}, {I64, WIDE}};
@@ -146,6 +152,7 @@ struct Generator {
   Val origin(Node node) { return node->site ? string(node->site->show()) : nothing; }
 
   void start(Symbol& fn, bool inKernel = false) {
+    output = {};
     kernel = inKernel, slots = {}, slices = {}, globals = {}, bound = {}, ctx = fn.args[0];
     entry = {&fn, &fn.block("entry")}, b = {&fn, &fn.block("body")};
     // Matches Program::Context. Load once per function, never per element.
@@ -250,12 +257,6 @@ struct Generator {
     return b.op(at->op == Add ? "add" : at->op == Sub ? "sub" : "mul", left, right);
   }
 
-  void invalidate(Node array) {
-    if (slots.has(array->name)) return;  // A local may hide a global array.
-    for (auto& [_, r] : p.reuse)
-      if (r.inputs.has(array->name) || r.outputs.has(array->name)) b.store(zero, global(r.state->name));
-  }
-
   Val access(Node node) {
     Node a = node->args[0], value = node->args.size() > 2 ? node->args[2] : Node();
     Type kind = a->type->element;
@@ -280,7 +281,6 @@ struct Generator {
     const Val array = expr(a), raw = b.cast("bitcast", cell, POINTER), site = origin(node);
     const Val size = whole(launches.types.at(kind).size);
     rt("access", NONE, Vals{array} + at + Vals{whole(offset), size, raw, whole(bool(value)), site});
-    if (value) invalidate(a);  // Evaluating the right-hand side could have refreshed the result.
     return value ? Val() : b.load(cell);
   }
 
@@ -342,6 +342,9 @@ struct Generator {
         if (node->type->image()) return image(node);
         const int rank = node->type->rank;
         const Vals shape = exprs(a.first(rank));
+        if (!output.empty() && output == name)
+          return allocate(node->type, shape, a[0]->op == Capacity ? nothing : origin(node), "Data", "Overwrite",
+                          b.fn->args.back(), publishesLength);
         auto use = int(a.size()) > rank ? a[rank]->name.substr(a[rank]->name.find("::") + 2) : "Host";
         return allocate(node->type, shape, a[0]->op == Capacity ? nothing : origin(node), "Data", use);
       }
@@ -496,10 +499,11 @@ struct Generator {
     throw std::runtime_error(join("No LLVM for ", entry.name));
   }
 
-  Val allocate(Type kind, const Vals& shape, Val site = nothing, string_view role = "Data", string_view use = "Host") {
+  Val allocate(Type kind, const Vals& shape, Val site = nothing, string_view role = "Data", string_view use = "Host",
+               Val prior = nothing, bool publish = false) {
     auto& layout = launches.types.at(kind->element);
     const Val size = whole(layout.align(layout.size));
-    return rt("alloc", POINTER, packed(shape) + Vals{size, site, code(ROLE, role), code(USE, use)});
+    return rt("alloc", POINTER, packed(shape) + Vals{size, site, code(ROLE, role), code(USE, use), prior, whole(publish)});
   }
 
   // Images. A program holds handles, as for arrays.
@@ -658,7 +662,42 @@ struct Generator {
     return fn.result == VOID ? Val() : text ? result : b.load(to);
   }
 
-  Val invoke(Node node) {
+  // Record only the defined fields, never padding bytes or device contents.
+  void key(Type kind, Val value) {
+    // A scalar forwarded between kernels occupies a one-element array. Key
+    // its current handle exactly like any other array, without a CPU read.
+    if (value.kind == POINTER) return void(call("vg_key_array", NONE, {history, value}));
+    if (auto record = p.records.find(kind->name)) {
+      int i = 0;
+      for (auto& [_, field] : *record) key(field, b.extract(value, 2 * i++));
+    } else if (isVector(value.kind)) {
+      for (auto x : parts(value)) key(kind == MAT4 ? VEC4 : F32, x);
+    } else {
+      Val bits = value.kind == REAL ? b.cast("bitcast", value, WHOLE) : cast(value, WHOLE);
+      call("vg_key_int", NONE, {history, bits});
+    }
+  }
+
+  void outputKey(const Steady& result) {
+    call("vg_outputs", NONE, {history});
+    for (Node target : result.targets) key(target->type, expr(target));
+  }
+
+  void lookup(Node node, const Vals& args) {
+    const auto& c = p.steadyCalls.at(request);
+    call("vg_begin_key", NONE, {history, string(c.producer)});
+    for (size_t i = 0; i < args.size() - c.outputs; ++i) key(node->args[i]->type, args[i]);
+    for (Node global : c.globals) key(global->type, expr(global));
+    outputKey(p.steady.at(c.id));
+    const Val same = call("vg_reuse", WHOLE, {history});
+    hit = &b.fn->block();
+    auto& compute = b.fn->block();
+    b.branch(b.compare('s', NotEqual, same, zero), *hit, compute);
+    b.block = &compute;
+    request = nullptr;
+  }
+
+  Val invoke(Node node, Val destination = nothing) {
     auto fn = p.functions.find(node->name);
     Vals args;
     for (size_t i = 0; i < node->args.size(); ++i) {
@@ -667,6 +706,7 @@ struct Generator {
     }
     // Row exclusivity is checked only after every argument has passed its bounds checks.
     for (Node check : node->body) expr(check);
+    if (request && request == node->site && p.steadyCalls.at(request).producer == node->name) lookup(node, args);
     if (node->name == "print") {
       Type kind = node->args[0]->type;
       if (kind == BOOL) kind = I32, args = {cast(args[0], WHOLE)};
@@ -684,6 +724,22 @@ struct Generator {
       return b.load(to);
     }
     if (node->site) rt("enter", NONE, {string(node->site->label())});
+    if (!fn->output.empty()) {
+      // The old destination may itself be an argument or a global read by a nested helper.
+      auto exclude = [&](Val value) {
+        destination = b.select(b.compare('u', Equal, destination, value), nothing, destination);
+      };
+      if (destination.ref != nothing.ref) {
+        for (size_t i = 0; i < args.size(); ++i)
+          if (fn->params[i]->type->array()) exclude(args[i]);
+        Set<> seen;
+        for (auto& [name, _] : helpers(p, fn->body))
+          for (Node n : walk(p.steps(name)))
+            if (n->op == Var && n->type->array() && p.arrays.has(n->name) && fields.has(n->name) && seen.add(n->name))
+              exclude(get(n->name));
+      }
+      args.push_back(destination);
+    }
     const Val result = fn->external ? external(node->name, *fn, args) : b.call(function(node->name), Vals{ctx} + args);
     if (node->site) rt("leave", NONE);
     return result;
@@ -691,7 +747,45 @@ struct Generator {
   Symbol& function(string_view name) { return *module.known.at(text("fn.", name)); }
 
   bool creates(Nodes body) {
-    return holds(body) || (!kernel && std::ranges::any_of(walk(body), [](Node n) { return n->type == STRING; }));
+    return holds(body) || (!kernel && std::ranges::any_of(walk(body), [&](Node n) {
+      return n->type == STRING || declaration(n);
+    }));
+  }
+
+  const Steady* declaration(Node n) {
+    if (n->op == Let)
+      for (auto& [_, result] : p.steady)
+        if (!result.global && !result.targets.empty() && n->args[0]->name == result.targets.front()->name) return &result;
+    return nullptr;
+  }
+
+  Val record(const Steady& result) {
+    auto name = result.name;
+    if (std::ranges::count_if(p.steady, [&](auto& row) { return row.second.name == result.name; }) > 1)
+      name = text(name, "@", result.site->file, ".", result.site->line, ".", result.site->column);
+    return rt("steady", POINTER, {string(name), whole(result.global)});
+  }
+
+  void steady(Node s, const SteadyCall& c) {
+    const auto& result = p.steady.at(c.id);
+    history = result.global ? record(result) : get(text("@steady.", result.targets.front()->name));
+    if (!c.reason.empty()) {
+      call("vg_rejected", NONE, {history, string(c.reason)});
+      return scope(s->body);
+    }
+    // An early exit at the call skips all its generated field assignments.
+    // Release argument temporaries on both paths, including any nested marks.
+    const Val start = rt("mark", WHOLE);
+    request = s->site;
+    auto outer = slots;
+    statements(s->body);
+    slots = std::move(outer);
+    if (!hit) throw std::logic_error(join("Lost steady call to ", c.producer));
+    outputKey(result);
+    call("vg_commit_key", NONE, {history});
+    b.branch(*hit);
+    b.block = std::exchange(hit, nullptr);
+    rt("release", NONE, {start, nothing});
   }
   // Returns true if this code creates handles of arrays, images or meshes on the CPU.
   bool holds(Nodes body) {
@@ -747,6 +841,11 @@ struct Generator {
   }
 
   void statement(Node s) {
+    if (!kernel && !p.steady.empty()) {
+      if (auto decl = declaration(s)) local(text("@steady.", decl->targets.front()->name), record(*decl));
+      if (s->op == vg::Block && !s->name.empty())
+        if (auto c = p.steadyCalls.find(s->site); c && c->id == s->name) return steady(s, *c);
+    }
     if (s->op == For && !kernel) {
       if (p.target == "native" && repeated(s)) return;
       if (auto span = continuous(s)) return window(s, *span);
@@ -775,7 +874,6 @@ struct Generator {
       b.store(rt("window", POINTER, {first, size}), item);
       return b.compare('u', NotEqual, b.load(item), nothing);
     }, [&] {
-      if (span.write) invalidate(span.array);
       b.store(zero, k);
       loop([&] {
         const Val at = b.load(k);
@@ -804,6 +902,10 @@ struct Generator {
           return void(rtAt("rebind", NONE, {target, value}, s));
         }
         if (args[0]->type->objects()) return void(call("vg_objects_assign", NONE, exprs(args)));
+        if (args[0]->op == Var && args[0]->type->array() && args[1]->op == vg::Call) {
+          const Val target = expr(args[0]);
+          return void(rtAt("rebind", NONE, {target, invoke(args[1], target)}, s));
+        }
         if (args[0]->type->resource()) return void(rtAt("rebind", NONE, exprs(args), s));
         const Val value = expr(args[1]);
         return b.store(value, address(args[0]));
@@ -872,7 +974,6 @@ struct Generator {
       if (!array.second.node) shared[name] = {array.first, array.second.number.value_or(0)};
     for (auto& [name, array] : shared) globalVariable(name, array.first);
     for (auto& [name, value] : p.values) globalVariable(name, value->type);
-    for (auto& [_, r] : p.reuse) globalVariable(r.state->name, I32);
     const auto meshes = usedMeshes(p);
     for (auto name : meshes) globalVariable(name, vg::type("Mesh"));
     std::string members;
@@ -885,12 +986,12 @@ struct Generator {
       std::vector<Kind> params{POINTER};
       for (Node q : fn.params)
         params.push_back(fn.writable.has(q->name) && !q->type->resource() ? pointer(type(q->type)) : type(q->type));
+      if (!fn.output.empty()) params.push_back(POINTER);
       module.function(text("fn.", name), type(fn.result), params, "internal");
     }
     for (auto name : functions) define(name, p.functions.at(name), use);
 
     start(module.function("vg_entry", NONE, {POINTER}, "internal"));
-    for (auto& [_, r] : p.reuse) b.store(zero, global(r.state->name));
     if (vulkan) {
       rt("check_size", NONE, {whole(launches.size)});
       for (auto& [name, place] : launches.globals)
@@ -935,90 +1036,12 @@ struct Generator {
     finish();
   }
 
-  struct Binding {
-    Val flag, mode;
-    Table<Val> selected;
-  };
-
-  // The VG arguments have already been evaluated. Match their actual slots
-  // to a state address and command handles, then run the common body once.
-  Binding bindEntry(string_view name) {
-    Binding result;
-    auto region = p.regions.find(name);
-    auto layout = region ? &p.reuse.at(region->binding) : nullptr;
-    Table<Val> commands;
-    for (auto& [key, r] : p.reuse) {
-      if (r.function != name) continue;
-      auto flag = global(r.state->name);
-      if (r.actual.empty()) {
-        result.flag = flag;
-        break;
-      }
-      Val match = truth(true);
-      for (auto& [slot, object] : r.actual) {
-        if (object == r.transient) continue;
-        auto same = b.compare('u', Equal, get(slot), b.load(global(object)));
-        match = b.op("and", match, same);
-      }
-      result.selected[key] = match;
-      if (result.flag.ref.empty()) {
-        // An unmatched invocation always does the complete computation.
-        result.flag = entry.local(WHOLE);
-        b.store(zero, result.flag);
-      }
-      result.flag = b.select(match, flag, result.flag);
-      for (size_t i = 0; i < r.packets.size(); ++i) {
-        auto slot = layout->packets.at(i)->name;
-        auto& command = commands[slot];
-        if (command.ref.empty()) command = b.load(global(slot));
-        command = b.select(match, b.load(global(r.packets[i]->name)), command);
-      }
-    }
-    result.mode = b.load(result.flag);
-    if (layout) local(layout->state->name, result.mode);
-    for (auto& [slot, value] : commands) local(slot, value);
-    return result;
-  }
-
-  void advanced(string_view writer, Val mode, Val selected = {}) {
-    // A second write loses the first command. Each consumer advances independently.
-    for (auto& [_, r] : p.reuse) {
-      auto kind = r.writers.find(writer);
-      if (!kind && r.publisher != writer) continue;
-      Val flag = global(r.state->name), old = b.load(flag), next = zero;
-      if (r.publisher == writer) {
-        // Every descendant loses its pending command. A clean result
-        // stays clean until its immediate parent actually runs.
-        next = b.select(b.compare('s', Equal, old, whole(2)), zero, old);
-      } else if (*kind && !r.packets.empty()) {
-        Val ready = b.compare('s', Equal, old, one);
-        if (!r.publisher.empty()) ready = b.op("and", ready, b.compare('s', Equal, mode, whole(2)));
-        next = b.select(ready, whole(*kind), zero);
-      }
-      b.store(selected.ref.empty() ? next : b.select(selected, next, old), flag);
-    }
-  }
-
-  Val needed(string_view name, const ResultInputs& key) {
-    rt("result", NONE, {string(name)});
-    for (auto input : key.inputs) rt("input", NONE, {get(input), one});
-    for (auto shape : key.shapes) rt("input", NONE, {get(shape), zero});
-    for (auto scalar : key.scalars) {
-      Val value = get(scalar);
-      if (value.kind == I1) value = b.cast("zext", value, WHOLE);
-      rt("scalar", NONE, {spill(value), whole(4)});
-    }
-    for (auto output : key.outputs) rt("output", NONE, {get(output)});
-    rt("domain_of", NONE, {get(key.domain)});
-    auto window = launches.changes.find(name);
-    return b.compare('s', NotEqual, rt("needed", WHOLE,
-                      {whole(window ? window->before : -1), whole(window ? window->after : -1)}), zero);
-  }
-
   void define(string_view name, const Function& fn, const Uses& use) {
     const bool vulkan = p.target == "vulkan", marked = !fn.entry() || vulkan || p.exports.has(name);
     auto& to = function(name);
     start(to);
+    output = fn.output;
+    publishesLength = !output.empty() && p.lengths.has({name, output});
     if (marked) mark = rt("mark", WHOLE);
     for (size_t i = 0; i < fn.params.size(); ++i) {
       Node q = fn.params[i];
@@ -1028,24 +1051,9 @@ struct Generator {
     if (auto before = p.entering.find(name))
       for (Node s : *before) statement(s);
     if (fn.entry()) {
-      const bool result = p.reuse.has(name);
-      Binding binding;
-      if (result) {
-        binding = bindEntry(name);
-        rt("selected", NONE, {string(name), binding.mode});
-      }
-      auto run = [&] {
-        if (vulkan) launchAll(name);
-        else for (size_t i = 0; i < p.plan.size(); ++i)
-          if (p.plan[i].function == name) dispatch(int(i), p.plan[i], fn);
-        if (binding.selected.empty()) advanced(name, binding.mode);
-        else for (auto& [key, selected] : binding.selected) advanced(key, binding.mode, selected);
-        if (result) b.store(one, binding.flag);
-      };
-      if (result) b.when(b.compare('s', NotEqual, binding.mode, one), run);
-      else if (auto key = p.results.find(name))
-        b.when(needed(name, *key), [&] { run(); rt("complete", NONE); });
-      else run();
+      if (vulkan) launchAll(name);
+      else for (size_t i = 0; i < p.plan.size(); ++i)
+        if (p.plan[i].function == name) dispatch(int(i), p.plan[i], fn);
     } else {
       if (name == "main" && graphics(p) && !interactive(p)) rt("next", WHOLE);
       if (vulkan) statements(each(fn.body, [&](Node s) { return localUses(s, name, use); }));
@@ -1065,23 +1073,6 @@ struct Generator {
     }
   }
 
-  // A conditional store may not execute, but a single host-known address
-  // bounds every successful write. Never evaluate an index on the host.
-  Node pointWrite(const Batch& batch, string_view key) {
-    auto& fn = p.functions.at(batch.function);
-    if (fn.body.size() != 1 || !batch.versions.empty()) return {};
-    auto loop = fn.body.front();
-    if (loop->op != Parallel || loop->args[1]->op != Literal || integer(loop->args[1]) != 1 ||
-        contains(loop, Assign, Merge, Publish, Call)) return {};
-    Node at;
-    for (Node n : walk(loop->body))
-      if (n->op == Store && n->args[0]->name == key) {
-        if (at) return {};
-        at = n->args[1];
-      }
-    return at && at->type == I32 && (is(at, Literal) || has(fn.params, at)) ? at : Node{};
-  }
-
   // Give the launch its own outputs before any of them is written.
   void prepare(const Batch& batch, Val n, const Table<Val>& known, const Vals& shape = {}) {
     auto& access = batch.accesses[0];
@@ -1092,9 +1083,7 @@ struct Generator {
     for (auto& [key, kind, mode] : given) {
       if (!writes(mode)) continue;
       Val extent = whole(-1);
-      // A packet may cover only part of the array. Keep old elements even if a snapshot requires detaching.
-      if (!p.regions.has(batch.function) && mode == "write" && access.writesEach.has(key) &&
-          is(count, Length, Literal, Range)) {
+      if (mode == "write" && access.writesEach.has(key) && is(count, Length, Literal, Range)) {
         extent = n;
         // Another parameter may read the old contents through the same handle.
         for (auto& [other, t, use] : given)
@@ -1103,9 +1092,7 @@ struct Generator {
             extent = b.select(same, whole(-1), extent);
           }
       }
-      auto at = kind->name == "Array" && kind->rank == 1 ? pointWrite(batch, key) : Node{};
-      if (at) rt("edit_at", NONE, {get(key), expr(at)});
-      else rt("edit", NONE, {get(key), extent});
+      rt("edit", NONE, {get(key), extent});
     }
     for (auto& [key, version] : batch.versions) {
       auto& [previous, preserve] = version;
@@ -1160,45 +1147,11 @@ struct Generator {
   // Vulkan: the runtime gets the number of a shader, its arrays, its images and its push constants.
   void launchAll(string_view name) {
     for (auto& [key, length] : launches.hidden.at(name)) local(key, expr(length));
-    arguments(name);
-    auto region = p.regions.find(name);
-    auto r = region ? &p.reuse.at(region->binding) : nullptr;
-    size_t next = 0;
-    for (size_t i = 0; i < p.plan.size(); ++i)
-      if (auto& batch = p.plan[i]; batch.function == name && batch.tests.empty())
-        levels(batch, [&] {
-          Val command;
-          if (r && !r->packets.empty()) {
-            Val indirect = b.compare('s', Equal, get(r->state->name), whole(2));
-            command = b.select(indirect, expr(r->packets.at(next++)), nothing);
-          }
-          launch(int(i), batch, command);
-        });
-  }
-
-  void arguments(string_view name) {
     for (auto& [key, place] : launches.entries.at(name))
       rt("store", NONE, {whole(place.at), whole(place.size), spill(get(key))});
-  }
-
-  // Returns a handle to the copy that the launch can read, or a null pointer.
-  Val turned(const Batch& batch, Val n) {
-    auto& turn = *batch.turn;
-    Val safe = b.compare('s', Greater, n, zero);
-    for (Node test : turn.tests) safe = b.op("and", safe, expr(test));
-    return b.choose(safe, [&] {
-      const Val rows = expr(turn.rows), base = expr(turn.base), step = expr(turn.step), from = expr(turn.array);
-      const Val columns = expr(turn.columns);
-      // Reserve the buffers needed even if the copy does not fit. No bindings cross the nested launch.
-      for (auto& [key, type, mode] : (batch.fast ? p.plan[*batch.fast] : batch).arrays)
-        if (!type->image()) rt("bind", NONE, {get(key), code(ACCESS, mode), zero});
-      const Val copy = rt("turned", POINTER, {from, base, step, rows, columns, n});
-      b.when(b.compare('s', NotEqual, rt("stale", WHOLE), zero), [&] {
-        b.call(function(p.turner), {ctx, from, base, step, rows, copy});
-        arguments(batch.function);  // Both functions store their arguments in the same place.
-      });
-      return copy;
-    }, [&] { return nothing; });
+    for (size_t i = 0; i < p.plan.size(); ++i)
+      if (auto& batch = p.plan[i]; batch.function == name && batch.tests.empty())
+        levels(batch, [&] { launch(int(i), batch); });
   }
 
   // Climb until one block remains, or descend adding the carries of each level.
@@ -1263,7 +1216,7 @@ struct Generator {
       rt("check_output", NONE, {get(key), command, n, site});
   }
 
-  void launch(int number, const Batch& batch, Val packet) {
+  void launch(int number, const Batch& batch) {
     Val n = zero;
     Vals command{nothing, nothing}, shape = packed({zero});
     Table<const Site*> cubes;
@@ -1285,12 +1238,12 @@ struct Generator {
         const Val all = b.load(global(scratch->name));  // The local name still holds the prefix of the last launch.
         local(scratch->name, rt("partials", POINTER, {expr(scratch->args[0]), all, n, whole(GROUP_SIZE)}));
       }
-      auto bind = [&](int shader, Val copy = {}) {
+      auto bind = [&](int shader) {
         const auto& selected = p.plan[shader];
         if (auto ticket = launches.tickets[shader])
           rt("store", NONE, {whole(*ticket), whole(4), spill(rt("ticket", WHOLE, shape))});
         for (auto& [key, _, mode] : selected.arrays) {
-          const Val array = batch.turn && shader == batch.turn->variant && key == batch.turn->copy->name ? copy : get(key);
+          const Val array = get(key);
           if (auto at = launches.parts.at(selected.function).find(key)) {
             rt("store", NONE, {whole(*at), whole(4), spill(call("vg_base", WHOLE, {array}))});
             rt("store", NONE, {whole(*at + 4), whole(4), spill(call("vg_capacity", WHOLE, {array}))});
@@ -1300,31 +1253,14 @@ struct Generator {
         }
         return whole(shader);
       };
-      auto checked = [&] {
-        const int reader = batch.fast.value_or(number);
-        if (!batch.turn) return bind(reader);
-        const Val held = rt("mark", WHOLE);
-        const Val copy = turned(batch, n);
-        const Val shader = b.choose(b.compare('u', NotEqual, copy, nothing),
-                                    [&] { return bind(batch.turn->variant, copy); }, [&] { return bind(reader); });
-        // The binding owns its view now. A later launch in this function may need to evict the cached copy.
-        rt("release", NONE, {held, nothing});
-        return shader;
-      };
       Val safe = truth(true);
       if (batch.fast)
         for (Node test : p.plan[*batch.fast].tests) safe = b.op("and", safe, expr(test));
-      const Val shader = batch.fast ? b.choose(safe, checked, [&] { return bind(number); }) : checked();
+      const Val shader = batch.fast ? b.choose(safe, [&] { return bind(*batch.fast); }, [&] { return bind(number); })
+                                    : bind(number);
       for (Node target : drawnTargets(batch)) rt("edit", NONE, {expr(target), whole(-1)});
       for (auto& [key, _] : batch.resources) rt("bind_name", NONE, {string(key), get(resource(key))});
-      if (!packet.ref.empty()) command = {packet, packet};
-      Val work = n;
-      if (auto window = launches.changes.find(batch.function)) {
-        work = rt("work", WHOLE, {n});
-        rt("store", NONE, {whole(window->at), whole(4), spill(rt("work", WHOLE, {zero}))});
-        rt("store", NONE, {whole(window->at + 4), whole(4), spill(work)});
-      }
-      rt("launch", NONE, Vals{shader, work} + command + Vals{string(batch.function)} + shape);
+      rt("launch", NONE, Vals{shader, n} + command + Vals{string(batch.function)} + shape);
       commit(batch);
     };
     if (loop->op == Reduce && count->args[0]->op == Partials)
@@ -1405,11 +1341,6 @@ struct Generator {
     if (batch.schedule) prepareOwners(batch);
     const auto scalars = captures(p, fn, loop);
     Vals actuals{ctx, n};
-    if (launches.changes.has(batch.function)) {
-      Val first = rt("work", WHOLE, {zero});
-      actuals[1] = b.op("add", first, rt("work", WHOLE, {n}));
-      actuals.push_back(first);
-    }
     for (auto& [key, _, mode] : batch.arrays) {
       const Val handle = get(key);
       actuals.push_back(mode == "size" || p.countOnly.has(key) ? nothing : call("vg_address", POINTER, {handle, zero}));
@@ -1474,8 +1405,6 @@ struct Generator {
       rows(int(&batch - p.plan.data()), batch, fn, index(launch->args[1]), steps);
       // After an even number of writes the result is already in the caller's buffer.
       b.when(b.cast("trunc", steps, I1), [&] { commit(batch); });
-      // The batched path bypasses define(), including its writer notification.
-      advanced(invoke->name, zero);
       rt("release", NONE, {mark, nothing});
     }, [&] {
       slots = std::move(outer);
@@ -1621,11 +1550,10 @@ struct Generator {
     lengths = {};
     const Val* arg = &fn.args[1];
     const Val n = *arg++;
-    const Val firstLane = launches.changes.has(p.plan[number].function) ? *arg++ : zero;
     for (auto& [name, _, mode] : arrays) slices[name] = {arg[0], arg[1], arg[2]}, arg += 3;
     for (auto name : scalars) local(name, *arg++);
 
-    const Val cursor = local(slotName(loop->args[0]), firstLane);
+    const Val cursor = local(slotName(loop->args[0]), zero);
     const bool reduce = is(loop, Reduce, Scan);
     Node last = loop->body.empty() ? Node() : loop->body.back(), term = reduce ? last->args[2] : Node();
     Val total, output;

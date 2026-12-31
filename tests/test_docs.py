@@ -130,11 +130,11 @@ class DocsTest(unittest.TestCase):
     def test_diagnostics(self):
         codes = {code for folder in ("compiler", "runtime", "lib") for path in (tools.HERE / folder).rglob("*")
                  if path.suffix in (".cpp", ".hpp", ".h", ".c", ".mm")
-                 for code in re.findall(r"\bE\d{4}\b", path.read_text(encoding="utf8"))}
+                 for code in re.findall(r"\b[EW]\d{4}\b", path.read_text(encoding="utf8"))}
         for language in site_build.LANGUAGES:
             with self.subTest(language=language):
                 text = (DOCS / f"errors{language}.md").read_text(encoding="utf8")
-                self.assertCountEqual(re.findall(r"^### (E\d{4}) ", text, re.M), codes)
+                self.assertCountEqual(re.findall(r"^### ([EW]\d{4}) ", text, re.M), codes)
 
     def test_library_reference_is_complete(self):
         source = "\n".join(path.read_text(encoding="utf8") for path in tools.LIB.glob("*.vg"))
@@ -158,39 +158,40 @@ class DocsTest(unittest.TestCase):
     def test_versions_show_their_steps(self):
         for language in site_build.LANGUAGES:
             pages = {}
-            for program, entry, versions in process.examples(language):
-                name = program.relative_to(tools.EXAMPLES).as_posix()
+            for entry, versions in process.examples(language):
+                name = entry.relative_to(tools.EXAMPLES).as_posix()
                 self.assertEqual(len(versions), 2, name)
+                self.assertNotEqual(versions[0][1], versions[1][1], name)
                 pages[name] = []
                 for label, *made in versions:
                     with self.subTest(example=name, version=label, language=language):
-                        html = process.version(program, entry, *made, language)
+                        html = process.version(entry, *made, language)
                         pages[name].append(html)
                         steps = re.findall(r'<li tabindex="0" data-line="(\d+)"', html)
                         lines = re.findall(r'<span class="row[^"]*" data-line="(\d+)"', html)
                         self.assertTrue(steps)
                         self.assertLessEqual(set(steps), set(lines))
                         self.assertNotIn(tools.HERE.as_posix(), html)
+            self.assertEqual(len(pages), 5)
             room = pages["graphics/room/main.vg"]
             self.assertEqual([html.count('class="pass"') for html in room], [2, 3])
-            auto, off = (html.split("<details>") for html in pages["graphics/tide/faces.vg"])
+            fused, separate = (html.split("<details>") for html in pages["compute/loops.vg"])
             words = process.WORDS[language]
-            self.assertIn(words["region"].format("commit"), auto[0])
-            self.assertIn(words["filter"].format("commit"), auto[0])
-            self.assertNotIn("reuse if unchanged", auto[0])
-            self.assertIn("commit conditional region", auto[1])
-            self.assertIn("commit conditional full", auto[1])
-            self.assertIn(words["off"], off[0])
-            self.assertNotIn("reuse if unchanged", off[1])
+            self.assertEqual(fused[0].count('<li '), 1)
+            self.assertEqual(separate[0].count('<li '), 2)
+            self.assertNotIn("scratch", fused[1])
+            self.assertIn("scratch", separate[1])
+            for access in ("reads", "writes"):
+                self.assertIn(words[access].format("scratch"), separate[0])
 
     def test_steps_only_link_visible_draws(self):
-        program, entry, versions = next(item for item in process.examples() if item[0].parent.name == "room")
-        _, source, shown, reuse = versions[0]
+        entry, versions = next(item for item in process.examples() if item[0].parent.name == "room")
+        _, source, shown = versions[0]
         draws = [row for hunk in shown for row in hunk if "instances(" in row[2]]
-        html = process.version(program, entry, source, [[draws[1]]], reuse)
+        html = process.version(entry, source, [[draws[1]]])
         self.assertEqual(re.findall(r'<li tabindex="0" data-line="(\d+)"', html), [str(draws[1][0])])
         anonymous = {"id": 0, "fast": None, "loops": [{"site": None}]}
-        self.assertEqual(list(process.steps([anonymous], process.WORDS[""], set(), reuse)), [])
+        self.assertEqual(list(process.steps([anonymous], process.WORDS[""], set())), [])
 
     @each(PROGRAMS)
     def test_program(self, entry, source, prints):

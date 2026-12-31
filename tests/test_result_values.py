@@ -1,4 +1,4 @@
-"""A complete result follows the output value, including through ordinary CPU calls."""
+"""Ordinary calls execute on each request and preserve value semantics."""
 from contextlib import redirect_stdout
 import io
 import os
@@ -19,27 +19,17 @@ SCALE = """gpu void scale(Array<int> x, int gain, Array<int>& y) {
 """
 
 
-def actions(log, name):
-    return re.findall(rf"vg_result producer={name} action=(\w+)", log)
-
-
 class ResultValueTest(unittest.TestCase):
-    def check(self, source, expected, name, decisions, targets=APPLICATIONS):
-        logs = []
-        for target in targets:
-            for option in ("off", ""):
-                with self.subTest(target=target, reuse=option), tempfile.TemporaryDirectory() as tmp, \
-                        patch.dict(os.environ, VG_REUSE=option, VG_TRACE="1"), redirect_stdout(io.StringIO()) as output:
-                    tools.render(source, Path(tmp), DEVICE or "", target=target, storage=STORAGE, fuse=False)
-                    log = output.getvalue()
-                    self.assertEqual([int(x) for x in re.findall(r"(?m)^-?\d+$", log)], expected, log)
-                    self.assertEqual(actions(log, name), [] if option == "off" else decisions, log)
-                    if target == "vulkan":
-                        launches = re.findall(rf"VG launch .*? function={name} ", log)
-                        self.assertEqual(len(launches), len(decisions) if option == "off" else decisions.count("run"), log)
-                    if option != "off":
-                        logs.append(log)
-        return logs
+    def check(self, source, expected, name, calls):
+        for target in APPLICATIONS:
+            with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, VG_TRACE="1"), redirect_stdout(io.StringIO()) as output:
+                tools.render(source, Path(tmp), DEVICE or "", target=target, storage=STORAGE, fuse=False)
+                log = output.getvalue()
+                self.assertEqual([int(x) for x in re.findall(r"(?m)^-?\d+$", log)], expected, log)
+                if target == "vulkan":
+                    launches = re.findall(rf"VG launch .*? function={name} ", log)
+                    self.assertEqual(len(launches), calls, log)
 
     def test_values_at_one_call_site(self):
         source = SCALE + """
@@ -57,10 +47,9 @@ cpu void main() {
     a[0] = 9; apply(a,3,&y); apply(old,3,&saved);
     apply(a,3,&a); apply(a,3,&a);
 }"""
-        self.check(source, [6,6,21,6,6,10,6,6,6,6,27,6,27,81], "scale",
-                   "run reuse run reuse reuse run run reuse run run reuse run run".split())
+        self.check(source, [6,6,21,6,6,10,6,6,6,6,27,6,27,81], "scale", 13)
 
-    def test_mixed_outputs_require_the_same_production(self):
+    def test_mixed_and_reordered_outputs(self):
         source = """gpu void pair(Array<int> a, Array<int>& b, Array<int>& c) {
     parallel for (int i : range(a.length())) { b[i]=a[i]+1; c[i]=a[i]+2; }
 }
@@ -70,7 +59,7 @@ cpu void main() {
     pair(x,&e,&b); print(e[1]); print(b[1]);
     b[1]=0; pair(x,&e,&b); print(b[1]); print(c[1]); print(d[1]);
 }"""
-        self.check(source, [7,8,8,8,7], "pair", "run run run reuse run run".split())
+        self.check(source, [7,8,8,8,7], "pair", 6)
 
     def test_actuals_are_evaluated_once_and_captures_are_current(self):
         source = """int offset=2; int calls=0;
@@ -83,10 +72,9 @@ cpu void main() {
     calc(x,tick(),&y); calc(x,tick(),&y); print(y[0]);
     offset=4; calc(x,tick(),&y); calc(x,tick(),&y); print(y[1]); print(calls);
 }"""
-        self.check(source, [32,37,4], "calc", ["run","reuse"]*2)
+        self.check(source, [32,37,4], "calc", 4)
 
-    @unittest.skipUnless("vulkan" in APPLICATIONS, "native keeps floating-point operations")
-    def test_signed_zero_uses_the_scalar_bits(self):
+    def test_signed_zero_arguments(self):
         source = """gpu void calc(Array<int> x, float k, Array<int>& y) {
     parallel for (int i : range(y.length())) y[i] = x[i]+(k==0.0 ? 1 : 2);
 }
@@ -94,7 +82,7 @@ cpu void main() {
     Array<int> x = {10,11}; Array<int> y(2);
     calc(x,0.0,&y); calc(x,0.0,&y); calc(x,-0.0,&y); calc(x,-0.0,&y); print(y[1]);
 }"""
-        self.check(source, [12], "calc", ["run","reuse"]*2, ("vulkan",))
+        self.check(source, [12], "calc", 4)
 
     def test_short_write_and_fresh_storage(self):
         source = SCALE + """
@@ -106,10 +94,7 @@ cpu void main() {
         scale(a,2,&tmp); scale(a,2,&tmp); print(tmp[1]);
     }
 }"""
-        for log in self.check(source, [10,9] + [10]*100, "scale", ["run"]*2 + ["run","reuse"]*100):
-            self.assertEqual(log.count("coverage=unknown"), 2)
-            self.assertEqual(re.findall(r"vg_result producer=scale .*? live=(\d+)", log),
-                             ["0"]*2 + ["0","1"]*100)
+        self.check(source, [10,9] + [10]*100, "scale", 2 + 2*100)
 
     def test_old_output_is_an_input(self):
         source = SCALE + """
@@ -122,7 +107,7 @@ cpu void main() {
         relax(x,&p); scale(p,2,&y); scale(p,2,&y); print(y[1]);
     }
 }"""
-        self.check(source, list(range(10, 201, 10)), "scale", ["run","reuse"]*20)
+        self.check(source, list(range(10, 201, 10)), "scale", 2*20)
 
     def test_live_length_without_element_dependency(self):
         source = """
@@ -142,7 +127,7 @@ cpu void main() {
     add(x,selected,&y); print(y[1]);
     add(x,saved,&y); print(y[0]);
 }"""
-        self.check(source, [12,13,7,10,11,12], "add", "run reuse reuse run reuse run".split())
+        self.check(source, [12,13,7,10,11,12], "add", 6)
 
     def test_sessions_spans_external_writes_and_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -200,11 +185,8 @@ int main(int, char** argv) {
                 with self.subTest(target=target):
                     out = root / target
                     tools.cmake(root, out, "app", f"-DVG_TARGET={target}", f"-DVG_COMPILER={tools.VG}")
-                    p = subprocess.run([out / ("app" + tools.EXE), DEVICE or ""], capture_output=True,
-                                       text=True, env=dict(os.environ, VG_TRACE="1"))
+                    p = subprocess.run([out / ("app" + tools.EXE), DEVICE or ""], capture_output=True, text=True)
                     self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                     self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
                     self.assertIn("other 1\nrestored 1\nchanged 11\nspan 8\nexpected failure\nexpected failure\n"
                                   "recovered 11\n", p.stdout)
-                    self.assertEqual(actions(p.stderr, "gather"),
-                                     "run run reuse reuse run run run run run run run reuse".split(), p.stderr)

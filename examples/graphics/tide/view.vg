@@ -7,8 +7,6 @@ import "particles.vg";
 
 Mesh<Corner> tileMesh = {{vec2(0)},{vec2(0)},{vec2(0)}};
 Mesh<Solid> rockMesh = {{vec3(0),vec3(0)},{vec3(0),vec3(0)},{vec3(0),vec3(0)}};
-int meshesReady;
-int shadowCurrent;
 
 struct FacePoint { vec3 p; vec3 n; vec2 corner; float ao; int id; int material; vec4 rims; };
 gpu vec3 cellCenter(int cell) { return vec3(cell%128,cell/128%64,cell/8192)+0.5; }
@@ -74,28 +72,20 @@ cpu Image<vec4> surfaces(int h, int w, int mirror, Depth& z) {
     illuminate(z,base,normal,sunlightMap,mirror,&lit);
     return lit;
 }
+cpu Lighting buildLighting() {
+    Depth map(shadowWidth,shadowWidth);
+    clear(map,1);
+    solarDepth(tileMesh,surfaceIds,&map);
+    return propagateLight(map);
+}
 cpu Image<vec4> render(vec3 eye, vec3 aim, int w, int h, float time, int mode, int marks) {
-    if (meshesReady==0) {
-        tileMesh = quad();
-        rockMesh = cube();
-        seedDust();
-        meshesReady = 1;
-    }
     vec3 forward = normalize(aim-eye);
     vec3 right = normalize(cross(forward,vec3(0,1,0)));
     float reach = tan(radians(24));
     lens = {perspective(eye,aim,radians(48),1.0*w/h,0.1,240),eye,forward,right*(reach*w/h),cross(forward,right)*reach};
-    vec3 center = vec3(64,32,64);
-    sunClip = ortho(center+120*normalize(sunDir),center,vec2(96),0,240);
     tideTime = time;
     tideMode = mode;
     tideMarks = marks;
-    if (shadowCurrent==0 && mode!=1 && mode!=2) {
-        clear(sunlightMap,1);
-        solarDepth(tileMesh,surfaceIds,&sunlightMap);
-        updateLighting(sunlightMap);
-        shadowCurrent = 1;
-    }
     Depth z(h,w);
     Image<vec4> scene = surfaces(h,w,0,&z);
     if (mode==1 || mode==2 || mode>=5) return scene;

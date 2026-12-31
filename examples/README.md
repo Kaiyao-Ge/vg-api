@@ -20,7 +20,7 @@ The [v0.3.0 packages](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) i
 .\vg run examples/compute/gpt/main.vg --target native -- train main 1 docs/performance.md gpt-demo.f32
 ```
 
-**Tidal Ruins.** Press V to see the exposed voxel faces. The [compilation walkthrough](../docs/process.md#reusing-the-face-list-in-tidal-ruins) explains how VG can reuse that list across frames.
+**Tidal Ruins.** Press V to see the exposed voxel faces. [faces.vg](graphics/tide/faces.vg) selects them and [view.vg](graphics/tide/view.vg) draws one quad per face.
 
 ```powershell
 .\vg run examples/graphics/tide/main.vg

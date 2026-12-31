@@ -514,6 +514,8 @@ class LauncherTest(unittest.TestCase):
         symbols = (tools.HERE / "runtime/symbols.def").read_text()
         abi = int(re.search(r"VG_ABI (\d+)", symbols)[1])
         before_rows = len(re.findall(r"^VG(?:_NATIVE_ONLY)?\(", symbols.split("VG_NATIVE_ONLY(vg_rows)")[0], re.M))
+        # ABI 23 had 99 services. Changing its version tag alone cannot make that table compatible.
+        old_table = "sizeof(vg::Descriptor), 0, 0, 0, 8, 99, 0, 0, 0, 0, nullptr, nullptr, nullptr, +[](void*){}"
         with tempfile.TemporaryDirectory() as folder:
             exe = self.program(folder, "native", "cpu void main() { print(1); }")
             code = exe.parent / CODE
@@ -529,6 +531,7 @@ class LauncherTest(unittest.TestCase):
             other = Path(folder) / "other.cpp"
             for symbol, version, size, message in (
                     ("vg_program", abi-1, "sizeof(vg::Descriptor)", "different VG versions"),
+                    ("vg_program", abi, old_table, "Invalid VG program descriptor"),
                     ("vg_program", abi, "8", "different VG versions"),
                     ("vg_program", abi, f"sizeof(vg::Descriptor), 0, 0, 0, 8, {before_rows}, "
                      "0, 0, 0, 0, nullptr, nullptr, nullptr, +[](void*){}", "Invalid VG program descriptor"),

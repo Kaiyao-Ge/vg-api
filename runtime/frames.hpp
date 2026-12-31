@@ -12,7 +12,6 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
-#include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -85,27 +84,10 @@ struct IdleBudget {
   }
 };
 
-namespace vg {
-struct Result;
-}
-
-// Saved handles share a logical identity. Neither the storage pool nor the
-// queue owns this marker. own() drops it on a write.
-// A bounded, non-consuming link to the last observed value. The half-open
-// interval is local to this view. Zero previous means there is no proof.
-struct Change {
-  uint64_t previous = 0;
-  int first = 0, end = 0;
-};
+// Saved values share a marker until a write detaches the owner. Storage and queue references never count as snapshots.
 struct ArrayVersion {
-  uint64_t id = 0;
-  std::shared_ptr<vg::Result> result{};
-  Change change{};
+  uint64_t id = 0;  // Numbered only if this value participates in a steady assignment.
 };
-
-// Only observed prefixes get entries. For a fixed shape, rank and first
-// element identify a prefix, even if an axis has length one.
-using SliceVersions = std::map<std::pair<int, int>, ArrayVersion>;
 
 struct ArrayView {
   Ref storage;
@@ -120,7 +102,6 @@ struct ArrayView {
   int layer = 0, level = 0, levels = 1;
   ArrayView* whole = nullptr;  // The variable that a part belongs to. A write goes there.
   int base = 0;  // First array element relative to the root.
-  mutable std::shared_ptr<SliceVersions> slices{};
   bool image() const { return role == ArrayRole::Image; }
   bool slice() const { return whole && !image(); }
   size_t offset() const { return size_t(base) * stride; }
@@ -174,16 +155,6 @@ struct DirectRange {
 };
 using DispatchSize = std::variant<DirectRange, DeviceRange>;
 
-// The elements at + o*step + i of an array, for o < rows and i < columns.
-struct Matrix {
-  int at, step, rows, columns;
-  bool operator==(const Matrix&) const = default;
-};
-struct Turned {
-  ArrayView copy{};
-  bool stale = false;
-};
-
 template <typename T> struct Array {
   ArrayView view{};
   int length() const { return view.count; }
@@ -193,72 +164,16 @@ struct Frames {
   std::span<std::byte> values;
   Array<int> fault{};
   mutable Diagnostics diag{};
-  mutable uint64_t lastValue = 0;
+  uint64_t lastValue = 0;
 
-  static const ArrayVersion* version(const ArrayView& a) {
-    if (!a.slice()) return a.version.get();
-    const auto& table = a.whole->slices;
-    if (!table) return nullptr;
-    auto it = table->find({a.shape.rank, a.base});
-    return it == table->end() ? nullptr : &it->second;
-  }
-  static SliceVersions& modify(ArrayView& root) {
-    auto& table = root.slices;
-    if (!table) table = std::make_shared<SliceVersions>();
-    else if (table.use_count() > 1) table = std::make_shared<SliceVersions>(*table);
-    return *table;
-  }
-  static ArrayVersion& record(const ArrayView& a) {
-    if (!a.slice()) {
-      if (!a.version) a.version = std::make_shared<ArrayVersion>();
-      return *a.version;
+  uint64_t valueId(const ArrayView& a) {
+    auto& version = root(a).version;
+    if (!version) version = std::make_shared<ArrayVersion>();
+    if (!version->id) {
+      if (lastValue == UINT64_MAX) throw std::overflow_error("Too many array values");
+      version->id = ++lastValue;
     }
-    auto& table = modify(*a.whole);
-    auto [entry, fresh] = table.try_emplace({a.shape.rank, a.base});
-    if (fresh && table.size() > 256) {
-      auto victim = table.begin();
-      if (victim == entry) ++victim;
-      if (tracing()) std::fprintf(stderr, "vg_slice action=evict base=%d rank=%d\n",
-                                  victim->first.second, victim->first.first);
-      table.erase(victim);
-    }
-    return entry->second;
-  }
-  // One ordered lookup per possible prefix rank, plus the entries removed.
-  static void invalidate(ArrayView& root, int first, int count) {
-    if (!root.slices) return;
-    auto before = root.slices->size();
-    if (count == root.count) root.slices.reset();
-    else {
-      auto& table = modify(root);
-      int width = 1;
-      for (int rank = 1; rank < root.shape.rank; ++rank) {
-        width *= root.shape.at[root.shape.rank - rank];
-        auto it = table.lower_bound({rank, first - first % width});
-        while (it != table.end() && it->first.first == rank && it->first.second < first + count) {
-          int base = it->first.second;
-          int lo = std::max(0, first - base), hi = std::min(width, first + count - base);
-          auto old = it->second.id;
-          if (!old || hi - lo == width) it = table.erase(it);
-          else {
-            it->second = {0, {}, {old, lo, hi}};
-            ++it;
-          }
-        }
-      }
-      if (table.empty()) root.slices.reset();
-    }
-    auto lost = before - (root.slices ? root.slices->size() : 0);
-    if (lost && tracing()) std::fprintf(stderr, "vg_slice action=invalidate base=%d count=%d lost=%zu\n",
-                                       first, count, lost);
-  }
-
-  // Number only values used by a result. Subsequent element stores have
-  // nothing to invalidate after the first one drops the old version.
-  uint64_t valueId(const ArrayView& a) const {
-    if (auto* v = version(a); v && v->id) return v->id;
-    if (lastValue == UINT64_MAX) throw std::overflow_error("Too many array values");
-    return record(a).id = ++lastValue;
+    return version->id;
   }
 
   // Reports an earlier fault of the GPU. Call this before the CPU reads, prints or presents anything.
@@ -297,11 +212,10 @@ struct Frames {
   }
   std::function<bool()> next{};
   std::function<ArrayView(int, size_t, ArrayRole, ArrayUse)> allocate{};
+  std::function<bool(const ArrayView&)> overwrite = [](const ArrayView& v) { return v.storage.use_count() == 1; };
   std::function<void(ArrayView, ArrayView, size_t)> copyValue{};
   std::function<void(const ArrayView&, size_t, std::span<std::byte>)> readBytes{};
   std::function<void(const ArrayView&, size_t, std::span<const std::byte>)> writeBytes{};
-  // The reader's required buffers take priority over a copy of the rectangle.
-  std::function<Turned(const ArrayView&, const Matrix&, int, Arrays)> turned{};
   std::function<ArrayView(const std::string&)> lookup{};
   std::function<ArrayView(const std::string&, Surface, Index, int)> surface{};
   std::function<ArrayView(const ArrayView&, bool)> nextImage{};
@@ -324,7 +238,6 @@ struct Frames {
   ArrayView share(const ArrayView& src) const {
     if (src.slice()) {
       auto dst = replacement(src, true);
-      if (auto* old = version(src)) dst.version = std::make_shared<ArrayVersion>(*old);
       if (tracing()) std::fprintf(stderr, "vg_slice action=save base=%d count=%d\n", src.base, src.count);
       return dst;
     }
@@ -335,10 +248,6 @@ struct Frames {
       dst.length = std::make_shared<ArrayView>(
           allocate(src.length->count, 4, ArrayRole::Control, ArrayUse::Gpu));
       copyArray(*src.length, *dst.length);
-      // Packets already have private storage. Preserve a measured length
-      // without making the next publication copy that storage again.
-      if (src.length->version)
-        dst.length->version = std::make_shared<ArrayVersion>(*src.length->version);
     }
     return dst;
   }
@@ -388,19 +297,10 @@ struct Frames {
     detach(dst);
     if (!overlap(src, dst)) copyImage(src, dst, site);  // Overlapping parts of the same size are identical.
   }
-  // The written range invalidates results on this branch. A write to an
-  // image also invalidates its smaller levels, after any copy of the root.
-  void detach(ArrayView& a, bool discard = false, int element = -1, int extent = 1) const {
-    if (!a.image()) {
-      auto& owner = a.whole ? *a.whole : a;
-      const int first = a.base + std::max(element, 0), count = element < 0 ? a.count : extent;
-      const auto old = owner.version ? owner.version->id : 0;
-      invalidate(owner, first, count);
-      own(a, discard);
-      if (old && count < owner.count) record(owner).change = {old, first, first + count};
-      return;
-    }
-    if (!a.whole) a.levels = 1;
+  // A part writes through its owner. Detach the entire value, keeping any pixels needed by a part before
+  // invalidating smaller levels.
+  void detach(ArrayView& a, bool discard = false) const {
+    if (a.image() && !a.whole) a.levels = 1;
     own(a, discard);
     for (auto* v = &a; v && v->levels > 1; v = v->whole) v->levels = 1;
   }
@@ -408,10 +308,8 @@ struct Frames {
     if (a.whole) {
       own(*a.whole, false);
       a.storage = a.whole->storage;
-    } else if (a.version && a.version.use_count() > 1) {
-      auto next = replacement(a, !discard);
-      next.slices = std::move(a.slices);
-      a = std::move(next);
+    } else if (a.version.use_count() > 1) {
+      a = replacement(a, !discard);
     }
     a.version.reset();
   }
@@ -508,7 +406,6 @@ struct Frames {
   }
   template <typename T> Array<T> reshape(const Array<T>& a) const {
     auto dst = share(a);
-    dst.view.slices.reset();
     dst.view.shape = {};
     return dst;
   }
@@ -519,7 +416,6 @@ struct Frames {
       fail("VG E0202  reshape requires equal element counts (" + std::to_string(live) + " vs "
            + std::to_string(count) + ")", site);
     Array<T> dst{fixed(a.view, count)};
-    dst.view.slices.reset();
     dst.view.shape = shape;
     return dst;
   }

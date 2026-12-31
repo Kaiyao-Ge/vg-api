@@ -8,7 +8,8 @@ namespace vg {
 // variables can repeat. Proofs, constant folding and shaders then work on the body of functions such as clamp.
 // In a parallel loop, also replace a call of a small function that only defines variables and returns a value, if it
 // reads elements.
-void inlineCalls(Table<Function>& functions, Names& reserved, const Records& state);
+void inlineCalls(Table<Function>& functions, Names& reserved, const Records& state,
+                 const Table<SteadyCall, const Site*>& steadyCalls);
 // Bind the operands around a call, so that each is evaluated once and from left to right.
 void orderValues(Table<Function>& functions, Names& reserved, const Records& state);
 }

@@ -1,4 +1,4 @@
-"""Array prefixes keep local results and borrow the parent's physical storage."""
+"""Array prefixes borrow the parent storage, preserving local bounds and independent snapshots."""
 from contextlib import redirect_stdout
 import io
 import json
@@ -13,7 +13,7 @@ from unittest.mock import patch
 from . import tools
 from .gpu import APPLICATIONS, DEVICE, STORAGE
 from .test_layouts import reader
-from .test_result_values import SCALE, actions
+from .test_result_values import SCALE
 
 
 SWEEP = SCALE + """
@@ -35,8 +35,8 @@ cpu void trial(int n, int w) {
 
 
 class SliceStorageTest(unittest.TestCase):
-    def observe(self, source, target, expected, fuse=False, **env):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, VG_TRACE="1", **env), \
+    def observe(self, source, target, expected, fuse=False):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, VG_TRACE="1"), \
                 redirect_stdout(io.StringIO()) as output:
             tools.render(source, Path(tmp), DEVICE or "", storage=STORAGE, target=target, fuse=fuse)
             log = output.getvalue()
@@ -65,30 +65,18 @@ cpu void main() {
         self.assertTrue(all(p["rank"] == 1 and p["bounds"] == "local shape" for p in parts))
 
     def test_change_one_row(self):
-        sizes = [(1,1), (2,3), (8,127), (32,129), (128,3)]
+        sizes = [(1,1), (2,3), (8,127), (32,129), (128,3), (260,3)]
         source = SWEEP + "cpu void main() {" + "".join(f"trial({n},{w});" for n, w in sizes) + "}"
-        expected = []
-        for n, _ in sizes:
-            expected += ["run"]*n + ["run" if i == n//2 else "reuse" for i in range(n)]
+        calls = 2 * sum(n for n, _ in sizes)
         for target in APPLICATIONS:
             for fuse in (False, True):
-                for reuse in ("off", ""):
-                    with self.subTest(target=target, fuse=fuse, reuse=reuse):
-                        log = self.observe(source, target, [0]*len(sizes), fuse, VG_REUSE=reuse)
-                        self.assertEqual(actions(log, "scale"), [] if reuse else expected)
-                        self.assertNotRegex(log, "vg_slice action=(save|writeback|evict)")
-                        if target == "vulkan":
-                            calls = len(expected) if reuse else expected.count("run")
-                            self.assertRegex(log, rf"\bdispatches={calls}\b")
-                            self.assertRegex(log, r"\bcopy_bytes=0\b")
-                            self.assertRegex(log, r"\bcontrol_downloads=0\b")
-
-    def test_eviction_only_costs_hits(self):
-        for target in APPLICATIONS:
-            with self.subTest(target=target):
-                log = self.observe(SWEEP + "cpu void main() { trial(260,3); }", target, [0])
-                self.assertIn("vg_slice action=evict", log)
-                self.assertGreater(actions(log, "scale").count("run"), 261)
+                with self.subTest(target=target, fuse=fuse):
+                    log = self.observe(source, target, [0]*len(sizes), fuse)
+                    self.assertNotRegex(log, "vg_slice action=(save|writeback)")
+                    if target == "vulkan":
+                        self.assertRegex(log, rf"\bdispatches={calls}\b")
+                        self.assertRegex(log, r"\bcopy_bytes=0\b")
+                        self.assertRegex(log, r"\bcontrol_downloads=0\b")
 
     def test_reshape_rebind_and_release(self):
         source = SCALE + """
@@ -108,9 +96,7 @@ cpu void main() { for (int i=0;i<20;++i) trial(i); }
         expected = [v for i in range(20) for v in (3*i+3,3*i,3*i+3)]
         for target in APPLICATIONS:
             with self.subTest(target=target):
-                log = self.observe(source, target, expected)
-                self.assertEqual(actions(log, "scale"), "run reuse run run".split()*20)
-                self.assertEqual(re.findall(r"vg_result producer=scale .*? live=(\d+)", log)[::4], ["0"]*20)
+                self.observe(source, target, expected)
 
     def test_forked_outputs_and_sibling_writes(self):
         source = SCALE + """
@@ -135,10 +121,9 @@ cpu void main() {
         for target in APPLICATIONS:
             with self.subTest(target=target):
                 log = self.observe(source, target, [12,24,12,22,17,12,22,24])
-                self.assertEqual(actions(log, "scale"), "run run run reuse reuse run".split())
                 self.assertIn("vg_slice action=save base=3 count=3", log)
 
-    def test_layer_write_expires_its_rows(self):
+    def test_layer_write_replaces_its_rows(self):
         source = SCALE + """
 cpu void sweep(Array<int,3> x, Array<int,3>& y) {
     for (int l=0;l<2;++l)
@@ -155,9 +140,7 @@ cpu void main() {
 """
         for target in APPLICATIONS:
             with self.subTest(target=target):
-                log = self.observe(source, target, [12,21,0,21])
-                self.assertEqual(actions(log, "scale"), "run run run run reuse reuse run reuse "
-                                 "reuse reuse run run run run reuse reuse".split())
+                self.observe(source, target, [12,21,0,21])
 
     def test_successor_window_and_snapshots(self):
         source = """
@@ -203,8 +186,7 @@ cpu void main() {
                 if target == "vulkan":
                     self.assertRegex(log, r"\bcopy_bytes=0\b")
 
-    @unittest.skipUnless("vulkan" in APPLICATIONS, "requires Vulkan")
-    def test_layout_cache_uses_absolute_position(self):
+    def test_matrix_slice_uses_absolute_position(self):
         source = reader("across", "Array<float,2> m, int columns", "m[o,i]", "columns") + """
 cpu void main() {
     Array<float,3> m(2,4,5); Array<float,2> y(3,4);
@@ -214,9 +196,9 @@ cpu void main() {
     across(m[1],5,&y); print(int(y[0,3]));
 }
 """
-        log = self.observe(source, "vulkan", [25,35,25], VG_LAYOUT="force", VG_REUSE="off")
-        self.assertEqual(re.findall(r"VG layout action=(\w+).*? base=(\d+)", log),
-                         [("made","20"), ("made","0"), ("reused","20")])
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                self.observe(source, target, [25,35,25])
 
     def test_failed_sessions_do_not_publish_outputs(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -276,8 +258,6 @@ int main(int, char** argv) {
                 with self.subTest(target=target):
                     out = root / target
                     tools.cmake(root, out, "app", f"-DVG_TARGET={target}", f"-DVG_COMPILER={tools.VG}")
-                    p = subprocess.run([out / ("app" + tools.EXE), DEVICE or ""], capture_output=True,
-                                       text=True, env=dict(os.environ, VG_TRACE="1"))
+                    p = subprocess.run([out / ("app" + tools.EXE), DEVICE or ""], capture_output=True, text=True)
                     self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                     self.assertNotRegex(p.stdout + p.stderr, "SYNC-HAZARD|VUID-|Validation Error")
-                    self.assertEqual(actions(p.stderr, "gather"), "run reuse run run run run run reuse".split(), p.stderr)
