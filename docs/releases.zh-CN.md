@@ -4,6 +4,16 @@
 
 运行 `vg --version` 确认编译器版本。编译器和编辑器扩展可以从 [GitHub Releases](https://github.com/Kaiyao-Ge/vg-api/releases) 下载。使用旧版本时，请查阅对应标签下的文档。
 
+## v0.4.0
+
+[完整说明与下载](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0) · [该版本源码](https://github.com/Kaiyao-Ge/vg-api/tree/v0.4.0)
+
+**请一起重新编译程序、模块和调用模块的 C++ 宿主。** 运行时 ABI 从 20 升至 26。
+
+- 给全局变量或 CPU 局部变量加上 [`steady`](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/docs/performance.zh-CN.md#steady)，输入和上次结果都没变时，VG 可以跳过整次调用。标记不可能生效时，编译器给出 `W0101` 警告。
+- [CPU 代码](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/docs/spec.zh-CN.md#s5)可以嵌套记录，把含数组字段的记录存入一维数组，也可以用 `&a[i]` 借用并修改矩阵的一行。
+- VG 不再自动跨调用复用结果、只更新受影响的区域或制作矩阵转置副本。[GPT-2 示例](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/examples/compute/gpt/gpt.vg)现在自行准备权重的转置副本。
+
 ## v0.3.0
 
 [完整说明与下载](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) · [该版本源码](https://github.com/Kaiyao-Ge/vg-api/tree/v0.3.0)

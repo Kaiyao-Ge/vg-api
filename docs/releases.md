@@ -4,6 +4,16 @@
 
 Check the compiler you are using with `vg --version`. Download archives and editor extensions from [GitHub Releases](https://github.com/Kaiyao-Ge/vg-api/releases). For older versions, use the documentation at the corresponding tag.
 
+## v0.4.0
+
+[Full notes and downloads](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0) · [Files at this tag](https://github.com/Kaiyao-Ge/vg-api/tree/v0.4.0)
+
+**Rebuild programs, modules and their C++ hosts together.** The runtime ABI changed from 20 to 26.
+
+- Mark a global or CPU local variable [`steady`](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/docs/performance.md#steady) to let VG skip an entire call when its inputs and previous result are unchanged. VG warns with `W0101` if the declaration can never help.
+- [CPU code](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/docs/spec.md#s5) can nest records, store records with array fields in one-dimensional arrays and borrow a matrix row for writing with `&a[i]`.
+- VG no longer automatically reuses results across calls, updates just the affected region or creates transposed matrix copies. The [GPT-2 example](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/examples/compute/gpt/gpt.vg) now prepares its own transposed weights.
+
 ## v0.3.0
 
 [Full notes and downloads](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) · [Files at this tag](https://github.com/Kaiyao-Ge/vg-api/tree/v0.3.0)

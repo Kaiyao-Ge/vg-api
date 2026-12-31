@@ -37,8 +37,8 @@ Once the inputs are ready, start training. To keep an existing checkpoint, chang
 
 ## Quick start
 
-- **Windows or Linux x86-64** — [Download v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0), unpack it and open a terminal in `vg`.
-- **Apple silicon with macOS 26 or later** — [Install the prerequisites](docs/install.md#macos). From the repository root on `main`, run `sh cmake/macos.sh` and then `cd build/macos/vg`.
+- **Windows or Linux x86-64** — [Download v0.4.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0), unpack it and open a terminal in `vg`.
+- **Apple silicon with macOS 26 or later** — [Install the prerequisites](docs/install.md#macos). From the root of the [v0.4.0 source tree](https://github.com/Kaiyao-Ge/vg-api/tree/v0.4.0), run `sh cmake/macos.sh` and then `cd build/macos/vg`.
 
 On Linux and macOS, use `./vg` in place of `.\vg`.
 
@@ -141,7 +141,7 @@ The first command checks `main.vg` and `viewer.vg` separately. In the second rep
 
 [How programs are compiled](docs/process.md) connects plan entries to source lines. The [native scheduler](docs/performance.md#how-native-runs-two-dimensional-loops) can split rows across CPU threads. See the [historical CUDA and C++ Vulkan comparisons](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.md) for the tested builds and hardware, or [benchmark your own build](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.md).
 
-On `main`, mark a result [`steady`](docs/performance.md#steady) to reuse it when the inputs stay the same. The plan lists the dependencies and any reason the call must run. Set `VG_TRACE=1` to see how often the program reused each result. [Build from source](docs/install.md#compiling-from-source) to try this feature. The v0.3.0 download predates it.
+Mark a result variable [`steady`](docs/performance.md#steady) so VG can skip a call when its inputs and the stored result are unchanged. In [Tidal Ruins](examples/graphics/tide/README.md#inspecting-reuse), moving only the camera lets `surfaceIds = extract();` reuse the previous face list. The plan shows which inputs the call depends on. Set `VG_TRACE=1` to see how often VG reused each result.
 
 ## Working with VG
 

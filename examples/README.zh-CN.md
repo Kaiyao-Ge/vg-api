@@ -2,7 +2,7 @@
 
 [English](README.md) · [完整项目](#完整项目) · [计算](#计算示例) · [图形](#图形示例) · [模拟](#模拟示例) · [教程](../docs/tutorial.zh-CN.md)
 
-[安装 VG](../docs/install.zh-CN.md) 后，在解压得到的 `vg` 文件夹或编译过的仓库根目录运行以下 PowerShell 命令。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
+[安装 VG](../docs/install.zh-CN.md) 后，在解压得到的 `vg` 文件夹中运行以下 PowerShell 命令。macOS 预览版使用 `build/macos/vg` 目录，开发构建使用仓库根目录。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
 ## 完整项目
 
@@ -12,7 +12,7 @@
 | [潮汐遗迹](graphics/tide/README.zh-CN.md) | 拆开天窗，观察光照和倒影的变化 | Vulkan |
 | [流体模拟](simulation/fluid/README.zh-CN.md) | 搅动染料，录制并回放操作 | 模拟可用 CPU 或 Vulkan，绘制需要 Vulkan |
 
-[v0.3.0 下载包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)包含全部三个项目。绘制需要 Vulkan 1.3，即使不开窗口也一样。
+[v0.4.0 下载包](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0)包含全部三个项目。绘制需要 Vulkan 1.3，即使不开窗口也一样。
 
 **GPT-2**　用英文版《性能与存储》作为训练数据，在 CPU 上训练一步。程序会打印更新前后的验证损失，把检查点写入当前目录的 `gpt-demo.f32`，覆盖已有的同名文件。更长的训练见[与 PyTorch 和 llm.c 的对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.zh-CN.md)。
 

@@ -35,8 +35,8 @@ python -B tests/ports/gpt/prepare.py --fetch
 
 ## 快速开始
 
-- **Windows 或 Linux x86-64**　[下载 v0.3.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)，解压后在 `vg` 文件夹中打开终端。
-- **Apple 芯片 Mac，macOS 26 或更新版本**　[安装所需工具和库](docs/install.zh-CN.md#macos)，在 `main` 分支的仓库根目录运行 `sh cmake/macos.sh`，再执行 `cd build/macos/vg`。
+- **Windows 或 Linux x86-64**　[下载 v0.4.0](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0)，解压后在 `vg` 文件夹中打开终端。
+- **Apple 芯片 Mac，macOS 26 或更新版本**　[安装所需工具和库](docs/install.zh-CN.md#macos)，在 [v0.4.0 源码](https://github.com/Kaiyao-Ge/vg-api/tree/v0.4.0)的根目录运行 `sh cmake/macos.sh`，再执行 `cd build/macos/vg`。
 
 Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
@@ -139,7 +139,7 @@ parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z)
 
 [编译过程](docs/process.zh-CN.md)把执行计划和源码逐项对照。[`native` 循环调度](docs/performance.zh-CN.md#native-怎样执行二维循环)还可以把不同的行分给多个 CPU 线程。关于性能，可以查看[与 CUDA 和 C++ Vulkan 的历史对照](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/results.zh-CN.md)及当时的测试条件，也可以[测量自己的构建版本](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/bench/README.zh-CN.md)。
 
-在 `main` 分支上，如果经常用相同输入调用函数，可以给接收结果的变量加上 [`steady`](docs/performance.zh-CN.md#steady)。执行计划会列出依赖和无法沿用的原因。运行时设置 `VG_TRACE=1` 可以看到各个结果沿用了多少次。请[从源码编译](docs/install.zh-CN.md#从源码编译)体验这项功能。下载版 v0.3.0 尚不支持。
+给接收结果的变量加上 [`steady`](docs/performance.zh-CN.md#steady)，输入和已保存的结果都没变时，VG 就可以跳过这次调用。例如，在[《潮汐遗迹》](examples/graphics/tide/README.zh-CN.md#查看哪些结果得到了复用)中只移动相机时，`surfaceIds = extract();` 可以沿用上一帧的面表。执行计划会列出调用依赖的输入。设置 `VG_TRACE=1` 可以看到每个结果沿用了多少次。
 
 ## 使用 VG
 

@@ -6,16 +6,14 @@ The downloads are for Windows and Linux (including WSL) on x86-64 processors. On
 
 ## Download
 
-Use the examples shipped with your compiler. The `main` branch of Tidal Ruins uses `steady`, which requires a [source build](#compiling-from-source) newer than v0.3.0.
-
-Open **Assets** on the [v0.3.0 release page](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
+Open **Assets** on the [v0.4.0 release page](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0) and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
 
 Both archives include [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md) and the [other VG examples](../examples/README.md). The [tests and benchmarks](contributing.md#running-the-tests) require a source checkout.
 
 | File | System | Also required |
 |---|---|---|
-| [`vg-windows-x64.zip`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-windows-x64.zip) | Windows 10 or later | No additional libraries |
-| [`vg-linux-x64.tar.gz`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-linux-x64.tar.gz) | Ubuntu 18.04 or later, or another system with glibc 2.27 or later | The Vulkan loader to use the GPU and libX11 to open windows |
+| [`vg-windows-x64.zip`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.4.0/vg-windows-x64.zip) | Windows 10 or later | No additional libraries |
+| [`vg-linux-x64.tar.gz`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.4.0/vg-linux-x64.tar.gz) | Ubuntu 18.04 or later, or another system with glibc 2.27 or later | The Vulkan loader to use the GPU and libX11 to open windows |
 
 Older packages that contain llvmlite also need the [Microsoft Visual C++ runtime](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) on Windows or libstdc++ and zlib on Linux.
 
@@ -49,11 +47,11 @@ On Linux and macOS, use `./vg`. Only the first command works without Vulkan.
 
 The first two commands print `84`. The first uses the CPU and the second uses the GPU. The third opens a window and shows a courtyard with changing light and shadow. Press Esc to exit.
 
-Run `.\vg --version` to check for `VG 0.3.0`. For a source build, record `git describe --tags --always` alongside the version.
+Run `.\vg --version` to check for `VG 0.4.0`. For a source build, record `git describe --tags --always` alongside the version.
 
 ## VS Code
 
-The VS Code extension is optional. Download [`vg-language.vsix`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-language.vsix) separately. The same file works with the Windows and Linux downloads and the macOS source build. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
+The VS Code extension is optional. Download [`vg-language.vsix`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.4.0/vg-language.vsix) separately. The same file works with the Windows and Linux downloads and the macOS source build. Choose **Extensions → … → Install from VSIX…** and select it without unpacking it. You can also [build the extension from source](editor.md).
 
 Open a project folder you trust and set `vg.executable` to the absolute path of the compiler (`vg.exe` on Windows or `vg` on Linux or macOS). Open a `.vg` file. The extension starts `vg lsp` automatically for diagnostics, completion and navigation. With the setting empty or the workspace untrusted, only syntax highlighting is available.
 
@@ -101,7 +99,7 @@ Use an Apple silicon Mac with macOS 26 or later, Apple Command Line Tools and Ho
 
 #### Local preview with MoltenVK
 
-Start in the root of the [`main` source tree](https://github.com/Kaiyao-Ge/vg-api/tree/main). The [preview script](https://github.com/Kaiyao-Ge/vg-api/blob/main/cmake/macos.sh) was added after `v0.3.0`.
+Start in the root of the [v0.4.0 source tree](https://github.com/Kaiyao-Ge/vg-api/tree/v0.4.0). It includes the [preview script](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/cmake/macos.sh).
 
 ```sh
 export PATH="/opt/homebrew/bin:$PATH"
@@ -122,7 +120,7 @@ This preview is for local use. With Hardened Runtime enabled, macOS library vali
 <a id="macos-development"></a>
 #### Development builds
 
-For a CPU-only build, start in the repository root. These CMake commands also work with the `v0.3.0` source. CMake downloads LLVM 22.1.8 and targets the Mac’s current major release by default. The minimum `CMAKE_OSX_DEPLOYMENT_TARGET` is `26.0`.
+For a CPU-only build, start in the repository root. CMake downloads LLVM 22.1.8 and targets the Mac’s current major release by default. The minimum `CMAKE_OSX_DEPLOYMENT_TARGET` is `26.0`.
 
 ```sh
 brew install cmake ninja libpng

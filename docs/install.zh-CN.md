@@ -6,16 +6,14 @@
 
 ## 下载
 
-请用压缩包内配套的示例。下载版 v0.3.0 不支持 `main` 分支《潮汐遗迹》用到的 `steady`，运行最新版示例请[从源码编译](#从源码编译)。
-
-从 [v0.3.0 发布页](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0)的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
+从 [v0.4.0 发布页](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0)的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
 
 两个压缩包都包含 [GPT-2](../examples/compute/gpt/README.zh-CN.md)、[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)和[其他 VG 示例](../examples/README.zh-CN.md)。[测试和基准程序](contributing.zh-CN.md#运行测试)需要源码仓库。
 
 | 文件 | 系统 | 还需要 |
 |---|---|---|
-| [`vg-windows-x64.zip`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-windows-x64.zip) | Windows 10 或更新版本 | 无需额外安装运行库 |
-| [`vg-linux-x64.tar.gz`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-linux-x64.tar.gz) | Ubuntu 18.04 或更新版本，或带有 glibc 2.27 或更新版本的其他系统 | 使用显卡时需要 Vulkan 加载库，打开窗口时需要 libX11 |
+| [`vg-windows-x64.zip`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.4.0/vg-windows-x64.zip) | Windows 10 或更新版本 | 无需额外安装运行库 |
+| [`vg-linux-x64.tar.gz`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.4.0/vg-linux-x64.tar.gz) | Ubuntu 18.04 或更新版本，或带有 glibc 2.27 或更新版本的其他系统 | 使用显卡时需要 Vulkan 加载库，打开窗口时需要 libX11 |
 
 如果下载的是带有 llvmlite 的旧版，Windows 上还需要 [Microsoft Visual C++ 运行库](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)，Linux 上还需要 libstdc++ 和 zlib。
 
@@ -49,11 +47,11 @@ Linux 和 macOS 上把 `.\vg` 换成 `./vg`。没有 Vulkan 时只需执行第�
 
 前两条命令打印 `84`，第一条用 CPU，第二条用显卡。第三条打开窗口，显示光影变化的庭院。按 Esc 退出。
 
-运行 `.\vg --version`，确认输出为 `VG 0.3.0`。自行编译时，可一并记录 `git describe --tags --always` 的输出。
+运行 `.\vg --version`，确认输出为 `VG 0.4.0`。自行编译时，可一并记录 `git describe --tags --always` 的输出。
 
 ## VS Code
 
-VS Code 扩展可选装。请单独下载 [`vg-language.vsix`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.3.0/vg-language.vsix)。Windows 和 Linux 下载版、macOS 源码版共用同一个扩展文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
+VS Code 扩展可选装。请单独下载 [`vg-language.vsix`](https://github.com/Kaiyao-Ge/vg-api/releases/download/v0.4.0/vg-language.vsix)。Windows 和 Linux 下载版、macOS 源码版共用同一个扩展文件。在 **扩展 → … → 从 VSIX 安装…** 中选中它，无需解压。也可以[从源码打包扩展](editor.zh-CN.md)。
 
 打开你信任的项目文件夹，把 `vg.executable` 设为编译器的绝对路径（Windows 上是 `vg.exe`，Linux 和 macOS 上是 `vg`）。打开 `.vg` 文件后，扩展会自动启动 `vg lsp`，提供诊断、补全和跳转。设置留空或工作区不受信任时，只有语法高亮。
 
@@ -101,7 +99,7 @@ cmake --build build/cmake --target install
 
 #### 自带 MoltenVK 的本机预览版
 
-在 [`main` 分支](https://github.com/Kaiyao-Ge/vg-api/tree/main)的仓库根目录运行以下命令。[预览版构建脚本](https://github.com/Kaiyao-Ge/vg-api/blob/main/cmake/macos.sh)是 `v0.3.0` 发布后新增的。
+[v0.4.0 源码](https://github.com/Kaiyao-Ge/vg-api/tree/v0.4.0)中包含[预览版构建脚本](https://github.com/Kaiyao-Ge/vg-api/blob/v0.4.0/cmake/macos.sh)。在源码根目录运行以下命令。
 
 ```sh
 export PATH="/opt/homebrew/bin:$PATH"
@@ -122,7 +120,7 @@ cd build/macos/vg
 <a id="macos-development"></a>
 #### 开发与测试用的构建
 
-只用 CPU 时，在仓库根目录运行以下命令。这组 CMake 命令也适用于 `v0.3.0` 的源码。CMake 会下载 LLVM 22.1.8，默认部署目标为本机系统的主版本，`CMAKE_OSX_DEPLOYMENT_TARGET` 最低为 `26.0`。
+只用 CPU 时，在仓库根目录运行以下命令。CMake 会下载 LLVM 22.1.8，默认部署目标为本机系统的主版本，`CMAKE_OSX_DEPLOYMENT_TARGET` 最低为 `26.0`。
 
 ```sh
 brew install cmake ninja libpng

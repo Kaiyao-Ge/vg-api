@@ -2,7 +2,7 @@
 
 [中文](README.zh-CN.md) · [Complete projects](#complete-projects) · [Compute](#compute-examples) · [Graphics](#graphics-examples) · [Simulation](#simulation-examples) · [Tutorial](../docs/tutorial.md)
 
-[Install VG](../docs/install.md) and run these commands in the unpacked `vg` folder or the root of a source build. The commands use PowerShell. On Linux and macOS, replace `.\vg` with `./vg`.
+[Install VG](../docs/install.md) and run these PowerShell commands in the unpacked `vg` folder, in `build/macos/vg` for the macOS preview, or in the repository root for a development build. On Linux and macOS, replace `.\vg` with `./vg`.
 
 ## Complete projects
 
@@ -12,7 +12,7 @@
 | [Tidal Ruins](graphics/tide/README.md) | Open a skylight and watch the light and reflections change | Vulkan |
 | [Fluid simulation](simulation/fluid/README.md) | Stir the dye, record a session and replay it | CPU or Vulkan for simulation, Vulkan for drawing |
 
-The [v0.3.0 packages](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.3.0) include all three projects. Drawing requires Vulkan 1.3, even without a window.
+The [v0.4.0 packages](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0) include all three projects. Drawing requires Vulkan 1.3, even without a window.
 
 **GPT-2.** Use the English performance guide as training data for one CPU update. The program prints the validation loss before and after the update and saves `gpt-demo.f32` in the current folder, replacing any file with that name. For longer runs, see the [comparison with PyTorch and llm.c](https://github.com/Kaiyao-Ge/vg-api/blob/main/tests/ports/gpt/README.md).
 

@@ -7,9 +7,9 @@ VG is an experimental language for parallel programming across CPUs and GPUs. A 
 <a id="getting-started"></a>
 ## Get started
 
-[Install VG v0.3.0](install.md) on Windows or Linux x86-64. On Apple silicon with macOS 26 or later, [build the developer preview](install.md#macos).
+[Install VG v0.4.0](install.md) on Windows or Linux x86-64. On Apple silicon with macOS 26 or later, [build the developer preview](install.md#macos).
 
-Open a terminal in the `vg` folder from the download or the preview. If you built VG with CMake, use the repository root. On Linux and macOS, replace `.\vg` with `./vg`.
+Open a terminal in the unpacked `vg` folder, in `build/macos/vg` for the macOS preview, or in the repository root for a development build. On Linux and macOS, replace `.\vg` with `./vg`.
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native

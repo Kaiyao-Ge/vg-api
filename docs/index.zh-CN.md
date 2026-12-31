@@ -7,9 +7,9 @@ VG 是一门面向 CPU 和 GPU 的实验性异构并行编程语言。`cpu` 函�
 <a id="开始"></a>
 ## 入门
 
-在 x86-64 的 Windows 或 Linux 上可以直接[安装 VG v0.3.0](install.zh-CN.md)。使用 Apple 芯片且运行 macOS 26 或更新版本的 Mac，请[编译开发预览版](install.zh-CN.md#macos)。
+在 x86-64 的 Windows 或 Linux 上可以直接[安装 VG v0.4.0](install.zh-CN.md)。使用 Apple 芯片且运行 macOS 26 或更新版本的 Mac，请[编译开发预览版](install.zh-CN.md#macos)。
 
-在解压得到的 `vg` 文件夹或预览版的 `vg` 文件夹中打开终端。如果用 CMake 自行编译，请在仓库根目录打开终端。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
+使用下载版时，在解压得到的 `vg` 文件夹中打开终端。macOS 预览版使用 `build/macos/vg` 目录，开发构建使用仓库根目录。Linux 和 macOS 上把 `.\vg` 换成 `./vg`。
 
 ```powershell
 .\vg run examples/compute/arrays.vg --target native
