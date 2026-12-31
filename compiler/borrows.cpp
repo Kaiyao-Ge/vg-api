@@ -31,9 +31,30 @@ bool overlaps(const Path& a, const Path& b) {
   return count && std::equal(a.begin(), a.begin() + count, b.begin());
 }
 
-// Returns true if these two places in one image certainly overlap. Returns false if their layers or levels differ, or
-// if one of these numbers is not a literal. The program then compares the numbers before the call.
+// Only common coordinates matter. The root contains every part, and a plane contains all its rows.
+std::vector<Node> rowIndices(Node a) {
+  std::vector<Node> indices;
+  while (is(a, Member, ObjectItem) || isPart(a)) {
+    if (a->op == ObjectItem) indices.push_back(a->args[1]);
+    a = a->args[0];
+  }
+  std::ranges::reverse(indices);
+  return indices;
+}
+
 bool together(Node a, Node b) {
+  auto left = rowIndices(a), right = rowIndices(b);
+  for (size_t i = 0; i < std::min(left.size(), right.size()); ++i)
+    if (!is(left[i], Literal) || !is(right[i], Literal) || integer(left[i]) != integer(right[i])) return false;
+  if (a->op == Slice && b->op == Slice) {
+    while (a->type->rank < b->type->rank) a = a->args[0];
+    while (b->type->rank < a->type->rank) b = b->args[0];
+    for (; a->op == Slice && b->op == Slice; a = a->args[0], b = b->args[0]) {
+      Node x = a->args[1], y = b->args[1];
+      if (x->op != Literal || y->op != Literal || integer(x) != integer(y)) return false;
+    }
+    return true;
+  }
   auto number = [](Node value, Code op) {
     Node result;
     for (; isPart(value); value = value->args[0])
@@ -75,15 +96,6 @@ Set<> changes(string_view name, const Table<Function>& functions) {
         if (mode.ends_with("write")) result.add(key.ends_with(".vertices") ? key.substr(0, key.size() - 9) : key);
   return result;
 }
-}
-
-Path location(Node value) {
-  if (is(value, Var, MeshRef)) return {value->name};
-  if (isPart(value)) return location(value->args[0]);
-  if (value->op != Member) return {};
-  auto base = location(value->args[0]);
-  if (!base.empty()) base.push_back(value->name);
-  return base;
 }
 
 void checkRecursion(const Parser& parser) {
@@ -165,20 +177,45 @@ struct Binding {
 
   bool holds(Node x) const { return state.has(x->type->name); }
 
-  std::vector<Node> fields(Type kind, string_view prefix) {
+  std::vector<Node> fields(Type kind, string_view prefix, string_view path = {}) {
     std::vector<Node> result;
-    for (auto& [name, type] : state.at(kind->name))
-      result.push_back(parser.temporary(join(prefix, "_", name), {}, type));
+    for (auto& [name, type] : state.at(kind->name)) {
+      auto key = join(prefix, "_", name);
+      auto source = path.empty() ? string_view{} : text(path, ".", name);
+      if (state.has(type->name)) result += fields(type, key, source);
+      else result.push_back(source.empty() ? parser.temporary(key, {}, type) : parser.local(key, {}, type, source));
+    }
     return result;
   }
 
   std::vector<Node> variables(Node x) {
     if (!holds(x)) return {x};
-    if (!slots.has(x)) slots[x] = fields(x->type, x->name);
+    if (!slots.has(x)) slots[x] = fields(x->type, x->name, x->name);
     return slots.at(x);
   }
 
   std::vector<Node> parts(Node x, std::vector<Node>& before) {
+    if (x->op == ObjectItem) {
+      Node table = rewrite(x->args[0]), i = rewrite(x->args[1]);
+      auto bind = [&](Node n) {
+        if (is(n, Var, ObjectField, Literal)) return n;
+        Node slot = parser.temporary("vgRow", {}, n->type);
+        before.push_back(make(Let, {slot, n}));
+        return slot;
+      };
+      table = bind(table);
+      i = bind(i);
+      auto result = fields(x->type, "vgRow");
+      for (size_t k = 0; k < result.size(); ++k)
+        result[k] = make(ObjectField, result[k]->type, {table, i, number(k)}, {}, {}, x->site);
+      return result;
+    }
+    if (x->op == Member && holds(x->args[0])) {
+      Node base = x->args[0];
+      auto all = parts(base, before);
+      const auto offset = parser.layouts.at(base->type->name).offsets.at(x->name);
+      return {all.begin() + offset, all.begin() + offset + parser.leaves(x->type)};
+    }
     if (!holds(x)) return {rewrite(x)};
     if (x->op == Var) return variables(x);
     if (x->op == Sequence) {
@@ -214,7 +251,16 @@ struct Binding {
       before.push_back(make(If, {other}, {}, assign(to, from->args[2])));
       return before;
     }
-    auto values = from->op == Construct ? each(from->args, [&](Node a) { return rewrite(a); }) : parts(from, before);
+    if (from->op == Construct) {
+      for (Node arg : from->args) {
+        auto field = to.first(parser.leaves(arg->type));
+        if (holds(arg)) before += initialize(field, arg);
+        else before.push_back(make(Let, {field.front(), rewrite(arg)}, {}, {}, from->site));
+        to = to.skip(field.size());
+      }
+      return before;
+    }
+    auto values = parts(from, before);
     before += pairs(Let, to, values, from->site);
     return before;
   }
@@ -227,19 +273,62 @@ struct Binding {
     return before;
   }
 
+  // Resolve writable paths only after all argument coordinates have been evaluated.
+  Node path(Node x, std::vector<Node>& before) {
+    if (!is(x, Member, ObjectItem) && !isPart(x)) return x;
+    std::vector<Node> a(x->args.begin(), x->args.end());
+    a[0] = path(a[0], before);
+    if (x->op == ObjectItem && !is(a[1], Literal, Var)) {
+      Node index = parser.temporary("vgIndex", {}, I32);
+      before.push_back(make(Let, {index, rewrite(a[1])}));
+      a[1] = index;
+    }
+    return replace(x, {.args = a});
+  }
+
   Node rewrite(Node x, Nodes output = {}) {
     std::vector<Node> before;
     Node value;
     if (x->op == Member && holds(x->args[0])) {
-      Node base = x->args[0];
-      value = parts(base, before).at(state.at(base->type->name).index(x->name));
+      value = parts(x, before).front();
     } else if (x->op == Call) {
       std::vector<Node> args;
-      for (Node a : x->args) args += parts(a, before);
+      // A constructor used only as an argument needs no owning intermediate record.
+      auto pass = [&](auto& pass, Node a) -> void {
+        if (a->op == Construct && holds(a)) {
+          for (Node field : a->args) pass(pass, field);
+        } else args += parts(a, before);
+      };
+      const auto* signature = parser.signatures.find(x->name);
+      std::vector<Node> active;
+      std::vector<Node> checks;
+      for (size_t k = 0; k < x->args.size(); ++k) {
+        Node a = x->args[k];
+        if (signature && k < signature->params.size() && parser.writable.at(x->name).has(signature->params[k]->name)) {
+          a = path(a, before);
+          const auto at = rowIndices(a);
+          if (!at.empty()) {
+            for (Node prior : active) {
+              if (!overlaps(location(a), location(prior)) || (isPart(a) && isPart(prior))) continue;
+              const auto other = rowIndices(prior);
+              Node same = literal(BOOL, "true");
+              for (size_t i = 0; i < std::min(at.size(), other.size()); ++i)
+                same = make(Select, BOOL, {same, make(Equal, BOOL, {at[i], other[i]}), literal(BOOL, "false")});
+              checks.push_back(make(Distinct, {same}, "row", {}, x->site));
+            }
+            active.push_back(a);
+          }
+        }
+        pass(pass, a);
+      }
       args += output;
-      value = replace(x, {.type = output.empty() ? x->type : VOID, .args = args});
+      value = replace(x, {.type = output.empty() ? x->type : VOID, .args = args, .body = checks});
     } else if (!x->args.empty() || !x->body.empty()) {
-      auto args = each(x->args, [&](Node a) { return rewrite(a); });
+      std::vector<Node> args;
+      for (Node a : x->args) {
+        if (args.empty() && is(x, Assign, Store)) a = path(a, before);
+        args.push_back(rewrite(a));
+      }
       value = replace(x, {.args = args, .body = block(x->body)});
     } else {
       return x;
@@ -252,14 +341,15 @@ struct Binding {
     auto binds = [&](Node a) { return is(a, Let, Assign) && holds(a->args[0]); };
     for (Node s : body) {
       if (binds(s)) {
-        auto to = variables(s->args[0]);
-        result += s->op == Let ? initialize(to, s->args[1]) : assign(to, s->args[1]);
+        auto to = parts(path(s->args[0], result), result);
+        auto statements = s->op == Let ? initialize(to, s->args[1]) : assign(to, s->args[1]);
+        if (s->op == Assign && to.front()->op == ObjectField)
+          result.push_back(make(Block, Nodes(), {}, statements));
+        else result += statements;
       } else if (s->op == Return && !outputs.empty()) {
         Node from = s->args[0];
         // These private slots cannot be observed by the source expression.
         if (from->op == Call) result.push_back(rewrite(from, outputs));
-        else if (from->op == Construct)
-          result += pairs(Assign, outputs, each(from->args, [&](Node a) { return rewrite(a); }), s->site);
         else result += assign(outputs, from);
         result.push_back(replace(s, {.args = Nodes()}));
       } else if (s->op == For && (binds(s->args[0]) || binds(s->args[2]))) {
@@ -304,7 +394,8 @@ void bindValues(Parser& parser) {
   Set<Node> stateParams;
   auto& state = parser.state;
   for (auto& [name, fn] : parser.functions) {
-    if (state.empty() || fn.stage != "cpu" || fn.external) continue;
+    if (state.empty() || fn.external ||
+        (fn.stage != "cpu" && std::ranges::none_of(fn.params, [&](Node p) { return binding.holds(p); }))) continue;
     const bool returns = state.has(fn.result->name);
     binding.outputs = returns ? binding.fields(fn.result, "vgResult") : std::vector<Node>();
     std::vector<Node> params;
@@ -328,7 +419,8 @@ void bindValues(Parser& parser) {
       for (Node x : walk(s))
         for (Node a : writtenBy(x, parser.functions))
           if (auto key = location(a); !key.empty() && readonly.has(key[0]))
-            borrowError(join(name, ": ", key.back(), " is read-only, mark the parameter and argument with &"),
+            borrowError(join(name, ": ", parser.names.get(key[0], key.back()),
+                             " is read-only, mark the parameter and argument with &"),
                         x->site ? x->site : s->site);
   }
 }

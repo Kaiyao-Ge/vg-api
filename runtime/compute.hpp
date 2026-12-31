@@ -8,6 +8,7 @@ struct Buffer : Storage {
 };
 
 inline std::byte* address(const ArrayView& view) {
-  return view.storage ? static_cast<Buffer&>(*view.storage).data : nullptr;
+  const auto& storage = view.backing();
+  return storage ? static_cast<Buffer&>(*storage).data + view.offset() : nullptr;
 }
 }  // namespace vg

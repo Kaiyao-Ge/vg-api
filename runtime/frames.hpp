@@ -6,10 +6,13 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <memory>
 #include <span>
 #include <stdexcept>
@@ -20,6 +23,11 @@
 #include <vector>
 
 enum class AccessMode { Size, Read, Write, ReadWrite };
+
+inline bool tracing() {
+  static const bool on = std::getenv("VG_TRACE") != nullptr;
+  return on;
+}
 
 // When a job is complete, all earlier jobs are complete too. Three serial numbers per storage therefore suffice, even
 // if the same storage is passed to several parameters.
@@ -83,10 +91,21 @@ struct Result;
 
 // Saved handles share a logical identity. Neither the storage pool nor the
 // queue owns this marker. own() drops it on a write.
+// A bounded, non-consuming link to the last observed value. The half-open
+// interval is local to this view. Zero previous means there is no proof.
+struct Change {
+  uint64_t previous = 0;
+  int first = 0, end = 0;
+};
 struct ArrayVersion {
   uint64_t id = 0;
   std::shared_ptr<vg::Result> result{};
+  Change change{};
 };
+
+// Only observed prefixes get entries. For a fixed shape, rank and first
+// element identify a prefix, even if an axis has length one.
+using SliceVersions = std::map<std::pair<int, int>, ArrayVersion>;
 
 struct ArrayView {
   Ref storage;
@@ -100,12 +119,26 @@ struct ArrayView {
   // The layers and levels of the stored image that this view covers. The number of layers comes from the shape.
   int layer = 0, level = 0, levels = 1;
   ArrayView* whole = nullptr;  // The variable that a part belongs to. A write goes there.
+  int base = 0;  // First array element relative to the root.
+  mutable std::shared_ptr<SliceVersions> slices{};
   bool image() const { return role == ArrayRole::Image; }
+  bool slice() const { return whole && !image(); }
+  size_t offset() const { return size_t(base) * stride; }
+  // A sibling write may have detached the root since this borrow started.
+  const Ref& backing() const { return slice() ? whole->storage : storage; }
+  ArrayView& refresh() {
+    if (slice()) storage = whole->storage;
+    return *this;
+  }
   int layers() const { return image() && shape.rank > 2 ? shape.at[0] : 1; }
 };
-// Returns true if a and b share at least one layer of one level.
+// Physical overlap for the scheduler. Borrowing compares root slots instead.
+inline bool intersect(const ArrayView& a, const ArrayView& b) {
+  return a.base < b.base + b.count && b.base < a.base + a.count;
+}
 inline bool overlap(const ArrayView& a, const ArrayView& b) {
   auto meet = [](int i, int n, int j, int m) { return i < j + m && j < i + n; };
+  if (!a.image()) return a.backing() == b.backing() && intersect(a, b);
   return a.storage == b.storage && meet(a.level, a.levels, b.level, b.levels) &&
          meet(a.layer, a.layers(), b.layer, b.layers());
 }
@@ -162,15 +195,70 @@ struct Frames {
   mutable Diagnostics diag{};
   mutable uint64_t lastValue = 0;
 
+  static const ArrayVersion* version(const ArrayView& a) {
+    if (!a.slice()) return a.version.get();
+    const auto& table = a.whole->slices;
+    if (!table) return nullptr;
+    auto it = table->find({a.shape.rank, a.base});
+    return it == table->end() ? nullptr : &it->second;
+  }
+  static SliceVersions& modify(ArrayView& root) {
+    auto& table = root.slices;
+    if (!table) table = std::make_shared<SliceVersions>();
+    else if (table.use_count() > 1) table = std::make_shared<SliceVersions>(*table);
+    return *table;
+  }
+  static ArrayVersion& record(const ArrayView& a) {
+    if (!a.slice()) {
+      if (!a.version) a.version = std::make_shared<ArrayVersion>();
+      return *a.version;
+    }
+    auto& table = modify(*a.whole);
+    auto [entry, fresh] = table.try_emplace({a.shape.rank, a.base});
+    if (fresh && table.size() > 256) {
+      auto victim = table.begin();
+      if (victim == entry) ++victim;
+      if (tracing()) std::fprintf(stderr, "vg_slice action=evict base=%d rank=%d\n",
+                                  victim->first.second, victim->first.first);
+      table.erase(victim);
+    }
+    return entry->second;
+  }
+  // One ordered lookup per possible prefix rank, plus the entries removed.
+  static void invalidate(ArrayView& root, int first, int count) {
+    if (!root.slices) return;
+    auto before = root.slices->size();
+    if (count == root.count) root.slices.reset();
+    else {
+      auto& table = modify(root);
+      int width = 1;
+      for (int rank = 1; rank < root.shape.rank; ++rank) {
+        width *= root.shape.at[root.shape.rank - rank];
+        auto it = table.lower_bound({rank, first - first % width});
+        while (it != table.end() && it->first.first == rank && it->first.second < first + count) {
+          int base = it->first.second;
+          int lo = std::max(0, first - base), hi = std::min(width, first + count - base);
+          auto old = it->second.id;
+          if (!old || hi - lo == width) it = table.erase(it);
+          else {
+            it->second = {0, {}, {old, lo, hi}};
+            ++it;
+          }
+        }
+      }
+      if (table.empty()) root.slices.reset();
+    }
+    auto lost = before - (root.slices ? root.slices->size() : 0);
+    if (lost && tracing()) std::fprintf(stderr, "vg_slice action=invalidate base=%d count=%d lost=%zu\n",
+                                       first, count, lost);
+  }
+
   // Number only values used by a result. Subsequent element stores have
   // nothing to invalidate after the first one drops the old version.
   uint64_t valueId(const ArrayView& a) const {
-    if (!a.version) a.version = std::make_shared<ArrayVersion>();
-    if (!a.version->id) {
-      if (lastValue == UINT64_MAX) throw std::overflow_error("Too many array values");
-      a.version->id = ++lastValue;
-    }
-    return a.version->id;
+    if (auto* v = version(a); v && v->id) return v->id;
+    if (lastValue == UINT64_MAX) throw std::overflow_error("Too many array values");
+    return record(a).id = ++lastValue;
   }
 
   // Reports an earlier fault of the GPU. Call this before the CPU reads, prints or presents anything.
@@ -232,8 +320,14 @@ struct Frames {
     readBytes(src, 0, bytes);
     writeBytes(dst, 0, bytes);
   }
-  // A view of a part is only valid until the next write to its image, so a part is copied immediately.
+  // A saved part must outlive both its borrow and the slot it refers to.
   ArrayView share(const ArrayView& src) const {
+    if (src.slice()) {
+      auto dst = replacement(src, true);
+      if (auto* old = version(src)) dst.version = std::make_shared<ArrayVersion>(*old);
+      if (tracing()) std::fprintf(stderr, "vg_slice action=save base=%d count=%d\n", src.base, src.count);
+      return dst;
+    }
     if (src.whole) return nextImage(src, true);
     if (!src.version) src.version = std::make_shared<ArrayVersion>();
     auto dst = src;
@@ -270,12 +364,23 @@ struct Frames {
     if (preserve && src.count) copyArray(src, dst);
     return dst;
   }
-  // Assignment to a part of an image copies the pixels into it. Any other assignment replaces the handle.
+  // Only a root slot may change shape. A part always writes through to its owner.
   void assign(ArrayView& dst, const ArrayView& src, const char* site = nullptr) const {
     if (!dst.whole) {
       // Saved values keep their own references. Otherwise the previous storage
       // is immediately available to the pool, including its queue history.
-      dst = src;
+      if (src.slice()) dst = share(src);
+      else dst = src;
+      return;
+    }
+    if (dst.slice()) {
+      if (dst.shape.rank == 1) mapSize(length(src), dst.count, site);
+      else if (dst.shape.at != src.shape.at)
+        fail("VG E0202  The part is " + dst.shape.show() + ", the array is " + src.shape.show(), site);
+      if (overlap(src, dst) && src.base == dst.base) return;
+      detach(dst);
+      copyArray(src, dst);
+      if (tracing()) std::fprintf(stderr, "vg_slice action=writeback base=%d count=%d\n", dst.base, dst.count);
       return;
     }
     if (dst.shape.at != src.shape.at)
@@ -283,10 +388,18 @@ struct Frames {
     detach(dst);
     if (!overlap(src, dst)) copyImage(src, dst, site);  // Overlapping parts of the same size are identical.
   }
-  // Prepares a write to a. The write makes the smaller levels outdated, so the image drops them. A view of a single
-  // level has no smaller levels, and writing to it keeps the other levels of the image.
-  // A part drops them only after own, because another argument may still use a smaller level of the same image.
-  void detach(ArrayView& a, bool discard = false) const {
+  // The written range invalidates results on this branch. A write to an
+  // image also invalidates its smaller levels, after any copy of the root.
+  void detach(ArrayView& a, bool discard = false, int element = -1, int extent = 1) const {
+    if (!a.image()) {
+      auto& owner = a.whole ? *a.whole : a;
+      const int first = a.base + std::max(element, 0), count = element < 0 ? a.count : extent;
+      const auto old = owner.version ? owner.version->id : 0;
+      invalidate(owner, first, count);
+      own(a, discard);
+      if (old && count < owner.count) record(owner).change = {old, first, first + count};
+      return;
+    }
     if (!a.whole) a.levels = 1;
     own(a, discard);
     for (auto* v = &a; v && v->levels > 1; v = v->whole) v->levels = 1;
@@ -296,13 +409,28 @@ struct Frames {
       own(*a.whole, false);
       a.storage = a.whole->storage;
     } else if (a.version && a.version.use_count() > 1) {
-      a = replacement(a, !discard);
+      auto next = replacement(a, !discard);
+      next.slices = std::move(a.slices);
+      a = std::move(next);
     }
     a.version.reset();
   }
 
-  // The variable that owns the pixels of a part.
+  // Array slices always point directly to the logical root. The validated
+  // parent count bounds both the suffix product and the absolute offset.
+  ArrayView slice(ArrayView& a, int i, const char* site) const {
+    index(i, a.shape.at[0], site);
+    const int n = a.count / a.shape.at[0];
+    ArrayView dst{a.backing(), n, a.stride, a.role};
+    dst.whole = a.whole ? a.whole : &a;
+    dst.base = a.base + i * n;
+    dst.shape = a.shape.rank == 3 ? Index(a.shape.at[1], a.shape.at[2]) : Index(n);
+    return dst;
+  }
   static const ArrayView& root(const ArrayView& a) { return a.whole ? root(*a.whole) : a; }
+  static bool aliases(const ArrayView& a, const ArrayView& b) {
+    return &root(a) == &root(b) && (a.image() ? overlap(a, b) : intersect(a, b));
+  }
   // Returns a view that is part of a. a must outlive the view.
   ArrayView part(ArrayView& a) const {
     auto dst = a;
@@ -331,13 +459,12 @@ struct Frames {
       dst.count *= dst.shape.at[axis] = std::max(a.shape.at[axis] >> k, 1);
     return dst;
   }
-  // If the call also writes pixels that the argument a covers, a gets a value of its own that keeps the old pixels.
+  // Preserve an overlapping input before the first mutation.
   void apart(ArrayView& a, const ArrayView& written) const {
     if (overlap(a, written)) a = share(a);
   }
-  // Fails if two writable arguments overlap. They must be different parts of an image.
   void distinct(const ArrayView& a, const ArrayView& b, const char* site) const {
-    if (overlap(a, b)) fail("VG E0103  overlapping writable borrows of " + a.storage->name, site);
+    if (aliases(a, b)) fail("VG E0103  overlapping writable borrows of " + a.storage->name, site);
   }
 
   void clear(ArrayView& a, const Color& color) const {
@@ -381,6 +508,7 @@ struct Frames {
   }
   template <typename T> Array<T> reshape(const Array<T>& a) const {
     auto dst = share(a);
+    dst.view.slices.reset();
     dst.view.shape = {};
     return dst;
   }
@@ -391,12 +519,13 @@ struct Frames {
       fail("VG E0202  reshape requires equal element counts (" + std::to_string(live) + " vs "
            + std::to_string(count) + ")", site);
     Array<T> dst{fixed(a.view, count)};
+    dst.view.slices.reset();
     dst.view.shape = shape;
     return dst;
   }
   ArrayView mesh(const ArrayView& vertices, const ArrayView& indices, const char* site) const {
     const int n = length(vertices);
-    auto dst = fixed(vertices, n);
+    auto dst = vertices.slice() ? share(vertices) : fixed(vertices, n);
     if (!n) fail("VG E0202  A mesh needs at least one vertex", site);
     const int corners = indices.storage ? length(indices) : n;
     if (corners % 3)
@@ -410,7 +539,7 @@ struct Frames {
       if (at[k] < 0 || at[k] >= n)
         fail("VG E0201  Mesh index out of bounds (index " + std::to_string(at[k]) + ", length "
              + std::to_string(n) + ") at position " + std::to_string(k), site);
-    dst.indices = std::make_shared<ArrayView>(fixed(indices, corners));
+    dst.indices = std::make_shared<ArrayView>(indices.slice() ? share(indices) : fixed(indices, corners));
     return dst;
   }
   template <typename T> static int fixedLength(const Array<T>& a) {
@@ -449,6 +578,7 @@ struct Frames {
   }
   // The next launch writes the length of this array.
   ArrayView& grow(ArrayView& a) const {
+    if (a.slice()) fail("VG E0103  Cannot publish a variable length to an array part", nullptr);
     if (!a.length) a.length = std::make_shared<ArrayView>(domain(Array<int>{a}).view);
     return *a.length;
   }

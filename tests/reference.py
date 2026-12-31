@@ -186,6 +186,20 @@ class Parser:
             body.append(self.statement())
         return body
 
+    def target_kind(self, target):
+        """Type for a braced initializer assigned to a field or array element."""
+        if target[0] == "var":
+            return self.kinds.get(target[1])
+        if target[0] == "field":
+            fields = self.records.get(self.target_kind(target[1]), ())
+            return next((kind for kind, field in fields if field == target[2]), None)
+        if target[0] == "item":
+            kind = self.target_kind(target[1])
+            if kind and kind.endswith("]"):
+                base, _, axes = kind.partition("[")
+                left = len(axes) - len(target[2])
+                return base + ("[" + ","*(left-1) + "]" if left else "")
+
     def update(self):
         if self.peek() in ("++", "--"):
             op = self.take()[0]
@@ -196,7 +210,7 @@ class Parser:
         op = self.take()
         if op not in ("=", "+=", "-=", "*=", "/=", "%="):
             raise SyntaxError(op)
-        return "write", target, op[:-1], self.expr(expected=self.kinds.get(target[1]) if target[0] == "var" else None)
+        return "write", target, op[:-1], self.expr(expected=self.target_kind(target))
 
     def statement(self):
         if self.peek() in ("while", "if"):
@@ -386,7 +400,6 @@ class Array:
     shape: tuple
     levels: tuple = ()  # The mip levels from level 1 on.
     capacity: float = None
-    place: bool = False  # A layer or level of another image. An assignment keeps its size and format.
 
     def __post_init__(self):
         if self.capacity is None:
@@ -563,6 +576,9 @@ def parts(value):
     if isinstance(value, dict):
         for field in value.values():
             yield from parts(field)
+    if type(value) is Array and value.items and isinstance(value.items[0], Record):
+        for record in value.items:
+            yield from parts(record)
 
 
 class Machine:
@@ -571,6 +587,7 @@ class Machine:
         self.hosted, self.shader = hosted, False  # The names of the CPU functions, and true while GPU code runs.
         self.readonly = set()
         self.borrowed = set()
+        self.fixed = set()  # A constraint on a writable position, never copied with its value.
         self.modified = []
         self.functions = functions
         self.frames = frames
@@ -639,10 +656,13 @@ class Machine:
                 a.shape = room((None, name))
                 a.items = [cast(a.kind, 0)] * math.prod(a.shape)
 
-    def address(self, node, env, write=False):
+    def coordinates(self, node, env):
+        """Evaluate the destination subscripts once. Resolve the variable or field at each actual access."""
         _, base, subs = node
-        a, at = self.value(base, env), [self.value(sub, env) for sub in subs]
-        return a, at, self.check(a, at, write)
+        while base[0] == "item":
+            subs = base[2] + subs
+            base = base[1]
+        return base, [self.value(sub, env) for sub in subs]
 
     def check(self, a, at, write):
         i = 0
@@ -661,18 +681,33 @@ class Machine:
                 raise Fault("E0203")
         return i
 
+    def capture(self, node, env):
+        """Evaluate coordinates once, even when fields and subscripts alternate."""
+        op = node[0]
+        if op not in ("field", "item", "level"):
+            return node
+        base = self.capture(node[1], env)
+        if op == "field":
+            return op, base, node[2]
+        indices = node[2] if op == "item" else [node[2]]
+        return op, base, [("known", self.value(i, env)) for i in indices]
+
     def part(self, node, env):
-        """Returns a layer or level of an image with its number already evaluated, or None for any other expression."""
-        op, *args = node
-        if op == "item" and len(args[1]) == 1 or op == "level":
-            base = self.part(args[0], env) or args[0]
-            a = self.value(base, env)
-            if isinstance(a, Array) and ":" in a.kind and (op == "level" or len(a.shape) == 3):
-                return op, base, [("known", self.value(args[1][0] if op == "item" else args[1], env))]
+        """Separate fixed array regions from replaceable elements and fields."""
+        selectors = []
+        while node[0] in ("item", "level"):
+            op, node, index = node
+            selectors = [(op, i) for i in index] + selectors
+        if not selectors:
+            return
+        a = self.value(node, env)
+        if isinstance(a, Array) and sum(op == "item" for op, _ in selectors) < len(a.shape):
+            for op, index in selectors:
+                node = op, node, [index]
+            return node
 
     def store(self, node, x, env):
-        """Write a changed layer or level back into its image. A new layer without smaller levels removes the smaller
-        levels of the whole image."""
+        """Merge a changed part into the current parent, preserving any earlier sibling writes."""
         op, base, [(_, i)] = node
         a = self.value(base, env)
         if op == "level":
@@ -691,11 +726,15 @@ class Machine:
             self.store(base, a, env)
 
     def box(self, node):
-        """Returns the layer and the level of a part. None means all layers or all levels."""
-        found = {}
+        """Array prefixes compare on common axes. A mip index is independent of the image layer."""
+        mip, at = None, []
         while node[0] in ("item", "level"):
-            op, node, [(_, found[op])] = node
-        return found.get("item"), found.get("level")
+            op, node, [(_, i)] = node
+            if op == "level":
+                mip = i
+            else:
+                at.insert(0, i)
+        return mip, *at
 
     def element(self, a, i):
         return self.changes.get((a, i), a.items[i]) if self.accesses is not None else a.items[i]
@@ -711,7 +750,7 @@ class Machine:
         kind = next(t for t, k in self.records[kind] if k == name)
         return Record(old.kind, old | {name: self.updated(kind, old[name], rest, value)})
 
-    def value(self, node, env):
+    def value(self, node, env, owners=None):
         op, *args = node
         def get(n):
             return self.value(n, env)
@@ -735,26 +774,37 @@ class Machine:
             base = get(args[0])
             return base.vertices if isinstance(base, Mesh) else member(base, args[1])
         if op == "item":
-            a, at = get(args[0]), list(map(get, args[1]))
+            a = self.value(args[0], env, owners)
+            if isinstance(a, Array) and len(args[1]) < len(a.shape):
+                if owners is not None:
+                    owners.append(a)
+                for i in args[1]:
+                    a = layer(a, get(i))
+                return a
+            at = list(map(get, args[1]))
             if isinstance(a, bytes):
                 if not 0 <= at[0] < len(a):
                     raise Fault("E0201")
                 return a[at[0]]
-            if len(at) < len(a.shape):
-                return layer(a, *at)
             return self.element(a, self.check(a, at, False))
         if op == "level":
             k = args[1][0] if type(args[1]) is list else args[1]
-            return level(get(args[0]), get(k))
+            a = self.value(args[0], env, owners)
+            if owners is not None:
+                owners.append(a)
+            return level(a, get(k))
         if op == "levels":
             return 1 + len(get(args[0]).levels)
         if op == "new":
             kind, sizes, least = args
             t = kind.split("[")[0]
-            zero = self.zero(t)
+            if sizes and len(sizes) == 2 and t in self.records and kind == t+"[]":
+                n = extent((get(sizes[0]),), least)
+                seed = get(sizes[1])
+                return Array(t, [deepcopy(seed) for _ in range(n)], (n,))
             shape = tuple(map(get, sizes)) if sizes else (0,)*(kind.count(",")+1)
             n = extent(shape, least) if sizes else 0
-            first = 1.0 if t == "float:depth" else zero
+            first = 1.0 if t == "float:depth" else self.zero(t)
             room = n if sizes else math.inf
             if sizes and not least and sizes[0][0] == "len":
                 room = get(sizes[0][1]).capacity  # A length of another array also gives its capacity.
@@ -785,11 +835,17 @@ class Machine:
                 return Record(name, {k: deepcopy(cast(t,get(a))) for (t,k),a in zip(self.records[name],actual,strict=True)})
             if name == "scatterAdd":
                 keys, values, bins = actual
-                if bins[0] != "borrow" or id(get(bins[1])) in self.readonly:
+                if bins[0] != "borrow":
                     raise Fault("E0103")
-                return self.scatter(get(keys), get(values), get(bins[1]))
-            if name == "clear" and (part := self.part(actual[0], env)):
+                keys, values, bins = get(keys), get(values), get(bins[1])
+                if id(bins) in self.readonly:
+                    raise Fault("E0103")
+                return self.scatter(keys, values, bins)
+            if name == "clear":
+                dst = self.capture(actual[0], env)
                 color = get(actual[1])
+                if not (part := self.part(dst, env)):
+                    return self.call(name, [get(dst), color])
                 x = get(part)
                 self.changed(part, env)
                 self.call(name, [x, color])
@@ -797,50 +853,60 @@ class Machine:
             if name not in self.functions:
                 read = self.captured if name in ("map", "filter") else self.value
                 return self.call(name, [read(a, env) for a in actual])
-            values, saved, active, places, boxes = [], set(), set(), [], []
+            values, saved, pending = [], set(), []
             read = self.captured if self.streams(name) else self.value
             for arg in actual:
                 mut, start = arg[0] == "borrow", len(self.modified)
                 if mut:
-                    arg = arg[1]
-                    if part := self.part(arg, env):
-                        x = self.value(part, env)
-                        x.place = True
-                        values.append(x)
-                        places.append((part, x))
-                        root = self.changed(part, env)
-                        self.modified.pop()
-                        if root in active - {box[0] for box in boxes}:
-                            raise Fault("E0103")
-                        active.add(root)
-                        boxes.append((root, *self.box(part)))
-                        continue
-                    if arg[0] != "var" and not (arg[0] == "field" and arg[1][0] == "var"):
+                    arg = self.capture(arg[1], env)
+                    root = arg
+                    while root[0] in ("field", "level", "item"):
+                        root = root[1]
+                    if root[0] != "var":
                         raise Fault("E0103")
-                x = read(arg, env)
+                    pending.append((len(values), arg))
+                    values.append(None)
+                else:
+                    # A slice is a new Python value. Remember its source without rerunning any indices.
+                    owners = []
+                    x = read(arg, env, owners)
+                    # Within a parallel loop reads must see the values written by this iteration.
+                    values.append(x if self.accesses is not None else deepcopy(x))
                 if saved.intersection(self.modified[start:]):
                     raise Fault("E0103")
-                if mut:
+                if not mut:
+                    saved.update(parts(x))
+                    if isinstance(x, Array) and owners:
+                        saved.add(id(owners[0]))
+            active, places, boxes = set(), [], []
+            for i, arg in pending:
+                part = self.part(arg, env)
+                values[i] = x = get(part or arg)
+                if part:
+                    arg = part
+                    places.append((arg, x))
+                    root = self.changed(arg, env)
+                    boxes.append((root, *self.box(arg)))
+                else:
+                    if arg[0] == "item" and not isinstance(x, Record):
+                        raise Fault("E0103")
                     if active.intersection(parts(x)) or self.readonly.intersection(parts(x)):
                         raise Fault("E0103")
                     active.update(parts(x))
-                else:
-                    saved.update(parts(x))
-                # Within a parallel loop the callee only reads, and must read the values that this iteration wrote.
-                values.append(x if mut or self.accesses is not None else deepcopy(x))
+            if any(box[0] in active for box in boxes):
+                raise Fault("E0103")
+            active.update(box[0] for box in boxes)
             if any(all(None in pair or pair[0] == pair[1] for pair in zip(a, b)) for a, b in combinations(boxes, 2)):
                 raise Fault("E0103")
-            for part, x in places:  # A later argument may have written it.
-                now = self.value(part, env)
-                x.items, x.levels = now.items, now.levels
             function = closest(self.functions[name], values)
             if function and any(mut != (arg[0] == "borrow") for (_, mut, _), arg in zip(function[0], actual)):
                 raise Fault("E0103")
             self.modified.extend(active)
-            outer = self.borrowed
+            outer, fixed = self.borrowed, self.fixed
             self.borrowed = outer | active
+            self.fixed = fixed | {id(x) for _, x in places}
             result = self.call(name, values)
-            self.borrowed = outer
+            self.borrowed, self.fixed = outer, fixed
             for part, x in places:
                 with suppress(Fault):  # Writing another part has removed this level.
                     self.store(part, x, env)
@@ -854,7 +920,7 @@ class Machine:
         return self.call("operator" + op, [a, b]) if Record in (type(a), type(b)) else binary(op, a, b)
 
     def changed(self, node, env):
-        """Record a change of the image that a part belongs to."""
+        """Record a change of the array or image containing a part."""
         while node[0] in ("item", "level"):
             node = node[1]
         a = id(self.value(node, env))
@@ -869,10 +935,10 @@ class Machine:
             body[0][1][1] in ("map", "filter", "scan", "sum")
             or body[0][1][1] in self.functions and self.streams(body[0][1][1])) for _, kind, body in self.functions[name])
 
-    def captured(self, node, env):
+    def captured(self, node, env, owners=None):
         """Evaluates an argument at the call. Returns an error as a value, to be reported by an element that uses it."""
         try:
-            return self.value(node, env)
+            return self.value(node, env, owners)
         except Fault as fault:
             if fault.args[0] == "E0103":
                 raise
@@ -1043,6 +1109,10 @@ class Machine:
                 get(args[0])
             elif op == "write":
                 dst, update, expr = args
+                dst = self.capture(dst, env)
+                if not update and dst[0] in ("item", "level"):
+                    # Resolve the destination in the current array only after the RHS runs.
+                    expr = ("known", get(expr))
                 root, fields = dst, []
                 while root[0] == "field":
                     root, fields = root[1], [root[2], *fields]
@@ -1052,9 +1122,12 @@ class Machine:
                     self.replace(x, image)
                     self.store(part, x, env)
                 elif root[0] == "item":
-                    a, at, i = self.address(root, env, True)
-                    old = reduce(member, fields, self.element(a, i))
+                    base, at = self.coordinates(root, env)
+                    if update:
+                        a = get(base)
+                        old = reduce(member, fields, self.element(a, self.check(a, at, False)))
                     rhs = get(expr)
+                    a = get(base)
                     i = self.check(a, at, True)
                     rhs = self.binary(update, old, rhs) if update else rhs
                     value = deepcopy(self.updated(a.kind, self.element(a, i), fields, rhs))
@@ -1070,7 +1143,7 @@ class Machine:
                     if isinstance(old, Mesh):
                         self.modified.append(id(old))
                         old.vertices = deepcopy(rhs.vertices)
-                    elif isinstance(old, Array) and old.place:
+                    elif isinstance(old, Array) and id(old) in self.fixed:
                         self.modified.append(id(old))
                         self.replace(old, rhs)
                     elif isinstance(old, Array):
@@ -1084,11 +1157,13 @@ class Machine:
                             raise Fault("E0202")
                         old.kind, old.items, old.shape, old.levels = rhs.kind, deepcopy(rhs.items), rhs.shape, rhs.levels
                     elif isinstance(old, dict):
+                        self.modified.extend(parts(old))
                         old.update(deepcopy(self.binary(update, old, rhs) if update else rhs))
                     elif dst[0] == "field":
                         base = get(dst[1])
                         if id(base) in self.readonly:
                             raise Fault("E0103")
+                        self.modified.append(id(base))
                         rhs = self.binary(update, old, rhs) if update else rhs
                         if isinstance(base, tuple):
                             self.run([("write", dst[1], "", ("known", replaced(base, dst[2], rhs)))], env)

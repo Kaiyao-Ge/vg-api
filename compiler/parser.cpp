@@ -161,7 +161,25 @@ Type Parser::kind(string_view stage, bool formats) {
   if (!container.empty()) take("<");
   auto name = identifier();
   if (records.has(name)) refer(pos - 1);
-  if (state.has(name) && (!container.empty() || stage != "cpu")) fail("Records containing arrays require CPU scope");
+  if (container == "Array" && state.has(name) && stage == "cpu") {
+    if (accept(",") && !accept("1")) fail("A collection of composite records has one dimension");
+    take(">");
+    return type("@objects", type(name));
+  }
+  if (stage == "entry" && state.has(name)) {
+    auto containsTable = [&](auto& self, string_view record) -> bool {
+      for (auto& [_, field] : state.at(record))
+        if (field->objects() || (state.has(field->name) && self(self, field->name))) return true;
+      return false;
+    };
+    if (containsTable(containsTable, name)) fail(join(name, " contains a host collection, select an element in CPU code"));
+  }
+  if (state.has(name) && (!container.empty() || !among(stage, "cpu", "entry"))) {
+    for (auto& [field, type] : state.at(name))
+      if (type->resource() || records.has(type->name))
+        fail(join(name, ".", field, " has type ", type, ". Composite records require CPU scope or a GPU entry parameter"),
+             pos - 1);
+  }
   if (container == "Images" && name == "Depth") fail("There are no lists of depth images, use Images<float>");
   if (!numeric(name) && !records.has(name) && name != "mat4") fail(join("Unknown type ", name));
   int rank = container == "Image" ? 2 : container == "Images" ? 3 : 1;
@@ -247,6 +265,7 @@ std::string Parser::described(const std::vector<string_view>& functions, string_
 
 void Parser::record() {
   auto name = declaration();
+  const auto start = pos - 1;
   declare(pos - 1, "struct", nullptr);
   if (numeric(name) || among(name, "Array", "Mesh", "Image", "Images", "Depth", "auto", "mat4", "i32", "f32", "void",
                              "bool", "ivec2", "string"))
@@ -254,8 +273,9 @@ void Parser::record() {
   take("{");
   Table<Type> fields;
   while (!accept("}")) {
-    if (!numeric(token()) && !among(token(), "Array", "mat4")) fail(join("Unsupported field type ", token()));
-    auto kind = this->kind();
+    if (!numeric(token()) && !records.has(token()) && !among(token(), "Array", "Image", "Images", "Depth", "mat4"))
+      fail(join("Unsupported field type ", token()));
+    auto kind = this->kind("cpu");
     auto field = identifier();
     declare(pos - 1, "field", kind, name);
     if (fields.has(field)) fail(join("Duplicate field ", field));
@@ -265,7 +285,19 @@ void Parser::record() {
   take(";");
   if (fields.empty()) fail("Empty struct");
   records[name] = fields;
-  if (std::ranges::any_of(fields, [](auto& field) { return field.second->array(); })) state[name] = fields;
+  // A flat numeric record keeps its existing device layout. In a containing record it occupies one leaf.
+  if (std::ranges::none_of(fields, [&](auto& field) {
+        return field.second->resource() || records.has(field.second->name);
+      })) return;
+  state[name] = fields;
+  auto& layout = layouts[name];
+  for (auto& [key, type] : fields) {
+    layout.offsets[key] = layout.leaves;
+    layout.leaves += leaves(type);
+    if (auto inside = layouts.find(type->name)) layout.depth = std::max(layout.depth, inside->depth + 1);
+    if (layout.leaves > 256 || layout.depth > 32)
+      fail(join(name, " exceeds the composite record limit of 256 leaves or 32 levels"), start);
+  }
 }
 
 // The path with the separators of the system, without empty and "." components.
@@ -340,6 +372,17 @@ Node Parser::allocation(Type kind, string_view name) {
     if (size->type != I32 || !positive || count >= int64_t(1) << 31)
       fail(join("Invalid array length for ", name), place);
   }
+  if (kind->objects()) {
+    if (!accept(",")) fail(join(name, " needs an initial ", kind->element, " after the length"));
+    Node seed = temporary("vgSeed", {}, kind->element), value = initializer(kind->element);
+    take(")");
+    Node list = temporary("vgList", {}, kind), i = temporary("vgRow", {}, I32);
+    Node create = make(Objects, kind, sizes, text(leaves(kind->element)), {}, first);
+    Node loop = make(For, {make(Let, {i, number(0)}), make(Less, BOOL, {i, make(Length, I32, {list})}),
+                           make(Assign, {i, make(Add, I32, {i, number(1)})})}, {},
+                     {make(Assign, {make(ObjectItem, kind->element, {list, i}, {}, {}, first), seed})});
+    return make(Sequence, kind, {list}, {}, {make(Let, {list, create}), make(Let, {seed, value}), loop});
+  }
   take(")");
   if (kind->image()) sizes.push_back(make(BuiltinVar, VOID, {}, surface(kind, form)));
   return make(Allocate, kind, sizes, name, {}, first);
@@ -366,7 +409,7 @@ void Parser::signature() {
       mode = word == "in" ? "read" : word == "out" ? "write" : "read_write";
     }
     const bool any = stage == "gpu" && among(result, automatic, VOID) && accept("auto");
-    const Type kind = any ? automatic : this->kind(stage);
+    const Type kind = any ? automatic : this->kind(stage == "gpu" && result == VOID && !external ? "entry" : stage);
     if (external) {
       if (kind->array() == mode.empty()) fail("Only extern array parameters require in, out or inout");
       if (stage != "gpu" && !(kind->name == "Array" ? among(kind->element, I32, F32) : among(kind, I32, F32, STRING)))
@@ -1102,7 +1145,7 @@ Node Parser::binary(string_view op, Node left, Node right, int at) {
   return make(code, compares ? BOOL : kind, {convert(left, kind), convert(right, kind)});
 }
 
-Node Parser::variable(string_view name) {
+Node Parser::variable(string_view name, bool target) {
   const int start = pos - 1;
   if (fragment && name == fragment->name && ahead() == "pixel") {
     refer(start);
@@ -1137,9 +1180,12 @@ Node Parser::variable(string_view name) {
   if (global && global->at == value.at && value->type->resource() &&
       std::ranges::none_of(signatures.at(function).params, [&](Node p) { return p->name == name; }))
     uses->push_back({name});
-  if (state.has(value->type->name) && accept(".")) {
-    refer(pos, value->type->name);
-    value = member(value, identifier(), records, failing());
+  for (;;) {
+    if (state.has(value->type->name) && accept(".")) {
+      refer(pos, value->type->name);
+      value = member(value, identifier(), records, failing());
+    } else if (value->type->objects() && token() == "[") value = arraySuffix(value, start, target);
+    else break;
   }
   if (value->op == Stream && value->args.size() == 2 && value->args[0]->type->array()) {
     Node source = value->args[0], item = arraySuffix(source, start);
@@ -1148,15 +1194,20 @@ Node Parser::variable(string_view name) {
     bindings[element(source)] = item;
     return substitute(value->args[1], bindings);
   }
-  return arraySuffix(value, start);
+  return arraySuffix(value, start, target);
 }
 
 void Parser::renamed(string_view name, int at) const {
   if (auto other = replaced(name); !other.empty()) fail(join(name, " is now ", other), at);
 }
 
-Node Parser::arraySuffix(Node value, int start) {
+Node Parser::arraySuffix(Node value, int start, bool target) {
   const Type kind = value->type;
+  if (kind->objects() && accept("[")) {
+    Node index = convert(expr(), I32);
+    take("]");
+    return make(ObjectItem, kind->element, {value, index}, {}, {}, site(start));
+  }
   if (kind->name == "Images" && accept("[")) {
     value = make(Layer, type("Image", kind->element, 2), {value, convert(expr(), I32)}, {}, {}, site(start));
     take("]");
@@ -1169,14 +1220,24 @@ Node Parser::arraySuffix(Node value, int start) {
     while (accept(",")) items.push_back(expr());
     if (!kind->array() || std::ranges::any_of(items, [](Node i) { return i->type != I32; }))
       fail(join("Invalid array index for ", value->name));
+    if (stage == "cpu" && kind->name == "Array" && int(items.size()) < kind->rank) {
+      take("]");
+      for (Node i : items)
+        value = make(Slice, arrayOf(kind->element, value->type->rank - 1), {value, i}, {}, {}, site(start));
+      return arraySuffix(value, start, target);
+    }
     if (int(items.size()) != kind->rank)
       fail(join(value->name, " expects ", kind->rank, " subscripts, got ", items.size()));
     take("]");
-    if (value->op == Layer) items.insert(items.begin(), value->args[1]), value = value->args[0];
+    // A store captures all coordinates before checking the current root. For a read, keep the earlier
+    // selection whenever evaluating a later subscript might fail, observe state or change the root.
+    auto simple = [](Node n) { return is(n, Literal, Var) || computes(n->op); };
+    while (value->op == Layer || (value->op == Slice && (target || std::ranges::all_of(walk(items), simple))))
+      items.insert(items.begin(), value->args[1]), value = value->args[0];
     Node index = items.size() == 1 ? items[0] : make(Index, type("@index", nullptr, int(items.size())), items);
     return make(Load, kind->element, {value, index}, {}, {}, site(start));
   }
-  if (!kind->array() || !accept(".")) return value;
+  if (!(kind->array() || kind->objects()) || !accept(".")) return value;
   auto word = take();
   if (kind->image() && among(word, "level", "levels")) {
     if (stage != "cpu") fail(join(word, " requires CPU code"), pos - 1);
@@ -1207,6 +1268,7 @@ Node Parser::arraySuffix(Node value, int start) {
 }
 
 Node Parser::fields(Node base) {
+  if (base->type->objects() && among(token(), "[", ".")) base = arraySuffix(base, pos - 1);
   for (bool index; (index = base->type == STRING && accept("[")) || accept(".");) {
     if (base->type == STRING) {
       auto place = site(pos - 1);
@@ -1220,14 +1282,14 @@ Node Parser::fields(Node base) {
     } else {
       refer(pos, base->type->name);
       base = member(base, identifier(), records, failing());
-      if (base->type->array()) base = arraySuffix(base, pos - 1);
+      if (base->type->array() || base->type->objects()) base = arraySuffix(base, pos - 1);
     }
   }
   return base;
 }
 
 std::vector<Node> Parser::elements(Type kind) {
-  if (kind->rank > 1 || kind->name != "Array") fail("Only a one-dimensional Array has a list of elements");
+  if (kind->rank > 1 || (kind->name != "Array" && !kind->objects())) fail("Only a one-dimensional Array has a list of elements");
   take("{");
   std::vector<Node> values;
   while (token() != "}") {
@@ -1246,9 +1308,17 @@ std::vector<Node> Parser::fill(Node array, Nodes values) const {
 }
 
 Node Parser::initializer(Type kind) {
-  if (kind->array() && stage == "cpu" && token() == "{") {
+  if ((kind->array() || kind->objects()) && stage == "cpu" && token() == "{") {
+    auto site = this->site();
     auto values = elements(kind);
     Node list = temporary("vgList", {}, kind);
+    if (kind->objects()) {
+      Node create = make(Objects, kind, {number(values.size())}, text(leaves(kind->element)), {}, site);
+      std::vector<Node> init{make(Let, {list, create})};
+      for (size_t i = 0; i < values.size(); ++i)
+        init.push_back(make(Assign, {make(ObjectItem, kind->element, {list, number(i)}, {}, {}, site), values[i]}));
+      return make(Sequence, kind, {list}, {}, init);
+    }
     Node alloc = make(Let, {list, make(Allocate, kind, {number(int64_t(values.size()))}, list->name)});
     return make(Sequence, kind, {list}, {}, Nodes{alloc} + fill(list, values));
   }
@@ -1416,7 +1486,7 @@ Node Parser::imageArgument(Type kind) {
 void Parser::checkWritable(string_view name) const {
   if (!library() && expanding.has(function) && !writable.at(function).has(name) &&
       std::ranges::any_of(signatures.at(function).params, [&](Node p) { return p->name == name; }) &&
-      vars.at(name)->type->resource())
+      (vars.at(name)->type->resource() || state.has(vars.at(name)->type->name)))
     borrowError(join(function, ": ", name, " is read-only, mark the parameter and argument with &"), site());
 }
 
@@ -1470,16 +1540,16 @@ Called Parser::assignment() {
     return {emission()};
   }
   checkWritable(name);
-  Node base = variable(name), target = fields(base);
+  Node base = variable(name, true), target = fields(base);
   if (stage == "cpu" && target->type->resource() && accept("="))
     return {make(Assign, {target, initializer(target->type)}, {}, {}, target->site)};
   if (stage == "gpu" && (target->type->resource() || base->op == Global)) needsLaunch();
-  if (target->type->resource() || target->op == Builtin || !is(base, Var, Global, Load, Member))
+  if (target->type->resource() || target->op == Builtin || !is(base, Var, Global, Load, Member, ObjectItem))
     fail("Invalid assignment target");
   auto swizzle = target->op == Member && width(target->args[0]->type) ? target->name : "";
   for (size_t i = 1; i < swizzle.size(); ++i)
     if (swizzle.substr(0, i).find(swizzle[i]) != swizzle.npos) fail(join("Repeated component in ", swizzle));
-  if (stage == "gpu" && (readonly.has(name) || (base->op == Load && (fragment || result != VOID))))
+  if (stage == "gpu" && ((readonly.has(name) && base->op != Load) || (base->op == Load && (fragment || result != VOID))))
     fail(join("Cannot assign to ", name));
   if (base->op == Load && base->args[0]->type == DEPTH) fail(join("Only a draw writes ", name));
   const int at = !prefix.empty() ? start : pos;
@@ -1487,13 +1557,26 @@ Called Parser::assignment() {
   const bool wide = stage == "cpu" && swizzle.size() > 1;
   // Evaluate the subscript only once. The store still checks it against the length at that time.
   std::vector<Node> binding;
-  if (stage == "cpu" && base->op == Load && (op != "=" || wide) && base->args[1]->op != Literal) {
-    Node index = base->args[1], saved = temporary("vgIndex", {}, index->type);
-    binding.push_back(make(Let, {saved, index}));
-    Table<Node, Node> bindings;
-    Node location = bindings[base] = replace(base, {.args = {{base->args[0], saved}}});
-    target = substitute(target, bindings);
-    base = location;
+  if (stage == "cpu" && (op != "=" || wide)) {
+    auto capture = [&](auto& self, Node x) -> Node {
+      if (!is(x, ObjectItem, Member, Load) && !isPart(x)) return x;
+      Node parent = self(self, x->args[0]);
+      if (x->op == Member) return replace(x, {.args = {{parent}}});
+      Node index = x->args[1];
+      if (!is(index, Literal)) {
+        Node saved = temporary("vgIndex", {}, index->type);
+        binding.push_back(make(Let, {saved, index}));
+        index = saved;
+      }
+      return replace(x, {.args = {{parent, index}}});
+    };
+    Node saved = capture(capture, base);
+    if (!same(saved, base)) {
+      Table<Node, Node> bindings;
+      bindings[base] = saved;
+      target = substitute(target, bindings);
+      base = saved;
+    }
   }
   if (base->op == Load && base->args[0]->type->image() && base->args[0]->type->rank != 2)
     fail(join("A loop writes images created with two lengths, not ", base->args[0]->name));
@@ -1586,7 +1669,7 @@ Node Parser::statementBody() {
   Node step;
   if (among(token(), "Array", "Image", "Images", "Depth", "Mesh")) {
     if (stage != "cpu") fail("Local storage requires CPU scope");
-    auto kind = this->kind("", true);
+    auto kind = this->kind("cpu", true);
     auto name = identifier();
     fresh(name, kind);
     if (meshes.has(name)) fail(join("Duplicate variable ", name, ", see ", places.at(name)));

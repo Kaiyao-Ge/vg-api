@@ -42,7 +42,7 @@ cpu void main() {
 | `int`, `float` | 32-bit integers and single-precision floating-point numbers. `int` converts to `float` automatically. For the other direction write `int(x)` |
 | `bool` | The result of conditions and comparisons. It can be a local variable or a return value, but not a parameter, a field, a global variable or an array element |
 | `vec2`, `vec3`, `vec4`, `mat4` | Floating-point vectors and matrices. Components are selected with `v.x`, `v.rgb` and so on. `mat3` is a struct in the library |
-| `struct` | A record whose fields are numeric values or matrices. A record that is used only on the CPU can also contain arrays |
+| `struct` | A record whose fields are numeric values or matrices. A composite record can hold arrays and other records and can be passed to a GPU entry point |
 | `Array<T>`, `Array<T,2>`, `Array<T,3>` | Arrays with one to three dimensions |
 | `Image<T>`, `Images<T>`, `Depth`, `Mesh<V>` | Images, images with several layers, depth images and meshes. See [Graphics](graphics.md) |
 | `string` | Strings, which are used only on the CPU |
@@ -178,9 +178,11 @@ A CPU function can put related arrays into one record, and pass and return them 
 ```cpp
 struct Waves { Array<float,2> height; Array<float,2> speed; };
 
-gpu void step(Array<float,2>& height, Array<float,2>& speed) {
-    parallel for (int y, int x : range(height.length(0), height.length(1))) speed[y,x] -= 0.1 * height[y,x];
-    parallel for (int y, int x : range(height.length(0), height.length(1))) height[y,x] += speed[y,x];
+gpu void step(Waves& w) {
+    parallel for (int y, int x : range(w.height.length(0), w.height.length(1)))
+        w.speed[y,x] -= 0.1 * w.height[y,x];
+    parallel for (int y, int x : range(w.height.length(0), w.height.length(1)))
+        w.height[y,x] += w.speed[y,x];
 }
 
 cpu Waves waves(int size) {
@@ -189,23 +191,29 @@ cpu Waves waves(int size) {
 }
 
 cpu void main() {
-    Waves w = waves(16);
-    w.height[8,8] = 1;
-    step(&w.height, &w.speed);
-    print(w.height[8,8]);
+    Array<Waves> pools = {waves(16), waves(32)};
+    pools[1].height[8,8] = 1;
+    Array<Waves> saved = pools;
+    step(&pools[1]);
+    print(pools[1].height[8,8]);
+    print(saved[1].height[8,8]);
 }
 ```
 
 ```text
 0.9
+1
 ```
 
-The record itself cannot be passed to a GPU function. Its fields can.
+The pools have different sizes. CPU code selects the second pool and lends it to `step`, which still takes a single `Waves`. The snapshot keeps the original height. Use `pools[1]=waves(64);` to replace just that pool. For a run-time count, use `Array<Waves> pools(n,waves(16));`. The initializer runs once. Changing one pool leaves the others intact.
+
+CPU code can also select the first few coordinates of a multidimensional array. Given `Array<float,3> layers(8,16,16);`, the value of `layers[2]` is a 16 × 16 matrix. A call to `clearSurface(&layers[2]);` changes just that matrix and leaves the other seven intact. Assigning it to a local variable saves an independent value. A selected part has a fixed shape and cannot be the destination of `filter`. See [array prefixes](spec.md#s5).
 
 ## Which operations wait for the GPU
 
 When the CPU calls a GPU entry point, it usually only submits the work and does not wait until it is finished. The following operations may wait for the GPU:
 
+- When a `map` or `scan` entry accepts both a variable-length destination and a fixed row, calls with a fixed row may read the active length from the GPU to check equality before writing.
 - The CPU reads an array element that the GPU has written, or computes with, tests or prints a length or scalar that the GPU has computed.
 - The CPU writes to an array that it can access directly while earlier submitted work still uses the array. This is often the case for arrays smaller than 64 KiB. See [Where arrays are stored](performance.md#where-arrays-are-stored).
 - Reading an element of any array, `print`, `present`, `nextFrame()` and calls of `extern cpu` functions. If earlier computations have run-time checks that are not confirmed yet, these operations first wait for the computations to finish and make sure that there was no error.

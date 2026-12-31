@@ -199,7 +199,16 @@ struct Generator {
   }
   Val get(string_view name) { return b.load(slot(name)); }
 
+  Val objectField(Node node) {
+    const auto kind = node->type;
+    const int bytes = kind->objects() ? -1 : kind->resource() ? 0 : int(launches.types.at(kind).size);
+    const Val at = rtAt("object_field", POINTER, exprs(node->args) +
+                         Vals{whole(bytes), whole(node->name == "write")}, node);
+    return kind->resource() ? at : b.cast("bitcast", at, pointer(type(kind)));
+  }
+
   Val address(Node node) {
+    if (node->op == ObjectField) return objectField(node);
     if (node->op != Member) return slot(slotName(node));
     Node object = node->args[0];
     return b.step(address(object), {zero, whole(field(object->type, node->name))});
@@ -221,6 +230,7 @@ struct Generator {
   }
 
   Val length(Node array) {
+    if (array->type->objects()) return call("vg_objects_length", WHOLE, {expr(array)});
     if (!kernel) return rt("length", WHOLE, {expr(array)});
     if (auto known = lengths.find(array->name)) return *known;
     auto& [_, live, capacity] = slices.at(array->name);
@@ -314,7 +324,11 @@ struct Generator {
     const Kind kind = type(node->type);
     auto number = [&] { return whole(int64_t(parsed(name))); };
     switch (op) {
-      case Slot: return node->type->array() ? rt("slot", POINTER) : null(kind);
+      case Objects: return rtAt("objects", POINTER, {expr(a[0]), number()}, node);
+      case ObjectField: return node->type->resource() ? objectField(node) : b.load(objectField(node));
+      case Slot:
+        if (node->type->objects()) return rt("objects", POINTER, {zero, zero, nothing});
+        return node->type->array() ? rt("slot", POINTER) : null(kind);
       case Literal:
         if (kind == POINTER) return literalText(name);
         if (kind == REAL) return real(parsed(name));
@@ -336,10 +350,13 @@ struct Generator {
         return rt("prefix", POINTER, {slot, expr(a[0])});
       }
       case Clear: return rt("clear", NONE, {expr(a[0]), color(a[1])});
+      case Slice: return rtAt("slice", POINTER, exprs(a), node);
       case Layer: case Level: return rtAt(join("image_", vg::name(op)), POINTER, exprs(a), node);
       case Levels: return call("vg_image_levels", WHOLE, exprs(a.first(1)));
       case Apart: return rt("apart", NONE, exprs(a));
-      case Distinct: return rtAt("distinct", NONE, exprs(a), node);
+      case Distinct:
+        if (name == "row") return rtAt("object_check", NONE, {cast(expr(a[0]), WHOLE)}, node);
+        return rtAt("distinct", NONE, exprs(a), node);
       case Mipmaps: return rt("mipmaps", POINTER, {expr(a[0])});
       case Present: return rtAt("present", NONE, {expr(a[0])}, node);
       case Snapshot: {
@@ -348,7 +365,9 @@ struct Generator {
       }
       case Packet: return rt("domain", POINTER, {expr(a[0])});
       case Grow: return rt("grow", POINTER, {expr(a[0])});
-      case Fits: return rtAt("range", NONE, exprs(a) + Vals{whole(0)}, node);
+      case Fits:
+        if (node->name == "mixed") return rtAt("fit_output", NONE, {expr(a[0]), expr(a[1]->args[0])}, node);
+        return rtAt("range", NONE, exprs(a) + Vals{whole(0)}, node);
       case Pack: return rt("pack", POINTER, {b.cast("bitcast", expr(a[0]), WHOLE)});
       case Word: return b.cast("bitcast", rt("word", WHOLE, {expr(a[0])}), kind);
       case Index: {
@@ -360,7 +379,7 @@ struct Generator {
       case Length: return length(a[0]);
       case Capacity: return call("vg_capacity", WHOLE, {expr(a[0])});
       case Load: case Store: return access(node);
-      case Share: return rt("share", POINTER, {expr(a[0])});
+      case Share: return rt(node->type->objects() ? "objects_copy" : "share", POINTER, {expr(a[0])});
       case Unshare: return call("vg_unshare", NONE, {expr(a[0])});
       case Reshape: {
         const Vals all = exprs(a);
@@ -646,6 +665,8 @@ struct Generator {
       Node a = node->args[i];
       args.push_back(fn && !a->type->resource() && fn->writable.has(fn->params[i]->name) ? address(a) : expr(a));
     }
+    // Row exclusivity is checked only after every argument has passed its bounds checks.
+    for (Node check : node->body) expr(check);
     if (node->name == "print") {
       Type kind = node->args[0]->type;
       if (kind == BOOL) kind = I32, args = {cast(args[0], WHOLE)};
@@ -675,7 +696,7 @@ struct Generator {
   // Returns true if this code creates handles of arrays, images or meshes on the CPU.
   bool holds(Nodes body) {
     return !kernel && std::ranges::any_of(walk(body), [](Node n) {
-      return is(n, Allocate, Counted, Share, Reshape, Slot, Pack, Snapshot, Packet, Build, Mipmaps, Layer, Level) ||
+      return is(n, Objects, Allocate, Counted, Share, Reshape, Slot, Pack, Snapshot, Packet, Build, Mipmaps, Slice, Layer, Level) ||
              (n->op == vg::Call && n->type->resource());
     });
   }
@@ -777,6 +798,12 @@ struct Generator {
       case Let: return void(local(slotName(args[0]), expr(args[1]), args[0]->type));
       case Assign: {
         if (args[0]->type == STRING) return void(call("vg_assign", NONE, {get(args[0]->name), expr(args[1])}));
+        if (args[0]->op == ObjectField && args[0]->type->resource()) {
+          Val value = expr(args[1]), target = expr(args[0]);
+          if (args[0]->type->objects()) return void(call("vg_objects_assign", NONE, {target, value}));
+          return void(rtAt("rebind", NONE, {target, value}, s));
+        }
+        if (args[0]->type->objects()) return void(call("vg_objects_assign", NONE, exprs(args)));
         if (args[0]->type->resource()) return void(rtAt("rebind", NONE, exprs(args), s));
         const Val value = expr(args[1]);
         return b.store(value, address(args[0]));
@@ -983,7 +1010,9 @@ struct Generator {
     }
     for (auto output : key.outputs) rt("output", NONE, {get(output)});
     rt("domain_of", NONE, {get(key.domain)});
-    return b.compare('s', NotEqual, rt("needed", WHOLE), zero);
+    auto window = launches.changes.find(name);
+    return b.compare('s', NotEqual, rt("needed", WHOLE,
+                      {whole(window ? window->before : -1), whole(window ? window->after : -1)}), zero);
   }
 
   void define(string_view name, const Function& fn, const Uses& use) {
@@ -1036,6 +1065,23 @@ struct Generator {
     }
   }
 
+  // A conditional store may not execute, but a single host-known address
+  // bounds every successful write. Never evaluate an index on the host.
+  Node pointWrite(const Batch& batch, string_view key) {
+    auto& fn = p.functions.at(batch.function);
+    if (fn.body.size() != 1 || !batch.versions.empty()) return {};
+    auto loop = fn.body.front();
+    if (loop->op != Parallel || loop->args[1]->op != Literal || integer(loop->args[1]) != 1 ||
+        contains(loop, Assign, Merge, Publish, Call)) return {};
+    Node at;
+    for (Node n : walk(loop->body))
+      if (n->op == Store && n->args[0]->name == key) {
+        if (at) return {};
+        at = n->args[1];
+      }
+    return at && at->type == I32 && (is(at, Literal) || has(fn.params, at)) ? at : Node{};
+  }
+
   // Give the launch its own outputs before any of them is written.
   void prepare(const Batch& batch, Val n, const Table<Val>& known, const Vals& shape = {}) {
     auto& access = batch.accesses[0];
@@ -1057,7 +1103,9 @@ struct Generator {
             extent = b.select(same, whole(-1), extent);
           }
       }
-      rt("edit", NONE, {get(key), extent});
+      auto at = kind->name == "Array" && kind->rank == 1 ? pointWrite(batch, key) : Node{};
+      if (at) rt("edit_at", NONE, {get(key), expr(at)});
+      else rt("edit", NONE, {get(key), extent});
     }
     for (auto& [key, version] : batch.versions) {
       auto& [previous, preserve] = version;
@@ -1208,6 +1256,13 @@ struct Generator {
     else rt("range", NONE, {n, size, one, site});
   }
 
+  void checkOutput(const Batch& batch, Node loop, Val command, Val n, Val site) {
+    if (loop->op != Scan && loop->name != "map") return;
+    auto key = batch.origin(loop->body.back()->args[0]->name);
+    if (launches.parts.at(batch.function).has(key) && p.live(batch.function).has(key))
+      rt("check_output", NONE, {get(key), command, n, site});
+  }
+
   void launch(int number, const Batch& batch, Val packet) {
     Val n = zero;
     Vals command{nothing, nothing}, shape = packed({zero});
@@ -1216,6 +1271,7 @@ struct Generator {
       Node loop = batch.loops[i];
       const Val site = origin(loop);
       if (is(loop, Parallel, Reduce, Scan)) std::tie(n, command) = countOf(batch, loop, site, shape);
+      checkOutput(batch, loop, command[0], n, site);
       conflicts(batch.accesses[i], n, nothing);
       for (auto& [key, place] : batch.accesses[i].cubes) cubes[key] = place;
     }
@@ -1235,6 +1291,10 @@ struct Generator {
           rt("store", NONE, {whole(*ticket), whole(4), spill(rt("ticket", WHOLE, shape))});
         for (auto& [key, _, mode] : selected.arrays) {
           const Val array = batch.turn && shader == batch.turn->variant && key == batch.turn->copy->name ? copy : get(key);
+          if (auto at = launches.parts.at(selected.function).find(key)) {
+            rt("store", NONE, {whole(*at), whole(4), spill(call("vg_base", WHOLE, {array}))});
+            rt("store", NONE, {whole(*at + 4), whole(4), spill(call("vg_capacity", WHOLE, {array}))});
+          }
           rt("bind", NONE, {array, code(ACCESS, mode), whole(selected.accesses[0].writesEach.has(key))});
           if (auto place = cubes.find(key)) rt("cube", NONE, {string((*place)->show())});
         }
@@ -1258,7 +1318,13 @@ struct Generator {
       for (Node target : drawnTargets(batch)) rt("edit", NONE, {expr(target), whole(-1)});
       for (auto& [key, _] : batch.resources) rt("bind_name", NONE, {string(key), get(resource(key))});
       if (!packet.ref.empty()) command = {packet, packet};
-      rt("launch", NONE, Vals{shader, n} + command + Vals{string(batch.function)} + shape);
+      Val work = n;
+      if (auto window = launches.changes.find(batch.function)) {
+        work = rt("work", WHOLE, {n});
+        rt("store", NONE, {whole(window->at), whole(4), spill(rt("work", WHOLE, {zero}))});
+        rt("store", NONE, {whole(window->at + 4), whole(4), spill(work)});
+      }
+      rt("launch", NONE, Vals{shader, work} + command + Vals{string(batch.function)} + shape);
       commit(batch);
     };
     if (loop->op == Reduce && count->args[0]->op == Partials)
@@ -1295,6 +1361,7 @@ struct Generator {
       rt("range", NONE, {n, length, zero, site});
     }
     for (Node size : loop->args.skip(2)) match(count, size, n, expr(size), site);
+    checkOutput(batch, loop, nothing, n, site);
     if (out) rt("range", NONE, {n, capacity(batch.origin(out->name)), zero, site});
     conflicts(access, n, site);
     Vals outputs;
@@ -1338,6 +1405,11 @@ struct Generator {
     if (batch.schedule) prepareOwners(batch);
     const auto scalars = captures(p, fn, loop);
     Vals actuals{ctx, n};
+    if (launches.changes.has(batch.function)) {
+      Val first = rt("work", WHOLE, {zero});
+      actuals[1] = b.op("add", first, rt("work", WHOLE, {n}));
+      actuals.push_back(first);
+    }
     for (auto& [key, _, mode] : batch.arrays) {
       const Val handle = get(key);
       actuals.push_back(mode == "size" || p.countOnly.has(key) ? nothing : call("vg_address", POINTER, {handle, zero}));
@@ -1549,10 +1621,11 @@ struct Generator {
     lengths = {};
     const Val* arg = &fn.args[1];
     const Val n = *arg++;
+    const Val firstLane = launches.changes.has(p.plan[number].function) ? *arg++ : zero;
     for (auto& [name, _, mode] : arrays) slices[name] = {arg[0], arg[1], arg[2]}, arg += 3;
     for (auto name : scalars) local(name, *arg++);
 
-    const Val cursor = local(slotName(loop->args[0]), zero);
+    const Val cursor = local(slotName(loop->args[0]), firstLane);
     const bool reduce = is(loop, Reduce, Scan);
     Node last = loop->body.empty() ? Node() : loop->body.back(), term = reduce ? last->args[2] : Node();
     Val total, output;

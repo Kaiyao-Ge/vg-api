@@ -3,6 +3,8 @@
 #include "access.hpp"
 #include "collectives.hpp"
 #include "files.hpp"
+#include "flow.hpp"
+#include "regions.hpp"
 #include "spirv.hpp"
 #include "streams.hpp"
 
@@ -213,6 +215,8 @@ Launches::Launches(const Program& program) : types(layouts(program.records)) {
   for (auto& [name, value] : program.values)
     globals[name] = {offsets.at(name).first, offsets.at(name).second, value->type};
   Table<int> ends;
+  const auto windows = changeWindows(program);
+  auto projected = follow(program.source, program.exports).projected;
   for (auto& [name, fn] : program.functions) {
     if (!fn.entry()) continue;
     std::vector<Node> loops, params = fn.params;
@@ -229,6 +233,19 @@ Launches::Launches(const Program& program) : types(layouts(program.records)) {
       end = layout.align(end);
       places[p->name] = {end, layout.size, p->type};
       end += layout.size;
+    }
+    // A descriptor always covers its parent. Subarrays need no device alignment or per-layer variants.
+    auto& partsAt = parts[name];
+    if (!projected.empty()) {
+      for (Node p : fn.params)
+        if (p->type->array() && (projected.has({name, p->name}) || name == program.turner))
+          partsAt[p->name] = end, end += 8;
+      for (auto& [level, to] : program.levels)
+        if (partsAt.has(to->name)) partsAt[level] = end, end += 8;
+    }
+    if (auto halo = windows.find(name)) {
+      changes[name] = {end, halo->first, halo->second};
+      end += 8;
     }
     ends[name] = end;
     size = std::max(size, end);
@@ -285,6 +302,14 @@ void assets(Program& program, const Launches& layout, const Options& options,
     Interface interface{places.rows[i], layout.size <= PUSH_BYTES ? PUSH : BUFFER};
     for (auto& [name, entry] : layout.entries.at(batch.function))
       interface.fields.push_back({text("v_", name), entry.type, entry.at});
+    for (auto& [name, at] : layout.parts.at(batch.function)) {
+      interface.fields.push_back({text("v_", name, ".base"), I32, at});
+      interface.fields.push_back({text("v_", name, ".count"), I32, at + 4});
+    }
+    if (auto halo = layout.changes.find(batch.function)) {
+      interface.fields.push_back({"vgFirst", I32, halo->at});
+      interface.fields.push_back({"vgCount", I32, halo->at + 4});
+    }
     if (auto ticket = layout.tickets[i]) interface.fields.push_back({"vgTicket", I32, *ticket});
     for (size_t k = 0; k < batch.loops.size(); ++k)
       plan.push_back(shaderCode(program, batch, batch.loops[k], places, interface, batch.accesses[k], abi,

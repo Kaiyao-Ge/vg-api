@@ -260,8 +260,8 @@ class ArrayStore {
 
   // Every GPU write advances the writer. That invalidates the CPU copy, even if the write stores the same values.
   Allocation& current(const ArrayView& v) {
-    auto& a = pool.at(v.storage->slot);
-    if (a.writer != v.storage->access.writer)
+    auto& a = pool.at(v.backing()->slot);
+    if (a.writer != v.backing()->access.writer)
       forget(a);
     return a;
   }
@@ -271,7 +271,7 @@ class ArrayStore {
     for (auto& copy : a.copies) copy.valid = false, copy.reads = 0;
     provide(a);
     if (a.mapped) {
-      jobs.wait(v.storage->access.lastUse);
+      jobs.wait(v.backing()->access.lastUse);
       std::memcpy(a.mapped + at, src.data(), src.size());
       return;
     }
@@ -307,7 +307,7 @@ class ArrayStore {
     if (v.role != ArrayRole::Diagnostic)
       hostReads += std::max(size_t(1), dst.size() / v.stride);
     if (a.mapped) {
-      jobs.wait(v.storage->access.writer);
+      jobs.wait(v.backing()->access.writer);
       std::memcpy(dst.data(), a.mapped + at, dst.size());
       return;
     }
@@ -360,22 +360,27 @@ class ArrayStore {
 
   void snapshot(const ArrayView& src, const ArrayView& dst, size_t offset) {
     flush(pool.at(src.storage->slot));
-    provide(pool.at(dst.storage->slot));
-    replace(pool.at(dst.storage->slot));
+    auto& target = pool.at(dst.storage->slot);
+    if (dst.slice()) flush(target);
+    else {
+      provide(target);
+      replace(target);
+    }
     schedule.submit({}, {{src, AccessMode::Read}, {dst, AccessMode::Write}}, {},
                     [&](uint64_t dependency, auto&&) {
       ++transfers;
       return jobs.submit(dependency, [&](vk::CommandBuffer cmd, size_t) {
         size_t bytes = size_t(dst.count) * dst.stride;
         cmd.copyBuffer(*buffer(src.storage->slot).buffer, *buffer(dst.storage->slot).buffer,
-                       vk::BufferCopy{.srcOffset = offset, .size = bytes});
+                       vk::BufferCopy{.srcOffset = src.offset() + offset, .dstOffset = dst.offset(), .size = bytes});
         count(dst).copy.add(bytes);
       });
     });
   }
 
   // Finds or allocates a copy. Everything that can fail happens before the launch that fills it.
-  Turned turned(const ArrayView& v, const Matrix& part, int lanes, Arrays required) {
+  Turned turned(const ArrayView& v, Matrix part, int lanes, Arrays required) {
+    part.at += v.base;  // The cache is per storage. The shader still gets its local rectangle.
     const size_t count = size_t(part.rows) * part.columns, slot = v.storage->slot;
     if (!leastReads || v.length || part.step < leastStep || count > limit / v.stride) return {};
     flush(pool.at(slot));
@@ -482,12 +487,12 @@ public:
     frames.allocate = [this](int n, size_t stride, ArrayRole role, ArrayUse use) {
       return allocate(n, stride, role, use);
     };
-    frames.readBytes = [this](const auto& v, size_t offset, auto dst) { read(v, offset, dst); };
-    frames.writeBytes = [this](const auto& v, size_t offset, auto src) { write(v, offset, src); };
+    frames.readBytes = [this](const auto& v, size_t offset, auto dst) { read(v, v.offset() + offset, dst); };
+    frames.writeBytes = [this](const auto& v, size_t offset, auto src) { write(v, v.offset() + offset, src); };
     frames.turned = [this](const auto& v, const auto& part, int lanes, Arrays required) {
       return turned(v, part, lanes, required);
     };
-    frames.copyValue = [this](auto src, auto dst, size_t offset) { snapshot(src, dst, offset); };
+    frames.copyValue = [this](auto src, auto dst, size_t offset) { snapshot(src.refresh(), dst.refresh(), offset); };
   }
   // This can submit jobs of its own. Call it before Schedule::submit, which reads the histories that they change.
   void prepare(Arrays args, const int* count) {
@@ -499,7 +504,7 @@ public:
       provide(a);
       if (arg.access != AccessMode::Size) {
         // The old contents can be discarded only if no other parameter uses the same array.
-        if (arg.writesEach && arg.access == AccessMode::Write && count && *count == v.count &&
+        if (arg.writesEach && arg.access == AccessMode::Write && count && *count == v.count && !v.slice() &&
             !v.length && !a.mapped && std::none_of(args.begin(), args.end(), [&](const auto& other) {
               return &arg != &other && other.view.storage == v.storage && other.access != AccessMode::Size;
             })) {

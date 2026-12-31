@@ -70,6 +70,7 @@ Uses arrayUses(const Program& program) {
         if (!(*fn.external)[i].empty()) update(host, name, fn.params[i]->name);
     for (Node n : walk(fn.stage == "cpu" ? program.steps(name) : program.entering.get(name))) {
       if (is(n, Load, Store, Word)) update(host, name, n->args[0]->name);
+      if (n->op == Slice) update(gpu, name, resourceName(n));
       if (n->op == Reshape) update(gpu, name, n->args[0]->name);  // Its elements continue under another shape.
       if (n->op == Build) {
         for (Node a : n->args) update(gpu, name, a->name);

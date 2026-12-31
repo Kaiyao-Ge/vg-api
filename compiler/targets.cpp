@@ -1,7 +1,5 @@
 #include "targets.hpp"
 
-#include <cstdlib>
-
 #include "access.hpp"
 #include "collectives.hpp"
 #include "domains.hpp"
@@ -139,8 +137,7 @@ Program adapt(Program program, string_view target, bool reference) {
   std::vector<string_view> counted(program.countOnly.begin(), program.countOnly.end());
   std::ranges::sort(counted);
   if (target == "native") checkCompute(program);
-  const auto option = std::getenv("VG_REUSE");
-  const string_view reuse = option ? option : "";
+  const auto reuse = reuseSetting();
   placeArrays(program);
   if (!reference && reuse != "off") {
     reuseResults(program);

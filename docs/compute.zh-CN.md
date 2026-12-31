@@ -42,7 +42,7 @@ cpu void main() {
 | `int`、`float` | 32 位整数和单精度浮点。`int` 自动转换为 `float`，反向写 `int(x)` |
 | `bool` | 条件和比较的结果。可以作局部变量和返回值，不能作形参、字段、全局变量或数组元素 |
 | `vec2`、`vec3`、`vec4`、`mat4` | 浮点向量和矩阵。分量用 `v.x`、`v.rgb` 等选取。`mat3` 是库中的结构体 |
-| `struct` | 字段为数值或矩阵的记录。只在 CPU 上使用的记录也可以含数组 |
+| `struct` | 字段为数值或矩阵的记录。组合记录可含数组和其他记录，可作为 GPU 入口的参数 |
 | `Array<T>`、`Array<T,2>`、`Array<T,3>` | 一至三维数组 |
 | `Image<T>`、`Images<T>`、`Depth`、`Mesh<V>` | 图像、多层图像、深度图像、网格，见[图形](graphics.zh-CN.md) |
 | `string` | 只在 CPU 上使用的字符串 |
@@ -178,9 +178,11 @@ CPU 函数可以把相关的数组放进一个记录，一起传递和返回：
 ```cpp
 struct Waves { Array<float,2> height; Array<float,2> speed; };
 
-gpu void step(Array<float,2>& height, Array<float,2>& speed) {
-    parallel for (int y, int x : range(height.length(0), height.length(1))) speed[y,x] -= 0.1 * height[y,x];
-    parallel for (int y, int x : range(height.length(0), height.length(1))) height[y,x] += speed[y,x];
+gpu void step(Waves& w) {
+    parallel for (int y, int x : range(w.height.length(0), w.height.length(1)))
+        w.speed[y,x] -= 0.1 * w.height[y,x];
+    parallel for (int y, int x : range(w.height.length(0), w.height.length(1)))
+        w.height[y,x] += w.speed[y,x];
 }
 
 cpu Waves waves(int size) {
@@ -189,23 +191,29 @@ cpu Waves waves(int size) {
 }
 
 cpu void main() {
-    Waves w = waves(16);
-    w.height[8,8] = 1;
-    step(&w.height, &w.speed);
-    print(w.height[8,8]);
+    Array<Waves> pools = {waves(16), waves(32)};
+    pools[1].height[8,8] = 1;
+    Array<Waves> saved = pools;
+    step(&pools[1]);
+    print(pools[1].height[8,8]);
+    print(saved[1].height[8,8]);
 }
 ```
 
 ```text
 0.9
+1
 ```
 
-记录本身不能传给 GPU 函数，各个字段可以。
+两个水池大小不同。CPU 选中第二个水池，将它借给 `step`。函数仍然只接收一个 `Waves`，保存的快照保留原水位。可以用 `pools[1]=waves(64);` 单独替换它。数量在运行时才确定时，可用 `Array<Waves> pools(n,waves(16));`。初值只求一次，修改一个水池不影响其他水池。
+
+CPU 端可以固定多维数组的前几维。对于 `Array<float,3> layers(8,16,16);`，`layers[2]` 是一个 16 × 16 的矩阵。调用 `clearSurface(&layers[2]);` 只修改这一层，保留其他七层。保存到局部变量得到独立的值。选出的部分不能改变形状，也不能作为 `filter` 的目标。详见[数组前缀](spec.zh-CN.md#s5)。
 
 ## 哪些操作会等待 GPU
 
 调用 GPU 入口时，CPU 通常只提交工作，不等它完成。以下操作可能等待 GPU：
 
+- 同一个 `map` 或 `scan` 入口既接收变长目标，又接收固定行时，调用固定行的那次可能读取 GPU 上的有效长度，以便在写入前检查两者是否相等。
 - CPU 读取 GPU 写过的数组元素，或者对 GPU 算出的长度和标量做运算、判断、打印。
 - CPU 写入自己能直接访问的数组，而前面提交的工作还在使用它。小于 64 KiB 的数组常属于这种情况，见[数组的存储位置](performance.zh-CN.md#数组的存储位置)。
 - 读取任何数组的元素、`print`、`present`、`nextFrame()` 和调用 `extern cpu` 函数。前面的计算还有未确认的运行时检查时，它们先等这些计算完成，确认没有错误。

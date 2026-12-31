@@ -64,7 +64,7 @@ const Site* place(Site site) { return &now->sites.emplace_back(std::move(site));
 
 std::string show(Type type) {
   if (!type->element || type->name == "Depth") return std::string(type->name);
-  return join(type->name, "<", type->element, type->rank > 1 && !type->image() ? join(",", type->rank) : "", ">");
+  return join(type->objects() ? "Array" : type->name, "<", type->element, type->rank > 1 && !type->image() ? join(",", type->rank) : "", ">");
 }
 
 std::string Site::label() const {
@@ -190,8 +190,17 @@ std::string dump(Node node, string_view indent, const Table<Function>& functions
 std::string dump(Node node) { return dump(node, "", {}); }
 
 string_view resourceName(Node value) {
-  if (is(value, Share, Layer, Level)) return resourceName(value->args[0]);
+  if (value->op == Share || isPart(value)) return resourceName(value->args[0]);
   return value->type->name == "Mesh" ? text(value->name, ".vertices") : value->name;
+}
+
+std::vector<string_view> location(Node value) {
+  if (is(value, Var, MeshRef)) return {value->name};
+  if (isPart(value) || is(value, ObjectItem, ObjectField)) return location(value->args[0]);
+  if (value->op != Member) return {};
+  auto base = location(value->args[0]);
+  if (!base.empty()) base.push_back(value->name);
+  return base;
 }
 
 Table<string_view> arguments(Nodes params, Nodes args, const Table<string_view>& scope) {
@@ -208,7 +217,7 @@ std::vector<Node> operands(Node node) {
   if (!is(node, Length, Axis, Capacity)) return {node->args.begin(), node->args.end()};
   std::vector<Node> result = node->args.skip(1) + Nodes();
   Node array = node->args[0];
-  for (; is(array, Member, Layer, Level); array = array->args[0]) result = array->args.skip(1) + result;
+  for (; array->op == Member || isPart(array); array = array->args[0]) result = array->args.skip(1) + result;
   return array->args.empty() && array->op != Call ? result : Nodes{array} + result;
 }
 
@@ -248,7 +257,7 @@ std::vector<Node> stepFirst(Nodes body, Node step) {
 
 Node assignedVariable(Node node) {
   Node target = node->args[0];
-  while (is(target, Member, Layer, Level)) target = target->args[0];
+  while (target->op == Member || isPart(target)) target = target->args[0];
   return target;
 }
 
@@ -278,7 +287,7 @@ Access inspect(Node root, const Table<Function>& functions) {
     if (is(node, Load, Sample) && args[0]->type->image())
       access.pixels.add(bound(resourceName(args[0])), node->site);
     if (op == Load && args[0]->type == DEPTH) op = Sample;  // A depth image is always bound whole.
-    if (among(op, Instance, Load, Store, Length)) measured(args[0]->name);
+    if (among(op, Instance, Load, Store, Length)) measured(resourceName(args[0]));
     if (op == Axis) args = operands(node);  // A kernel receives an axis as an integer and does not access the array.
     if (among(op, Clear, Present)) {
       mark(resourceName(args[0]), op == Clear ? "write" : "read");
@@ -293,11 +302,11 @@ Access inspect(Node root, const Table<Function>& functions) {
       rest.push_back(args.back());
       args = rest;
     } else if (among(op, Instance, Word, Reshape)) {
-      mark(args[0]->name, "read");
+      mark(resourceName(args[0]), "read");
     } else if (op == Build) {
-      for (Node source : args) mark(source->name, "read"), measured(source->name);
+      for (Node source : args) mark(resourceName(source), "read"), measured(resourceName(source));
     } else if (op == Length) {
-      mark(args[0]->name, "size");
+      mark(resourceName(args[0]), "size");
     } else if (op == CheckedCount || (op == Valid && array)) {
       direct(args[0]->name, "read_write");
     } else if (among(op, Reserve, Owned, Merge) || (op == Claim && args.size() == 3)) {
@@ -315,8 +324,8 @@ Access inspect(Node root, const Table<Function>& functions) {
       direct(node->name, "read");
     } else if (op == Assign) {
       Node to = assignedVariable(node);
-      if (to->op == Global || to->type->array()) mark(to->name, is(args[0], Layer, Level) ? "read_write" : "write");
-      args.erase(args.begin());
+      if (to->op == Global || to->type->array()) mark(to->name, isPart(args[0]) ? "read_write" : "write");
+      if (!isPart(args[0])) args.erase(args.begin());
     } else if (among(op, Vertices, Coverage)) {
       mark(resourceName(args[1]), op == Vertices && updates(node) ? "read_write" : "read");
       auto targets = attachments(node);

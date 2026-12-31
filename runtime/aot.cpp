@@ -29,7 +29,19 @@ struct Text {
     return {chars, size_t(length)};
   }
 };
-using Object = std::variant<ArrayView, Text>;
+// A host collection has one column per ordinary record slot, irrespective of row count.
+// Numeric slots are packed. Resource slots own their values, never borrowed parent pointers.
+struct Column;
+struct Records {
+  int count = 0;
+  std::shared_ptr<std::vector<Column>> columns{};
+};
+struct Column {
+  std::vector<ArrayView> arrays{};
+  std::vector<Records> nested{};
+  std::vector<uint64_t> numbers{};
+};
+using Object = std::variant<ArrayView, Text, Records>;
 using Span = std::variant<vg::Borrow<int>, vg::Borrow<float>>;
 
 // No object or storage references escape the call. Device lengths are compared
@@ -53,6 +65,9 @@ struct Query {
   std::optional<Value> domain{};
   std::shared_ptr<ArrayVersion> spare{};
   bool covered = true;
+  Change change{};
+  int first = 0, end = 0;
+  bool partial() const { return end > first; }
 };
 
 // The block of array elements that a CPU loop is visiting.
@@ -126,7 +141,7 @@ void vg_release(State* s, int mark, const void* keep) {
   std::unique_ptr<Object> result;
   while (objects.size() > size_t(mark)) {
     auto& obj = objects.back();
-    if (keep && (std::get_if<ArrayView>(obj.get()) == keep ||
+    if (keep && (std::get_if<ArrayView>(obj.get()) == keep || std::get_if<Records>(obj.get()) == keep ||
                  (std::holds_alternative<Text>(*obj) && std::get<Text>(*obj).chars() == keep)))
       result = std::move(obj);
     objects.pop_back();
@@ -146,6 +161,44 @@ void vg_leave(State* s) {
 void vg_sites(State* s, const char** table, int n) {
   s->f.diag.sites = {table, size_t(n)};
 }
+Records* vg_objects(State* s, int count, int width, const char* site) {
+  if (width) s->f.capacity(Index(count), site);
+  return &s->save(Records{count, std::make_shared<std::vector<Column>>(width)});
+}
+Records* vg_objects_copy(State* s, Records* from) { return &s->save(*from); }
+int vg_objects_length(Records* v) { return v->count; }
+void vg_objects_assign(Records* dst, Records* src) { *dst = *src; }
+void* vg_object_field(State* s, Records* table, int row, int field, int bytes, int write, const char* site) {
+  s->f.index(row, table->count, site);
+  if (write && table->columns.use_count() > 1) {
+    auto copy = std::make_shared<std::vector<Column>>();
+    copy->reserve(table->columns->size());
+    for (const auto& old : *table->columns) {
+      auto& column = copy->emplace_back();
+      column.nested = old.nested;
+      column.numbers = old.numbers;
+      column.arrays.reserve(old.arrays.size());
+      for (const auto& a : old.arrays) column.arrays.push_back(s->f.share(a));
+    }
+    table->columns = std::move(copy);
+  }
+  auto& col = table->columns->at(field);
+  if (bytes < 0) {
+    if (col.nested.empty()) col.nested.resize(table->count);
+    return &col.nested[row];
+  }
+  if (!bytes) {
+    if (col.arrays.empty()) col.arrays.resize(table->count);
+    return &col.arrays[row];
+  }
+  const auto stride = (size_t(bytes) + 7) / 8;
+  if (col.numbers.empty()) col.numbers.resize(stride * table->count);
+  return col.numbers.data() + row * stride;
+}
+void vg_object_check(State* s, int same, const char* site) {
+  if (same) s->f.fail("VG E0103  overlapping writable borrows of a record", site);
+}
+
 ArrayView* vg_slot(State* s) { return &s->save(ArrayView{}); }
 ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, const char* site,
                     int role, int use) {
@@ -160,6 +213,8 @@ ArrayView* vg_alloc(State* s, int rank, int n0, int n1, int n2, int stride, cons
 int vg_length(State* s, ArrayView* v) { return s->f.length(*v); }
 int vg_capacity(ArrayView* v) { return v->count; }
 int vg_axis(ArrayView* v, int k) { return v->shape.at[k]; }
+ArrayView* vg_slice(State* s, ArrayView* v, int i, const char* site) { return &s->save(s->f.slice(*v, i, site)); }
+int vg_base(ArrayView* v) { return v->base; }
 ArrayView* vg_share(State* s, ArrayView* v) { return &s->save(s->f.share(*v)); }
 ArrayView* vg_reshape(State* s, ArrayView* v, int rank, int n0, int n1, int n2, const char* site) {
   Array<int> a{s->f.share(*v)};  // Mark the caller's handle, not a copy of it.
@@ -169,16 +224,23 @@ ArrayView* vg_mesh(State* s, ArrayView* vertices, ArrayView* indices, const char
   static const ArrayView none{};
   return &s->save(s->f.mesh(*vertices, indices ? *indices : none, site));
 }
-void vg_unshare(ArrayView* v) { v->version.reset(); }
+void vg_unshare(ArrayView* v) { if (!v->whole) v->version.reset(); }
 void vg_rebind(State* s, ArrayView* dst, ArrayView* src, const char* site) { s->f.assign(*dst, *src, site); }
 void vg_edit(State* s, ArrayView* v, int extent) {
-  s->f.detach(*v, v->count == extent);
+  if (s->depth && s->query().partial() && v == s->query().outputs.front()) {
+    auto& q = s->query();
+    s->f.detach(*v, false, q.first, q.end - q.first);
+  } else s->f.detach(*v, v->count == extent);
 #ifdef VG_COMPUTE
   // Native kernels can publish through the length pointer in the same loop.
   if (v->length) v->length->version.reset();
 #endif
 }
 
+void vg_edit_at(State* s, ArrayView* v, int i) {
+  if (!v->length && i >= 0 && i < v->count) s->f.detach(*v, false, i);
+  else vg_edit(s, v, -1);  // The dispatch still owns all checks.
+}
 void vg_selected(State*, const char* producer, int mode) {
   if (tracing()) std::fprintf(stderr, "vg_binding producer=%s action=%s\n", producer,
                               mode == 2 ? "indirect" : mode == 1 ? "reuse" : "run");
@@ -194,16 +256,20 @@ void vg_result(State* s, const char* producer) {
   q.outputs.clear();
   q.domain.reset();
   q.covered = true;
+  q.first = q.end = 0;
+  q.change = {};
 }
 void vg_input(State* s, ArrayView* v, int contents) {
-  s->query().inputs.push_back(identify(s->f, *v, contents != 0));
+  auto& q = s->query();
+  q.inputs.push_back(identify(s->f, *v, contents != 0));
+  if (contents && q.inputs.size() == 1) q.change = Frames::version(*v)->change;
 }
 void vg_scalar(State* s, const void* data, int bytes) {
   s->query().scalars.append(static_cast<const char*>(data), size_t(bytes));
 }
 void vg_output(State* s, ArrayView* v) { s->query().outputs.push_back(v); }
 void vg_domain_of(State* s, ArrayView* v) { s->query().domain = identify(s->f, *v, false); }
-int vg_needed(State* s) {
+int vg_needed(State* s, int before, int after) {
   auto& q = s->query();
   if (q.domain) {
     // The ordinary checked loop still runs on a mismatch. In particular a
@@ -214,24 +280,47 @@ int vg_needed(State* s) {
         q.covered = false;
     }
   }
-  auto& first = q.outputs.front()->version;
+  const auto* first = Frames::version(*q.outputs.front());
   const auto* old = first ? first->result.get() : nullptr;
-  bool hit = q.covered && old && old->generation == s->generation && old->producer == q.producer &&
-             old->inputs == q.inputs && old->scalars == q.scalars && old->outputs.size() == q.outputs.size();
-  for (size_t i = 0; hit && i < q.outputs.size(); ++i) {
+  bool valid = q.covered && old && old->generation == s->generation && old->producer == q.producer &&
+               old->scalars == q.scalars && old->outputs.size() == q.outputs.size();
+  for (size_t i = 0; valid && i < q.outputs.size(); ++i) {
     const auto& v = *q.outputs[i];
-    hit = v.version && v.version->result.get() == old && identify(s->f, v) == old->outputs[i];
+    const auto* stamp = Frames::version(v);
+    valid = stamp && stamp->result.get() == old && identify(s->f, v) == old->outputs[i];
+  }
+  const bool hit = valid && old->inputs == q.inputs;
+  // Only a proved one-input/one-output neighborhood may narrow a direct
+  // launch. Shape changes, skipped versions and replaced outputs run in full.
+  if (!hit && valid && before >= 0 && q.change.previous && q.inputs.size() == 1 && q.outputs.size() == 1) {
+    const int count = q.domain->count;
+    Value prior = q.inputs.front();
+    prior.elements = q.change.previous;
+    if (!prior.length && !q.domain->length && prior.count == count && count <= INT32_MAX / 2 &&
+        old->inputs.front() == prior) {
+      int lo = std::max(0, q.change.first - before), hi = std::min(count, q.change.end + after);
+      if (hi - lo < count) {
+        q.first = lo;
+        q.end = hi;
+        if (tracing()) std::fprintf(stderr, "vg_change producer=%s first=%d count=%d\n", q.producer, lo, hi-lo);
+      }
+    }
   }
   if (tracing()) std::fprintf(stderr, "vg_result producer=%s action=%s live=%ld coverage=%s\n", q.producer,
                               hit ? "reuse" : "run", s->generation.use_count() - 1, q.covered ? "full" : "unknown");
   if (hit) --s->depth;
-  else if (q.covered && q.outputs.size() == 1 && old && old->producer == q.producer &&
-           old->generation == s->generation && first.use_count() == 1 && first->result.use_count() == 1) {
+  else if (!q.partial() && q.covered && q.outputs.size() == 1 && !q.outputs.front()->whole && old && old->producer == q.producer &&
+           old->generation == s->generation && q.outputs.front()->version.use_count() == 1 && first->result.use_count() == 1) {
     // No snapshot or sibling output can still use this record. Recycle its
     // allocations across repeated calls with changing inputs.
-    q.spare = std::move(first);
+    q.spare = std::move(q.outputs.front()->version);
   }
   return !hit;
+}
+// Transform the full launch's start (0) and size (n) into the selected window.
+int vg_work(State* s, int n) {
+  auto& q = s->query();
+  return n == 0 ? q.first : q.partial() ? q.end - q.first : n;
 }
 void vg_complete(State* s) {
   auto& q = s->query();
@@ -242,6 +331,7 @@ void vg_complete(State* s) {
     if (!v.version) {
       v.version = std::move(q.spare);
       v.version->id = 0;
+      v.version->change = {};
       auto& old = *v.version->result;
       old.inputs = q.inputs;
       old.scalars = q.scalars;
@@ -253,7 +343,7 @@ void vg_complete(State* s) {
   auto result = std::make_shared<vg::Result>(s->generation, q);
   result->outputs.reserve(q.outputs.size());
   for (auto* v : q.outputs) result->outputs.push_back(identify(s->f, *v));
-  for (auto* v : q.outputs) v->version->result = result;
+  for (auto* v : q.outputs) Frames::record(*v).result = result;
 }
 ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
   return &s->save(s->f.successor(*v, preserve));
@@ -263,7 +353,7 @@ ArrayView* vg_successor(State* s, ArrayView* v, int preserve) {
 ArrayView* vg_turned(State* s, ArrayView* v, int at, int step, int rows, int columns, int lanes) {
   // The turn has its own one-dimensional dispatch, which can exceed the device limit even if the reader fits.
   auto [copy, stale] = int64_t(rows) * columns <= s->f.maxItems
-      ? s->f.turned(*v, {at, step, rows, columns}, lanes, s->arrays) : Turned{};
+      ? s->f.turned(v->refresh(), {at, step, rows, columns}, lanes, s->arrays) : Turned{};
   s->arrays.clear();
   s->stale = stale;
   return copy.storage ? &s->save(copy) : nullptr;
@@ -300,7 +390,7 @@ void vg_access(State* s, ArrayView* v, int rank, int i0, int i1, int i2, int off
   auto bytes = std::span(static_cast<std::byte*>(data), size_t(size));
   size_t at = size_t(i)*v->stride + offset;
   if (write) {
-    f.detach(*v);
+    f.detach(*v, false, i);
     f.writeBytes(*v, at, bytes);
   }
   else f.readBytes(*v, at, bytes);
@@ -312,7 +402,10 @@ void vg_each(State* s, ArrayView* v, int first, int limited, int limit, int writ
   auto& w = s->window;
   w = {v, first, 0, first, write != 2, write != 0, site};
   if (limited && first >= limit) return;
-  if (write) f.detach(*v);
+  if (write) {
+    if (limited && first >= 0 && limit <= v->count) f.detach(*v, false, first, limit - first);
+    else f.detach(*v);
+  }
   w.live = f.length(*v);
   w.end = limited ? limit : w.live;
   if (first >= w.end) return;
@@ -400,7 +493,18 @@ ArrayView* vg_prefix(State* s, ArrayView* v, int count) {
   return &s->save(a);
 }
 int vg_fixed(ArrayView* v) { return Frames::fixedLength(Array<int>{*v}); }
-ArrayView* vg_grow(State* s, ArrayView* v) { return &s->f.grow(*v); }
+// A map/scan can be called with both a resizable variable and a fixed prefix.
+// A prefix never adopts the packet. Check its actual length before the first write.
+ArrayView* vg_grow(State* s, ArrayView* v) {
+  if (v->slice()) return &s->save(s->f.domain(Array<int>{*v}).view);
+  return &s->f.grow(*v);
+}
+void vg_fit_output(State* s, int count, ArrayView* dst, const char* site) {
+  if (!dst->slice()) s->f.range(count, dst->count, site);
+}
+void vg_check_output(State* s, ArrayView* dst, ArrayView* packet, int n, const char* site) {
+  if (dst->slice()) s->f.mapSize(packet ? s->f.word(Array<int>{*packet}) : n, dst->count, site);
+}
 ArrayView* vg_domain(State* s, ArrayView* v) { return &s->save(s->f.domain(Array<int>{*v}).view); }
 int vg_word(State* s, ArrayView* v) { return s->f.word(Array<int>{*v}); }
 ArrayView* vg_pack(State* s, int bits) { return &s->save(s->f.pack(bits).view); }
@@ -427,11 +531,18 @@ int vg_climb(State* s, int block) {
   s->levels.push_back(s->f.allocate((n - 1) / block, 4, ArrayRole::Data, ArrayUse::Overwrite));
   return 1;
 }
-int vg_descend(State* s) { return s->levels.size() > 1; }
+int vg_descend(State* s) {
+  if (s->levels.size() > 1) return 1;
+  s->levels.clear();  // Release the borrowed bottom level before its root leaves scope.
+  return 0;
+}
 ArrayView* vg_level(State* s, int below) { return &s->save(s->levels.end()[-1 - below]); }
 void vg_drop_level(State* s) { s->levels.pop_back(); }
 
-void vg_bind(State* s, ArrayView* v, int mode, int whole) { s->arrays.push_back({*v, AccessMode(mode), whole != 0}); }
+void vg_bind(State* s, ArrayView* v, int mode, int whole) {
+  if (s->depth && s->query().partial()) whole = 0;
+  s->arrays.push_back({v->refresh(), AccessMode(mode), whole != 0});
+}
 // The array that was bound last is read as a cube.
 void vg_cube(State* s, const char* site) {
   auto& a = s->arrays.back().view;

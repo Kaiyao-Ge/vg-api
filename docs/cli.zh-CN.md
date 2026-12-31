@@ -164,10 +164,10 @@ macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 | 变量 | 作用 |
 |---|---|
 | `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项，C++ 编译器还要支持 C++20 |
-| `VG_REUSE` | 编译时读取。`off` 关闭[跨调用复用](performance.zh-CN.md#再次调用时复用结果)，`whole` 只允许整项复用。在 Vulkan 上，默认的 `auto` 自动选择整项或局部更新，`region` 在能证明安全时优先局部更新。更改后须重新构建 |
+| `VG_REUSE` | 编译时读取。`off` 关闭[跨调用复用](performance.zh-CN.md#再次调用时复用结果)，`whole` 只允许整项复用。两个目标的默认设置 `auto` 都允许局部更新。Vulkan 还可以使用间接派发。`region` 在能证明安全时优先局部更新。更改后须重新构建 |
 | `VG_LAYOUT=off` | 循环始终读取原数组，不读取[行列互换的副本](performance.zh-CN.md#跨行读取的矩阵)。测试时可设为 `VG_LAYOUT=force` 降低制作副本的门槛，副本仍须满足内存限制 |
 | `VG_LAYOUT_BYTES` | 供 Vulkan 测试使用，按字节限制转置副本的总存储量，只能调低默认的 256 MiB 上限。设为 `0` 时不留副本空间 |
-| `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组、依赖的派发，以及行列互换的副本是新建、沿用还是未使用。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数。`vg_binding` 和 `vg_result` 显示实际执行、复用或选择间接命令。间接命令的实际工作量可能为零 |
+| `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组、依赖的派发，以及行列互换的副本是新建、沿用还是未使用。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数。`vg_binding` 和 `vg_result` 显示实际执行、复用或选择间接命令。间接命令的实际工作量可能为零。`vg_slice` 记录选中部分的保存、写回、失效和淘汰。`vg_change` 显示缩小后的直接派发的起始下标和元素数 |
 | `VG_THREADS=1` | `native` 只用调用线程执行参与调度的循环。循环变换和向量化仍然生效。只有值恰为 `1` 时才生效。未设置或设为其他值时自动选择，最多 6 个线程，含调用线程 |
 | `VG_PROFILE=1` | `vulkan` 在设备支持时间戳时输出 GPU 时间和帧间隔。`native` 把 `peak_pool_bytes` 和 `program_us` 写到标准错误。见[性能与存储](performance.zh-CN.md#测量) |
 

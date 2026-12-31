@@ -1,5 +1,7 @@
 #include "regions.hpp"
 
+#include <cstdlib>
+
 #include "access.hpp"
 #include "collectives.hpp"
 #include "layout.hpp"
@@ -364,19 +366,11 @@ struct Relation {
   }
 };
 
-Window neighborhood(const Program& p, Node loop, const Reuse& r, string_view key, int64_t count) {
+Window expansion(const Program& p, Node loop, Node input, int64_t count, Window box) {
   if (loop->op != Parallel || contains(loop, Barrier, Publish, Merge, Return, Assign)) return {};
   // A fixed map uses the compiler's lane variable instead of a source index.
   if (!(loop->name.empty() && loop->args[0]->op == Var) &&
       !(loop->name == "map" && same(loop->args[0], lane()))) return {};
-  auto slot = r.slot(key);
-  auto fixed = r.fixed(p);
-  if (!fixed.has(slot)) return {};
-  auto size = fixed.at(slot).second.number.value_or(0);
-  Node input = var(fixed.at(slot).first, slot);
-  if (size <= 0 || count % size) return {};
-  Window box;
-  for (auto n : p.shapes.get(key, {size})) box.push_back({n});
   auto defs = linearForms(loop);
   Node lane = loop->args[0];
   bool used = false;
@@ -415,6 +409,45 @@ Window neighborhood(const Program& p, Node loop, const Reuse& r, string_view key
   }
   return used ? box : Window{};
 }
+Window neighborhood(const Program& p, Node loop, const Reuse& r, string_view key, int64_t count) {
+  auto slot = r.slot(key);
+  auto fixed = r.fixed(p);
+  if (!fixed.has(slot)) return {};
+  auto size = fixed.at(slot).second.number.value_or(0);
+  if (size <= 0 || count % size) return {};
+  Window box;
+  for (auto n : p.shapes.get(key, {size})) box.push_back({n});
+  return expansion(p, loop, var(fixed.at(slot).first, slot), count, std::move(box));
+}
+}
+
+string_view reuseSetting() {
+  auto mode = std::getenv("VG_REUSE");
+  return mode ? mode : "";
+}
+
+Table<std::pair<int, int>> changeWindows(const Program& p) {
+  Table<std::pair<int, int>> windows;
+  if (p.results.empty() || reuseSetting() == "whole") return windows;
+  // A checked launch and its unchecked alternatives share one argument layout.
+  // Only the original batch determines which lanes can be skipped.
+  for (auto& batch : p.plan) {
+    if (!batch.tests.empty() || !batch.versions.empty() || !batch.owners.empty() || batch.turn || batch.schedule) continue;
+    auto key = p.results.find(batch.function);
+    if (!key || key->inputs.size() != 1 || key->outputs.size() != 1 || !key->shapes.empty()) continue;
+    Node loop = p.functions.at(batch.function).body.front();
+    // bindLengths may have replaced Length with a device count. For an
+    // indirect launch the host has no lane count to pass to the shader.
+    if (!loop->name.empty() || loop->args[1]->op != Length || contains(loop, Call)) continue;
+    // vg_needed checks the bound and the predecessor before using this proof.
+    constexpr int limit = INT32_MAX / 2;
+    for (auto& [name, type, _] : batch.arrays)
+      if (key->inputs.has(name)) {
+        auto box = expansion(p, loop, var(type, name), limit, {{limit}});
+        if (!box.empty()) windows[batch.function] = {box[0].before, box[0].after};
+      }
+  }
+  return windows;
 }
 
 void regions(Program& program, RegionMode mode) {

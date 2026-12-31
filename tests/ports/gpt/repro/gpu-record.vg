@@ -1,5 +1,5 @@
-// A record with arrays cannot be a parameter of a GPU function.
-// expect: E0101 Records containing arrays require CPU scope
+// A GPU entry can take a record containing arrays.
+// expect: 27
 struct Linear { Array<float,2> w; Array<float> b; };
 
 gpu void apply(Array<float> x, Linear p, Array<float>& y) {

@@ -94,7 +94,7 @@ class RecordReturnTest(unittest.TestCase):
 
     def test_cpu_only(self):
         for extra in ("Array<State> items(2);", "gpu State bad() {return make(1);}",
-                      "gpu void bad(State s) {parallel for(int i:range(1)) calls[i]=s.n;}"):
+                      "gpu int bad(State s) {return s.n;}"):
             with self.subTest(extra=extra), self.assertRaisesRegex(ValueError,"CPU scope"):
                 parse(STATE + extra + "cpu void main(){}")
 

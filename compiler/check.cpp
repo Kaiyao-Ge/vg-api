@@ -6,6 +6,7 @@
 #include "files.hpp"
 #include "flow.hpp"
 #include "lexer.hpp"
+#include "regions.hpp"
 #include "schedule.hpp"
 #include "streams.hpp"
 
@@ -43,6 +44,8 @@ Json site(const Site* at) {
 }
 
 Json plan(const Program& program) {
+  const auto windows = changeWindows(program);
+  const auto projected = follow(program.source, program.exports).projected;
   Table<Node, Node> sizes;
   for (auto& [name, length] : program.axes) sizes[make(Global, I32, {}, name)] = length;
   Json::Array batches;
@@ -50,8 +53,13 @@ Json plan(const Program& program) {
     Json::Array loops, arrays, resources, versions, checks, tests;
     for (Node loop : batch.loops)
       loops.push_back({{"op", name(loop->op)}, {"name", loop->name}, {"site", site(loop->site)}});
-    for (auto& [name, type, mode] : batch.arrays)
-      arrays.push_back({{"name", name}, {"type", show(type)}, {"access", mode}});
+    for (auto& [name, type, mode] : batch.arrays) {
+      Json::Object slot{{"name", name}, {"type", show(type)}, {"access", mode}};
+      if (projected.has({batch.function, name}))
+        slot["projection"] = Json::Object{{"rank", int(type->rank)}, {"bounds", "local shape"},
+                                          {"base", "argument"}, {"coverage", "selected elements only"}};
+      arrays.push_back(std::move(slot));
+    }
     for (auto& [name, mode] : batch.resources) resources.push_back({{"name", name}, {"access", mode}});
     for (auto& [output, version] : batch.versions) {
       auto& [input, preserve] = version;
@@ -116,9 +124,11 @@ Json plan(const Program& program) {
       row["bindings"] = bindings;
     } else if (auto key = program.results.find(batch.function)) {
       auto names = [](const Set<>& set) { return Json::Array(set.begin(), set.end()); };
-      row["result"] = Json::Object{{"domain", key->domain}, {"inputs", names(key->inputs)},
-                                   {"shapes", names(key->shapes)}, {"scalars", names(key->scalars)},
-                                   {"outputs", names(key->outputs)}, {"requires", "same versions and full coverage"}};
+      Json::Object result{{"domain", key->domain}, {"inputs", names(key->inputs)},
+                          {"shapes", names(key->shapes)}, {"scalars", names(key->scalars)},
+                          {"outputs", names(key->outputs)}, {"requires", "same versions and full coverage"}};
+      if (auto halo = windows.find(batch.function)) result["expand"] = Json::Array{halo->first, halo->second};
+      row["result"] = std::move(result);
       if (auto reason = program.reuseRejected.find(batch.function)) row["binding_rejected"] = *reason;
     } else if (auto reason = program.reuseRejected.find(batch.function)) row["reuse_rejected"] = *reason;
     batches.emplace_back(std::move(row));

@@ -91,7 +91,7 @@ external   = "extern" "cpu" (scalar | "void") id "(" [ nativeArg { "," nativeArg
 scalar     = "int" | "float" | "string" ;
 nativeArg  = scalar id | ("in" | "out" | "inout") "Array" "<" ("int" | "float") [ rank ] ">" id ;
 record     = "struct" id "{" field { field } "}" ";" ;
-field      = (numeric | "mat4" | array) id ";" ;
+field      = (valueType | array | ( "Image" | "Images" ) "<" pixel ">" | "Depth") id ";" ;
 array      = "Array" "<" element [ rank ] ">" ;
 rank       = "," ("1" | "2" | "3") ;
 numeric    = "int" | "float" | "vec2" | "vec3" | "vec4" ;
@@ -129,16 +129,16 @@ parallel   = "parallel" "for" "(" ( "int" id { "," "int" id } ":" "range" "(" ex
            | "auto" id ":" expr ) ")" body ;
 initializer= expr | "{" initializer { "," initializer } "}" ;
 expr       = primary | ("-" | "!" | "~") expr | expr binary expr | expr "?" expr ":" expr ;
-primary    = number | stringLiteral | lvalue | call | "(" expr ")" | recordName "{" expr { "," expr } "}"
+primary    = number | stringLiteral | lvalue | call | "(" expr ")" | recordName "{" initializer { "," initializer } "}"
            | id { "." id } "." "length" "(" [ number ] ")" | id "." "vertices"
            | part [ "." ( "length" "(" [ number ] ")" | "levels" "(" ")" ) ]
            | primary "." id [ "[" exprs "]" | "." "length" "(" [ number ] ")" ] ;
 lvalue     = id { "." id } { "[" exprs "]" } { "." id } ;
-part       = id { "[" expr "]" | "." "level" "(" expr ")" } ;
+part       = id { "." id } { "[" exprs "]" | "." "level" "(" expr ")" } ;
 exprs      = expr { "," expr } ;
 call       = id "(" [ arguments ] ")" ;
 arguments  = argument { "," argument } ;
-argument   = initializer | "&" ( id { "." id } | part ) ;
+argument   = initializer | "&" part ;
 binary     = "*" | "/" | "%" | "+" | "-" | "<<" | ">>" | "<" | "<=" | ">" | ">=" | "==" | "!="
            | "&" | "^" | "|" | "&&" | "||" ;
 ```
@@ -158,7 +158,7 @@ Precedence follows C. From highest to lowest the groups are parentheses, calls, 
 | `bool` | Result of comparisons, predicates and conditions. Literals are `true` and `false`. Allowed for locals and as the return type of CPU functions and GPU element functions. Disallowed for parameters, globals, fields and array elements |
 | `vec2`, `vec3`, `vec4` | Vectors of 2, 3 or 4 `float` components. The expression `ivec2(...)` truncates components to integers. Its only use is conversion back to one of these vector types. It cannot appear in a constant expression |
 | `mat4` | A 4×4 floating-point matrix of four `vec4` columns, aligned to 16 bytes. Allowed for locals, globals, fields, array elements and parameters of all kinds of functions |
-| `struct S { … };` | A named value type with at least one field and unique field names. Ordinary records have numeric or `mat4` fields. Records with array fields can be CPU locals, parameters and return values. They cannot be globals, array elements, mesh vertices or GPU parameters or return values |
+| `struct S { … };` | A named value type with at least one field and unique field names. A flat record of numeric or `mat4` fields keeps its numeric layout. A record containing an earlier record, an array, `Image`, `Images` or `Depth` is a composite record (section 5.1) |
 | `Array<T>`, `Array<T,2>`, `Array<T,3>` | A value comprising lengths and elements (section 5). The number of dimensions is part of the type. `Array<T,1>` is the same as `Array<T>` |
 | `Image<T>` | A value comprising height, width and pixels of type `float`, `vec2` or `vec4` (section 5.4) |
 | `Mesh<V>` | A value comprising vertices and optional indices. The same rules apply as for arrays (section 8) |
@@ -188,7 +188,7 @@ Precedence follows C. From highest to lowest the groups are parentheses, calls, 
 <a id="s4"></a>
 ## 4 Evaluation order, functions and control flow
 
-- The CPU executes statements in order. It evaluates arguments once each, from left to right. In `f(a[i], change(&a))` the first argument keeps the element value from before `change`. An element read evaluates the index first and reads the element afterward. This holds for array variables and record fields alike. Both `a[f(&a)]` and `s.d[f(&s.d)]` therefore read the element after `f` runs. Section 5.1 covers array and writable arguments.
+- The CPU executes statements in order. It evaluates arguments once each, from left to right. For a one-dimensional array in `f(a[i], change(&a))`, the first argument keeps the element value from before `change`. An element read evaluates the index first and reads the element afterward. This holds for array variables and record fields alike. Both `a[f(&a)]` and `s.d[f(&s.d)]` therefore read the element after `f` runs. Section 5.1 covers array and writable arguments.
 - Both operands of `&&` and `||` must be `bool`. The operator `!` negates a `bool`. On the CPU and GPU, `&&` skips the right operand if the left is false, and `||` skips it if the left is true. Thus `i > 0 && a[i-1] > 0` does not read the array when `i` is 0. A skipped operand cannot call an external function or start a new frame.
 - Conditions must be `bool`. A false `if` skips its body and runs the `else` body if present. The expression `cond ? yes : no` evaluates only the selected branch. Both results must have the same type.
 - A `while` loop checks its condition before each iteration. A `for` loop initializes once, then repeats the test, body and update. A loop with zero iterations never enters the body. A `break` exits the innermost `for` or `while`. A `continue` proceeds to its next iteration, running the update first in a `for` loop.
@@ -196,7 +196,7 @@ Precedence follows C. From highest to lowest the groups are parentheses, calls, 
 - A function that returns a value must end with a return statement or an `if … else` whose branches both end in a return. A CPU function with no return value can exit early with `return;`.
 - Ordinary assignment determines the target location first, then evaluates the right side and writes the result. In `a[next()] += f()`, VG evaluates the index once, reads the old value, evaluates the right side and rechecks the current live length at writeback. Assignment is a statement. Section 7 gives the special meaning of whole-array assignment in a GPU entry point.
 - CPU code can call CPU functions, GPU entry points, functions returning whole-array results and GPU element functions that only compute values, as in `camera = perspective(...)`. Element functions run directly on the CPU without launching GPU work. Functions with image parameters or stream results cannot run this way. A `gpu void` entry point consists of parallel loops, whole-array operations, calls that can be expanded and temporary results of bounded size. Intermediate scalar results in an entry point can feed later computations. Global `int` and `float` variables can also be assigned scalar expressions, as in `total = at(a,0)+1;`. A GPU element function computes one value and can use local control flow. It cannot start a whole-array computation or call CPU code. Fragments cannot write ordinary arrays.
-- Element functions can take array parameters and read their elements and lengths, as in `gpu Flow at(Array<Flow,2> u, float y, float x)`. An array argument in a GPU call must name an array. A GPU function returning a single value is a whole-array function if it contains a `parallel for`, assigns to a global or an entire array, passes an entire array to an operation such as `sum` or calls another whole-array function. Such a function can return only `int` or `float` and cannot be called inside a parallel loop body. Call counts do not determine dispatch counts. The compiler may split or combine computations or reuse results while preserving observable behavior. Classification depends only on the function and the functions selected by argument type within it, regardless of where it is called.
+- Element functions can take array parameters and read their elements and lengths, as in `gpu Flow at(Array<Flow,2> u, float y, float x)`. Within GPU code, an array argument must name an array variable or field. A CPU caller can also pass a selected array (section 5.3). A GPU function returning a single value is a whole-array function if it contains a `parallel for`, assigns to a global or an entire array, passes an entire array to an operation such as `sum` or calls another whole-array function. Such a function can return only `int` or `float` and cannot be called inside a parallel loop body. Call counts do not determine dispatch counts. The compiler may split or combine computations or reuse results while preserving observable behavior. Classification depends only on the function and the functions selected by argument type within it, regardless of where it is called.
 - Functions in the same stage can share a name if their parameter types differ. The names of `extern` functions, `main` and exported entry points must be unique among program functions. Calls resolve as follows.
   - Try the program’s functions first. If none applies, try the standard library, then language built-ins such as `sample`, `cube` and `sum`.
   - Within a scope, prefer an exact argument type match, then a match requiring only `int` to `float` conversion, then a componentwise operation, then an `auto` function with the right number of arguments. A tie produces `E0101` listing both declarations.
@@ -224,7 +224,7 @@ Precedence follows C. From highest to lowest the groups are parentheses, calls, 
 | `Array<int> b = selectItems(a);` | If `selectItems` is a GPU function returning a whole-array result, each call produces an independent observable result |
 | `return a;` | The CPU returns the current array value. The caller can modify it independently |
 
-Ordinary array parameters are read-only. A parameter written `Array<int>& dst` and a call written `f(&a)` borrow the variable for the duration of the call and permit changes to it. Writable locations are limited to variables and individually addressable fields, with image layers and levels described in section 5.4. Array elements such as `&a[i]` and temporary expressions cannot be borrowed this way. A borrow itself cannot be stored or returned. The value rules apply field by field to CPU records containing arrays.
+Ordinary array parameters are read-only. A parameter written `Array<int>& dst` and a call written `f(&a)` borrow the variable for the duration of the call and permit changes to it. A writable position can be a variable, a field, an array selected by its leading coordinates (section 5.3) or an image part (section 5.4). A composite record in a CPU array can also be borrowed by index. Individual elements of ordinary numeric arrays and temporary values cannot be borrowed. A borrow itself cannot be stored or returned.
 
 ```cpp
 struct State { Array<int> data; int count; };
@@ -246,11 +246,21 @@ cpu void main() {
 }
 ```
 
-With `State s`, both scalar and array fields are read-only. With `State& s`, the function can modify fields or reassign the whole record. The statement `return s;` takes the current value, preserving each array’s live length. Later changes to the caller’s variable leave the return value unchanged. Construction, assignment and return evaluate all fields in declaration order before updating the destination. A factory call runs once. Its result can go directly to another function or be used for field access, as in `make(2).data.length()`. Individual fields can go to GPU entry points. The record as a whole has no device layout.
+With `State s`, both scalar and array fields are read-only. With `State& s`, the function can modify fields or reassign the whole record. The statement `return s;` takes the current value, preserving each array’s live length. Later changes to the caller’s variable leave the return value unchanged. Construction, assignment and return evaluate all fields in declaration order before updating the destination. A factory call runs once. Its result can go directly to another function or be used for field access, as in `make(2).data.length()`.
 
-1. VG evaluates all arguments then activates the call’s writable borrows simultaneously. The borrows end on return. In the legal call `add(&t, loss, mul(&t,x,y))`, the inner call finishes first and the outer call receives the updated `t`.
-2. Both `f(a,&a)` and `f(&a,a)` are legal. A read-only parameter always observes the version passed to it. If a whole array goes first by value and evaluating a later argument might modify the same location, as in `value(t,add(&t,x,y))`, this version of VG rejects the call. Store the inner result in a local first. Scalars already read are exempt.
-3. Two writable locations cannot coincide or contain one another. The call `step(&s.v,&s.p)` is legal. Both `f(&s,&s.v)` and `f(&a,&a)` are illegal. A writable parameter can be borrowed again by a nested call. When a global array is borrowed for writing, the callee and its direct and indirect callees cannot also access it by its global name.
+A composite record can be a CPU local, parameter, return value or element of a one-dimensional array. A record containing no array of composite records can also be a parameter of a `gpu void` entry point. The entry sees the fields as ordinary parameters. Only writable resources can be modified there. The record has no device layout and cannot be a global, mesh vertex, GPU result or native ABI type. A composite can nest up to 32 levels and expand to 256 fields, counting each flat numeric record as one field.
+
+**Arrays of composite records.** For a composite record `S`, CPU code can use `Array<S> a = {s,t};` or `Array<S> a(n,seed);`. The length must be positive. The seed expression runs once. Each element gets its own value. Elements have the same type but their array fields may have different shapes. The collection can itself be a CPU parameter, return value or record field. CPU code selects an element or field before passing it to a GPU entry under the usual rules.
+
+`a[i]=s` replaces one element. Assigning `a[i].w=b` can change the shape of an array field. A matrix row `a[i].w[j]` still requires a matching length. After `old=a`, changes to either value leave the other intact. The call `f(&a[i],&a[j])` requires distinct indices. Borrowing an element overlaps borrowing one of its fields. Separate fields of the same element can be borrowed together.
+
+For example, `Pair p=Pair{a[i],b[j]};` creates independent field values. Changing `p` through `update(&p)` leaves `a` and `b` intact. To modify the original rows, pass `&a[i]` and `&b[j]` separately. `&Pair{a[i],b[j]}` attempts to borrow a temporary and produces `E0103`.
+
+An entry can forward a resource field to another GPU region. For example, `shift(p.right.data,&p.right.data)` follows the same snapshot rules as passing an array directly. During GPU region expansion, a composite record cannot overlap another record or resource argument if either is writable. Calls such as `step(p,&p)` and `step(p,&p.right.data)` then produce `E0103`. Calling the entry from CPU code allows the old value to be preserved.
+
+1. VG evaluates each argument once, from left to right. A read-only selection is checked immediately, even if the callee ignores it. For a writable selection, VG remembers its position and evaluated coordinates. After the last argument, VG resolves the positions in parameter order against their current parents, checks each axis from outermost to innermost, checks for overlap and activates all writable borrows together. They end on return. In `add(&t, loss, mul(&t,x,y))`, the inner call finishes first and the outer call receives the updated `t`.
+2. Both `f(a,&a)` and `f(&a,a)` are legal. A read-only parameter always observes the version passed to it. If an array, a selected part or a composite record goes first by value and evaluating a later argument might modify the same location, as in `value(t,add(&t,x,y))`, this version of VG rejects the call. Store the inner result in a local first. Scalars already read are exempt.
+3. Two writable locations cannot coincide or contain one another. The call `step(&s.v,&s.p)` is legal. Both `f(&s,&s.v)` and `f(&a,&a)` are illegal. A writable parameter can be borrowed again by a nested call. When a global array or any part of it is borrowed for writing, the callee and its direct and indirect callees cannot also access it by its global name.
 4. Native calls follow the direction and exclusivity rules in section 9.2. An `out` argument needs no previous contents. Static borrow errors produce `E0103`.
 
 Independent values may temporarily share physical storage. Before a write the implementation must protect any version that remains observable. A complete overwrite can go directly into a new buffer. An in-place update is possible if the implementation proves that the old contents will never be read again. The backend may assume disjoint storage only when the bindings guarantee distinct address ranges.
@@ -315,11 +325,18 @@ cpu void main() {
 
 The length of each dimension belongs to the value and travels with assignments, returns, fields and arguments. Calls need no separate width and height arguments. Value semantics, borrowing, parallel versions and write conflicts follow the one-dimensional rules.
 
-- Index two dimensions as `[y,x]` and three as `[z,y,x]`. The last dimension is contiguous in memory. The number of indices must match the rank. A subscript cannot select a row or slice.
+- Index an element as `[y,x]` or `[z,y,x]`. The last dimension is contiguous in memory. GPU code requires a complete index. CPU code can fix one or more leading coordinates and use the remaining dimensions as an array.
 - The expression `a.length(k)` gives the length of dimension `k`, an integer literal from 0 through the rank minus one. The expression `a.length()` gives the total number of elements.
 - On creation, every dimension must be positive and the total count must fit in an `int` and within the target’s resource limits. Failure produces `E0202`. Lengths given by constant expressions are checked at compile time, with error `E0101`. Inside a function, a length that calls a function with a body, as in `t(half(8))`, is computed and checked at run time. Global multidimensional arrays require explicit lengths for every dimension. Variable-length results and temporary arrays inside GPU functions must be one-dimensional.
 - **Bounds are checked separately for each dimension.** At width 4, `p[1,-1]` and `p[0,3]` compute the same address, but the former still produces `E0201`.
-- Assignment between arrays of different rank is illegal. For equal ranks, assignment updates the shape along with the value. Previously saved values retain their own shapes.
+- Assignment between arrays of different rank is illegal. Assignment to a whole variable updates its shape along with the value. Previously saved values retain their own shapes.
+
+**Selecting by prefix on the CPU.** For `Array<int,3> a(2,3,5);`, `a[i]` is an `Array<int,2>` of shape `[3,5]`. Both `a[i,j]` and `a[i][j]` are `Array<int>` values of length 5. Coordinates in the selected array start at zero. `Array<int> saved=a[i,j];` and `return a[i,j];` preserve that row independently of subsequent changes. A saved variable may take a new shape.
+
+- A read of `a[i][f(&a),k]` checks and takes the value of `a[i]` before calling `f`. If `i` is invalid, `f` never runs. If `f` replaces `a`, the read still uses the original plane. A complete element index `a[i,f(&a),k]` evaluates all coordinates before reading the current array.
+- `a[i]=b;` and `fill(&a[i]);` write only the selected part. In `a[next()]=rhs(&a);`, VG saves the coordinate once, evaluates the right side and then checks the coordinate and every dimension against the current array. Each assignment through a borrowed part, including a nested borrow, must preserve its shape or fail immediately with `E0202`.
+- `f(&a[i],&a[j,k])` has overlapping writable arguments exactly when `i==j`. Literal overlap produces `E0103` at compile time. Otherwise VG compares the common coordinates at activation. After `b=a;`, `f(&a[i],&b[i])` borrows two independent positions. In `f(a[i],&a[i])`, the read-only input keeps its previous contents.
+- A fixed part cannot be passed directly or indirectly as the destination of a variable-length publication such as `filter` (`E0103`). Use an independent result. Fixed destinations of `map` and `scan` follow the live-length checks in section 7. Filling a whole row never authorizes discarding other rows.
 
 CPU functions can change the shape with `reshape(a,h,w)`, `reshape(a,d,h,w)` and `flatten(p)`. Each returns a new value preserving element order. The total count for `reshape` must equal the live length or the operation produces `E0202`. Reshaping a filter result therefore waits for the GPU. The temporary result cannot be borrowed directly with `&`.
 
@@ -338,7 +355,7 @@ cpu void main() {
 }
 ```
 
-An image is a two-dimensional value. Assignment, return, borrowing, parallel versions, bounds and write conflicts follow the rules for two-dimensional arrays. An image cannot be a record field, an array element or an argument to a native function or whole-array operation.
+An image is a two-dimensional value. Assignment, return, borrowing, parallel versions, bounds and write conflicts follow the rules for two-dimensional arrays. An image can be a composite field. It cannot be an array element or an argument to a native function or whole-array operation.
 
 - Pixels default to 16-bit floating-point storage. A declaration can instead specify `f32`, `unorm8` or `srgb8`, as in `Image<vec4,unorm8> a(h,w);`. Only `vec4` supports `srgb8`.
 - Computation always uses 32-bit floating point. Writes round to the storage format. For 16-bit floating point the device chooses one of the two neighboring representable values. For `unorm8` the value is first clamped to the range 0 to 1, then rounded to one of 256 levels spaced 1/255 apart.
@@ -378,6 +395,7 @@ cpu void smaller(Image<vec4>& a) {
 - The declaration `Image<float> b = m[i];` copies that part. The assignment `m[i] = a;` writes that part, converting pixels to the format of `m`. A size mismatch produces `E0202`. This assignment also lets a program store a loop’s output as `srgb8`. In an image created with a color, only level 0 has four samples. Assigning an image without four samples to that level produces `E0102`.
 - Writing `a.level(k)` leaves other levels unchanged. For levels in a new image, use `a = mipmaps(a);` as well. A uniform image needs no computation.
 - A single call can read one part and write another without copying. For overlapping parts, a read-only parameter keeps the contents from the time of the call. Two parts of the same image can both be `&` arguments, for instance when a draw writes two layers. Overlap then produces `E0103`. The compiler reports it if both indices are literals. Otherwise VG compares them at call time.
+- **Change in check order.** Passing `m[i]` by value checks the selection at the same point as saving it in a local. If `i` is invalid, `read(m[i],tick())` fails before `tick()` runs. Earlier versions could run `tick()` first. To require that effect first, evaluate it in a preceding statement. In `write(&m[i],tick())`, the selection is still checked after `tick()` (section 5.1).
 - GPU code can sample or read pixels as described above. It cannot pass `m[i]` to a function.
 
 **Cube maps.** The call `cube(m,dir)` treats six layers of `Images` as the six faces of a cube and samples along the `vec3` direction `dir`. The direction must be nonzero and need not be normalized. Sampling interpolates linearly between pixels and blends across edges with the neighboring face. Level selection follows `sample`. Use `cube(m,dir,level)` to specify a level.
@@ -596,7 +614,7 @@ extern cpu string label(int number);
 | `out Array<T>` | A writable contiguous sequence initialized to zero without reading old contents | Replaces the entire live range |
 | `inout Array<T>` | A writable contiguous sequence of the current live elements | Replaces the entire live range |
 
-Here `T` is limited to `int` and `float`. Arrays can have multiple dimensions. An array must declare an access direction. A scalar must omit it. The length is the live length at call time and can be zero. Never dereference the pointer when the length is zero. A borrow cannot change capacity, live length, tail contents or object identity. The same object can go to several `in` parameters together. If any parameter can write it, the object cannot be borrowed again in that call. The runtime checks actual object identities before entering the native function.
+Here `T` is limited to `int` and `float`. Arrays can have multiple dimensions. An array must declare an access direction. A scalar must omit it. The length is the live length at call time and can be zero. Never dereference the pointer when the length is zero. A borrow cannot change capacity, live length, tail contents or object identity. A selected array supplies its own first element and local length. Several `in` parameters may overlap. Before entering native code, VG checks the actual ranges on each logical array. Overlap with any `out` or `inout` argument produces `E0302`. Disjoint rows of one array are allowed.
 
 A native function borrows the context, strings, arrays and result slot for the current call only. It must stay in bounds and must never retain pointers, continue access asynchronously, reenter the current session or let exceptions cross the C boundary. Native implementations are trusted code. VG cannot enforce these obligations. The explicit directions `in`, `out` and `inout` let VG infer dependencies and choose transfer directions without requiring the caller to know where data is stored.
 
@@ -659,7 +677,7 @@ Completed external effects stand. No new effects may become visible past the fai
 | `E0103` | Invalid writable borrow or modification of a read-only parameter | Argument, parameter or conflicting access sites |
 | `E0203` | Parallel write conflict or illegal aliasing in a filter | Failing write and conflicting element |
 | `E0301` | Native function failure, null string pointer or invalid UTF-8 returned | Function name, reason or status code and VG call site |
-| `E0302` | Repeated borrow of one object in an external call with at least one writer | Function name, conflicting borrows and VG call site |
+| `E0302` | Overlapping ranges of one object in an external call with at least one writer | Function name, conflicting borrows and VG call site |
 
 Error codes are independent of the exact English wording. The parser, analysis checks that carry codes, dynamic subscript and range checks and confirmed parallel conflicts use these codes. File system, toolchain, device and window errors, some host bindings and some graphics conditions still use implementation-specific messages. A nonzero exit alone cannot establish that the expected language error occurred.
 
@@ -724,7 +742,7 @@ Binary meshes use the current layout. Each `int` and `float` occupies 4 bytes. A
 
 The source interpreter (`tests/reference.py`) parses the test subset directly. It has its own lexer, parser and evaluator. It copies arrays by value, records each iteration’s own changes and merges them at loop exit. It never reads VG compiler IR, calls the code generator or runs kernels generated from the standard library. Both compilation targets share a front end. Comparing their outputs alone cannot rule out errors in shared optimizations.
 
-The reference subset covers bounded, single-file programs known to type-check. It includes ordinary functions, local control flow, array values, writable borrows, simple records, whole-array results with inferred capacity, subscripts, parallel loops, `map`, `filter`, `sum`, `max`, `dot`, `scan` and observable errors. Length inference before the first result is published covers only filters, maps and scans defined directly from global arrays. The interpreter does not validate the full declaration type system or simulate graphics, imports, arbitrary generics, real clocks, strings, native calls or the C++ ABI. Borrow and parallel access checks cover only paths actually taken. A sample the interpreter rejects or cannot evaluate cannot count as a backend pass.
+The reference subset covers bounded, single-file programs known to type-check. It includes ordinary functions, local control flow, array values, writable borrows, array prefixes, nested records, whole-array results with inferred capacity, subscripts, parallel loops, `map`, `filter`, `sum`, `max`, `dot`, `scan` and observable errors. Length inference before the first result is published covers only filters, maps and scans defined directly from global arrays. The interpreter does not validate the full declaration type system or simulate graphics, imports, arbitrary generics, real clocks, strings, native calls or the C++ ABI. Borrow and parallel access checks cover only paths actually taken. A sample the interpreter rejects or cannot evaluate cannot count as a backend pass.
 
 For the same source, the differential tool (`tests/differential.py`) compares the length, order and values of the output sequence and the error code. Integers must match exactly item by item. For the current floating-point samples, the absolute difference between printed decimal results must be at most `max(1e-6, 1e-5 × max(|a|, |b|))`. This allows for print rounding and differences in operation order for these samples. Nonfinite results, ill-conditioned sums and different numerical algorithms require separate comparison criteria.
 
@@ -747,6 +765,7 @@ The first command tests `native` by default. Set `VG_TEST_VULKAN` to a substring
 | Object lifetimes, storage replacement and contiguous access | Lifetimes (`tests/test_lifetime.py`), storage (`tests/test_storage.py`) and transfers (`tests/test_movement.py`) |
 | Guarded subscripts, aliasing and parallel conflicts | Access analysis (`tests/test_access.py`) and independent interpreter tests (`tests/test_reference.py`) |
 | CPU records with arrays, construction and return values | Record returns and borrowing (`tests/test_record_returns.py`) and [micrograd](../examples/compute/micrograd/engine.vg) |
+| Array prefixes and nested records at call boundaries | Value, borrow and evaluation order tests (`tests/test_prefix.py`, `tests/test_composites.py`) |
 | Array values, borrowing and parallel versions | Independent interpreter compared with each backend (`tests/test_versions.py`), proofs of in-place updates compared with enumeration (`tests/test_disjoint.py`) and fluid regression tests (`tests/test_fluid.py`) |
 | Variable lengths, filtering, scans and reductions | Lengths (`tests/test_lengths.py`), equal-length relationships (`tests/test_domains.py`), filtering (`tests/test_filter.py`), scans (`tests/test_scan.py`) and reductions (`tests/test_reductions.py`) |
 | Instances, frame history and presentation | Instances (`tests/test_instances.py`), two views (`tests/test_views.py`) and heat diffusion (`tests/test_heat.py`) |

@@ -25,6 +25,7 @@ using Edges = Table<Set<Variable>, Variable>;
 
 struct Flow {
   Set<Variable> own;  // The parameters and local variables of functions.
+  Set<Variable> projected;  // A parameter may denote a fixed-shape part, including through forwarding.
   Edges borrowed;     // writable parameter -> the variables it may stand for
   Edges sources;      // variable -> the variables whose value it may get
   Table<Set<std::optional<int64_t>>, Variable> sizes;  // The lengths of its allocations, nullopt if known at run time.

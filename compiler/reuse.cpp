@@ -62,6 +62,10 @@ struct Conditions {
           exhausted = true;
           return;
         }
+        if (n->op == Slice) {
+          auto root = resourceName(n);
+          unknown.add(scope.get(root, root), "array has a projected binding");
+        }
         if (is(n, Assign, Reshape, Clear)) {
           Node to = assignedVariable(n);
           if (to->op == Global) unknown.add(to->name, "global scalar can change");

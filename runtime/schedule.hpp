@@ -16,12 +16,6 @@ struct Batch {
   std::vector<std::pair<std::string, AccessMode>> effects;
 };
 
-// True if VG_TRACE is set. Every launch then writes a line to standard error.
-inline bool tracing() {
-  static const bool on = std::getenv("VG_TRACE") != nullptr;
-  return on;
-}
-
 struct Schedule {
   std::vector<Batch> batches;
 

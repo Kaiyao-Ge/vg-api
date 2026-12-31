@@ -20,17 +20,6 @@ Set<> capturedReads(const Program& program, Node call) {
 }
 
 namespace {
-bool part(Node node) { return is(node, Layer, Level); }
-
-std::vector<string_view> location(Node value) {
-  if (is(value, Var, MeshRef)) return {value->name};
-  if (part(value)) return location(value->args[0]);
-  if (value->op != Member) return {};
-  auto base = location(value->args[0]);
-  if (!base.empty()) base.push_back(value->name);
-  return base;
-}
-
 Set<> changes(string_view name, const Table<Function>& functions) {
   Set<> result;
   for (Node s : functions.at(name).body)
@@ -55,41 +44,43 @@ bool pointwise(const Program& program, const Function& fn) {
 Node shared(Node x) {
   if (x->op == Select) return replace(x, {.args = {{x->args[0], shared(x->args[1]), shared(x->args[2])}}});
   if (x->op == Sequence) return replace(x, {.args = each(x->args, shared)});
-  return is(x, Var, MeshRef) || part(x) ? make(Share, x->type, {x}, {}, {}, x->site) : x;
+  return is(x, Var, MeshRef, ObjectField) || isPart(x) ? make(Share, x->type, {x}, {}, {}, x->site) : x;
 }
 
-// A part points to the handle of its image, so both need a name.
+// Keep every parent handle alive until the operation finishes.
 Node named(Program& program, Node x, std::vector<Node>& before) {
-  if (x->op == Var) return x;
-  if (part(x)) x = replace(x, {.args = {{named(program, x->args[0], before), x->args[1]}}});
-  Node var = program.temporary("vgPart", {}, x->type);
-  before.push_back(make(Let, {var, x}));
+  if (is(x, Var, Literal, MeshRef)) return x;
+  if (isPart(x)) x = replace(x, {.args = {{named(program, x->args[0], before), x->args[1]}}});
+  Node var = program.temporary(isPart(x) ? "vgPart" : "vgArg", {}, x->type);
+  before.push_back(make(Let, {var, x}, {}, {}, x->site));
   return var;
 }
 
-// Store the image parts among the operands in variables. Operands with calls are evaluated before that, so that naming
-// a part does not change what these calls read.
-Node placed(Program& program, Node x, const std::vector<size_t>& changed) {
-  if (std::ranges::none_of(x->args, part)) return x;
+// Read values now, but only remember the coordinates of writable arguments. Resolve these against the current
+// root after the last argument, then check exclusivity before protecting any overlapping input.
+Node placed(Program& program, Node x, const std::vector<size_t>& changed, bool external) {
+  if (std::ranges::none_of(x->args, isPart)) return x;
   std::vector<Node> before, args(x->args.begin(), x->args.end());
-  for (Node& a : args)
-    if (!part(a) && contains(a, Call)) {
-      Node var = program.temporary("vgArg", {}, a->type);
-      before.push_back(make(Let, {var, a}));
-      a = var;
-    }
-  for (Node& a : args)
-    if (part(a)) a = named(program, a, before);
+  auto coordinates = [&](auto& self, Node a) -> Node {
+    if (!isPart(a)) return a;
+    Node base = self(self, a->args[0]);
+    return replace(a, {.args = {{base, named(program, a->args[1], before)}}});
+  };
+  auto writable = [&](size_t i) { return std::ranges::find(changed, i) != changed.end(); };
+  for (size_t i = 0; i < args.size(); ++i)
+    args[i] = writable(i) ? coordinates(coordinates, args[i]) : named(program, args[i], before);
+  for (size_t i : changed)
+    if (isPart(args[i])) args[i] = named(program, args[i], before);
+  std::vector<Node> protect;
   for (size_t i = 0; i < args.size(); ++i) {
-    if (!part(x->args[i])) continue;
-    const bool own = std::ranges::find(changed, i) != changed.end();
+    if (x->op != Call || external || !isPart(x->args[i])) continue;  // Native calls enforce their own exclusivity.
     for (size_t j : changed) {
-      if (!part(x->args[j]) || location(x->args[i]) != location(x->args[j])) continue;
-      if (!own) before.push_back(make(Apart, {args[i], args[j]}));
+      if (!isPart(x->args[j]) || location(x->args[i]) != location(x->args[j])) continue;
+      if (!writable(i)) protect.push_back(make(Apart, {args[i], args[j]}));
       else if (j < i) before.push_back(make(Distinct, {args[i], args[j]}, {}, {}, x->site));
     }
   }
-  return make(Sequence, x->type, {replace(x, {.args = args})}, {}, before);
+  return make(Sequence, x->type, {replace(x, {.args = args})}, {}, before + protect, x->site);
 }
 
 // Let a copy own the storage when the source is replaced before its next use.
@@ -103,7 +94,7 @@ std::vector<Node> unshared(const Program& program, Nodes body) {
     for (Node n : walk(s))
       if (is(n, Share, Reshape)) sources.add(n->args[0]);
     for (Node v : sources) {
-      if (v->op != Var || program.arrays.has(v->name)) continue;
+      if (v->op != Var || v->type->objects() || program.arrays.has(v->name)) continue;
       auto rest = body.skip(i + 1);
       auto use = std::ranges::find_if(rest, [&](Node s) {
         return std::ranges::any_of(walk(s), [&](Node n) { return same(n, v) || is(n, Return, Break, Continue); });
@@ -113,6 +104,13 @@ std::vector<Node> unshared(const Program& program, Nodes body) {
     }
   }
   return result;
+}
+
+// Every ancestor of a modified cell, including a nested table, must be private.
+Node writing(Node x) {
+  if (!is(x, Member, ObjectField) && !isPart(x)) return x;
+  return replace(x, {.args = Nodes{writing(x->args[0])} + x->args.skip(1),
+                     .name = x->op == ObjectField ? "write" : x->name});
 }
 }
 
@@ -131,7 +129,7 @@ void shareValues(Program& program) {
     auto change = [&](Node n) { return rewrite(rewrite, n); };
     auto args = each(x->args, change);
     if (is(x, Let, Assign, Return) && !args.empty() && args.back()->type->resource()) {
-      const bool copied = x->op == Assign && part(args[0]);
+      const bool copied = x->op == Assign && isPart(args[0]);
       if (!copied && (x->op != Return || !allocated.has(args.back()->name))) args.back() = shared(args.back());
     }
     if (is(x, Reshape, Build))
@@ -140,23 +138,25 @@ void shareValues(Program& program) {
         if (a->op == Select && a->type->array()) a = shared(a);
     auto fn = x->op == Call ? program.functions.find(x->name) : nullptr;
     std::vector<size_t> changed;
+    if (is(x, Assign, Clear)) changed.push_back(0);
     if (fn) {
       for (size_t i = 0; i < fn->params.size(); ++i)
-        if (fn->writable.has(fn->params[i]->name)) changed.push_back(i);
+        if (fn->writable.has(fn->params[i]->name) || (fn->external && fn->external->at(i).ends_with("write")))
+          changed.push_back(i);
       if (!fn->external) {
         Set<> borrowed, parts;
         const bool direct = pointwise(program, *fn);
         for (size_t i : changed) {
           auto place = location(args[i]);
-          if (!direct && !place.empty()) borrowed.add(place[0]);
-          if (part(args[i])) parts.add(place.at(0));
+          if ((!direct || isPart(args[i])) && !place.empty()) borrowed.add(place[0]);
+          if (isPart(args[i])) parts.add(place.at(0));
         }
         auto& written = globalsWritten.at(x->name);
         for (size_t i = 0; i < fn->params.size(); ++i) {
           Node p = fn->params[i], a = args[i];
           if (!p->type->resource() || fn->writable.has(p->name)) continue;
-          // Two parts of one image may be the same part. The program compares their numbers before the call.
-          auto kept = [&](string_view name) { return borrowed.has(name) && !(part(a) && parts.has(name)); };
+          // A pair of parts uses Apart. For a parent and a part, keep the input independently.
+          auto kept = [&](string_view name) { return borrowed.has(name) && !(isPart(a) && parts.has(name)); };
           if ((fn->stage == "cpu" && a->op == Select) || std::ranges::any_of(walk(a), [&](Node v) {
                 return v->type->resource() && (kept(v->name) || written.has(v->name));
               }))
@@ -164,8 +164,10 @@ void shareValues(Program& program) {
         }
       }
     }
+    if (x->op == Store) args[0] = writing(args[0]);
+    for (size_t i : changed) args[i] = writing(args[i]);
     x = replace(x, {.args = args, .body = each(x->body, change)});
-    return fn || is(x, Assign, Clear) ? placed(program, x, changed) : x;
+    return fn || is(x, Assign, Clear) ? placed(program, x, changed, fn && fn->external) : x;
   };
   for (auto& [_, fn] : program.functions) {
     if (fn.stage != "cpu") continue;

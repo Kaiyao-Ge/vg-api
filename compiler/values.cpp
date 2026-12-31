@@ -85,7 +85,9 @@ struct Inliner {
     auto& found = formula(node->name);
     // A call among the arguments of CPU code can change the other arguments.
     if (!found.value ||
-        (stage == "cpu" && std::ranges::any_of(walk(node->args), [](Node n) { return is(n, Call, Sequence); })))
+        (stage == "cpu" && std::ranges::any_of(walk(node->args), [](Node n) {
+          return is(n, Call, Sequence) || isPart(n);
+        })))
       return node;
     auto& fn = functions.at(node->name);
     // Local definitions may put arguments in a different order. Keep calls, loads and other effectful operands at
@@ -184,9 +186,6 @@ struct Order {
   static bool calls(Node node) {
     return std::ranges::any_of(walk(node), [](Node n) { return n->op == Call || n->name == "nextFrame"; });
   }
-  // Returns true for a layer or mip level of an image, also if a Sequence computes its number first.
-  static bool part(Node arg) { return arg->op == Sequence ? part(arg->args[0]) : isPart(arg); }
-
   Node bind(Node arg, std::vector<Node>& before) {
     Node result = var(arg->type, fresh(reserved, "vgArg"));
     before.push_back(make(Let, {result, arg}));
@@ -195,42 +194,84 @@ struct Order {
 
   // Returns true if a call cannot change this operand. Most operations only name an array, but Construct, Reshape and
   // Build copy its handle.
+  static bool row(Node n) {
+    while (n->op == Member || isPart(n)) n = n->args[0];
+    return n->op == ObjectItem;
+  }
   bool settled(Node node, Node arg) const {
-    if (arg->type->resource()) return !location(arg).empty() && !is(node, Construct, Reshape, Build);
+    if (row(arg)) return false;
+    if (arg->type->resource()) return !isPart(arg) && !location(arg).empty() && !is(node, Construct, Reshape, Build);
     return is(arg, Literal, Var) && !state.has(arg->type->name);
   }
 
-  // The name of an image stays in the expression. The numbers of its layer and mip level are bound in `before`.
+  // Keep the root slot. A later argument may replace its value before the borrow starts.
   Node place(Node node, Node arg, std::vector<Node>& before) {
-    if (!isPart(arg)) return arg;
+    if (arg->op == Member && row(arg)) return replace(arg, {.args = {{place(node, arg->args[0], before)}}});
+    if (!isPart(arg) && arg->op != ObjectItem) return arg;
     Node base = place(node, arg->args[0], before), index = arg->args[1];
     return replace(arg, {.args = {{base, settled(node, index) ? index : bind(index, before)}}});
   }
 
-  Node order(Node node) {
+  bool callsInArguments(Node node) const {
+    for (Node n : walk(node->args)) {
+      if (is(n, Call, Sequence) || n->name == "nextFrame" ||
+          (state.has(n->type->name) && !is(n, Var, Member, Construct, ObjectItem))) return true;
+      // Row coordinates are evaluated once before expanding fields. Only move
+      // arithmetic that cannot fail ahead of an earlier argument's bounds checks.
+      if (n->op == ObjectItem)
+        for (Node i : walk(n->args[1]))
+          if (!is(i, Literal, Var, Add, Sub, Mul, Neg) &&
+              !(is(i, Mod, Div) && i->args[1]->op == Literal && integer(i->args[1]) > 0)) return true;
+    }
+    return false;
+  }
+
+  Node order(Node node, bool target = false) {
     if (node->args.empty() && node->body.empty()) return node;
-    node = rebuilt(node, [&](Node n) { return order(n); });
-    if (node->args.empty() || is(node, Let, For, Select, Return) || (node->op == Assign && !part(node->args[0])))
+    auto fn = node->op == Call ? functions.find(node->name) : nullptr;
+    auto written = [&](size_t i) {
+      return (i == 0 && (is(node, Assign, Clear) || (target && isPart(node)) ||
+                         (node->op == Store && row(node->args[0])))) ||
+             (fn && (fn->writable.has(fn->params.at(i)->name) ||
+                     (fn->external && fn->external->at(i).ends_with("write"))));
+    };
+    std::vector<Node> args, before;
+    for (Node arg : node->args) args.push_back(order(arg, isPart(arg) && written(args.size())));
+    node = replace(node, {.args = args, .body = each(node->body, [&](Node n) { return order(n); })});
+    if (!target && node->op == Slice && args[0]->op == Slice && calls(args[1])) {
+      // In a[i][f(&a)] the first selection is already a value when f starts.
+      Node saved = bind(args[0], before);
+      args[0] = make(Sequence, saved->type, {saved}, {}, before, args[0]->site);
+      return replace(node, {.args = args});
+    }
+    if (node->args.empty() || isPart(node) || is(node, Let, For, Select, Return, ObjectItem) ||
+        (node->op == Assign && !isPart(node->args[0])))
       return node;
-    std::vector<Node> args(node->args.begin(), node->args.end()), before;
+    // Direct record arguments are decomposed by bindValues. With no intervening call or
+    // conditional record, placed() can evaluate their leaves in source order without saving slices.
+    if (node->op == Call && std::ranges::any_of(node->args, [&](Node n) {
+          return state.has(n->type->name);
+        }) && !callsInArguments(node))
+      return node;
     // The result is a Sequence inside the expression, so it also works in a conditional arm or a loop condition.
     // `last` is the last operand with a call or a CPU record. Bind the operands before it, so no call can change them.
-    size_t last = 0;
+    size_t last = node->op == Load && args[0]->op == Slice ? 1 : 0;
     for (size_t i = 0; i < args.size(); ++i)
-      if ((state.has(args[i]->type->name) && args[i]->op != Var) || calls(args[i])) last = i;
+      if ((state.has(args[i]->type->name) && args[i]->op != Var) || calls(args[i])) last = std::max(last, i);
     // C++ may evaluate the operands that stay in one expression in any order.
     auto rest = node->args.skip(last + 1);
     if (calls(args[last]) && !std::ranges::all_of(rest, [&](Node a) { return settled(node, a); })) ++last;
-    auto fn = node->op == Call ? functions.find(node->name) : nullptr;
+    // A later call can replace the entire table. Capture its writable coordinates now,
+    // but resolve the row only after evaluating every remaining argument.
+    if (fn && std::ranges::any_of(args, calls))
+      for (size_t i = 0; i < args.size(); ++i)
+        if (written(i) && row(args[i])) last = args.size();
+    // Native calls compare the original locations, including their input views. placed() sequences them without
+    // turning an early input into an independent copy.
+    if (fn && fn->external && std::ranges::any_of(args, isPart)) return node;
     for (size_t i = 0; i < args.size(); ++i) {
-      if (args[i]->op == Sequence && part(args[i])) {
-        before += args[i]->body;
-        args[i] = args[i]->args[0];  // The operation needs the layer or mip level itself as its operand.
-      }
       if (i >= last) continue;
-      const bool written = fn && (fn->writable.has(fn->params.at(i)->name) ||
-                                  (fn->external && fn->external->at(i).ends_with("write")));
-      args[i] = written || settled(node, args[i]) ? place(node, args[i], before) : bind(args[i], before);
+      args[i] = written(i) || settled(node, args[i]) ? place(node, args[i], before) : bind(args[i], before);
     }
     if (before.empty()) return node;
     return make(Sequence, node->type, {replace(node, {.args = args})}, {}, before);

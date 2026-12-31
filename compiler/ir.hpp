@@ -27,7 +27,8 @@ struct TypeData {
   bool image() const { return name == "Image" || name == "Images" || name == "Depth"; }
   bool array() const { return name == "Array" || image(); }
   // Assignment has value semantics, but the copy is delayed until one side changes.
-  bool resource() const { return array() || name == "Mesh"; }
+  bool objects() const { return name == "@objects"; }
+  bool resource() const { return array() || objects() || name == "Mesh"; }
 
   static void fields(auto& x, auto visit) { visit(x.name), visit(x.element), visit(x.rank); }
 };
@@ -192,14 +193,14 @@ bool same(Node a, Node b);
 bool same(Nodes a, Nodes b);
 inline bool equal(Node a, Node b) { return same(a, b); }
 bool is(Node node, auto... ops) { return ((node->op == ops) || ...); }
-inline bool isPart(Node node) { return is(node, Layer, Level); }  // A layer or a mip level of an image.
+inline bool isPart(Node node) { return is(node, Slice, Layer, Level); }
 bool among(const auto& value, const auto&... others) { return ((value == others) || ...); }
 
 // The roots and all their descendants in preorder. The operands of a node come before its statements.
 std::vector<Node> walk(Nodes roots);
 inline std::vector<Node> walk(Node root) { return walk(Nodes{root}); }
 // What the evaluation of a node evaluates first. A length does not read the contents of its array, but it evaluates what
-// selects the array: a call, or the index of a layer.
+// selects the array: a call, or the coordinates of a part.
 std::vector<Node> operands(Node node);
 bool has(Nodes list, Node node);
 // Returns true if the roots or their descendants contain a node that is structurally equal to this one.
@@ -270,6 +271,8 @@ struct Access {
 
 struct Program;
 string_view resourceName(Node value);
+// The variable and fields naming a location, without its coordinates. Empty for a temporary value.
+std::vector<string_view> location(Node value);
 // Maps each array, image and mesh parameter to the resource that the call passes. `scope` maps the caller's own
 // parameters in the same way.
 Table<string_view> arguments(Nodes params, Nodes args, const Table<string_view>& scope);

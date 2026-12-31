@@ -234,7 +234,7 @@ struct Launch {
       else
         // The range must not be empty. One byte is less than one element, so length() in the shader is still 0.
         pipelines.bindStorage(set, index++, arrays.buffer(arg.view.storage->slot),
-                              std::max<size_t>(arg.view.count * arg.view.stride, 1));
+                              std::max<size_t>(Frames::root(arg.view).count * arg.view.stride, 1));
     }
     for (const auto& name : loop.reads)
       bindImage(resolved(name), true);

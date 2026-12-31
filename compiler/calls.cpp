@@ -104,7 +104,7 @@ Node Parser::argument(const std::vector<Type>& kinds) {
   }
   if (token() == "{" && !kinds.empty()) {
     auto lists = kinds;
-    std::erase_if(lists, [&](Type k) { return !(k->array() && k->rank == 1) && !records.has(k->name); });
+    std::erase_if(lists, [&](Type k) { return !(k->array() && k->rank == 1) && !k->objects() && !records.has(k->name); });
     if (lists.empty()) lists = kinds;
     if (lists.size() > 1) fail("The type of this list is not clear, save it in a variable first");
     return initializer(lists[0]);
@@ -405,7 +405,9 @@ Called Parser::invoke(string_view name, Nodes args, Node output, const Site* sit
   auto own = inlined ? newUses() : usesOf(name);  // Each expansion has its own callbacks.
   uses->push_back({{}, make(Call, actual, name, {}, site), own});
   if (!inlined) {
-    if (stage == "gpu" && std::ranges::any_of(actual, [](Node a) { return a->type->resource() && a->op != Var; }))
+    if (stage == "gpu" && std::ranges::any_of(actual, [](Node a) {
+          return a->type->resource() && a->op != Var && (a->op != Member || location(a).empty());
+        }))
       fail("Expected the name of an array or image");
     if (onCpu) name = hosted(name, site);
     else if (library(its.start) && !functions.has(name) && !std::ranges::count(work, name)) work.push_back(name);
@@ -428,16 +430,40 @@ Called Parser::invoke(string_view name, Nodes args, Node output, const Site* sit
     auto computes = [](Node n) { return !is(n, Var, MeshRef, FunctionRef); };
     std::vector<Node> before;
     Table<Node> isolated;
+    // Regions expand before composite parameters split into leaves. A whole record and one of its fields
+    // cannot be isolated from each other yet. A CPU call can protect them at its boundary.
+    for (size_t i = 0; i < params.size(); ++i) {
+      if (writable.at(name).has(params[i]->name) || isElement(actual[i]->type)) continue;
+      auto path = location(actual[i]);
+      for (size_t j = 0; j < params.size(); ++j)
+        if (writable.at(name).has(params[j]->name) &&
+            (state.has(actual[i]->type->name) || state.has(actual[j]->type->name))) {
+          auto other = location(actual[j]);
+          auto count = std::min(path.size(), other.size());
+          if (count && std::equal(path.begin(), path.begin() + count, other.begin()))
+            borrowError(join(name, ": save the input of ", params[i]->name, " in CPU scope first"), site);
+        }
+    }
+    // Give each distinct resource field a temporary name for keep/release. Passing the same field twice
+    // must use the same name, including when a later step needs a snapshot of its old contents.
+    Table<Node, Node> fields, restore;
     for (size_t i = 0; i < params.size(); ++i) {
       auto param = params[i]->name;
       Node arg = actual[i];
+      if (arg->op == Member && arg->type->resource() && !location(arg).empty()) {
+        if (!fields.has(arg)) restore[fields[arg] = temporary("vgMember", {}, arg->type)] = arg;
+        vars[param] = arg = fields.at(arg);
+      }
       if (isElement(arg->type)) vars[param] = save(arg, before, site);
+      else if (arg->op == Member && state.has(arg->type->name) && !location(arg).empty()) continue;
       else if (arg->op != Stream && std::ranges::any_of(walk(arg), computes))
         fail("GPU region arguments require storage, functions or value snapshots", site);
       else if (!writable.at(name).has(param)) vars[param] = keep(arg, param, isolated);
     }
     auto steps = gpuBody(name, output, output && !result->array());
     auto rest = release(name, steps, isolated, site);
+    if (!restore.empty())
+      for (Node& s : rest) s = substitute(s, restore);
     value.steps = before + rest;
   } else {
     take("return");

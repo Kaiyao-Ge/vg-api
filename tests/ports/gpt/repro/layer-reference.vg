@@ -1,5 +1,5 @@
-// One layer of an array with all layers. There is no reference to a part of an array.
-// expect: E0101 w expects 3 subscripts, got 1
+// Borrow a single matrix from a stack.
+// expect: 1
 gpu void ones(Array<float,2>& w) { parallel for (int y, int x : range(w.length(0),w.length(1))) w[y,x] = 1; }
 
 cpu void main() {

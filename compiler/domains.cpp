@@ -208,6 +208,14 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
         const bool varies = s->op == Filter || std::ranges::any_of(s->args.drop(1), [&](Node a) {
           return variable(name, a->name, flow.sources);
         });
+        if (flow.projected.has({name, to->name})) {
+          if (s->op == Filter)
+            fail("E0103", "filter cannot replace a fixed array prefix. Use a separate array", s->site);
+          // If every caller passes a prefix, use the ordinary equal-length proof (including
+          // checked device counts). A shared entry may also need to publish into a whole array.
+          auto origins = flow.variables(name, to->name);
+          if (std::ranges::all_of(origins, [&](auto& k) { return flow.projected.has(k); })) continue;
+        }
         if (made.has(to)) {
           auto differs = [&] {
             auto sizes = rooms(name, to);
@@ -298,7 +306,8 @@ void inferLengths(Program& program, const Set<>& reached, Set<>& used) {
       origin[to] = origin.get(source, source);  // Scratch storage may exceed what this call needs.
       if (!same(to, source) && (!made.has(to) || sized.has(to)) && variable(name, to->name, flow.sources)) {
         Node room = make(Capacity, I32, {origin[to]}), own = make(Capacity, I32, {to});
-        if (!same(room, own)) checks.add(make(Fits, {room, own}, {}, {}, s->site));
+        if (!same(room, own))
+          checks.add(make(Fits, {room, own}, flow.projected.has({name, to->name}) ? "mixed" : "", {}, s->site));
       }
     }
     entering.insert(entering.end(), checks.begin(), checks.end());

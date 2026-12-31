@@ -92,7 +92,16 @@ struct Parser {
   Table<string_view> names;       // What messages call a temporary, or a function that needed another name here.
   Table<Node> values;
   Table<Node> globals, shared;    // Constants of the program and the library. `globals` later gets arrays and values.
-  Records records, state;         // `state`: the records that contain arrays.
+  Records records, state;         // `state`: records with storage or nested records, passed as separate leaves.
+  struct Layout {
+    size_t depth = 1, leaves = 0;
+    Table<size_t> offsets;        // First leaf of each field, in declaration order.
+  };
+  Table<Layout> layouts;
+  size_t leaves(Type kind) const {
+    auto layout = layouts.find(kind->name);
+    return layout ? layout->leaves : 1;
+  }
   Table<Mesh> meshes;
   Table<Signature> signatures;
   std::vector<string_view> work;
@@ -178,9 +187,9 @@ struct Parser {
   bool composite(Type kind) const { return records.has(kind->name) || kind == MAT4; }
   Node operatorCall(string_view name, Nodes args, int at);
   Node binary(string_view op, Node left, Node right, int at);
-  Node variable(string_view name);
+  Node variable(string_view name, bool target = false);
   void renamed(string_view name, int at) const;
-  Node arraySuffix(Node value, int start);
+  Node arraySuffix(Node value, int start, bool target = false);
   Node fields(Node base);
   std::vector<Node> elements(Type kind);
   std::vector<Node> fill(Node array, Nodes values) const;

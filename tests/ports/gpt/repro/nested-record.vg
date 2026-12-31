@@ -1,5 +1,5 @@
-// A layer is weights and offsets, a model is several layers. A record cannot be a field of a record.
-// expect: E0101 Unsupported field type Linear
+// Nested records preserve independent array values.
+// expect: 5
 struct Linear { Array<float,2> w; Array<float> b; };
 struct Model { Linear first; Linear second; };
 

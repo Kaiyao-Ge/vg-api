@@ -423,8 +423,11 @@ struct Module {
   std::optional<Spot> locate(Node node) {
     if (node->op == Instance) node = element(node->args[0], builtin("gl_InstanceIndex"));
     if (node->op == Load && !node->args[0]->type->image()) {
-      Spot spot = places.at(placeName(node->args[0]));
-      spot.path.push_back(value(node->args[1]));
+      auto key = placeName(node->args[0]);
+      Spot spot = places.at(key);
+      uint32_t index = value(node->args[1]);
+      if (auto base = places.find(text(key, ".base"))) index = op("IAdd", I32, {read(I32, *base), index});
+      spot.path.push_back(index);
       return spot;
     }
     if (node->op == Member && (!width(node->args[0]->type) || node->name.size() == 1)) {
@@ -550,8 +553,11 @@ struct Module {
     if (op == Literal && kind == BOOL)
       return node->name == "true" ? declare("ConstantTrue", {type(kind)}) : declare("ConstantFalse", {type(kind)});
     if (op == Literal) return constantOf(kind, Value{parsed(node->name)});
-    if (op == Length)
-      return this->op("Bitcast", I32, {this->op("ArrayLength", UINT, {places.at(placeName(args[0])).variable, 0})});
+    if (op == Length) {
+      auto key = placeName(args[0]);
+      if (auto count = places.find(text(key, ".count"))) return read(I32, *count);
+      return this->op("Bitcast", I32, {this->op("ArrayLength", UINT, {places.at(key).variable, 0})});
+    }
     if (op == Sequence) {
       for (Node s : node->body) statement(s);
       return value(args[0]);
@@ -1035,6 +1041,9 @@ ComputeShader computeShader(const Program& program, const Interface& interface, 
     auto inner = Nodes{let(index, element(vertices, i))} + loop->body;
     if (mode == "read_write") inner.push_back(store(vertices, i, index));
     body = {let(i, lane), assign(iteration(), i), when(binary(Less, i, make(Length, I32, {vertices})), inner)};
+  } else if (module.shared.has("vgFirst")) {
+    body = Nodes{stop(lane, builtin("vgCount")), let(index, binary(Add, lane, builtin("vgFirst"))),
+                 stop(index, source), assign(iteration(), index)} + flat->body;
   } else if (tile) {
     module.group[0] = TILE[0], module.group[1] = TILE[1];
     Node y = loop->args[0]->args[0], x = loop->args[0]->args[1], height = source->args[0], width = source->args[1];
