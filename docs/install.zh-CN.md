@@ -8,7 +8,7 @@
 
 从 [v0.4.0 发布页](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0)的 **Assets** 中下载对应系统的编译器压缩包，解压后在 `vg` 文件夹中打开终端。
 
-两个压缩包都包含 [GPT-2](../examples/compute/gpt/README.zh-CN.md)、[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)和[其他 VG 示例](../examples/README.zh-CN.md)。[测试和基准程序](contributing.zh-CN.md#运行测试)需要源码仓库。
+两个压缩包都包含 [GPT-2](../examples/compute/gpt/README.zh-CN.md)、[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)和[其他 VG 示例](../examples/README.zh-CN.md)。[测试和基准程序](contributing.zh-CN.md#运行测试)需要源码仓库。压缩包里带有全部文档。文档中指向测试、编译器源码等未随包附带的文件的链接会打开 github.com，需要联网。
 
 | 文件 | 系统 | 还需要 |
 |---|---|---|

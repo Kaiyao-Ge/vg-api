@@ -85,9 +85,13 @@ void launch(const std::vector<std::string>& arguments, const Execute& execute) {
     else throw std::invalid_argument("This program takes no argument " + arg);
   }
   if (!usesArguments && options.mode != vg::Mode::Window && !options.frames) options.frames = 1;
+  bool saved = false;
   options.onImage = [&](auto w, auto h, auto pixels) {
     savePreview(vg::fromUtf8(context.preview.empty() ? "preview.png" : context.preview), w, h, pixels);
+    saved = true;
   };
   if (raw) options.onImage = saveRaw;
   execute(resources, context.connect(options), [&](Frames& frames) { vg::Program(code, frames, context); });
+  if (!raw && options.mode != vg::Mode::Window && !saved && !context.preview.empty())
+    std::fprintf(stderr, "No image presented. Did not write %s\n", context.preview.c_str());
 }

@@ -205,7 +205,7 @@ cpu void main() {
 .\vg run demo.vg -- --headless --frames 30
 ```
 
-VG 把最后一帧写入当前目录的 `preview.png`，覆盖原来的预览图。第 30 帧中，亮环所在的位置就是波峰。
+第 30 帧中，亮环所在的位置就是波峰。VG 把最后一次传给 `present` 的图像写入当前目录的 `preview.png`。如果删去 `present` 调用，这个离屏程序仍能正常结束，已有的预览图也会保留。
 
 ![第 30 帧中围绕画面中心的蓝色圆环](../assets/tutorial-waves.png)
 

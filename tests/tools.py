@@ -153,13 +153,14 @@ def render(source, out, device="", *, storage="mapped", frames=None, target="vul
     target = target if (out / "plan.txt").exists() else "native"  # The program has no GPU functions.
     command = [launcher(target), "--raw", ".", "--device", device, "--storage", storage, "--headless"]
     command += ["--frames", str(frames)] if frames else []
+    raw = out / "frame.rgba"
+    raw.unlink(missing_ok=True)
     run = start(command, out)
     run.stdout = run.stdout.decode("utf8", "surrogateescape").replace("\r\n", "\n")
     print(run.stdout, end="")
     if re.search("VUID-|SYNC-HAZARD|Validation Error", run.stdout):
         raise RuntimeError(run.stdout)
     run.check_returncode()
-    raw = out / "frame.rgba"
     if not raw.exists():
         return None
     data = raw.read_bytes()

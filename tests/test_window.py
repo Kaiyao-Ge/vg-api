@@ -75,9 +75,9 @@ class SizeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             exe = self.program(folder, "vulkan", WINDOW)
             options = "--headless", "--frames", "100"
-            self.assertNotIn("gpu_us", run(exe, "vulkan", *options).stdout)
+            self.assertNotIn("gpu_us", run(exe, "vulkan", *options).stderr)
             with patch.dict(os.environ, VG_PROFILE="1"):
-                text = run(exe, "vulkan", *options).stdout
+                text = run(exe, "vulkan", *options).stderr
             work, late, whole, last = (int(re.search(rf"\b{name}=(\d+)", text)[1])
                                        for name in ("gpu_us", "gpu_p95_us", "frame_us", "frame_p95_us"))
             self.assertTrue(0 < work <= late <= last and work <= whole <= last, text)

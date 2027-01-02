@@ -2,7 +2,7 @@
 
 [中文](compute.zh-CN.md)
 
-Use `--target native` for scalar and array computations on the CPU. Both targets support vectors and matrices in `cpu` functions. Using these types in `gpu` functions requires `vulkan`. See the [target comparison](cli.md#targets) and the [language specification](spec.md).
+Use `--target native` to run compute loops on the CPU. Both targets support `vec2`, `vec3` and `vec4` in `cpu` and `gpu` functions. On `native`, `mat4` and `ivec2` are limited to `cpu` functions. See the [target comparison](cli.md#targets) and the [language specification](spec.md).
 
 ## Functions and where they run
 
@@ -48,6 +48,13 @@ cpu void main() {
 | `string` | Strings, which are used only on the CPU |
 
 `const int size = 16;` gives a constant a name. It is written outside functions. The constant can be used in other constants and in the lengths of global arrays.
+
+The last digit of a floating-point result can depend on how the expression is written and on the device. VG lets a target combine a multiplication and the addition that follows it into one instruction. See [section 3.1 of the specification](spec.md#s3). Adding a product whose value is zero can therefore change the result. In the two lines below every `zero[i]` is 0. On some devices `a[i]` and `b[i]` differ in the last digit for part of the elements. When two results of one run must be identical bit for bit, compute both with the same expression. Results from different devices or targets may still differ in the last digit.
+
+```vg
+a[i] = x[i] + 0.1 * (1.0 - x[i]);
+b[i] = x[i] + 0.1 * ((1.0 - x[i]) + 4.0 * zero[i]);
+```
 
 ## Arrays
 
@@ -131,13 +138,15 @@ Whole-array operations are written in GPU entry points. They can also be written
 | `map(a, b, f, k...)` | Each element is `f(a[i], b[i], k...)`. Both arrays must have the same shape |
 | `filter(a, p, k...)` | The elements for which `p(a[i], k...)` is true, in the same order |
 | `scan(a)` | Prefix sums. Item `i` is the sum of items 0 to `i` |
-| `sum(a)`, `max(a)`, `dot(a, b)` | Sum, maximum, dot product |
+| `sum(a)`, `min(a)`, `max(a)`, `dot(a, b)` | Sum, minimum, maximum, dot product |
 | `scatterAdd(keys, values, &bins)` | Performs `bins[keys[i]] += values[i]` for each `i` and combines repeated keys. `values` can also be a single integer |
 | `exclusive(a, &b)` | Integer prefix sums without the current item, written to the first `a.length()` items of `b` |
 
 They can be nested, for example `sum(map(filter(a, p), f))`. When a reduction takes the result of a `map` directly, the `map` is fused into the first dispatch of the reduction and produces no intermediate array. The complete rules are in [Which steps are fused](performance.md#which-steps-are-fused).
 
-`map` can take the result of `map` or `filter`, and so can `sum` and `scan`. `max`, `dot`, `scatterAdd` and `exclusive` can take the result of `map`. The input of `filter` must be an array, and the result of `scan` must first be stored in an array.
+`map` can take the result of `map` or `filter`, and so can `sum` and `scan`. `min`, `max`, `dot`, `scatterAdd` and `exclusive` can take the result of `map`. The input of `filter` must be an array, and the result of `scan` must first be stored in an array.
+
+`scatterAdd` adds integers. To add `float` values by key, use `sumByKey` from [groups.vg](library.md#groups). It is called in `cpu` code and returns the sum of each group. The same file has `countByKey`, which counts the elements of each group, and `groupByKey`, which arranges the elements by group.
 
 ## Live length
 

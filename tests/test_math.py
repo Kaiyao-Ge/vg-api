@@ -182,7 +182,7 @@ cpu void main() {
             3, r"No atan takes \(vec3, vec2\). There is atan\(f32\) at vg/lib/math.vg:\d+, atan"),
         "print(normalize(true));": (3, r"No dot takes \(bool, bool\).*\n  inside .*lib/math.vg:.*normalize\(\)"),
         "exclusive(k,&b);": (0, r"Expected i32, got f32.*\n  inside .*lib/streams.vg:.*exclusive\(\)"),
-        "scatterAdd(k,b,&b);": (0, "scatterAdd expects int keys"),
+        "scatterAdd(k,b,&b);": (0, "scatterAdd expects.*keys.*one-dimensional"),
         "a[i] = dFdx(a[i]);": (1, "dFdx requires a fragment of a draw"),
         "a[i] = steep(a[i]);": (1, "steep requires a fragment of a draw"),
         "print(fwidth(1.0));": (3, "requires a fragment of a draw")})

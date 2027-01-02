@@ -111,7 +111,7 @@ def run(args, root):
             print(n, field, "VG vs WebGL", error(a,b), "VG vs Python", error(a,ref))
     times = []
     for k in range(10):
-        log = subprocess.check_output([*command,"--frames","108"], text=True)
+        log = subprocess.run([*command,"--frames","108"], check=True, text=True, capture_output=True).stderr
         if k:
             times.append(int(re.search(r"program_us=(\d+)",log)[1])/108000)
     for name, group in [("WebGL",result["ms"]),("VG",times)]:

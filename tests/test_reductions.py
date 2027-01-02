@@ -1,9 +1,11 @@
 """Pointwise producers, reduction boundaries and scalar effects."""
+import re
 import subprocess
 import unittest
 
 from . import tools
-from .gpu import GpuTest
+from .differential import mismatch, observe
+from .gpu import APPLICATIONS, GpuTest
 from .programs import kernels, parse, products
 from .reference import evaluate
 from .shaders import GROUP_SIZE, opcodes
@@ -14,6 +16,71 @@ BOUNDARIES = (1, GROUP_SIZE - 1, GROUP_SIZE, GROUP_SIZE + 1)
 
 class ReductionTest(unittest.TestCase):
     source = tools.example("reduce.vg").read_text(encoding="utf-8")
+
+    def check_minimum(self, source, expected):
+        self.assertEqual(mismatch((expected, None), evaluate(source)), "")
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                self.assertEqual(mismatch((expected, None), observe(source, target, {})), "")
+
+    def test_minimum(self):
+        source = """gpu int positive(int x) { return x == 0 ? 2147483647 : x; }
+gpu int first(Array<int> x) { return min(map(x, positive)); }
+gpu int low(Array<int> a) { return min(a); }
+gpu float least(Array<float> a) { return min(a); }
+gpu float twice(float x) { return 2*x; }
+gpu float grid(Array<float,2> a) { return min(map(a, twice)); }
+gpu int gridInt(Array<int,2> a) { return min(a); }
+gpu float volume(Array<float,3> a) { return min(a); }
+cpu void main() {
+    Array<int> c = {0,0,3,3,7,12}; print(first(c));
+    Array<int> edge = {2147483647,-2147483647-1,5}; print(low(edge));
+    Array<int> top = {2147483647,2147483647}; print(low(top));
+    Array<float> f = {2.5,-0.0,0.0,1e30,-1e30}; print(least(f));
+    Array<float,2> a(2,3); a[1,2] = -3.5; print(grid(a));
+    Array<int,2> b(2,3); b[1,0] = -9; print(gridInt(b));
+    Array<float,3> v(2,129,129); v[0,128,128] = -7.5; print(volume(v));
+}"""
+        self.check_minimum(source, [3, -2147483648, 2147483647, -1e30, -7, -9, -7.5])
+
+    def test_minimum_overload(self):
+        self.check_minimum("""gpu int min(Array<int> a) { return sum(a); }
+cpu void main() {
+    Array<int> a = {3,9,4}; print(min(a)); print(min(4,3));
+    vec2 v = min(vec2(3,1),vec2(2,4)); print(v.x); print(v.y);
+}""", [16,3,2,1])
+
+    def test_minimum_errors(self):
+        for source in (
+            "gpu int f() { return OP(2); } cpu void main() { print(f()); }",
+            "cpu void main() { Array<int> a(2); print(OP(a)); }",
+            "gpu float f(Array<vec2> a) { return OP(a); } cpu void main() { Array<vec2> a(2); print(f(a)); }",
+            "gpu bool keep(int i) { return i>0; } gpu int f(Array<int> a) { return OP(filter(a,keep)); } "
+            "cpu void main() { Array<int> a(2); print(f(a)); }",
+        ):
+            messages = []
+            for op in ("max", "min"):
+                with self.assertRaises(ValueError) as error:
+                    parse(source.replace("OP", op))
+                # The two scalar overloads are declared on different lines of math.vg.
+                messages.append(re.sub(r"math\.vg:\d+", "math.vg", str(error.exception).replace(op, "OP")))
+            self.assertEqual(*messages)
+        self.assertIn("E0202", messages[1])
+        self.assertIn("OP requires fixed-length arrays", messages[1])
+
+    def test_positive_minima(self):
+        for kind in ("int", "float"):
+            source = """gpu T low(Array<T> a) { return min(a); }
+cpu void sample(int size, int at) {
+    Array<T> a(size);
+    for (int i = 0; i < size; ++i) a[i] = T(7);
+    a[at] = T(3);
+    print(low(a));
+}
+cpu void main() { CALLS }"""
+            calls = [f"sample({n},{i});" for n in BOUNDARIES for i in sorted({0, n//2, n-1})]
+            with self.subTest(kind=kind):
+                self.check_minimum(source.replace("T", kind).replace("CALLS", " ".join(calls)), [3]*len(calls))
 
     def test_map_reduce(self):
         program = parse(self.source)
@@ -141,15 +208,16 @@ gpu void fill(Array<TYPE>& a) { parallel for (int i : range(a.length())) { a[i] 
 gpu TYPE total(Array<TYPE> a) { return sum(a); }
 gpu TYPE score(Array<TYPE> a, Array<TYPE> b) { return dot(a, b); }
 gpu TYPE peak(Array<TYPE> a) { return max(a); }
+gpu TYPE least(Array<TYPE> a) { return min(a); }
 cpu void main() { CALLS }
 """
         calls = "".join(f"Array<TYPE> a{n}({n}); fill(&a{n}); a{n}[{n-1}] = TYPE(-1);"
-                        f"print(total(a{n})); print(score(a{n}, a{n})); print(peak(a{n}));" for n in sizes)
+                        f"print(total(a{n})); print(score(a{n}, a{n})); print(peak(a{n})); print(least(a{n}));" for n in sizes)
         expected = []
         for n in sizes:
             a = [i % 3 - 4 for i in range(n - 1)] + [-1]
-            expected += [sum(a), sum(x * x for x in a), max(a)]
-        dispatches = sum(1 + 3 * (1 + (n > GROUP_SIZE)) for n in sizes)
+            expected += [sum(a), sum(x * x for x in a), max(a), min(a)]
+        dispatches = sum(1 + 4 * (1 + (n > GROUP_SIZE)) for n in sizes)
         for kind in ("int", "float"):
             with self.subTest(kind=kind):
                 code = source.replace("CALLS", calls).replace("TYPE", kind)

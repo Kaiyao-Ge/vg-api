@@ -364,7 +364,7 @@ static fs::path build(const Arguments& arguments) {
   resources.erase("app.ll");
   for (auto& [name, data] : resources) files.emplace_back("resources/" + name, std::move(data));
   auto out = arguments.out;
-  if (out.empty()) out = home() / "dist" / arguments.options.target / arguments.source.stem();
+  if (out.empty()) out = fs::current_path() / "dist" / arguments.options.target / arguments.source.stem();
   publish(files, out, exe);
   return out / fromUtf8(exe);
 }

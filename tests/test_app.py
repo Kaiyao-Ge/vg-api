@@ -75,6 +75,22 @@ cpu void main() {
 
 
 class ApplicationTest(unittest.TestCase):
+    @each(APPLICATIONS)
+    def test_preview_without_present(self, target):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            source = root / "app.vg"
+            source.write_text(f'import "{(tools.LIB / "image.vg").as_posix()}";\n'
+                              'cpu void main() { previewPath("old.png"); print(42); }', encoding="utf8")
+            app = build(root, source, target)
+            old = root / "old.png"
+            old.write_bytes(b"keep")
+            result = run(app, target, "--headless")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("No image presented", result.stderr)
+            self.assertEqual(old.read_bytes(), b"keep")
+            self.assertFalse((root / "preview.png").exists())
+
     @unittest.skipUnless("vulkan" in APPLICATIONS, "requires Vulkan")
     def test_raw_programs_load_their_own_native_functions(self):
         with tempfile.TemporaryDirectory() as folder:

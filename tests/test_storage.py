@@ -67,6 +67,27 @@ cpu void main(){
 }
 """
 
+RESHAPED = """
+Array<int> a(4096);
+Array<int> kept;
+gpu bool even(int x) { return x % 2 == 0; }
+gpu void fill(Array<int>& v) { parallel for (int i : range(v.length())) v[i] = i; }
+gpu void trim() { kept = filter(a, even); }
+gpu int total(Array<int> v) { return sum(v); }
+gpu void bump(Array<int,2>& p) {
+    parallel for (int y, int x : range(p.length(0), p.length(1))) p[y,x] += 1;
+}
+cpu void again(Array<int>& v) {
+    Array<int,2> p = reshape(v,64,64);
+    bump(&p);
+    v = flatten(p);
+}
+cpu void main() {
+    fill(&a);
+    BODY
+}
+"""
+
 
 class StorageTest(unittest.TestCase):
     def test_index_call_occurs_once(self):
@@ -167,6 +188,29 @@ class PlacementGpuTest(GpuTest):
         self.assertEqual(values, [3])
         # The final print can observe the pending CPU patch directly.
         self.assertEqual((stats["host_reads"], stats["download_bytes"]), (3, 8))
+
+    def test_reshape_shares_storage(self):
+        """docs/library.md states what reshape and flatten cost."""
+        def run(body):
+            values, stats = self.run_program(RESHAPED.replace("BODY", body))
+            return values, [stats[k] for k in ("host_waits", "host_reads", "array_allocations", "copy_bytes")]
+
+        # A fixed length: nothing is waited for, read, allocated or copied.
+        plain = run("print(a[4095]);")
+        self.assertEqual(run("Array<int,2> p = reshape(a,64,64); Array<int> q = flatten(p); print(q[4095]);"), plain)
+        # A length that only the GPU knows: reshape reads it. That is one wait and one word. No element is copied.
+        values, (waits, reads, allocations, copied) = run("trim(); print(total(kept));")
+        self.assertEqual(run("trim(); Array<int,2> p = reshape(kept,64,32); print(total(flatten(p)));"),
+                         (values, [waits + 1, reads + 1, allocations + 1, copied]))
+        self.assertEqual((values, copied), ([4192256], 0))
+        # A write while the other value still holds the old elements copies the array once.
+        values, (*_, copied) = run("Array<int,2> p = reshape(a,64,64); bump(&p); print(a[4095]); print(p[63,63]);")
+        self.assertEqual((values, copied), ([4095, 4096], 4 * 4096))
+        # A local that is assigned the result before its next use gives its storage away.
+        for body in ("Array<int> b(4096); fill(&b); Array<int,2> p = reshape(b,64,64); bump(&p); b = flatten(p);"
+                     " print(b[4095]);", "Array<int> b(4096); fill(&b); again(&b); print(b[4095]);"):
+            values, (*_, copied) = run(body)
+            self.assertEqual((values, copied), ([4096], 0))
 
     def test_device_error_reporting(self):
         invalid = PARTIAL.replace("if (i < 1) a[i] = 7;", "a[i+1] = 7;").replace(

@@ -708,10 +708,31 @@ Function Parser::definition(string_view name, const std::vector<Node>& params, c
     body = gpuBody(name);
     if (body.empty()) fail("Expected parallel for");
   } else {
+    // Whole-array results go through resultEntry instead. Only element calls own their parameters.
+    if (stage == "gpu")
+      for (Node p : signatures.at(name).params) {
+        auto kind = vars.at(p->name)->type;
+        if (isElement(kind)) readonly.erase(p->name);
+      }
     while (!accept("}")) body.push_back(statement());
   }
   if (result != VOID && !ends(body, Return)) fail(join("Missing return from ", name));
-  return {stage, params, body, result, {}, writable, {}, {}};
+  Function fn{stage, params, body, result, {}, writable, {}, {}};
+  if (stage == "gpu" && result != VOID && !trial) {
+    // Keep formal inputs immutable even after inlining. Bind only written ones to a private local.
+    Set<> assigned;
+    for (Node s : walk(body))
+      if (s->op == Assign) assigned.add(assignedVariable(s)->name);
+    std::vector<Node> locals;
+    for (Node& p : fn.params)
+      if (assigned.has(p->name)) {
+        Node arg = temporary(join("vgArg_", p->name), {}, p->type);
+        locals.push_back(make(Let, {p, arg}));
+        p = arg;
+      }
+    if (!locals.empty()) fn.body = locals + Nodes(body);
+  }
+  return fn;
 }
 
 namespace {
@@ -924,6 +945,9 @@ Called Parser::streamAssignment(Node to, bool scalar) {
     auto name = identifier();
     checkWritable(name);
     to = variable(name);
+    if (!function.empty() && isElement(to->type) && to->op != Global &&
+        std::ranges::any_of(signatures.at(function).params, [&](Node p) { return p->name == name; }))
+      fail(join("Cannot assign to ", name, " in a GPU entry. Copy it to a local variable inside the loop"), site(start));
     take("=");
   }
   if (to->type->image()) fail("Copy an image in CPU scope or in a loop over both lengths");
@@ -1587,7 +1611,9 @@ Called Parser::assignment() {
   auto swizzle = target->op == Member && width(target->args[0]->type) ? target->name : "";
   for (size_t i = 1; i < swizzle.size(); ++i)
     if (swizzle.substr(0, i).find(swizzle[i]) != swizzle.npos) fail(join("Repeated component in ", swizzle));
-  if (stage == "gpu" && ((readonly.has(name) && base->op != Load) || (base->op == Load && (fragment || result != VOID))))
+  if (stage == "gpu" && readonly.has(name) && base->op != Load)
+    fail(join("Cannot assign to ", name, ". Copy it to a local variable inside the function or loop"), site(start));
+  if (stage == "gpu" && base->op == Load && (fragment || result != VOID))
     fail(join("Cannot assign to ", name));
   if (base->op == Load && base->args[0]->type == DEPTH) fail(join("Only a draw writes ", name));
   const int at = !prefix.empty() ? start : pos;

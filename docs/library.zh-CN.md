@@ -1,8 +1,8 @@
 # 库参考
 
-[English](library.md) · [数值](#数值) · [向量和矩阵](#向量和矩阵) · [数组](#数组) · [图像](#图像) · [绘制](#绘制) · [帧和输出](#帧和输出) · [system.vg](#system) · [image.vg](#image) · [input.vg](#input)
+[English](library.md) · [数值](#数值) · [向量和矩阵](#向量和矩阵) · [数组](#数组) · [图像](#图像) · [绘制](#绘制) · [帧和输出](#帧和输出) · [groups.vg](#groups) · [system.vg](#system) · [image.vg](#image) · [input.vg](#input)
 
-本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对于写有 `import` 的文件。例如，把 `demo.vg` 放在仓库根目录或解压得到的 `vg` 文件夹里，就可以在 `demo.vg` 中这样写。
+本页列出语言自带的函数和标准库 `lib/` 中的函数。数值函数和图形函数自动可用，[groups.vg](../lib/groups.vg)、[system.vg](../lib/system.vg)、[image.vg](../lib/image.vg)、[input.vg](../lib/input.vg) 需要导入。路径相对于写有 `import` 的文件。例如，把 `demo.vg` 放在仓库根目录或解压得到的 `vg` 文件夹里，就可以在 `demo.vg` 中这样写。
 
 ```cpp
 import "lib/image.vg";
@@ -12,7 +12,7 @@ import "lib/image.vg";
 
 形参写作 `Image<float>& a` 时，传入 `&a`。[原生函数](interop.zh-CN.md)用 `in` 表示读取数组，用 `out` 表示填充数组。两种情况都直接传入数组名，例如 `readFloats(path, a)`。
 
-除非另有说明，函数在 `cpu` 和 `gpu` 代码中都能使用，但仍受[运行目标](cli.zh-CN.md#目标)限制。两种目标的 `cpu` 函数都能使用向量和矩阵。在 `gpu` 函数中使用这些类型需要 `vulkan`。
+除非另有说明，函数在 `cpu` 和 `gpu` 代码中都能使用，但仍受[运行目标](cli.zh-CN.md#目标)限制。两个目标都支持浮点向量。在 `gpu` 函数中使用 `mat4` 或 `ivec2` 需要 `vulkan`。
 
 输入不满足“要求”时结果不确定，运行时不报错。下标越界和长度不符例外，总会报错。
 
@@ -62,7 +62,7 @@ import "lib/image.vg";
 
 `int min(int a, int b)`、`int max(int a, int b)`、`int clamp(int x, int low, int high)`。对整数做同样的运算。
 
-对整个数组写 `max(a)`，见[数组](#sum-max-dot)。
+对整个数组求极值，见 [`min(a)` 和 `max(a)`](#sum-min-max-dot)。
 
 ### mix
 
@@ -108,7 +108,7 @@ import "lib/image.vg";
 
 ### dot
 
-`float dot(V a, V b)`。内积。两个数组的内积见[数组](#sum-max-dot)。
+`float dot(V a, V b)`。内积。两个数组的内积见[数组](#sum-min-max-dot)。
 
 `int dot(int a, int b)`、`float dot(float a, float b)`。对两个数，`dot(a, b)` 就是 `a*b`。
 
@@ -146,7 +146,7 @@ import "lib/image.vg";
 
 除 `length`、`reshape` 和 `flatten` 外，本节的函数写在 GPU 入口或返回数组、标量的 `gpu` 函数中。`map`、`filter`、`scan` 的结果可以返回，也可以赋给数组。
 
-`map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
+`map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`min`、`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
 
 ### length
 
@@ -187,9 +187,9 @@ cpu void main() {
 
 `b` 至少要有 `a.length()` 个元素，多出的元素不变。`a` 为空时不写入 `b`。`b` 太短时报错：`a` 的长度在循环开始前已知时为 `E0202`，`a` 是筛选结果时为 `E0201`。
 
-### sum, max, dot
+### sum, min, max, dot
 
-`T sum(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`max` 的输入须有固定的长度，因此不能是 `filter` 的结果。
+`T sum(a)`、`T min(a)`、`T max(a)`、`T dot(a, b)`。全部元素之和、最小元素、最大元素、逐项乘积之和。用于 `int` 或 `float` 数组，维数不限。空数组的 `sum` 和 `dot` 为 0。`min` 和 `max` 的输入长度必须固定且大于零。可以写 `min(map(a, abs))`，不能传入 `filter` 产生的变长数组。
 
 浮点求和的次序由实现决定，因此不同设备算出的结果可能在最后几位上不同。
 
@@ -215,6 +215,28 @@ cpu void main() {
 ### reshape, flatten
 
 `reshape(a, h, w)`、`reshape(a, d, h, w)`、`flatten(p)`。把一维数组转换为二维或三维，以及反向转换，元素的次序不变。大小不符时报告 `E0202`。只用于 CPU 代码。
+
+结果与原数组共用同一块存储。转换时不复制元素，也不把元素取回 CPU。如果 `a` 的长度目前只有 GPU 知道，例如它是 `filter` 的结果而 CPU 还没有读过它的长度，`reshape` 要先读出这个长度，CPU 会等待 GPU 一次。
+
+转换之后，两者仍是各自独立的值，改写其中一个不会影响另一个。下面的例子里 `bump` 原地改写 `p` 的每个元素。如果这时 `a` 还保存着原来的元素，VG 会先复制整个数组。例子里的写法改为把结果赋回原数组，`a` 是局部变量或可写形参时，这种写法不复制。
+
+```vg
+gpu void bump(Array<int,2>& p) {
+    parallel for (int y, int x : range(p.length(0), p.length(1))) p[y,x] += 1;
+}
+
+cpu void main() {
+    Array<int> a(6);
+    Array<int,2> p = reshape(a, 2, 3);
+    bump(&p);
+    a = flatten(p);
+    print(a[5]);
+}
+```
+
+```text
+1
+```
 
 ## 图像
 
@@ -322,7 +344,84 @@ cpu void main() {
 
 ### print
 
-`void print(x)`。打印一个整数、浮点数、`bool` 或字符串，然后换行。`bool` 打印为 0 或 1。
+`void print(x)`。打印一个整数、浮点数、`bool` 或字符串，然后换行。`bool` 打印为 0 或 1。整数照原样打印。浮点数打印 6 位有效数字，不打印末尾的零，很大或很小的数用科学记数法。
+
+```vg
+cpu void main() {
+    print(0.1);
+    print(1.0);
+    print(1.0 / 3.0);
+    print(1234567.0);
+    print(0.000012345678);
+    print(16777217);
+}
+```
+
+```text
+0.1
+1
+0.333333
+1.23457e+06
+1.23457e-05
+16777217
+```
+
+<a id="groups"></a>
+## groups.vg
+
+按整数键求和、计数和分组。只用于 CPU 代码。`keys[i]` 是第 `i` 个元素所属的组，取值从 0 到 `groups - 1`，超出这个范围报告 `E0201`。`groups` 至少为 1，否则报告 `E0202`。输入可以是 `filter` 的结果，结果里没有元素也可以。
+
+### countByKey
+
+`Array<int> countByKey(Array<int> keys, int groups)`。结果的第 `k` 项是键为 `k` 的元素个数。
+
+### sumByKey
+
+`Array<float> sumByKey(Array<int> keys, Array<float> values, int groups)`、`Array<int> sumByKey(Array<int> keys, Array<int> values, int groups)`。结果的第 `k` 项是所有 `keys[i] == k` 的 `values[i]` 之和，没有元素的组为 0。`keys` 和 `values` 的长度必须相同，否则 `float` 的值报告 `E0301`，`int` 的值报告 `E0202`。
+
+```cpp
+import "lib/groups.vg";
+
+cpu void show() {
+    Array<int> keys = {2, 0, 2, 1, 0};
+    Array<float> values = {1.5, 2.5, 4.0, 8.0, 16.0};
+    Array<float> sums = sumByKey(keys, values, 3);  // 18.5、8、5.5
+    Array<int> counts = countByKey(keys, 3);        // 2、1、2
+}
+```
+
+`float` 的值按块相加，每块 `max(256, groups)` 个元素，各块的和最后再加到一起，因此和的最后几位可能与顺序循环的结果不同。一块由一个线程相加。所以组数达到几千以上时，GPU 的一个线程要执行很长的循环，这次调用会慢很多。调用时要读 `keys` 的长度。如果这个长度目前只有 GPU 知道，CPU 会等待 GPU 一次。
+
+`int` 的值用 `scatterAdd` 相加。
+
+### Groups, groupByKey
+
+`Groups groupByKey(Array<int> keys, int groups)`。把元素按组排好。结果里有两个 `int` 数组。`order` 一组接一组地列出元素的下标，同一组内保持输入的次序。`starts` 有 `groups + 1` 项。第 `k` 组的元素是 `order[starts[k]]` 到 `order[starts[k + 1] - 1]`。
+
+`gpu void` 函数可以把这个结果作为形参，对每一组执行一个循环。
+
+```cpp
+import "lib/groups.vg";
+
+// 每一组里最大的值。值不能为负。
+gpu void largest(Groups g, Array<float> values, Array<float>& result) {
+    parallel for (int k : range(result.length())) {
+        float best = 0.0;
+        for (int j = g.starts[k]; j < g.starts[k + 1]; ++j) best = max(best, values[g.order[j]]);
+        result[k] = best;
+    }
+}
+
+cpu void show() {
+    Array<int> keys = {2, 0, 2, 1, 0};
+    Array<float> values = {1.5, 2.5, 4.0, 8.0, 16.0};
+    Groups g = groupByKey(keys, 3);  // order 为 1、4、3、0、2，starts 为 0、2、3、5
+    Array<float> result(3);
+    largest(g, values, &result);     // 16、8、4
+}
+```
+
+`groupByKey` 按 `groups - 1` 的每一个二进制位把全部元素排一遍，例如 1,000 组要排 10 遍。如果 `keys` 的长度目前只有 GPU 知道，CPU 会等待 GPU 一次。
 
 <a id="system"></a>
 ## system.vg
@@ -339,7 +438,7 @@ cpu void main() {
 
 ### startsWith
 
-`int startsWith(string text, string prefix)`。`text` 以 `prefix` 开头时返回 1。
+`int startsWith(string text, string prefix)`。`text` 以 `prefix` 开头时返回 1。它只比较开头。判断两个字符串是否相同，直接写 `a == b` 或 `a != b`，见[类型表](spec.zh-CN.md#s3)。
 
 ### fail
 
@@ -382,7 +481,7 @@ cpu void main() {
 
 ### previewPath
 
-`void previewPath(string path)` 指定独立程序离屏运行时保存最后一张呈现图的 PNG 文件。启动器在程序成功结束时写出图像。传入空路径会恢复默认值，即工作目录中的 `preview.png`。纯计算程序不会自动生成预览图。[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)等程序通过调用此函数实现 `--preview` 选项。
+`void previewPath(string path)` 指定独立程序离屏运行时保存最后一张呈现图的 PNG 文件。启动器在程序成功结束时写出图像。传入空路径会恢复默认值，即工作目录中的 `preview.png`。有 `main` 的程序没有呈现图像时，启动器不写文件，也不删除旧图。若指定了非空路径，启动器会在标准错误中说明未写入该文件。[潮汐遗迹](../examples/graphics/tide/README.zh-CN.md)等程序通过调用此函数实现 `--preview` 选项。
 
 ### pngSize, readPng, storePng
 

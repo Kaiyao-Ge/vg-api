@@ -199,6 +199,7 @@ Precedence follows C. From highest to lowest the groups are parentheses, calls, 
 - Ordinary assignment determines the target location first, then evaluates the right side and writes the result. In `a[next()] += f()`, VG evaluates the index once, reads the old value, evaluates the right side and rechecks the current live length at writeback. Assignment is a statement. Section 7 gives the special meaning of whole-array assignment in a GPU entry point.
 - CPU code can call CPU functions, GPU entry points, functions returning whole-array results and GPU element functions that only compute values, as in `camera = perspective(...)`. Element functions run directly on the CPU without launching GPU work. Functions with image parameters or stream results cannot run this way. A `gpu void` entry point consists of parallel loops, whole-array operations, calls that can be expanded and temporary results of bounded size. Intermediate scalar results in an entry point can feed later computations. Global `int` and `float` variables can also be assigned scalar expressions, as in `total = at(a,0)+1;`. A GPU element function computes one value and can use local control flow. It cannot start a whole-array computation or call CPU code. Fragments cannot write ordinary arrays.
 - Element functions can take array parameters and read their elements and lengths, as in `gpu Flow at(Array<Flow,2> u, float y, float x)`. Within GPU code, an array argument must name an array variable or field. A CPU caller can also pass a selected array (section 5.3). A GPU function returning a single value is a whole-array function if it contains a `parallel for`, assigns to a global or an entire array, passes an entire array to an operation such as `sum` or calls another whole-array function. Such a function can return only `int` or `float` and cannot be called inside a parallel loop body. Call counts do not determine dispatch counts. The compiler may split or combine computations or reuse results while preserving observable behavior. Classification depends only on the function and the functions selected by argument type within it, regardless of where it is called.
+- In an element function, a scalar, vector, `mat4` or flat numeric record passed by value is a local variable initialized at the call. Assigning to it or one of its fields leaves the caller's value unchanged. Arrays and images remain subject to the borrowing rules in section 5.1. All iterations of a GPU entry point or whole-array function share its value parameters. To modify a value in a parallel loop, copy it to a local variable inside the loop.
 - Functions in the same stage can share a name if their parameter types differ. The names of `extern` functions, `main` and exported entry points must be unique among program functions. Calls resolve as follows.
   - Try the program’s functions first. If none applies, try the standard library, then language built-ins such as `sample`, `cube` and `sum`.
   - Within a scope, prefer an exact argument type match, then a match requiring only `int` to `float` conversion, then a componentwise operation, then an `auto` function with the right number of arguments. A tie produces `E0101` listing both declarations.
@@ -428,7 +429,9 @@ One eligible assignment after initialization rules out this warning, even if oth
 
 Argument evaluation and checks still run in order, including `g()` in `x = f(g())`. Each live destination remembers only the last result. Reuse requires the same function, argument values, globals the function or its callees may read, and the result still in the destination. Numeric comparisons use the bits of each component. Resources must match in logical version and selected view. If VG cannot establish a match, it runs the call. Earlier queued errors must still be reported.
 
-Leaving scope or recovering a session clears the history. A C++ `span` counts as a fresh input on each entry. A session-owned array can match while its version remains unchanged. See the [worked example](performance.md#steady).
+Leaving scope or recovering a session clears the history. A C++ `span` counts as a fresh input on each entry. A session-owned array can match while its version remains unchanged.
+
+Run with `VG_PROFILE=1` to see, for each marked variable, how often the result was reused, how often the function ran, and why each of those runs was needed. [Reusing the last result](performance.md#steady) has a worked example and explains the counters.
 
 <a id="s6"></a>
 ## 6 Parallel access and dependencies
@@ -496,18 +499,19 @@ A stream is an ordered sequence of elements. In the definitions below, `x[0] …
 | `filter(a, p, k)` | Keeps inputs satisfying `p(a[i], k)` in increasing order of original index, preserving the element type | Length 0 |
 | `scan(a)` | Inclusive prefix sums. Element `i` sums elements 0 through `i` | Length 0 |
 | `sum(a)` | Scalar sum of all live elements | Zero of the same type |
-| `max(a)` | Largest element. The one-argument reduction currently requires a fixed positive length | No maximum is defined for the empty set. Variable-length inputs are rejected |
+| `min(a)` | Smallest element | Requires a fixed positive length. Variable-length inputs are rejected |
+| `max(a)` | Largest element | Requires a fixed positive length. Variable-length inputs are rejected |
 | `dot(a,b)` | Sum of pairwise products of two numeric sequences of equal length | Two empty streams give 0 |
 | `exclusive(a,&b)` | Library function for exclusive integer prefix sums. It sets `b[0]` to 0 and `b[i]` to the sum of elements 0 through `i-1` of `a`. It writes only the first `a.length()` elements. The destination `b` must have at least that many | No writes |
 | `scatterAdd(k,v,&b)` | Library function for integer accumulation by key. Performs `b[k[i]] += v[i]` for each `i` and combines repeated keys. The value `v` can also be a single integer | Leaves `b` unchanged |
 
-The operation `map` preserves the input shape. A two-input `map` and a `dot` require equal lengths in every dimension. Arrays of shapes `2×6` and `3×4` cannot be paired. Both `sum` and `max` accept any rank. The operations `filter` and `scan` accept only one dimension.
+The operation `map` preserves the input shape. A two-input `map` and a `dot` require equal lengths in every dimension. Arrays of shapes `2×6` and `3×4` cannot be paired. `sum`, `min` and `max` accept any rank. The operations `filter` and `scan` accept only one dimension.
 
 In `map`, all sequence arguments precede the function name and captured value arguments follow it. The arguments of `filter` are an array, a predicate returning `bool` and optional value arguments. Inside a GPU entry point the input and output of a filter cannot be the same variable. An input parameter passed by value is independent of a writable parameter, so a CPU call `pick(b,&b)` is legal. Elementwise updates and scans can reuse the input object in place. They should give the same result as computing from the original input before writing. In a GPU entry point, `dst = src;` between arrays of the same type assigns elements using the identity map. Section 5.1 covers CPU array assignment.
 
 A variable-length destination (section 5.2) of `map` or `scan` takes the input length and needs enough capacity for the input upper bound. Other destinations must have exactly the input length. Even a longer destination produces `E0202`. The actual lengths at the time of the operation count. VG compares the live lengths of all inputs when the computation runs. Unequal lengths produce `E0202`, including an empty input paired with a nonempty one. The implementation cannot truncate to the shortest length.
 
-The operations `sum`, one-argument `max` and `scan` support scalar integer and floating-point elements. The array implementation of `dot` comes from [streams.vg](../lib/streams.vg) and is distinct from the vector dot product. Compare integers exactly within the domain in section 3. Parallel sums and scans may regroup additions while preserving the elements belonging to each prefix.
+`sum`, `min`, `max` and `scan` take scalar `int` or `float` elements. The one-argument forms `min(a)` and `max(a)` reduce an array or the result of `map`. The array implementation of `dot` comes from [streams.vg](../lib/streams.vg) and is distinct from the vector dot product. Compare integers exactly within the domain in section 3. Parallel sums and scans may regroup additions while preserving the elements belonging to each prefix.
 
 Use `scatterAdd` as a separate statement in a GPU entry point. Array arguments must be one-dimensional integer arrays. Both `k` and `v` can also be a `map` over one array. Inputs take their values from before the call, so `k` and `v` can be `b` itself. Each bin’s old value counts once. Untouched bins keep their contents. A key outside the live range of `b` produces `E0201`. Unequal lengths of `k` and `v` produce `E0202`. Intermediate sums must also fit in an `int`. This example counts occurrences of each key.
 
@@ -593,7 +597,7 @@ In the following table, `F` denotes `float` or any floating-point vector and `V`
 | `sample(image,vec2)`, `sample(image,vec2,float)`, `tile(image,vec2)`, `tile(image,vec2,float)` | Return the pixel type. The third argument selects the level (section 5.4) |
 | `cube(images,vec3)`, `cube(images,vec3,float)` | Return the pixel type. The third argument selects the level (section 5.4) |
 
-The compute subset common to `vulkan` and `native` relies only on scalar arithmetic, conversions, arrays and the scalar stream operations of section 7. On both targets, CPU functions can use vectors, matrices and their math functions. On `native`, using vectors or matrices in GPU functions currently produces `E0102`. See [instructions.cpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/instructions.cpp) for the implementation of each target’s instructions.
+Both targets support `vec2`, `vec3` and `vec4` in CPU and GPU functions, including array elements and record fields. On `native`, using `mat4` or `ivec2` in a GPU function produces `E0102`. See [instructions.cpp](https://github.com/Kaiyao-Ge/vg-api/blob/main/compiler/instructions.cpp) for the implementation of each target’s instructions.
 
 ### 8.3 Frames
 
@@ -601,7 +605,7 @@ The call `nextFrame()` finishes the previous frame. When the frame limit is reac
 
 A program can use `clear`, computation, `mipmaps` and drawing outside a frame. The call `present` requires an active frame. In a standalone graphics program with `main` and no call to `nextFrame`, VG starts a frame automatically on entry to `main`.
 
-Each explicit graphics frame can present at most one color image while active. A frame without a presentation keeps the last picture. An offscreen graphics program must present at least once. A program without `main` omits `present`. It automatically displays the last color image drawn at the end of its single frame. An offscreen run exports only the last image and only after successful completion. A later error cannot roll back frames already presented successfully.
+Each explicit graphics frame can present at most one color image while active. A frame without a presentation keeps the last picture. An offscreen program with `main` may finish without presenting any image. In that case it exports nothing. A program without `main` omits `present`. It automatically displays the last color image drawn at the end of its single frame. An offscreen run exports only the last presented image and only after successful completion. A later error cannot roll back frames already presented successfully.
 
 A window can be resized or minimized. The function `present` scales and centers the image to fit the window, preserving its aspect ratio and filling the rest with black. When the window is minimized, `nextFrame()` waits for it to be restored before returning.
 
@@ -748,7 +752,8 @@ The GPU currently returns one error record of 16 words of 32 bits each. The host
 | Ordinary scalars, structs with scalar fields, numeric arrays, CPU records containing arrays and CPU control flow | Yes | Yes |
 | `float` forms of `exp`, `sqrt`, `abs`, `floor`, `sin`, `cos`, `tan`, `atan`, `log`, `log2`, `pow` and `clamp` | Yes | Yes |
 | Live lengths, scalar streams, filtering, scans and reductions | Yes | Sequential loops |
-| Vectors and matrices | Yes | CPU functions only |
+| `vec2`, `vec3`, `vec4` | Yes | Yes |
+| `mat4`, `ivec2` | Yes | CPU functions only |
 | Meshes, images, drawing and windows | Yes. Windowing is available on Windows, on Linux with X11 and on macOS with AppKit | No |
 | Storage policy selection and indirect graphics dispatch | Yes | Not applicable |
 | CPU strings, external C functions and standalone compute programs | Yes | Yes |
@@ -764,7 +769,7 @@ Binary meshes use the current layout. Each `int` and `float` occupies 4 bytes. A
 
 The source interpreter (`tests/reference.py`) parses the test subset directly. It has its own lexer, parser and evaluator. It copies arrays by value, records each iteration’s own changes and merges them at loop exit. It never reads VG compiler IR, calls the code generator or runs kernels generated from the standard library. Both compilation targets share a front end. Comparing their outputs alone cannot rule out errors in shared optimizations.
 
-The reference subset covers bounded, single-file programs known to type-check. It includes ordinary functions, local control flow, array values, writable borrows, array prefixes, nested records, whole-array results with inferred capacity, subscripts, parallel loops, `map`, `filter`, `sum`, `max`, `dot`, `scan` and observable errors. Length inference before the first result is published covers only filters, maps and scans defined directly from global arrays. The interpreter does not validate the full declaration type system or simulate graphics, imports, arbitrary generics, real clocks, strings, native calls or the C++ ABI. Borrow and parallel access checks cover only paths actually taken. A sample the interpreter rejects or cannot evaluate cannot count as a backend pass.
+The reference subset covers bounded, single-file programs known to type-check. It includes ordinary functions, local control flow, array values, writable borrows, array prefixes, nested records, whole-array results with inferred capacity, subscripts, parallel loops, `map`, `filter`, `sum`, `min`, `max`, `dot`, `scan` and observable errors. Length inference before the first result is published covers only filters, maps and scans defined directly from global arrays. The interpreter does not validate the full declaration type system or simulate graphics, imports, arbitrary generics, real clocks, strings, native calls or the C++ ABI. Borrow and parallel access checks cover only paths actually taken. A sample the interpreter rejects or cannot evaluate cannot count as a backend pass.
 
 For the same source, the differential tool (`tests/differential.py`) compares the length, order and values of the output sequence and the error code. Integers must match exactly item by item. For the current floating-point samples, the absolute difference between printed decimal results must be at most `max(1e-6, 1e-5 × max(|a|, |b|))`. This allows for print rounding and differences in operation order for these samples. Nonfinite results, ill-conditioned sums and different numerical algorithms require separate comparison criteria.
 

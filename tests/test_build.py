@@ -15,7 +15,7 @@ import unittest
 from . import tools
 from .cases import each
 from .differential import launched
-from .test_app import APPLICATIONS, build, run
+from .test_app import APPLICATIONS, DEVICE, build, run
 
 run = partial(run, timeout=60)
 execute = partial(subprocess.run, timeout=60)
@@ -23,6 +23,27 @@ CODE = "resources/" + tools.PROGRAM
 
 
 class RunnerTest(unittest.TestCase):
+    def test_program_output_is_separate_from_statistics(self):
+        for target in APPLICATIONS:
+            with self.subTest(target), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                source = root / "src" / (root.name + ".vg")
+                source.parent.mkdir()
+                source.write_text("""Array<int> a(1);
+gpu void fill() { parallel for (int i : range(1)) a[i] = 84; }
+cpu void main() { fill(); print(a[0]); }""")
+                args = ["--headless", "--device", DEVICE or "RTX"] if target == "vulkan" else []
+                out = Path("dist") / target / source.stem
+                exe = root / out / (source.stem + tools.EXE)
+                for command in ([tools.VG, "run", source, "--target", target, "--"], [exe]):
+                    result = execute([*command, *args], cwd=root, capture_output=True, text=True, check=True)
+                    self.assertEqual(result.stdout, "84\n")
+                    for tag in (["Vulkan:", "program_us=", "storage=", "dispatches="] if target == "vulkan"
+                                else ["VG native frames="]):
+                        self.assertIn(tag, result.stderr)
+                    self.assertTrue(exe.is_file())
+                    self.assertFalse((tools.HERE / out).exists())
+
     def test_a_dying_program_is_named(self):
         with tempfile.TemporaryDirectory() as folder:
             source, hooks = Path(folder) / "app.vg", Path(folder) / "die.c"
@@ -631,9 +652,9 @@ cpu void main() {{
             result = execute([Path(folder) / "out" / ("app" + tools.EXE), "--device", "none",
                               "--storage", "device", "--headless", "--frames", "3"],
                              capture_output=True, text=True, env=env)
-            self.assertEqual((result.returncode, result.stderr), (0, ""))
-            self.assertEqual(result.stdout.splitlines()[:-1], expected)
-            self.assertRegex(result.stdout, r"VG native frames=\d\n$")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.splitlines(), expected)
+            self.assertRegex(result.stderr, r"VG native frames=\d\n$")
 
     def test_a_missing_driver_is_named(self):
         env = os.environ | {"VK_DRIVER_FILES": "none", "VK_ICD_FILENAMES": "none"}

@@ -206,4 +206,4 @@ class DocsTest(unittest.TestCase):
                                  capture_output=True, encoding="utf8", timeout=60)
             self.assertEqual(run.returncode, 0, run.stderr)
             if prints:
-                self.assertEqual(run.stdout.splitlines()[:-1], prints.splitlines())
+                self.assertEqual(run.stdout.splitlines(), prints.splitlines())

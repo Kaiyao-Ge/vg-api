@@ -20,7 +20,8 @@ Use `--target native` to run supported compute loops on the CPU without Vulkan. 
 |---|---|---|
 | Scalar arithmetic, arrays, filters, scans and reductions | Yes | Yes |
 | Vectors and matrices in `cpu` functions | Yes | Yes |
-| Vectors and matrices in `gpu` functions | No | Yes |
+| `vec2`, `vec3`, `vec4` in `gpu` functions | Yes | Yes |
+| `mat4` and `ivec2` in `gpu` functions | No | Yes |
 | Images, meshes, rasterization and windows | No | Yes |
 | Calls to C and C++, exports to a C++ host | Yes | Yes |
 

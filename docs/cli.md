@@ -19,7 +19,7 @@
 | Option | Applies to | Effect |
 |---|---|---|
 | `--target TARGET` | All commands | Selects the [target](#targets) for parallel loops. Use `vulkan` (default) or `native` |
-| `--out FOLDER` | `run`, `build`, `module`, `emit` | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the VG directory |
+| `--out FOLDER` | `run`, `build`, `module`, `emit` | Output location. By default, `run` and `build` use `dist/<target>/<source file name without extension>/` in the current working directory |
 | `--native FILE` | `run`, `build`, `check` | Adds C or C++ source implementing `extern cpu` functions. Repeat for multiple files. With `check`, checks each file without linking |
 | `--abi` | `emit` | Writes the [C prototypes and symbol list](interop.md#abi) for all `extern cpu` declarations in the source and its imports. Incompatible with `--export`, `--after`, `--no-fuse` and `--reference` |
 | `--dump-plan` | `run`, `build` | Lists each dispatch's source location, reads, writes, scheduling and storage decisions |
@@ -109,18 +109,20 @@ If no call qualifies or only a local initializer qualifies, the declaration carr
 | Target | How `gpu` functions are executed | Needs |
 |---|---|---|
 | `vulkan` | Compute and draw on the GPU | A GPU driver that supports Vulkan 1.3 |
-| `native` | Run on the CPU, without support for graphics. `gpu` functions cannot use vectors and matrices | Nothing |
+| `native` | Run on the CPU, without support for graphics. `gpu` functions support float vectors but cannot use `mat4` or `ivec2` | Nothing |
 
 A standalone program with no reachable dispatches, images, meshes or draws is built as `native`. C++ modules keep the selected target. On either target, `cpu` functions can use vectors and matrices. See [platform support and limitations](support.md) for system requirements.
 
 ## Program options
+
+With `vg run` or a standalone executable, `print` writes to standard output. The launcher writes device information and runtime statistics to standard error. Redirect standard output to save just the program's results.
 
 Write these options after `--`, or pass them directly to the compiled program:
 
 | Option | Effect |
 |---|---|
 | `--device NAME` | Selects a Vulkan device whose name contains this text, for example `RTX` or `llvmpipe` |
-| `--headless` | Runs a windowed program offscreen. The last image passed to `present` goes to `preview.png` in the working directory unless the program sets `previewPath`. Compute-only programs produce no automatic preview |
+| `--headless` | Runs a windowed program offscreen. The last image passed to `present` goes to `preview.png` in the working directory unless the program sets `previewPath`. A program with `main` that never presents an image leaves any existing file untouched |
 | `--frames N` | Limits `nextFrame()` to `N` frames, with `N` positive. The launcher defaults to one frame offscreen |
 | `--size WxH` | Sets the initial window size (default 960×720) or the size reported to an offscreen program (default 1440×1080). Explicit image dimensions stay unchanged |
 | `--storage POLICY` | Where arrays are stored, see [Performance and storage](performance.md#where-arrays-are-stored) |
@@ -166,7 +168,7 @@ Setting `VG_TRACE` or `VG_PROFILE` to any value, including `0`, enables it. To t
 | `CC`, `CXX` | The C and C++ compilers for the `--native` files. They must accept the options of GCC, and the C++ compiler must support C++20 |
 | `VG_TRACE=1` | On `vulkan`, prints each dispatch, its arrays and dependencies. On `native`, scheduled loops report rows, columns and thread count, plus the cost per point for a single dispatch (`vg_rows`) or the number of steps for a shared team (`vg_steps`). On both targets, `vg_slice` reports saves and writebacks of selected subarrays |
 | `VG_THREADS=1` | Runs scheduled `native` loops on the calling thread. Loop transformations and vectorization still apply. Only the exact value `1` has an effect. Otherwise VG chooses up to six threads, including the caller |
-| `VG_PROFILE=1` | On `vulkan`, requests GPU times and frame intervals where timestamps are supported. On `native`, prints `peak_pool_bytes` and `program_us` to standard error. See [Performance and storage](performance.md#measuring) |
+| `VG_PROFILE=1` | On `vulkan`, requests GPU times and frame intervals where timestamps are supported. On `native`, prints `peak_pool_bytes` and `program_us` to standard error. See [Performance and storage](performance.md#measuring). Both targets print to standard error how often each `steady` variable was reused and how often its function ran, one `vg_steady` line per variable. See [Reusing the last result](performance.md#steady) |
 
 ## Exit codes
 

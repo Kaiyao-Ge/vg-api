@@ -150,6 +150,21 @@ SCATTER_FAULTS = {
 
 
 class ScatterAddTest(unittest.TestCase):
+    def test_array_rank_and_cpu_conversions(self):
+        for args, message in [
+            ("image,1,&bins", "keys.*one-dimensional"),
+            ("bins,image,&bins", "values.*one-dimensional"),
+            ("bins,1,&image", "bins.*one-dimensional"),
+            ("flatten(image),1,&bins", "flatten requires the CPU"),
+            ("reshape(bins,2,2),1,&bins", "reshape requires the CPU"),
+        ]:
+            source = f"""gpu void count(Array<int,2>& image, Array<int>& bins) {{
+    scatterAdd({args});
+}}
+cpu void main() {{ Array<int,2> image(2,3); Array<int> bins(4); count(&image, &bins); }}"""
+            with self.subTest(args), self.assertRaisesRegex(ValueError, "E0101.*" + message):
+                parse(source)
+
     def compare(self, name, source):
         for target in APPLICATIONS:
             for options in ({}, {"reference": True}) if target == "vulkan" else ({},):

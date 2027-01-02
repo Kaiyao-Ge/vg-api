@@ -1,0 +1,101 @@
+// Sums, counts and grouping by an integer key. keys[i] is the group of element i and lies from 0 to groups-1.
+// A key outside this range reports E0201. groups must be at least 1.
+// The functions are for CPU code. They wait for the GPU only when keys is the result of a filter, to learn its length.
+import "system.vg";
+
+// The elements of an array arranged by group. Group k holds the elements order[starts[k]] to order[starts[k+1]-1],
+// in the order of the input. starts has one more element than there are groups.
+struct Groups {
+    Array<int> order;
+    Array<int> starts;
+};
+
+gpu void vgCountKeys(Array<int> keys, Array<int>& counts) { scatterAdd(keys, 1, &counts); }
+gpu void vgAddKeys(Array<int> keys, Array<int> values, Array<int>& sums) { scatterAdd(keys, values, &sums); }
+
+// counts[k] is the number of elements with the key k.
+cpu Array<int> countByKey(Array<int> keys, int groups) {
+    Array<int> counts(groups);
+    vgCountKeys(keys, &counts);
+    return counts;
+}
+
+// sums[k] is the sum of the values[i] with keys[i] == k. keys and values of different lengths report E0202.
+cpu Array<int> sumByKey(Array<int> keys, Array<int> values, int groups) {
+    Array<int> sums(groups);
+    vgAddKeys(keys, values, &sums);
+    return sums;
+}
+
+// Each block of elements adds into its own row, which has one column for each group.
+gpu void vgBlockSums(Array<int> keys, Array<float> values, int block, Array<float,2>& part) {
+    parallel for (int b : range(part.length(0))) {
+        int from = b * block;
+        int end = from + min(block, keys.length() - from);
+        for (int i = from; i < end; ++i) part[b,keys[i]] += values[i];
+    }
+}
+
+gpu void vgJoinSums(Array<float,2> part, Array<float>& sums) {
+    parallel for (int k : range(sums.length())) {
+        float total = 0;
+        for (int b = 0; b < part.length(0); ++b) total += part[b,k];
+        sums[k] = total;
+    }
+}
+
+// The same for float values. keys and values of different lengths report E0301.
+// The values are added block by block, so the last digits of a sum can differ from those of a sequential loop.
+// One thread adds a block of max(256, groups) elements. The rows then take no more storage than the input,
+// but with many thousand groups a GPU thread runs a long loop.
+cpu Array<float> sumByKey(Array<int> keys, Array<float> values, int groups) {
+    Array<float> sums(groups);
+    int count = keys.length();
+    if (count != values.length())
+        fail("sumByKey needs one value for each key, but got "+intString(count)+" keys and "
+             +intString(values.length())+" values");
+    int block = max(256, groups);
+    // One row also when there is no element: every sum is then 0.
+    Array<float,2> part(max(count - 1, 0) / block + 1, groups);
+    vgBlockSums(keys, values, block, &part);
+    vgJoinSums(part, &sums);
+    return sums;
+}
+
+gpu void vgStarts(Array<int> keys, Array<int>& starts) {
+    Array<int> counts(starts.length() - 1);
+    scatterAdd(keys, 1, &counts);
+    Array<int> ends = scan(counts);
+    parallel for (int k : range(starts.length())) starts[k] = k == 0 ? 0 : ends[k - 1];
+}
+
+gpu void vgIdentity(Array<int>& order) {
+    parallel for (int i : range(order.length())) order[i] = i;
+}
+
+// One stable pass of a sort: the elements whose key has this bit clear come first.
+gpu void vgSplit(Array<int> keys, Array<int> order, int bit, Array<int>& sorted) {
+    Array<int> ones(order.length());
+    parallel for (int i : range(order.length())) ones[i] = (keys[order[i]] >> bit) & 1;
+    Array<int> before = scan(ones);
+    parallel for (int i : range(order.length())) {
+        int n = order.length();
+        sorted[ones[i] == 1 ? n - before[n - 1] + before[i] - 1 : i - before[i]] = order[i];
+    }
+}
+
+// Sorts the elements by key with one pass for each bit of the largest key, groups-1.
+cpu Groups groupByKey(Array<int> keys, int groups) {
+    Array<int> starts(groups + 1);
+    vgStarts(keys, &starts);
+    // An array cannot be created without elements, so an empty result of a filter is its own order.
+    if (keys.length() == 0) return Groups{keys, starts};
+    Array<int> order(keys.length());
+    vgIdentity(&order);
+    for (int bit = 0; bit < 31 && ((groups - 1) >> bit) > 0; ++bit) {
+        Array<int> sorted(keys.length());
+        vgSplit(keys, order, bit, &sorted);
+        order = sorted;
+    }
+    return Groups{order, starts};
+}

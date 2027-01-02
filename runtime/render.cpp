@@ -11,7 +11,7 @@ static void report(const vg::Options& options, const Device& device, const Plan&
   const auto shown = presenter.shown;
   if (options.report) {
     auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-began).count();
-    std::cout << "program_us=" << us << " queue_submits=" << jobs.submits << " barriers=" << jobs.barriers
+    std::cerr << "program_us=" << us << " queue_submits=" << jobs.submits << " barriers=" << jobs.barriers
               << " image_allocations=" << images.allocations << " image_bytes=" << images.imageBytes
               << " readback_bytes=" << readback.bytes
               << " max_groups_y=" << device.limits.maxComputeWorkGroupCount[1]
@@ -20,22 +20,23 @@ static void report(const vg::Options& options, const Device& device, const Plan&
       auto time = [&](const std::vector<uint64_t>& ticks, size_t percent) {
         return std::llround(double(ticks[(ticks.size() - 1) * percent / 100]) * device.limits.timestampPeriod / 1000);
       };
-      std::cout << " gpu_us=" << time(work, 50) << " gpu_p95_us=" << time(work, 95)
+      std::cerr << " gpu_us=" << time(work, 50) << " gpu_p95_us=" << time(work, 95)
                 << " frame_us=" << time(whole, 50) << " frame_p95_us=" << time(whole, 95);
     }
-    std::cout << '\n';
+    std::cerr << '\n';
     arrays.report();
-    std::cout << "targets=" << images.targets.size() << " | allocated_bytes=" << device.allocated << " | ";
+    std::cerr << "targets=" << images.targets.size() << " | allocated_bytes=" << device.allocated << " | ";
   }
   if (computeOnly) {
     if (!options.report)
       return;
-    std::cout << "arrays=" << arrays.size() << " | dispatches=" << dispatches
+    std::cerr << "arrays=" << arrays.size() << " | dispatches=" << dispatches
               << " | host_waits=" << jobs.waits << " | indirect=" << indirectDispatches
               << " | host_reads=" << arrays.hostReads << '\n';
     return;
   }
-  if (!live && options.onImage) {
+  const bool exportImage = !live && readback.buffer;
+  if (exportImage && options.onImage) {
     auto pixels = static_cast<const unsigned char*>(device.dev.mapMemory(*readback.memory, 0, VK_WHOLE_SIZE));
     try {
       options.onImage(shown.width, shown.height, {pixels, size_t(shown.width) * shown.height * 4});
@@ -47,7 +48,7 @@ static void report(const vg::Options& options, const Device& device, const Plan&
   }
   if (!options.report)
     return;
-  std::cout << "arrays=" << arrays.size() << " | indirect_draws=" << indirectDraws
+  std::cerr << "arrays=" << arrays.size() << " | indirect_draws=" << indirectDraws
             << " | indirect=" << indirectDispatches << " | host_reads=" << arrays.hostReads << " | MSAA "
             << unsigned(images.samples) << "x | globals=" << pipelines.globalBytes << " B | meshes="
             << plan.meshes.size() << ", upload " << plan.uploaded << " B | dispatches=" << dispatches << ", draws=" << draws
@@ -55,7 +56,7 @@ static void report(const vg::Options& options, const Device& device, const Plan&
             << triangles << " | output " << presenter.output << " | frames=" << presenter.frame
             << ", presented=" << (live ? presenter.frame : 0) << ", host_waits=" << jobs.waits
             << ", image_copies=" << presenter.imageCopies << ", image_copy_bytes=" << presenter.imageCopyBytes
-            << ", readback=" << (live ? 0 : shown.width * shown.height * 4) << " B\n";
+            << ", readback=" << (exportImage ? shown.width * shown.height * 4 : 0) << " B\n";
 }
 
 std::shared_ptr<Device> openDevice(const vg::Options& options) { return std::make_shared<Device>(options); }
@@ -101,12 +102,8 @@ void execute(Device& device, const std::filesystem::path& module, const vg::Opti
     began = Clock::now();
     program(frames);
     presenter.finishFrame();
-    if (!device.live && !device.computeOnly) {
-      if (presenter.implicit.storage)
-        presenter.observe(presenter.implicit);
-      if (presenter.output.empty())
-        throw std::runtime_error("CPU main finished without presenting an image");
-    }
+    if (!device.live && presenter.implicit.storage)
+      presenter.observe(presenter.implicit);
     jobs.wait(jobs.issued);
     frames.check();
 #ifdef __APPLE__

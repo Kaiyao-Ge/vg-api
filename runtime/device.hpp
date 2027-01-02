@@ -58,7 +58,7 @@ struct Device {
       found += (found.empty() ? "" : ", ") + name;
       if (name.find(options.device) == std::string::npos) continue;
       gpu = choice;
-      if (options.report) std::cout << "Vulkan: " << name << '\n';
+      if (options.report) std::cerr << "Vulkan: " << name << '\n';
       break;
     }
     if (!gpu)

@@ -968,7 +968,15 @@ class Machine:
                 raise Fault("E0101")
             outer, caller = self.readonly, self.shader
             self.shader = name not in self.hosted
-            self.readonly = {i for (_,mut,k) in params if not mut for i in parts(local[k][1])}
+            self.readonly = set()
+            for t, mut, k in params:
+                if mut:
+                    continue
+                value = local[k][1]
+                if isinstance(value, Record) and not any(isinstance(v, (dict, Array, Mesh)) for v in value.values()):
+                    local[k] = t, deepcopy(value)
+                else:
+                    self.readonly.update(parts(value))
             try:
                 self.run(body, local)
             except Returned as ret:
@@ -1056,8 +1064,8 @@ class Machine:
             except Fault as fault:
                 return Failed(kind, fault, shape)
             return Array(kind_of(items[0]) if kind == "auto" and items else kind, items, shape)
-        if name == "max":
-            return max(args[0].items)
+        if name in ("min", "max"):
+            return FUNCTIONS[name](args[0].items)
         if name == "dot" and not isinstance(args[0], Array):
             pairs = zip(*args) if isinstance(args[0], tuple) else [args]
             return reduce(partial(binary, "+"), (binary("*", *pair) for pair in pairs))

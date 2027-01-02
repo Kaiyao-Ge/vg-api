@@ -8,7 +8,7 @@ The downloads are for Windows and Linux (including WSL) on x86-64 processors. On
 
 Open **Assets** on the [v0.4.0 release page](https://github.com/Kaiyao-Ge/vg-api/releases/tag/v0.4.0) and download the compiler archive for your system. Unpack it and open a terminal in the `vg` folder.
 
-Both archives include [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md) and the [other VG examples](../examples/README.md). The [tests and benchmarks](contributing.md#running-the-tests) require a source checkout.
+Both archives include [GPT-2](../examples/compute/gpt/README.md), [Tidal Ruins](../examples/graphics/tide/README.md) and the [other VG examples](../examples/README.md). The [tests and benchmarks](contributing.md#running-the-tests) require a source checkout. The archives contain the full documentation. Its links to files that are not in the archive, such as the tests and the compiler sources, open github.com and need a network connection.
 
 | File | System | Also required |
 |---|---|---|

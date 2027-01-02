@@ -46,11 +46,11 @@ class ModuleTest(unittest.TestCase):
         for code, error in (
             (None, '^VG E0101  b.vg:1:1  Cyclic import of a.vg\n    import "a.vg";\n    \\^$'),
             ('\n import "../missing.vg";',
-             '^VG E0101  b.vg:2:2  Cannot read ../missing.vg\n     import "../missing.vg";\n     \\^$'),
+             '^VG E0101  b.vg:2:2  Cannot read ../missing.vg.*relative to.*\n     import "../missing.vg";\n     \\^$'),
             ('import "a\0b.vg";', "^VG E0101  b.vg:1:8  Expected a UTF-8 string without NUL\n    import \"a b.vg\";\n"),
             (f'import "{"a"*40000}.vg";', "^VG E0101  b.vg:1:1  Cannot read aaa"),
             ('import missing;', '^VG E0101  b.vg:1:1  Expected import "path.vg";\n'),
-            ('import ".";', "^VG E0101  b.vg:1:1  Cannot read .\n"),
+            ('import ".";', "^VG E0101  b.vg:1:1  Cannot read .*relative to"),
             (b'// \xff', '^VG E0101  a.vg:2:1  b.vg is not UTF-8\n    import "b.vg";\n'),
             ('int 变;', "^VG E0101  b.vg:1:5  Only comments and strings can contain 变"),
             ('cpu int bad() {\n return missing;\n}', "^VG E0101  b.vg:2:9 in bad.*missing"),
@@ -59,6 +59,16 @@ class ModuleTest(unittest.TestCase):
                 self.put("b.vg", code)
             with self.subTest(error[:60]), self.assertRaisesRegex(ValueError, error):
                 self.load('import "a.vg";\ncpu int a(){return 1;} cpu void main(){}')
+
+    def test_missing_library_import_suggests_a_path_from_the_importer(self):
+        self.put("nested/helper.vg", 'import "system.vg";')
+        main = 'import "nested/helper.vg"; cpu void main() {}'
+        with self.assertRaisesRegex(ValueError, "Cannot read system.vg.*relative to") as error:
+            self.load(main)
+        suggestion = re.search(r'import "([^"]+/system.vg)"', str(error.exception))
+        self.assertIsNotNone(suggestion)
+        self.put("nested/helper.vg", suggestion[0] + ";")
+        self.load(main)
 
     def test_names_of_files_do_not_depend_on_the_folder(self):
         """File names appear in messages and in the finished program."""
@@ -408,7 +418,7 @@ class ThermalTest(GpuTest):
             p = run(viewer, "vulkan", "--headless", "--frames", "5", "--out", out, *inputs)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertNotRegex(p.stdout + p.stderr, "VUID-|SYNC-HAZARD|Validation Error")
-            self.assertIn("frames=20,", p.stdout)
+            self.assertIn("frames=20,", p.stderr)
             self.assertTrue(previous == (out/"preview.png").read_bytes())
             for path in inputs:
                 name = path.stem + ".pgm"

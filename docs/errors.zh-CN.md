@@ -31,7 +31,7 @@ GPU 上的错误不一定在出错的那次调用就报告，但一定在结果�
 
 ### E0102 目标不支持用到的能力
 
-绘制以及在 `gpu` 函数中使用向量或矩阵都需要 `--target vulkan`。两种目标的 `cpu` 函数都能使用这些类型。如果在 Vulkan 上仍报错，请检查具体操作。例如，[`srgb8` 图像](graphics.zh-CN.md#图像)可以作为绘制目标，但计算循环不能写入它的像素。
+绘制以及在 `gpu` 函数中使用 `mat4` 或 `ivec2` 都需要 `--target vulkan`。两个目标的 `cpu` 和 `gpu` 函数都支持浮点向量。如果在 Vulkan 上仍报错，请检查具体操作。例如，[`srgb8` 图像](graphics.zh-CN.md#图像)可以作为绘制目标，但计算循环不能写入它的像素。
 
 ### E0103 修改了只读形参，或重复借出
 
@@ -73,7 +73,7 @@ gpu void count(Array<int> keys, Array<int>& bins) {
 }
 ```
 
-其他情况下，让每个元素只由一次迭代写入。
+要按桶累加 `float` 的值，用 [groups.vg](library.zh-CN.md#groups) 的 `sumByKey`。其他情况下，让每个元素只由一次迭代写入。
 
 在 GPU 入口中把筛选结果写回输入，例如 `a = filter(a, keep);`，也报告 `E0203`。请把结果写入另一个数组。
 
@@ -89,7 +89,7 @@ gpu void count(Array<int> keys, Array<int>& bins) {
 
 ### W0101 `steady` 无法沿用结果
 
-编译会继续。如果每次调用都必须执行，删掉 `steady` 即可。如果希望在循环中沿用结果，把变量声明移到循环外，在循环内把函数返回值直接赋给该变量。参见[沿用结果的条件](spec.zh-CN.md#steady)。
+编译会继续。如果每次调用都必须执行，删掉 `steady` 即可。如果希望在循环中沿用结果，把变量声明移到循环外，在循环内把函数返回值直接赋给该变量。参见[沿用结果的条件](spec.zh-CN.md#steady)。程序运行时每次没有沿用的原因，见[沿用上一次结果](performance.zh-CN.md#steady)。
 
 ## 其他问题
 

@@ -811,9 +811,7 @@ struct Module {
       case Assign: return write(args[0], args[1]);
       case Store: {
         if (args[0]->type->image()) return void(pixel(args[0], args[1], args[2]));
-        Node target = element(args[0], args[1]);
-        for (auto field : split(node->name, '.')) target = member(target, field, records, {});
-        return write(target, args[2]);
+        return write(storeTarget(node, records), args[2]);
       }
       case Merge: {
         const uint32_t whole = type(I32), slot = pointer(whole, *locate(element(args[0], args[1]))),
@@ -925,9 +923,11 @@ std::vector<Node> reduction(Node loop, Node shared) {
   Node to = last->args[0], group = last->args[1], value = last->args[2];
   const Type kind = value->type;
   Node lane = builtin("lane"), acc = builtin("acc", kind), step = builtin("step");
-  Node identity = literal(kind, loop->name == "sum" ? "0" : kind == I32 ? "-2147483648" : "-1e999");
+  const bool sum = loop->name == "sum", minimum = loop->name == "min";
+  Node identity = literal(kind, sum ? "0" : kind == I32 ? (minimum ? "2147483647" : "-2147483648")
+                                                        : (minimum ? "1e999" : "-1e999"));
   auto combine = [&](Node x, Node y) {
-    return loop->name == "sum" ? binary(Add, x, y) : make(Builtin, kind, {x, y}, "max");
+    return sum ? binary(Add, x, y) : make(Builtin, kind, {x, y}, loop->name);
   };
   // Invocations without an element contribute the identity and still reach every workgroup barrier.
   Node stride = binary(Mul, builtin("gl_NumWorkGroups"), number(GROUP_SIZE));

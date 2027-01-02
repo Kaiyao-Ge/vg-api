@@ -295,7 +295,7 @@ cpu void main() {
     for (int i=1; i<4; i += 2) { print(out[i].x); print(out[i].y); print(out[i].z); print(out[i].w); }
     print(taken(u,vec2(0.25,1)).x);
 }""", [1.0, 2.0, 2.0, 4.0, 3.0, 4.0, 2.0, 4.0, 4.5]
-VECTORS["constant vectors"] = """const vec3 up = vec3(0,1,0)*2; struct Ray { vec3 at; vec3 to; }; const Ray down = {up,-up};
+VECTORS["constant vector record"] = """const vec3 up = vec3(0,1,0)*2; struct Ray { vec3 at; vec3 to; }; const Ray down = {up,-up};
 Array<vec4> out(2);
 gpu void run() { parallel for (int i : range(2)) out[i] = vec4(down.to*(i+2)+up.yxz, up.yx.x+down.at.y); }
 cpu void main() { run(); print(out[1].x); print(out[1].y); print(out[1].w); print(down.to.y); vec3 v = up; v.x = 5; print(v.x+up.x); }
@@ -554,6 +554,56 @@ cpu void main() { b[AT] = 7; run(); print(b.length()); print(b[2]); b = a; print
 PROGRAMS["map reads its shorter result"] = SHRUNK.replace("AT", "0").replace("USE", "map(filter(a,pos),f)"), [3, 57, 5]
 PROGRAMS["map reads past its shorter result"] = SHRUNK.replace("AT", "4").replace("USE", "map(filter(a,pos),f)"), [3, 57, 5]
 PROGRAMS["scan reads its shorter result"] = SHRUNK.replace("AT", "0").replace("USE", "scan(map(filter(a,pos),f))"), [3, 141, 5]
+VECTORS["private matrix parameter"] = """Array<float> out(2);
+gpu mat4 change(mat4 m) { m.x = m.y; m.z.w = 9; return m; }
+gpu void run() {
+    parallel for (int i : range(2)) {
+        mat4 a = mat4(vec4(1),vec4(2),vec4(3),vec4(4));
+        mat4 b = change(a);
+        out[i] = b.x.x + b.z.w + a.x.x + a.z.w;
+    }
+}
+cpu void main() { run(); print(out[0]); print(out[1]); }""", [15,15]
+
+VECTORS["vector storage"] = """struct Cell { float a; vec3 p; float b; };
+Array<vec3> v(3); Array<Cell> cells(3);
+gpu vec3 swap(vec3 p) { p.zy = p.yz; return p; }
+gpu void run() {
+    parallel for (int i : range(3)) {
+        cells[i] = Cell{float(i),swap(v[i]),i+10.0};
+        cells[i].p.yx += vec2(5,6);
+    }
+    parallel for (int i : range(3)) v[i].zy = cells[i].p.xy;
+}
+cpu void main() {
+    for (int i=0;i<3;++i) v[i]=vec3(i,i+1,i+2);
+    run();
+    for (int i=0;i<3;++i) {
+        Cell r = cells[i]; print(r.a); print(r.p.z); print(r.b);
+        print(v[i].x); print(v[i].y); print(v[i].z);
+    }
+}""", [0,1,10,0,7,6, 1,2,11,1,8,7, 2,3,12,2,9,8]
+
+VECTORS["vector math"] = """Array<vec4> out(2);
+gpu void run() {
+    parallel for (int i : range(2)) {
+        vec2 v = vec2(3,4); vec3 p = vec3(1,2,3);
+        out[i] = vec4(length(v),distance(v,vec2(0)),dot(p,p),mix(p,vec3(3,4,5),0.5).y);
+        out[i] = min(clamp(out[i],0.0,12.0),vec4(6,4,13,4));
+    }
+}
+cpu void main() { run(); print(out[1].x); print(out[1].y); print(out[1].z); print(out[1].w); }""", [5,4,12,3]
+
+VECTORS["private vector parameter"] = """Array<vec2> out(1);
+gpu vec2 bump(vec2 v) { v.x += v.y; return v; }
+gpu void run() {
+    parallel for (int i : range(1)) {
+        vec2 v = vec2(2,3);
+        out[i] = bump(v) + v;
+    }
+}
+cpu void main() { run(); print(out[0].x); print(out[0].y); }""", [7.0, 6.0]
+
 VECTORS["vector argument"] = """vec4 v = vec4(1,2,3,4); Array<vec4> out(2);
 gpu void fill(auto& y, auto c, auto m) { parallel for (int i : range(2)) y[i] = m*c; parallel for (int i : range(2)) y[i] += c; }
 gpu void run() { fill(&out,-v,mat4(v,v,v,v)); fill(&out,out[1]*0+v,mat4(v,v,v,v)); }
@@ -653,8 +703,7 @@ REJECTED = {
     **{f"auto function that {name}": (f"int n = 0; cpu int count() {{ n = n+1; return n; }} gpu auto f(auto x) {{ {body} }} "
                                       "cpu void main() { print(f(1)); }", message)
        for name, body, message in (("calls the CPU", "return x+count();", "count requires the CPU"),
-                                   ("writes a global", "n = x; return x;", "Cannot assign to n"),
-                                   ("writes its parameter", "x = x+3; return x;", "Cannot assign to x"))},
+                                   ("writes a global", "n = x; return x;", "Cannot assign to n"))},
     "recursion through an auto function": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? g(x-1) : 0; } "
                                                 "gpu auto g(auto x) { return f(x); }"), "Recursive GPU helper"),
     "recursion": (loop("b[i] = f(i);", helpers="gpu int f(int x) { return x > 0 ? f(x-1) : 0; }"), "Recursive GPU helper"),
@@ -799,6 +848,47 @@ def named(kind):
 
 
 class BasicsTest(unittest.TestCase):
+    def test_element_parameters_are_private(self):
+        source = """struct Point { int x; int y; };
+gpu float fold(float x) { if (x >= 0.5) x -= 1; return x; }
+gpu auto plus(auto x) { x = x+3; return x; }
+gpu int pair(int x, int y) { x = plus(x); return x*10+y; }
+gpu Point change(Point p) { p.x += p.y; return p; }
+gpu int check(int i) {
+    Point p = Point{i, 5};
+    Point q = change(p);
+    return pair(i, i) + p.x + q.x;
+}
+Array<float> out(2);
+Array<int> ids(2);
+gpu void run() {
+    parallel for (int i : range(2)) {
+        float x = 0.25 + 0.5*i;
+        out[i] = fold(x) + plus(x) + x;
+        ids[i] = check(i);
+    }
+}
+cpu void main() {
+    float x = 0.75;
+    print(fold(x)); print(x); print(fold(0.25)); print(check(2));
+    run(); print(out[0]); print(out[1]); print(ids[0]); print(ids[1]);
+}"""
+        expected = ([-0.25, 0.75, 0.25, 61, 3.75, 4.25, 35, 48], None)
+        self.assertEqual(evaluate(source), expected)
+        for target in APPLICATIONS:
+            for fuse in (True, False):
+                with self.subTest(target, fuse=fuse):
+                    self.assertEqual(observe(source, target, {"fuse": fuse}), expected)
+
+    def test_entry_parameters_are_read_only(self):
+        for body in ("n = n+1; parallel for (int i : range(2)) a[i] = n;",
+                     "parallel for (int i : range(2)) { n += 1; a[i] = n; }"):
+            with self.subTest(body), self.assertRaisesRegex(ValueError, "E0101.*n.*local variable"):
+                parse(f"Array<int> a(2); gpu void run(int n) {{ {body} }} cpu void main() {{ run(1); }}")
+        with self.assertRaisesRegex(ValueError, "E0101.*n.*local variable"):
+            parse("gpu int top(Array<int> a, int n) { n += 1; return sum(a); } "
+                  "cpu void main() { Array<int> a(2); print(top(a, 1)); }")
+
     @each(("local", "parameter", "global", "array", "function", "field", "record"))
     def test_names(self, kind):
         n = sum(map(NAMES.index, ("vgIndex", "vgIteration", "vgItem"))) if kind == "parameter" else 1
@@ -901,12 +991,13 @@ gpu int octuple(int x) { return x*eight; }
     def test_vectors(self, name, source, expected):
         if name != "camera":  # The interpreter does not have perspective().
             self.assertEqual(mismatch(evaluate(source), (expected, None)), "")
-        if "gpu void" in source:  # The native target supports vectors only in CPU functions.
+        if "mat4" in source and name != "camera":  # camera uses matrices only on the CPU.
             with self.assertRaisesRegex(ValueError, "E0102.*in a GPU function"):
                 parse(source, target="native")
         else:
             self.assertEqual(mismatch((expected, None), observe(source, "native", {})), "")
-            source = launched(source)
+            if "gpu void" not in source:
+                source = launched(source)
         if DEVICE:
             for options in ({}, {"reference": True}):
                 with self.subTest(options=options):

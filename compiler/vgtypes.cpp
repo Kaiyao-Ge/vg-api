@@ -62,6 +62,13 @@ Node member(Node base, string_view field, const Records& records, const Fail& fa
   return make(Member, result, {base}, field);
 }
 
+// A store keeps its record fields and vector components in one path.
+Node storeTarget(Node store, const Records& records) {
+  Node target = make(Load, store->args[0]->type->element, store->args.first(2));
+  for (auto field : split(store->name, '.')) target = member(target, field, records, {});
+  return target;
+}
+
 // The types of the parts of a vector, matrix or record.
 static std::vector<Type> parts(Type kind, const Records& records) {
   std::vector<Type> result(kind == MAT4 ? 4 : width(kind), kind == MAT4 ? VEC4 : F32);

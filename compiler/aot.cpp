@@ -14,6 +14,7 @@
 #include "schedule.hpp"
 #include "shapes.hpp"
 #include "streams.hpp"
+#include "vgtypes.hpp"
 
 namespace vg {
 using namespace llvm;
@@ -214,11 +215,34 @@ struct Generator {
     return kind->resource() ? at : b.cast("bitcast", at, pointer(type(kind)));
   }
 
+  // Array elements use the shared stride. A vec3 occupies 12 bytes in a record but 16 in an array.
+  Val elementAddress(Val base, Type kind, Val index) {
+    const auto& layout = launches.types.at(kind);
+    const int padding = layout.align(layout.size) - layout.size;
+    Kind value = type(kind);
+    if (!padding) return b.step(b.cast("bitcast", base, pointer(value)), {index});
+    Kind padded = text("{", value, ", ", array("i8", padding), "}");
+    return b.step(b.cast("bitcast", base, pointer(padded)), {index, zero});
+  }
+
   Val address(Node node) {
     if (node->op == ObjectField) return objectField(node);
+    if (node->op == Load) {
+      Node a = node->args[0], index = node->args[1];
+      return elementAddress(slices.at(a->name)[0], a->type->element, scheduled ? wideIndex(index) : expr(index));
+    }
     if (node->op != Member) return slot(slotName(node));
     Node object = node->args[0];
     return b.step(address(object), {zero, whole(field(object->type, node->name))});
+  }
+
+  void write(Node target, Val value) {
+    if (target->op != Member || !width(target->args[0]->type) || target->name.size() == 1)
+      return b.store(value, address(target));
+    // Evaluate both sides once, even when the assignment permutes its own components.
+    const Val base = address(target->args[0]);
+    int i = 0;
+    for (int c : components(target->name)) b.store(b.extract(value, i++), b.step(base, {zero, whole(c)}));
   }
 
   Vals exprs(Nodes nodes) {
@@ -261,11 +285,8 @@ struct Generator {
     Node a = node->args[0], value = node->args.size() > 2 ? node->args[2] : Node();
     Type kind = a->type->element;
     if (kernel) {
-      Vals path{scheduled ? wideIndex(node->args[1]) : expr(node->args[1])};
-      if (!node->name.empty()) path.push_back(whole(field(kind, node->name)));
-      const Val to = b.step(b.cast("bitcast", slices.at(a->name)[0], pointer(type(kind))), path);
-      if (!value) return b.load(to);
-      b.store(expr(value), to);
+      if (!value) return b.load(address(node));
+      write(storeTarget(node, p.records), expr(value));
       return {};
     }
     const Vals at = index(node->args[1]);
@@ -881,8 +902,7 @@ struct Generator {
       }, [&] {
         const Val at = b.load(k);
         b.store(b.op("add", b.load(first), at), slots.at(span.index->name));
-        const Val data = b.cast("bitcast", b.load(item), pointer(type(span.array->type->element)));
-        slots["@vgItem"] = b.step(data, {at});
+        slots["@vgItem"] = elementAddress(b.load(item), span.array->type->element, at);
         step(span.body);
         b.store(b.op("add", at, one), k);
       });
@@ -907,8 +927,7 @@ struct Generator {
           return void(rtAt("rebind", NONE, {target, invoke(args[1], target)}, s));
         }
         if (args[0]->type->resource()) return void(rtAt("rebind", NONE, exprs(args), s));
-        const Val value = expr(args[1]);
-        return b.store(value, address(args[0]));
+        return write(args[0], expr(args[1]));
       }
       case vg::Block: return scope(s->body);
       case Sequence:
@@ -1569,10 +1588,11 @@ struct Generator {
         for (Node s : loop->body.drop(1)) statement(s);
         Val value = expr(term);
         const Val previous = b.load(total);
-        if (loop->name == "max") {
+        if (loop->name != "sum") {
+          const Code order = loop->name == "min" ? Less : Greater;
           const Val first = b.compare('s', Equal, lane, zero),
-                    greater = b.compare(value.kind == REAL ? 'o' : 's', Greater, value, previous);
-          value = b.select(b.op("or", first, greater), value, previous);
+                    better = b.compare(value.kind == REAL ? 'o' : 's', order, value, previous);
+          value = b.select(b.op("or", first, better), value, previous);
         } else {
           value = b.op(value.kind == REAL ? "fadd" : "add", value, previous);
         }

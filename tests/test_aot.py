@@ -73,8 +73,8 @@ class NativeTest(unittest.TestCase):
                 self.assertEqual([p.name for p in (exe.parent/"resources").iterdir()], [tools.PROGRAM])
                 result = run(exe, "native", *["cubic"]*(name == "micrograd/main"))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn("VG native", result.stdout)
-                values = [float(x) for x in result.stdout.splitlines() if not x.startswith("VG ")]
+                self.assertIn("VG native", result.stderr)
+                values = [float(x) for x in result.stdout.splitlines()]
                 self.assertEqual(len(values), len(expected))
                 for a, b in zip(values, expected):
                     self.assertAlmostEqual(a, b, delta=1e-6)

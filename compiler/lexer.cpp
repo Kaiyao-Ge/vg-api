@@ -173,7 +173,14 @@ struct Modules {
         child = importPath(path, name);
         if (!files.has(utf8(child))) code = child == root ? std::string(program) : sourceText(child, options);
       } catch (const std::runtime_error&) {  // Also thrown for cyclic links and invalid paths.
-        fail(join("Cannot read ", name));
+        auto message = join("Cannot read ", name, ". Import paths are relative to the importing file.");
+        std::error_code error;
+        const auto leaf = fromUtf8(name).filename();
+        if (leaf.extension() == ".vg" && fs::is_regular_file(library / leaf, error)) {
+          const auto hint = (library / leaf).lexically_proximate(path.parent_path());
+          if (utf8(hint) != name) message += join(" Try import \"", utf8(hint), "\";");
+        }
+        fail(message);
       }
       auto known = keep(utf8(child));
       if (known == own->path || std::ranges::count(active, known)) fail(join("Cyclic import of ", file(child)->name));

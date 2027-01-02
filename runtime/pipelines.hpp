@@ -185,7 +185,7 @@ struct Pipelines {
       auto& loop = loops[i];
       auto id = std::to_string(i);
       if (report)
-        std::cout << i << " " << loop.kind << " " << loop.source << '\n';
+        std::cerr << i << " " << loop.kind << " " << loop.source << '\n';
       if ((loop.kind == "compute" || loop.kind == "kernel") && loop.kernel == i) {
         auto kernel = shader(dev, module / (id + ".comp.spv"));
         vk::ComputePipelineCreateInfo cs{

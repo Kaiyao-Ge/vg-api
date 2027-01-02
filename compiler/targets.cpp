@@ -36,13 +36,13 @@ bool needsGpu(const Program& program) {
   });
 }
 
-// Reports an error if a program for the CPU uses graphics, or vectors and matrices in a GPU function. Removes the
+// Reports an error if a program for the CPU uses graphics, or integer vectors and matrices in a GPU function. Removes the
 // functions, arrays and values that no entry reaches.
 void checkCompute(Program& program) {
   Set<> objects;
   auto found = reachable(program);
-  auto vectors = [](Type t) { return width(t) || t == MAT4; };
-  auto field = [&](auto& f) { return vectors(f.second); };
+  auto unsupported = [](Type t) { return among(t, IVEC2, MAT4); };
+  auto field = [&](auto& f) { return unsupported(f.second); };
   for (auto& [name, entry] : found) {
     const bool gpu = program.functions.at(name).stage == "gpu";
     for (Node s : program.steps(name))
@@ -52,7 +52,7 @@ void checkCompute(Program& program) {
         auto fields = program.records.find(kind->name);
         std::string problem;
         if (graphical(n)) problem = "requires graphics";
-        else if (gpu && (vectors(kind) || (fields && std::ranges::any_of(*fields, field))))
+        else if (gpu && (unsupported(kind) || (fields && std::ranges::any_of(*fields, field))))
           problem = join("uses unsupported type ", kind, " in a GPU function");
         if (!problem.empty())
           fail("E0102", join(program.target, ": ", entry, " ", problem, " (", name, ")"), n->site ? n->site : s->site);

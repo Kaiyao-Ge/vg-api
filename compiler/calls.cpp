@@ -208,11 +208,11 @@ Called Parser::language(string_view name, std::vector<Node> args, const Site* si
     return {make(Builtin, kind, args, name)};
   }
   if (among(name, "sum", "scan", "filter", "map") ||
-      (among(name, "max", "dot") && std::ranges::any_of(args, [](Node a) { return a->type->array(); }))) {
+      (among(name, "min", "max", "dot") && std::ranges::any_of(args, [](Node a) { return a->type->array(); }))) {
     needsLaunch();
     if (cpu) fail(join(name, " over an array requires a GPU function"), site);
   }
-  if (among(name, "sum", "scan") || (name == "max" && count == 1)) {
+  if (among(name, "sum", "scan") || (among(name, "min", "max") && count == 1)) {
     if (!among(result, VOID, automatic) || count != 1 || !(isStream(args[0]) || args[0]->op == Filter))
       fail(join(name, " expects one Array stream"));
     auto [origins, values] = streamInputs(args);
@@ -251,7 +251,8 @@ Called Parser::language(string_view name, std::vector<Node> args, const Site* si
       fail(join("Invalid map result ", kind));
     return {make(Stream, type("Stream", kind), origins + Nodes{mapped})};
   }
-  if (among(name, "reshape", "flatten") && cpu) {
+  if (!cpu && among(name, "reshape", "flatten", "mesh")) fail(join(name, " requires the CPU"), site);
+  if (among(name, "reshape", "flatten")) {
     auto sizes = Nodes(args).skip(1);
     if (!count || args[0]->type->name != "Array" || std::ranges::any_of(sizes, [](Node n) { return n->type != I32; }) ||
         (name == "flatten" ? args[0]->type->rank == 1 || !sizes.empty() : !among(sizes.size(), 2u, 3u)))
@@ -260,7 +261,7 @@ Called Parser::language(string_view name, std::vector<Node> args, const Site* si
     Node view = temporary("vgShaped", {}, kind);
     return {make(Sequence, kind, {view}, {}, {make(Let, {view, make(Reshape, kind, args, {}, {}, site)})})};
   }
-  if (name == "mesh" && cpu) {
+  if (name == "mesh") {
     const Type source = count ? args[0]->type : VOID;
     if (source->name != "Array" || source->rank > 1 || !records.has(source->element->name) || count > 2 ||
         (count == 2 && args[1]->type != INTEGERS))
@@ -653,14 +654,16 @@ string_view Parser::hosted(string_view name, const Site* site) {
 }
 
 std::vector<Node> Parser::scatter(Nodes args, const Site* site) {
-  const bool singleValue = args.size() == 3 && args[1]->type == I32;
-  bool valid = args.size() == 3 && args[2]->type == INTEGERS;
+  if (args.size() != 3) fail("scatterAdd expects keys, values and &bins", site);
+  const bool singleValue = args[1]->type == I32;
   std::vector<Node> origins;
-  for (Node a : args.first(std::min<size_t>(args.size(), singleValue ? 1 : 2))) {
+  for (Node a : args.first(singleValue ? 1 : 2)) {
     Node origin = origins.emplace_back(a->op == Stream && a->args.size() == 2 ? a->args[0] : a);
-    valid &= among(a->type, INTEGERS, type("Stream", I32)) && origin->type->array() && origin->type->rank == 1;
+    if (!among(a->type, INTEGERS, type("Stream", I32)) || !origin->type->array() || origin->type->rank != 1)
+      fail(join("scatterAdd expects ", origins.size() == 1 ? "keys" : "values",
+                " from a one-dimensional int array", origins.size() == 1 ? "" : " or a single int value"), site);
   }
-  if (!valid) fail("scatterAdd expects int keys, int values and int bins, each from one Array", site);
+  if (args[2]->type != INTEGERS) fail("scatterAdd expects bins to be a one-dimensional int array", site);
   auto steps = standard(singleValue ? "vgScatterOne" : "scatterAdd", args, site).steps;
   std::vector<Node> lengths;
   for (Node a : Nodes(origins).skip(1))

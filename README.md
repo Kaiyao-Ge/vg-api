@@ -154,7 +154,7 @@ Mark a result variable [`steady`](docs/performance.md#steady) so VG can skip a c
 
 VG’s syntax and rules may change. Windows and Linux builds require x86-64. The [macOS developer preview](docs/install.md#macos) requires Apple silicon and macOS 26 or later.
 
-The `native` target supports compute only. Its `gpu` functions cannot use vectors or matrices. The `vulkan` target supports compute and raster graphics. VG has 32-bit `int` and `float`, float vectors and 4×4 float matrices. There is no debugger or package manager yet.
+The `native` target supports compute only. On `main`, its `gpu` functions support `vec2`, `vec3` and `vec4`. In v0.4.0 these still require Vulkan. `mat4` and `ivec2` in `gpu` functions require Vulkan in both versions. The `vulkan` target supports compute and raster graphics. VG has 32-bit `int` and `float`, float vectors and 4×4 float matrices. There is no debugger or package manager yet.
 
 ## License
 

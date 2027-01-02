@@ -1,8 +1,8 @@
 # Library reference
 
-[中文](library.zh-CN.md) · [Numbers](#numbers) · [Vectors and matrices](#vectors-and-matrices) · [Arrays](#arrays) · [Images](#images) · [Drawing](#drawing) · [Frames and output](#frames-and-output) · [system.vg](#system) · [image.vg](#image) · [input.vg](#input)
+[中文](library.zh-CN.md) · [Numbers](#numbers) · [Vectors and matrices](#vectors-and-matrices) · [Arrays](#arrays) · [Images](#images) · [Drawing](#drawing) · [Frames and output](#frames-and-output) · [groups.vg](#groups) · [system.vg](#system) · [image.vg](#image) · [input.vg](#input)
 
-This page lists the functions that are built into the language and the functions of the standard library `lib/`. The numeric functions and the graphics functions are available automatically. [system.vg](../lib/system.vg), [image.vg](../lib/image.vg) and [input.vg](../lib/input.vg) must be imported. Paths are relative to the importing file. For example, if `demo.vg` is in the repository root or the unpacked `vg` folder, write this in `demo.vg`.
+This page lists the functions that are built into the language and the functions of the standard library `lib/`. The numeric functions and the graphics functions are available automatically. [groups.vg](../lib/groups.vg), [system.vg](../lib/system.vg), [image.vg](../lib/image.vg) and [input.vg](../lib/input.vg) must be imported. Paths are relative to the importing file. For example, if `demo.vg` is in the repository root or the unpacked `vg` folder, write this in `demo.vg`.
 
 ```cpp
 import "lib/image.vg";
@@ -12,7 +12,7 @@ In the signatures, `F` stands for `float` or any floating-point vector, `V` for 
 
 For a parameter such as `Image<float>& a`, pass `&a`. For [native functions](interop.md), `in` marks an array the function reads and `out` an array it fills. Pass just the array name in either case, as in `readFloats(path, a)`.
 
-Unless stated otherwise, functions are available in both `cpu` and `gpu` code, subject to the [target limits](cli.md#targets). On either target, `cpu` functions can use vectors and matrices. In `gpu` functions those types require `vulkan`.
+Unless stated otherwise, functions are available in both `cpu` and `gpu` code, subject to the [target limits](cli.md#targets). Both targets support floating-point vectors. Using `mat4` or `ivec2` in a `gpu` function requires `vulkan`.
 
 If an argument has a value that does not meet a requirement stated with "must", the result is undefined and no error is reported at run time. An index out of bounds and a length mismatch are exceptions. They are always reported.
 
@@ -62,7 +62,7 @@ If an argument has a value that does not meet a requirement stated with "must", 
 
 `int min(int a, int b)`, `int max(int a, int b)`, `int clamp(int x, int low, int high)`. The same operations on integers.
 
-For a whole array, write `max(a)`, see [Arrays](#sum-max-dot).
+For a whole array, see [`min(a)` and `max(a)`](#sum-min-max-dot).
 
 ### mix
 
@@ -108,7 +108,7 @@ Constructed from four `vec4` columns. `m.x` to `m.w` are the columns.
 
 ### dot
 
-`float dot(V a, V b)`. Dot product. For the dot product of two arrays, see [Arrays](#sum-max-dot).
+`float dot(V a, V b)`. Dot product. For the dot product of two arrays, see [Arrays](#sum-min-max-dot).
 
 `int dot(int a, int b)`, `float dot(float a, float b)`. For two numbers, `dot(a, b)` is `a*b`.
 
@@ -146,7 +146,7 @@ Constructed from four `vec4` columns. `m.x` to `m.w` are the columns.
 
 Except for `length`, `reshape` and `flatten`, the functions in this section are called in a GPU entry point or in a `gpu` function that returns an array or a scalar. The result of `map`, `filter` and `scan` can be returned or assigned to an array.
 
-`map` can take the result of `map` or `filter`, and so can `sum` and `scan`. `max`, `dot`, `scatterAdd` and `exclusive` can take the result of `map`. `filter` accepts only an array as its input, and the result of `scan` has to be stored in an array first.
+`map` can take the result of `map` or `filter`, and so can `sum` and `scan`. `min`, `max`, `dot`, `scatterAdd` and `exclusive` can take the result of `map`. `filter` accepts only an array as its input, and the result of `scan` has to be stored in an array first.
 
 ### length
 
@@ -187,9 +187,9 @@ cpu void main() {
 
 `b` needs at least `a.length()` elements. Additional elements do not change. If `a` is empty, `b` is not written. If `b` is too short, an error is reported: `E0202` if the length of `a` is known before the loop starts, and `E0201` if `a` is the result of a filter.
 
-### sum, max, dot
+### sum, min, max, dot
 
-`T sum(a)`, `T max(a)`, `T dot(a, b)`. The sum of all elements, the largest element, and the sum of the products of corresponding elements. For `int` or `float` arrays with any number of dimensions. For an empty array, `sum` and `dot` are 0. `max` accepts only an input of fixed length, so it cannot take the result of `filter`.
+`T sum(a)`, `T min(a)`, `T max(a)`, `T dot(a, b)`. The sum, the smallest element, the largest element and the sum of the products of corresponding elements. For `int` or `float` arrays with any number of dimensions. For an empty array, `sum` and `dot` are 0. `min` and `max` require a fixed positive length. They accept `map` results such as `min(map(a, abs))` but reject variable-length inputs from `filter`.
 
 The implementation determines the order of a floating-point sum. The results of different devices can therefore differ in the last digits.
 
@@ -215,6 +215,28 @@ cpu void main() {
 ### reshape, flatten
 
 `reshape(a, h, w)`, `reshape(a, d, h, w)`, `flatten(p)`. Convert a one-dimensional array to two or three dimensions, and back. The order of the elements does not change. If the sizes do not match, `E0202` is reported. Only for CPU code.
+
+The result shares the storage of the source. The conversion copies no elements and brings none back to the CPU. If the length of `a` is so far known only on the GPU, for example because `a` is the result of `filter` and the CPU has not read its length yet, `reshape` first reads that length, and the CPU waits for the GPU once.
+
+After the conversion the two remain separate values. A write to one does not show in the other. In the following example `bump` changes every element of `p` in place. If `a` still held the original elements at that point, VG would first copy the whole array. The pattern below assigns the result back to the source instead. It copies nothing when `a` is a local variable or a writable parameter.
+
+```vg
+gpu void bump(Array<int,2>& p) {
+    parallel for (int y, int x : range(p.length(0), p.length(1))) p[y,x] += 1;
+}
+
+cpu void main() {
+    Array<int> a(6);
+    Array<int,2> p = reshape(a, 2, 3);
+    bump(&p);
+    a = flatten(p);
+    print(a[5]);
+}
+```
+
+```text
+1
+```
 
 ## Images
 
@@ -322,7 +344,84 @@ The functions in this section are only for CPU code.
 
 ### print
 
-`void print(x)`. Prints an integer, a floating-point number, a `bool` or a string, followed by a newline. A `bool` is printed as 0 or 1.
+`void print(x)`. Prints an integer, a floating-point number, a `bool` or a string, followed by a newline. A `bool` is printed as 0 or 1. An integer is printed in full. A floating-point number is printed with 6 significant digits and without trailing zeros. Very large and very small numbers use scientific notation.
+
+```vg
+cpu void main() {
+    print(0.1);
+    print(1.0);
+    print(1.0 / 3.0);
+    print(1234567.0);
+    print(0.000012345678);
+    print(16777217);
+}
+```
+
+```text
+0.1
+1
+0.333333
+1.23457e+06
+1.23457e-05
+16777217
+```
+
+<a id="groups"></a>
+## groups.vg
+
+Sums, counts and grouping by an integer key. Only for CPU code. `keys[i]` is the group of element `i` and lies from 0 to `groups - 1`. A key outside this range reports `E0201`. `groups` must be at least 1, otherwise `E0202` is reported. The inputs can be results of `filter`, also results without elements.
+
+### countByKey
+
+`Array<int> countByKey(Array<int> keys, int groups)`. Element `k` of the result is the number of elements with the key `k`.
+
+### sumByKey
+
+`Array<float> sumByKey(Array<int> keys, Array<float> values, int groups)`, `Array<int> sumByKey(Array<int> keys, Array<int> values, int groups)`. Element `k` of the result is the sum of the `values[i]` with `keys[i] == k`. A group without elements has the sum 0. `keys` and `values` must have the same length. Otherwise `float` values report `E0301` and `int` values report `E0202`.
+
+```cpp
+import "lib/groups.vg";
+
+cpu void show() {
+    Array<int> keys = {2, 0, 2, 1, 0};
+    Array<float> values = {1.5, 2.5, 4.0, 8.0, 16.0};
+    Array<float> sums = sumByKey(keys, values, 3);  // 18.5, 8, 5.5
+    Array<int> counts = countByKey(keys, 3);        // 2, 1, 2
+}
+```
+
+`float` values are added in blocks of `max(256, groups)` elements, and the sums of the blocks are added afterwards. The last digits of a sum can therefore differ from those of a sequential loop. One thread adds a block. With many thousand groups a GPU thread therefore runs a long loop, and the call takes much longer. The call reads the length of `keys`. If that length is so far known only on the GPU, the CPU waits for the GPU once.
+
+`int` values are added with `scatterAdd`.
+
+### Groups, groupByKey
+
+`Groups groupByKey(Array<int> keys, int groups)`. Arranges the elements by group. The result has two `int` arrays. `order` lists the indices of the elements group after group, and the elements of one group keep their input order. `starts` has `groups + 1` elements. The elements of group `k` are `order[starts[k]]` to `order[starts[k + 1] - 1]`.
+
+A `gpu void` function can take the result as a parameter and run one loop for each group.
+
+```cpp
+import "lib/groups.vg";
+
+// The largest value of each group. The values must not be negative.
+gpu void largest(Groups g, Array<float> values, Array<float>& result) {
+    parallel for (int k : range(result.length())) {
+        float best = 0.0;
+        for (int j = g.starts[k]; j < g.starts[k + 1]; ++j) best = max(best, values[g.order[j]]);
+        result[k] = best;
+    }
+}
+
+cpu void show() {
+    Array<int> keys = {2, 0, 2, 1, 0};
+    Array<float> values = {1.5, 2.5, 4.0, 8.0, 16.0};
+    Groups g = groupByKey(keys, 3);  // order 1, 4, 3, 0, 2 and starts 0, 2, 3, 5
+    Array<float> result(3);
+    largest(g, values, &result);     // 16, 8, 4
+}
+```
+
+`groupByKey` sorts all elements once for each binary digit of `groups - 1`, for example 10 times for 1,000 groups. If the length of `keys` is so far known only on the GPU, the CPU waits for the GPU once.
 
 <a id="system"></a>
 ## system.vg
@@ -339,7 +438,7 @@ Only for CPU code. If reading or writing fails, the program ends with `E0301`.
 
 ### startsWith
 
-`int startsWith(string text, string prefix)`. Returns 1 if `text` starts with `prefix`.
+`int startsWith(string text, string prefix)`. Returns 1 if `text` starts with `prefix`. It compares only the beginning. To test whether two strings are the same, write `a == b` or `a != b`. See the [table of types](spec.md#s3).
 
 ### fail
 
@@ -382,7 +481,7 @@ Only for CPU code. `readImage` and `writePng` need Vulkan. The other functions w
 
 ### previewPath
 
-`void previewPath(string path)` selects the PNG file for the last image presented by a standalone offscreen program. The launcher saves it on successful exit. An empty path restores the default `preview.png` in the working directory. Compute-only runs produce no automatic preview. Programs such as [Tidal Ruins](../examples/graphics/tide/README.md) implement `--preview` by calling this function.
+`void previewPath(string path)` selects the PNG file for the last image presented by a standalone offscreen program. The launcher saves it on successful exit. An empty path restores the default `preview.png` in the working directory. If a program with `main` presents no image, the launcher leaves existing files untouched and reports the skipped export on standard error when an explicit path is set. Programs such as [Tidal Ruins](../examples/graphics/tide/README.md) implement `--preview` by calling this function.
 
 ### pngSize, readPng, storePng
 

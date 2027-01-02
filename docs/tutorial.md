@@ -205,7 +205,7 @@ cpu void main() {
 .\vg run demo.vg -- --headless --frames 30
 ```
 
-VG writes the last frame to `preview.png` in the current folder, replacing any previous preview. At frame 30, the bright rings mark the peaks of the wave.
+The bright rings in frame 30 mark the peaks of the wave. VG saves the last image passed to `present` as `preview.png` in the current folder. If you remove the call to `present`, this offscreen run still succeeds and leaves any existing preview untouched.
 
 ![Blue rings around the center of the image at frame 30](../assets/tutorial-waves.png)
 

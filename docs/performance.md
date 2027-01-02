@@ -35,11 +35,11 @@ An intermediate array that only the fused steps use takes no storage.
 
 | Code | Fused |
 |---|---|
-| `map`, `sum`, `max`, `dot` or `scan` takes the result of `map` directly, for example `sum(map(a, f))` | Yes |
+| `map`, `sum`, `min`, `max`, `dot` or `scan` takes the result of `map` directly, for example `sum(map(a, f))` | Yes |
 | Consecutive loops or `map` operations in a function, where the later one uses the results of the earlier one item by item. They use one-dimensional global arrays of the same fixed length directly, and each iteration reads and writes only its own element. Each loop writes only one array, uses the loop variable only as an index, uses each local variable only once, and contains no `if` and no inner loop | Yes |
 | Adjacent GPU calls in a CPU function, each with exactly one loop, where the loops meet the conditions of the row above | Yes |
 | A `map` directly after a `filter`, where the input of the filter is a global array that is used directly, the function of the `map` uses only the element itself and global scalars, and no other code reads the elements of the filter result. Reading only its length does not prevent fusing | The `map` is fused into the last dispatch of the filter |
-| Consecutive `map`, `sum`, `max`, `dot` or `scan` statements, where the later one uses the results of the earlier one item by item. They read one-dimensional arrays of the same length, which can include parameters passed by value, and write global arrays or local arrays of the function | Yes |
+| Consecutive `map`, `sum`, `min`, `max`, `dot` or `scan` statements, where the later one uses the results of the earlier one item by item. They read one-dimensional arrays of the same length, which can include parameters passed by value, and write global arrays or local arrays of the function | Yes |
 | Separate statements, if one of them is a loop that reads or writes a parameter, or if one of them writes a writable parameter | No, but the rules for loops over the same range can apply. The exception is a series of `map` operations on the same array, for example `q = map(p, f); q = map(q, g);` |
 | `sum(map(filter(a, p), f))` | The `map` is fused only with the `sum`. The filter result is still an array |
 | Several separate sums over the same array | No |
@@ -127,7 +127,7 @@ $env:VG_TRACE = '1'
 Remove-Item Env:VG_TRACE
 ```
 
-In this run the summary is `vg_steady name=high requests=3 hits=1 misses=2 first=1 inputs=1`. Both targets print a line per result to standard error when `VG_TRACE` or `VG_PROFILE` is set. Each request counts as either a hit or a miss. A hit skips the producer, including its dispatches. The miss counts give the reasons.
+In this run the summary is `vg_steady name=high requests=3 hits=1 misses=2 first=1 inputs=1`. Both targets print a line per result to standard error when `VG_TRACE` or `VG_PROFILE` is set. `requests` counts the requests for reuse, `hits` the times the previous result was reused, and `misses` the times the function ran. Here `pick` ran twice. A hit skips the whole call, including its dispatches. The counters after `misses` give the reason for each run. See the table below.
 
 | Counter | Why the call ran |
 |---|---|
@@ -137,6 +137,8 @@ In this run the summary is `vg_steady name=high requests=3 hits=1 misses=2 first
 | `output` | The destination no longer holds the previous result |
 | `mode` | The host floating-point mode changed or could not be checked |
 | `rejected` | The compiler could not establish that reuse was safe. See `reason` and `count` |
+
+If `hits` stays at 0, first check whether the compiler reported [`W0101`](errors.md#w0101-a-steady-variable-cannot-reuse-its-result). That warning means that, as the program is written, every call must run.
 
 A possible GPU write can invalidate a version even if no invocation ends up writing. A scalar passed directly from one GPU call to another can also arrive in a fresh device buffer. VG compares its version without reading it back, so equal numbers can still cause a miss. Compare a run with the modifier removed to measure the cost of the checks and the work saved. The separate `array_reuses` counter measures reuse of storage.
 
@@ -169,7 +171,7 @@ The array pool can reuse storage for later allocations, including temporaries in
 
 ## Measuring
 
-Standalone Vulkan programs print statistics when they finish. Set `VG_PROFILE=1` to include GPU timings on devices that support timestamps. On native the same variable prints `program_us` and `peak_pool_bytes` to standard error. To disable profiling, unset the variable. Setting it to `0` still enables it.
+Standalone programs write runtime statistics to standard error on both targets. Redirecting standard output captures the program’s `print` output without those statistics. On Vulkan devices that support timestamps, set `VG_PROFILE=1` to include GPU timings. On native the same variable prints `program_us` and `peak_pool_bytes` to standard error. To disable profiling, unset the variable. Setting it to `0` still enables it.
 
 ```powershell
 $env:VG_PROFILE = '1'

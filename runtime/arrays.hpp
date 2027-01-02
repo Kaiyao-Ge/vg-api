@@ -433,7 +433,7 @@ public:
   void controlCopy(size_t bytes) { stats[size_t(ArrayRole::Control)].copy.add(bytes); }
 
   void report() const {
-    std::cout << "storage=" << policy << " mapped_arrays=" << mapped
+    std::cerr << "storage=" << policy << " mapped_arrays=" << mapped
               << " device_arrays=" << size() - mapped << " device_only_memory=" << hasDeviceOnly
               << " pool_bytes=" << bytesHeld << " peak_pool_bytes=" << peak
               << " array_allocations=" << allocations << " array_reuses=" << reuses
@@ -441,7 +441,7 @@ public:
               << " transfer_submits=" << transfers << " staging_bytes=" << scratchBytes;
     auto row = [&](ArrayRole role, const char* prefix) {
       const auto& t = stats[size_t(role)];
-      std::cout << " " << prefix << "uploads=" << t.upload.calls
+      std::cerr << " " << prefix << "uploads=" << t.upload.calls
                 << " " << prefix << "upload_bytes=" << t.upload.bytes
                 << " " << prefix << "downloads=" << t.download.calls
                 << " " << prefix << "download_bytes=" << t.download.bytes
@@ -451,6 +451,6 @@ public:
     row(ArrayRole::Data, "");
     row(ArrayRole::Control, "control_");
     row(ArrayRole::Diagnostic, "diagnostic_");
-    std::cout << '\n';
+    std::cerr << '\n';
   }
 };

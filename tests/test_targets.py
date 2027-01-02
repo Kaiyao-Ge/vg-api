@@ -64,15 +64,32 @@ class TargetTest(unittest.TestCase):
         module = parse("cpu int one() { return 1; }", exports=["one"])
         self.assertEqual(module.target, "vulkan")  # The target of the runtime that the project has built.
 
-    def test_vectors_of_gpu_functions_need_vulkan(self):
-        source = """Array<vec3> a(4);
-gpu void fill() { parallel for (int i : range(4)) a[i] = vec3(i); }
-cpu void main() { fill(); }"""
-        with self.assertRaisesRegex(ValueError, r"E0102.* in fill\(\)  native: main uses unsupported type vec3 in a GPU"):
-            parse(source, target="native")
+    def test_unsupported_gpu_types(self):
+        for kind, value in (("ivec2", "vec2(ivec2(i,2)).x"), ("mat4", "mat4(vec4(i),vec4(2),vec4(3),vec4(4)).x.x")):
+            source = """Array<float> a(4);
+gpu void fill() { parallel for (int i : range(4)) a[i] = VALUE; }
+cpu void main() { fill(); print(a[0]); }""".replace("VALUE", value)
+            with self.subTest(kind), self.assertRaisesRegex(ValueError, f"E0102.*native: main uses unsupported type {kind}"):
+                parse(source, target="native")
 
 
 class ComputeTest(unittest.TestCase):
+    def test_vector_rows_are_values(self):
+        source = """gpu void change(Array<vec3>& row) {
+    parallel for (int i : range(row.length())) row[i].yx = row[i].xy;
+}
+cpu void main() {
+    Array<vec3,2> grid(3,5);
+    grid[1,4] = vec3(1,2,3);
+    grid[2,0] = vec3(7,8,9);
+    Array<vec3> saved = grid[1];
+    change(&grid[1]);
+    print(saved[4].x); print(grid[1,4].x); print(grid[1,4].y); print(grid[1,4].z); print(grid[2,0].x);
+}"""
+        for target in APPLICATIONS:
+            with self.subTest(target=target):
+                self.assertEqual(observe(source, target, {}), ([1,2,1,3,7], None))
+
     def test_portable_scalar_math(self):
         source = """
 gpu void math(Array<float>& a) {
@@ -135,7 +152,7 @@ class ThermalComputeTest(unittest.TestCase):
         for p in (old, new):
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
             self.assertNotRegex(p.stdout + p.stderr, "VUID-|SYNC-HAZARD|Validation Error")
-        return old.stdout
+        return old.stderr
 
     @each(APPLICATIONS)
     def test_external_host(self, target):

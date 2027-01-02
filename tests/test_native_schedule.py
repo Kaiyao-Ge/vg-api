@@ -69,6 +69,51 @@ def stencil(h, w, steps):
 
 
 class NativeScheduleTest(unittest.TestCase):
+    def test_vector_steps(self):
+        source = """gpu void advance(Array<vec3,2> src, Array<vec3,2>& grid) {
+    parallel for (int y, int x : range(grid.length(0), grid.length(1)))
+        grid[y,x] = (x > 0 ? grid[y,x-1] : src[y,x]) + src[y,x];
+}
+cpu void main() {
+    Array<vec3,2> src(513,529);
+    Array<vec3,2> grid(513,529);
+    grid[512,525] = vec3(3,4,5);
+    src[512,528] = vec3(6,7,8);
+    for (int i=0; i<3; ++i) advance(src,&grid);
+    print(grid[512,528].x); print(grid[512,528].y); print(grid[512,528].z);
+}"""
+        with patch.dict(os.environ, VG_TRACE="1"), tempfile.TemporaryDirectory() as folder:
+            with redirect_stdout(io.StringIO()) as output:
+                tools.render(source, Path(folder), target="native")
+        log = output.getvalue()
+        self.assertIn("vg_steps rows=513 cols=529 steps=3", log)
+        self.assertEqual(re.findall(r"(?m)^\d+$", log), ["9", "11", "13"])
+
+    def test_vector_rows(self):
+        source = """Array<vec3,2> a(513,529); Array<vec3,2> b(513,529);
+gpu void run(vec3 v) {
+    parallel for (int y,int x : range(513,529)) a[y,x] = vec3(y,x,y+x);
+    parallel for (int y,int x : range(513,529)) b[y,x] = a[y,x] + v;
+}
+cpu void main() {
+    run(vec3(1,2,3));
+    int bad = 0;
+    for (int y=0;y<513;++y) for (int x=0;x<529;++x) {
+        vec3 p = b[y,x];
+        if (p.x != y+1 || p.y != x+2 || p.z != y+x+3) bad += 1;
+    }
+    print(bad);
+}"""
+        for single in (False, True):
+            with self.subTest(single), patch.dict(os.environ, VG_TRACE="1"), tempfile.TemporaryDirectory() as folder:
+                if single:
+                    os.environ["VG_THREADS"] = "1"
+                with redirect_stdout(io.StringIO()) as output:
+                    tools.render(source, Path(folder), target="native", fuse=False)
+                log = output.getvalue()
+                self.assertIn("vg_rows rows=513 cols=529", log)
+                self.assertEqual(re.findall(r"(?m)^\d+$", log), ["0"])
+
     def callback(self, source, suffix):
         host = products(source, target="native").host
         match = re.search(r'define internal void @"rows\d+\.swap\.' + suffix + r'"[^}]*?\n\{(.*?)\n\}', host, re.S)

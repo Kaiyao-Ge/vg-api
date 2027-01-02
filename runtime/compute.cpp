@@ -73,6 +73,6 @@ void execute(const std::filesystem::path&, const Options& options,
   if (std::getenv("VG_PROFILE"))
     std::cerr << "VG peak_pool_bytes=" << pool.peak << " program_us=" << std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now() - start).count() << '\n';
-  if (options.report) std::cout << "VG native frames=" << frame << '\n';
+  if (options.report) std::cerr << "VG native frames=" << frame << '\n';
 }
 }  // namespace vg

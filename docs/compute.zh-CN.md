@@ -2,7 +2,7 @@
 
 [English](compute.md)
 
-使用 `--target native` 可以在 CPU 上运行标量和数组计算。两种目标的 `cpu` 函数都能使用向量和矩阵。在 `gpu` 函数中使用这些类型需要 `vulkan`。详见[运行目标对照表](cli.zh-CN.md#目标)和[语言规范](spec.zh-CN.md)。
+使用 `--target native` 可以在 CPU 上运行计算循环。两种目标的 `cpu` 和 `gpu` 函数都支持 `vec2`、`vec3`、`vec4`。在 `native` 上，`mat4` 和 `ivec2` 只能用于 `cpu` 函数。详见[运行目标对照表](cli.zh-CN.md#目标)和[语言规范](spec.zh-CN.md)。
 
 ## 函数和执行位置
 
@@ -48,6 +48,13 @@ cpu void main() {
 | `string` | 只在 CPU 上使用的字符串 |
 
 `const int size = 16;` 为常量起名，写在函数外。它可以用于其他常量和全局数组的长度。
+
+浮点结果的末位可能随写法和设备变化。VG 允许目标把一次乘法和紧接着的加法合成一条指令，见[规范第 3.1 节](spec.zh-CN.md#s3)。因此，多加一项值为零的乘积，结果也不一定逐位相同。下面两行中 `zero[i]` 全是 0，`a[i]` 和 `b[i]` 在有的设备上有一部分元素末位不同。同一次运行里的两处结果需要逐位相同时，用同一个表达式来算。不同设备、不同目标之间，末位仍可能不同。
+
+```vg
+a[i] = x[i] + 0.1 * (1.0 - x[i]);
+b[i] = x[i] + 0.1 * ((1.0 - x[i]) + 4.0 * zero[i]);
+```
 
 ## 数组
 
@@ -131,13 +138,15 @@ cpu void main() {
 | `map(a, b, f, k...)` | 每个元素为 `f(a[i], b[i], k...)`，两个数组的形状必须相同 |
 | `filter(a, p, k...)` | 保留满足 `p(a[i], k...)` 的元素，顺序不变 |
 | `scan(a)` | 前缀和，第 `i` 项是第 0 至 `i` 项之和 |
-| `sum(a)`、`max(a)`、`dot(a, b)` | 和、最大值、内积 |
+| `sum(a)`、`min(a)`、`max(a)`、`dot(a, b)` | 和、最小值、最大值、内积 |
 | `scatterAdd(keys, values, &bins)` | 对每个 `i` 执行 `bins[keys[i]] += values[i]`，合并重复的键。`values` 也可以是一个整数 |
 | `exclusive(a, &b)` | 不含当前项的整数前缀和，写入 `b` 的前 `a.length()` 项 |
 
 它们可以嵌套，例如 `sum(map(filter(a, p), f))`。直接接在一起时，`map` 并入归约的第一次派发，不产生中间数组。完整的规则见[哪些步骤会合并](performance.zh-CN.md#哪些步骤会合并)。
 
-`map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
+`map` 可以接收 `map` 或 `filter` 的结果，`sum` 和 `scan` 也可以。`min`、`max`、`dot`、`scatterAdd` 和 `exclusive` 可以接收 `map` 的结果。`filter` 的输入必须是数组，`scan` 的结果要先存入数组。
+
+`scatterAdd` 加的是整数。按键把 `float` 的值加起来，用 [groups.vg](library.zh-CN.md#groups) 的 `sumByKey`。它在 `cpu` 代码中调用，返回每一组的和。同一个文件里还有 `countByKey` 和 `groupByKey`，前者数出每一组有几个元素，后者把元素按组排好。
 
 ## 有效长度
 

@@ -152,7 +152,7 @@ parallel for (auto f : instances(quad, motes, facing, shine, target(scene, in z)
 
 VG 的语法和规则可能改变。Windows 和 Linux 版要求 x86-64 处理器。[macOS 开发预览版](docs/install.zh-CN.md#macos)需要 Apple 芯片和 macOS 26 或更新版本。
 
-`native` 目标只支持计算，`gpu` 函数中不能使用向量和矩阵。`vulkan` 目标支持计算和光栅图形。VG 提供 32 位的 `int` 和 `float`、浮点向量和 4×4 浮点矩阵。目前还没有调试器和包管理器。
+`native` 目标只支持计算。`main` 分支允许在它的 `gpu` 函数中使用 `vec2`、`vec3` 和 `vec4`，v0.4.0 仍需用 Vulkan。两个版本的 `gpu` 函数使用 `mat4` 或 `ivec2` 都需要 Vulkan。`vulkan` 目标支持计算和光栅图形。VG 提供 32 位的 `int` 和 `float`、浮点向量和 4×4 浮点矩阵。目前还没有调试器和包管理器。
 
 ## 许可证
 

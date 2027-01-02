@@ -305,10 +305,10 @@ class VulkanStorageTest(unittest.TestCase):
         log = result.stdout + result.stderr
         self.assertEqual(result.returncode, 0, log)
         self.assertNotRegex(log, "VUID-|SYNC-HAZARD|Validation Error")
-        self.assertIn("Vulkan:", result.stdout)
-        self.assertIn("storage=" + storage, result.stdout)
+        self.assertIn("Vulkan:", result.stderr)
+        self.assertIn("storage=" + storage, result.stderr)
         self.assertEqual(re.findall(r"(?m)^-?\d+$", result.stdout), [str(expected)])
-        return {k: int(v) for k, v in re.findall(r"\b(\w+)=(\d+)", result.stdout)}
+        return {k: int(v) for k, v in re.findall(r"\b(\w+)=(\d+)", result.stderr)}
 
     def test_only_observed_path_moves_data(self):
         with tempfile.TemporaryDirectory() as folder:

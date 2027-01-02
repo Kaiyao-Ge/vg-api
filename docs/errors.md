@@ -31,7 +31,7 @@ Look at the position that the caret points to. If an imported file gives `Expect
 
 ### E0102 The target does not support a feature that is used
 
-Drawing and the use of vectors or matrices in `gpu` functions require `--target vulkan`. Both targets support these types in `cpu` functions. If the error occurs on Vulkan, check the specific operation. For example, [`srgb8` images](graphics.md#images) can be draw targets but a compute loop cannot write their pixels.
+Drawing and the use of `mat4` or `ivec2` in `gpu` functions require `--target vulkan`. Both targets support floating-point vectors in `cpu` and `gpu` functions. If the error occurs on Vulkan, check the specific operation. For example, [`srgb8` images](graphics.md#images) can be draw targets but a compute loop cannot write their pixels.
 
 ### E0103 A read-only parameter is modified, or an object is lent twice
 
@@ -73,7 +73,7 @@ gpu void count(Array<int> keys, Array<int>& bins) {
 }
 ```
 
-In other cases, make sure that each element is written by only one iteration.
+To add `float` values to each bin, use `sumByKey` from [groups.vg](library.md#groups). In other cases, make sure that each element is written by only one iteration.
 
 Writing the result of a filter back to its input in a GPU entry point, for example `a = filter(a, keep);`, also reports `E0203`. Write the result to another array.
 
@@ -89,7 +89,7 @@ Make a copy first and pass the copy.
 
 ### W0101 A `steady` variable cannot reuse its result
 
-Compilation continues. Remove `steady` if every call must run. To reuse a result across loop iterations, declare the variable outside the loop and assign the function result directly to it inside the loop. See [the conditions for reuse](spec.md#steady).
+Compilation continues. Remove `steady` if every call must run. To reuse a result across loop iterations, declare the variable outside the loop and assign the function result directly to it inside the loop. See [the conditions for reuse](spec.md#steady). To see why VG computed a result again while the program ran, see [Reusing the last result](performance.md#steady).
 
 ## Other problems
 

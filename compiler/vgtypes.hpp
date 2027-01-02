@@ -14,6 +14,7 @@ string_view surface(Type kind, string_view form);
 // The result type of a function of the runtime, or nullptr for other names.
 Type runtimeFunction(string_view name);
 Node member(Node base, string_view field, const Records& records, const Fail& fail);
+Node storeTarget(Node store, const Records& records);
 // A value as literals, with Construct for vectors, matrices and records. Without `value`, every part is zero.
 Node filled(Type kind, const Records& records);
 Node filled(Type kind, const Records& records, const Value& value);

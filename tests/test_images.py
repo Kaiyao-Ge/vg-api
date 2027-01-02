@@ -1041,10 +1041,34 @@ cpu void main() {
             with self.subTest(when):
                 image, values, _ = self.execute(source.replace("WHEN", when), frames=5)
                 self.assertEqual((list(image), values), ([red, 0, 255, 255], [0, 1, 2]))
-        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()) as log, \
-                self.assertRaises(subprocess.CalledProcessError):
-            tools.render(source.replace("WHEN", "i > 9"), Path(tmp), self.device, frames=2)
-        self.assertIn("without presenting an image", log.getvalue())
+        with tempfile.TemporaryDirectory() as tmp:
+            first, _ = self.render(source.replace("WHEN", "i == 0"), Path(tmp), frames=2)
+            self.assertIsNotNone(first)
+            second, log = self.render(source.replace("WHEN", "i > 9"), Path(tmp), frames=2)
+            self.assertIsNone(second)
+            self.assertIn("readback=0 B", log)
+
+    def test_offscreen_without_a_picture(self):
+        helper = """struct Corner { vec2 p; };
+Mesh<Corner> tri = {{vec2(0,0.5)}, {vec2(-0.5,-0.5)}, {vec2(0.5,-0.5)}};
+gpu vec4 place(Corner c, vec2 at) { return vec4(c.p+at, 0, 1); }
+gpu Corner keep(Corner c, vec2 at) { return c; }
+gpu void draw(Array<vec2> spots, Image<vec4>& image) {
+    parallel for (auto f : instances(tri, spots, place, keep, target(image))) f.emit(vec4(1));
+}
+"""
+        for drawing in ("", "if (false) present(c);", "if (false) draw(spots,&c);", "draw(spots,&c);"):
+            source = helper + """cpu void main() {
+    Array<vec2> spots(1);
+    Image<vec4> c(2,2); clear(c, vec4(0,0,0,1));
+    DRAW
+    print(42);
+}""".replace("DRAW", drawing)
+            with self.subTest(drawing), tempfile.TemporaryDirectory() as tmp:
+                image, log = self.render(source, Path(tmp))
+                self.assertIsNone(image)
+                self.assertIn("42", log)
+                self.assertIn("readback_bytes=0", log)
 
     def test_images_made_from_colors(self):
         """Images declared with a color follow the rules of other images. A copy keeps the four samples of each pixel,

@@ -19,7 +19,7 @@
 | 选项 | 适用于 | 作用 |
 |---|---|---|
 | `--target 目标` | 全部 | 选择并行循环的[运行目标](#目标)，可选 `vulkan`（默认）或 `native` |
-| `--out 文件夹` | `run`、`build`、`module`、`emit` | 输出位置。`run` 和 `build` 默认使用 VG 目录下的 `dist/<目标>/<源文件主名>/` |
+| `--out 文件夹` | `run`、`build`、`module`、`emit` | 输出位置。`run` 和 `build` 默认使用当前工作目录下的 `dist/<目标>/<源文件主名>/` |
 | `--native 文件` | `run`、`build`、`check` | 加入实现 `extern cpu` 函数的 C 或 C++ 源文件，可以重复。`check` 逐个检查这些文件，不链接 |
 | `--abi` | `emit` | 为源文件及其导入中的每个 `extern cpu` 声明写出 [C 原型和符号列表](interop.zh-CN.md#abi)。不能与 `--export`、`--after`、`--no-fuse` 或 `--reference` 同用 |
 | `--dump-plan` | `run`、`build` | 列出每次派发的位置、读写、调度和存储决定 |
@@ -109,18 +109,20 @@ $report.entries[0].plan[0].schedule
 | 目标 | `gpu` 函数的执行方式 | 需要 |
 |---|---|---|
 | `vulkan` | 在显卡上计算和绘制 | 支持 Vulkan 1.3 的显卡驱动 |
-| `native` | 在 CPU 上执行，不支持图形。`gpu` 函数不能使用向量和矩阵 | 无 |
+| `native` | 在 CPU 上执行，不支持图形。`gpu` 函数支持浮点向量，暂不支持 `mat4` 和 `ivec2` | 无 |
 
 独立程序的可达代码中没有派发、图像、网格和绘制时，按 `native` 构建。C++ 模块保留所选目标。两种目标的 `cpu` 函数都能使用向量和矩阵。系统要求见[平台支持与限制](support.zh-CN.md)。
 
 ## 程序的选项
+
+无论使用 `vg run` 还是直接运行可执行文件，`print` 都写到标准输出，启动器把设备信息和运行统计写到标准错误。只想保存程序的结果时，重定向标准输出即可。
 
 这些选项写在 `--` 之后，或直接交给编译好的程序：
 
 | 选项 | 作用 |
 |---|---|
 | `--device 名称` | 选择名称中含有这段文字的 Vulkan 设备，例如 `RTX`、`llvmpipe` |
-| `--headless` | 让窗口程序离屏运行。最后一次 `present` 的图像默认写入当前目录的 `preview.png`，程序可用 `previewPath` 修改路径。纯计算程序不会自动生成预览图 |
+| `--headless` | 让窗口程序离屏运行。最后一次 `present` 的图像默认写入当前目录的 `preview.png`，程序可用 `previewPath` 修改路径。有 `main` 的程序一次都没有呈现时不写预览图，已有文件保持不变 |
 | `--frames N` | 把 `nextFrame()` 的帧数上限设为正整数 `N`。离屏运行时启动器默认限制为 1 帧 |
 | `--size 宽x高` | 设置窗口初始尺寸（默认 960×720）或离屏时程序查询到的尺寸（默认 1440×1080）。显式指定的图像尺寸保持不变 |
 | `--storage 策略` | 数组的存储位置，见[性能与存储](performance.zh-CN.md#数组的存储位置) |
@@ -166,7 +168,7 @@ macOS 开发预览版另见[签名和分发限制](install.zh-CN.md#macos)。
 | `CC`、`CXX` | 编译 `--native` 文件的 C 和 C++ 编译器。需要接受 GCC 的选项，C++ 编译器还要支持 C++20 |
 | `VG_TRACE=1` | `vulkan` 打印每次派发使用的数组和依赖的派发。`native` 对参与调度的循环打印行数、列数和线程数。单次派发（`vg_rows`）还打印每点代价，跨步共用线程组（`vg_steps`）还打印步数。两个目标都用 `vg_slice` 记录子数组的保存和写回 |
 | `VG_THREADS=1` | `native` 只用调用线程执行参与调度的循环。循环变换和向量化仍然生效。只有值恰为 `1` 时才生效。未设置或设为其他值时自动选择，最多 6 个线程，含调用线程 |
-| `VG_PROFILE=1` | `vulkan` 在设备支持时间戳时输出 GPU 时间和帧间隔。`native` 把 `peak_pool_bytes` 和 `program_us` 写到标准错误。见[性能与存储](performance.zh-CN.md#测量) |
+| `VG_PROFILE=1` | `vulkan` 在设备支持时间戳时输出 GPU 时间和帧间隔。`native` 把 `peak_pool_bytes` 和 `program_us` 写到标准错误。见[性能与存储](performance.zh-CN.md#测量)。两个目标都把每个 `steady` 变量沿用和执行的次数写到标准错误，每个变量一行 `vg_steady`，见[沿用上一次结果](performance.zh-CN.md#steady) |
 
 ## 退出码
 
